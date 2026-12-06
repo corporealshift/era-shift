@@ -1,0 +1,1496 @@
+//! Era Shift simulation core. No rendering here: everything is headless and
+//! unit-testable. One `tick()` advances the city by one month.
+
+pub mod traffic;
+
+use traffic::*;
+
+pub const W: usize = 64;
+pub const H: usize = 64;
+pub const N: usize = W * H;
+
+pub const START_YEAR: i32 = 1885;
+pub const WARN_YEAR: i32 = 1911;
+pub const SHIFT_YEAR: i32 = 1915;
+/// Maximum one-way commute, minutes.
+pub const COMMUTE_BUDGET: f32 = 40.0;
+/// Extra minutes for a car commuter whose job has no parking nearby (era 2).
+pub const PARKING_PENALTY: f32 = 8.0;
+/// Minutes a car loses at a level crossing once trains and cars share it.
+pub const CROSSING_DELAY: f32 = 1.5;
+pub const START_MONEY: f64 = 15_000.0;
+pub const INSOLVENT_AT: f64 = -5_000.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Zone {
+    Res,
+    Ind,
+    Com,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BKind {
+    Rowhouse,
+    Tenement,
+    Detached,
+    Mill,
+    Factory,
+    Shop,
+    Store,
+}
+
+impl BKind {
+    pub fn zone(self) -> Zone {
+        match self {
+            BKind::Rowhouse | BKind::Tenement | BKind::Detached => Zone::Res,
+            BKind::Mill | BKind::Factory => Zone::Ind,
+            BKind::Shop | BKind::Store => Zone::Com,
+        }
+    }
+    pub fn capacity(self) -> u16 {
+        match self {
+            BKind::Rowhouse => 16,
+            BKind::Tenement => 32,
+            BKind::Detached => 6,
+            BKind::Mill => 40,
+            BKind::Factory => 50,
+            BKind::Shop => 10,
+            BKind::Store => 16,
+        }
+    }
+    /// Rail-era building that suffers once people own cars and want parking.
+    pub fn car_obsolete(self) -> bool {
+        matches!(self, BKind::Rowhouse | BKind::Tenement | BKind::Shop)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            BKind::Rowhouse => "Rowhouse",
+            BKind::Tenement => "Tenement",
+            BKind::Detached => "Detached house",
+            BKind::Mill => "Mill",
+            BKind::Factory => "Factory",
+            BKind::Shop => "Shop",
+            BKind::Store => "Store",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Building {
+    pub kind: BKind,
+    pub cap: u16,
+    /// Residents (housing) or filled jobs (workplaces).
+    pub occ: u16,
+    pub condition: f32,
+    pub age_months: u32,
+    pub abandoned: bool,
+}
+
+impl Building {
+    pub fn new(kind: BKind) -> Self {
+        Building { kind, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false }
+    }
+    pub fn occupancy(&self) -> f32 {
+        if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Empty,
+    Road,
+    Rail,
+    /// Road over rail (level crossing).
+    Crossing,
+    Depot,
+    Lot(Zone),
+    Parking,
+    /// Land taken by a road widening.
+    Verge,
+}
+
+impl Kind {
+    pub fn is_road(self) -> bool {
+        matches!(self, Kind::Road | Kind::Crossing | Kind::Depot)
+    }
+    pub fn is_rail(self) -> bool {
+        matches!(self, Kind::Rail | Kind::Crossing | Kind::Depot)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Tile {
+    pub kind: Kind,
+    pub wide: bool,
+    pub streetcar: bool,
+    pub building: Option<Building>,
+    // --- per-lot numbers (0..1) ---
+    pub access: f32,
+    pub desir: f32,
+    pub pollution: f32,
+    pub congestion: f32,
+    /// Crime experienced here (neighbourhood average of crime sources).
+    pub crime: f32,
+    /// This lot's own contribution (vacancy, unemployment, neglect).
+    pub crime_src: f32,
+    // --- residential commute results ---
+    pub employed: u16,
+    pub commute: f32,
+    pub car_commuters: u16,
+    // --- workplaces ---
+    pub eff_jobs: u16,
+    pub freight: f32,
+    // --- network ---
+    pub connected: bool,
+    /// Smoothed car-equivalent volume (roads) or freight tonnage (rail).
+    pub vol: f32,
+    pub riders: f32,
+}
+
+impl Tile {
+    fn new(kind: Kind) -> Self {
+        Tile {
+            kind,
+            wide: false,
+            streetcar: false,
+            building: None,
+            access: 0.0,
+            desir: 0.0,
+            pollution: 0.0,
+            congestion: 0.0,
+            crime: 0.0,
+            crime_src: 0.0,
+            employed: 0,
+            commute: 0.0,
+            car_commuters: 0,
+            eff_jobs: 0,
+            freight: 0.0,
+            connected: false,
+            vol: 0.0,
+            riders: 0.0,
+        }
+    }
+    pub fn capacity(&self) -> f32 {
+        if self.wide { CAP_WIDE } else { CAP_NARROW }
+    }
+    pub fn congestion_factor(&self) -> f32 {
+        congestion_factor(self.vol, self.capacity())
+    }
+    pub fn zone(&self) -> Option<Zone> {
+        if let Kind::Lot(z) = self.kind { Some(z) } else { None }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Road,
+    Rail,
+    Depot,
+    Streetcar,
+    Zone(Zone),
+    Bulldoze,
+    Widen,
+    Parking,
+    RemoveRail,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 11] = [
+        Tool::Road,
+        Tool::Rail,
+        Tool::Depot,
+        Tool::Streetcar,
+        Tool::Zone(Zone::Res),
+        Tool::Zone(Zone::Ind),
+        Tool::Zone(Zone::Com),
+        Tool::Bulldoze,
+        Tool::Widen,
+        Tool::Parking,
+        Tool::RemoveRail,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Road => "Road",
+            Tool::Rail => "Rail",
+            Tool::Depot => "Depot",
+            Tool::Streetcar => "Streetcar",
+            Tool::Zone(Zone::Res) => "Residential",
+            Tool::Zone(Zone::Ind) => "Industry",
+            Tool::Zone(Zone::Com) => "Commercial",
+            Tool::Bulldoze => "Bulldoze",
+            Tool::Widen => "Widen road",
+            Tool::Parking => "Parking lot",
+            Tool::RemoveRail => "Remove rail",
+        }
+    }
+    pub fn era2_only(self) -> bool {
+        matches!(self, Tool::Widen | Tool::Parking | Tool::RemoveRail)
+    }
+    /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
+    pub fn is_line(self) -> bool {
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Demolish(usize),
+    Set(usize, Kind),
+    Streetcar(usize),
+    Widen(usize),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    pub ops: Vec<Op>,
+    pub cost: f64,
+    /// Residents who would lose their homes.
+    pub displaced: u32,
+    /// Jobs that would be lost.
+    pub jobs_lost: u32,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub month: u32,
+    pub pop: u32,
+    pub housing: u32,
+    pub jobs: u32,
+    pub employed: u32,
+    pub vacancy: f32,
+    pub unemployment: f32,
+    pub income: f64,
+    pub expenses: f64,
+    pub walk_trips: u32,
+    pub transit_trips: u32,
+    pub car_trips: u32,
+    pub avg_commute: f32,
+    pub abandoned: u32,
+    pub arrivals: u32,
+    pub departures: u32,
+}
+
+pub struct World {
+    pub tiles: Vec<Tile>,
+    /// Months since January 1885.
+    pub month: u32,
+    pub money: f64,
+    pub log: Vec<String>,
+    pub stats: Stats,
+    pub history: Vec<Stats>,
+    pub peak_pop: u32,
+    pub collapsed: Option<String>,
+    /// Would-be residents with nowhere to live (drives residential growth).
+    pub housing_demand: f32,
+    rng: u64,
+    search: Search,
+    net: Net,
+}
+
+pub fn idx(x: usize, y: usize) -> usize {
+    y * W + x
+}
+
+pub fn on_edge(i: usize) -> bool {
+    let (x, y) = (i % W, i / W);
+    x == 0 || y == 0 || x == W - 1 || y == H - 1
+}
+
+fn manhattan(a: usize, b: usize) -> usize {
+    let (ax, ay) = ((a % W) as i32, (a / W) as i32);
+    let (bx, by) = ((b % W) as i32, (b / W) as i32);
+    ((ax - bx).abs() + (ay - by).abs()) as usize
+}
+
+fn within(i: usize, r: i32) -> impl Iterator<Item = (usize, i32)> {
+    let (x, y) = ((i % W) as i32, (i / W) as i32);
+    (-r..=r).flat_map(move |dy| {
+        (-r..=r).filter_map(move |dx| {
+            let (nx, ny) = (x + dx, y + dy);
+            let d = dx.abs() + dy.abs();
+            if d <= r && nx >= 0 && ny >= 0 && nx < W as i32 && ny < H as i32 {
+                Some((ny as usize * W + nx as usize, d))
+            } else {
+                None
+            }
+        })
+    })
+}
+
+impl World {
+    /// Fresh 1885 map: a mainline railway crosses the valley and a country
+    /// road arrives from the west.
+    pub fn new(seed: u64) -> Self {
+        let mut tiles: Vec<Tile> = (0..N).map(|_| Tile::new(Kind::Empty)).collect();
+        for x in 0..W {
+            tiles[idx(x, 26)].kind = Kind::Rail;
+        }
+        for x in 0..14 {
+            tiles[idx(x, 34)].kind = Kind::Road;
+        }
+        let mut w = World {
+            tiles,
+            month: 0,
+            money: START_MONEY,
+            log: Vec::new(),
+            stats: Stats::default(),
+            history: Vec::new(),
+            peak_pop: 0,
+            collapsed: None,
+            housing_demand: 0.0,
+            rng: seed.max(1),
+            search: Search::new(),
+            net: Net::new(),
+        };
+        w.refresh_network();
+        w.say("Spring 1885. The railway has come to the valley. Build a depot, streets and mills.");
+        w
+    }
+
+    pub fn year_f(&self) -> f32 {
+        START_YEAR as f32 + self.month as f32 / 12.0
+    }
+    pub fn year(&self) -> i32 {
+        START_YEAR + (self.month / 12) as i32
+    }
+    pub fn era2(&self) -> bool {
+        self.year() >= SHIFT_YEAR
+    }
+    /// Share of households that own a car.
+    pub fn car_share(&self) -> f32 {
+        ((self.year_f() - SHIFT_YEAR as f32) / 15.0).clamp(0.0, 1.0) * 0.7
+    }
+    /// Share of freight that moves by truck rather than rail.
+    pub fn truck_share(&self) -> f32 {
+        ((self.year_f() - SHIFT_YEAR as f32) / 14.0).clamp(0.0, 1.0) * 0.85
+    }
+
+    pub fn date_string(&self) -> String {
+        const M: [&str; 12] =
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{} {}", M[(self.month % 12) as usize], self.year())
+    }
+
+    pub fn say(&mut self, msg: &str) {
+        let line = format!("{}: {}", self.date_string(), msg);
+        self.log.push(line);
+        if self.log.len() > 200 {
+            self.log.remove(0);
+        }
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Round a fractional count stochastically (keeps small rates meaningful).
+    fn sround(&mut self, x: f32) -> u32 {
+        let f = x.max(0.0);
+        let base = f.floor();
+        base as u32 + u32::from(self.rand() < f - base)
+    }
+
+    fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            let j = (self.rand() * (i + 1) as f32) as usize;
+            v.swap(i, j.min(i));
+        }
+    }
+
+    pub fn population(&self) -> u32 {
+        self.tiles
+            .iter()
+            .filter_map(|t| t.building.as_ref())
+            .filter(|b| b.kind.zone() == Zone::Res)
+            .map(|b| b.occ as u32)
+            .sum()
+    }
+
+    /// Road tiles adjacent to a lot, which give it access.
+    pub fn frontage(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        neighbors(i).filter(move |&j| self.tiles[j].kind.is_road())
+    }
+
+    fn has_parking_near(&self, i: usize) -> bool {
+        within(i, 3).any(|(j, _)| self.tiles[j].kind == Kind::Parking)
+            || self.frontage(i).any(|j| self.tiles[j].wide)
+    }
+
+    // ------------------------------------------------------------------
+    // Tools
+    // ------------------------------------------------------------------
+
+    fn demolish_cost(&self, i: usize) -> (f64, u32, u32) {
+        match &self.tiles[i].building {
+            Some(b) if b.abandoned => (40.0, 0, 0),
+            Some(b) if b.kind.zone() == Zone::Res => (60.0 + 25.0 * b.occ as f64, b.occ as u32, 0),
+            Some(b) => (60.0 + 8.0 * b.occ as f64, 0, b.occ as u32),
+            None => (10.0, 0, 0),
+        }
+    }
+
+    fn empty_land(&self, i: usize) -> bool {
+        let t = &self.tiles[i];
+        matches!(t.kind, Kind::Empty | Kind::Verge) || (matches!(t.kind, Kind::Lot(_)) && t.building.is_none())
+    }
+
+    /// Work out what a tool would do over `cells` without changing anything.
+    pub fn plan(&self, tool: Tool, cells: &[usize]) -> Plan {
+        let mut p = Plan::default();
+        if tool.era2_only() && !self.era2() {
+            p.note = Some(format!("{} unlocks in {}", tool.name(), SHIFT_YEAR));
+            return p;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let cells: Vec<usize> = cells.iter().copied().filter(|c| seen.insert(*c)).collect();
+        let demolish = |p: &mut Plan, i: usize| {
+            let (c, d, j) = self.demolish_cost(i);
+            p.ops.push(Op::Demolish(i));
+            p.cost += c;
+            p.displaced += d;
+            p.jobs_lost += j;
+        };
+        match tool {
+            Tool::Road | Tool::Rail => {
+                for &i in &cells {
+                    let k = self.tiles[i].kind;
+                    let road = tool == Tool::Road;
+                    if self.empty_land(i) {
+                        p.ops.push(Op::Set(i, if road { Kind::Road } else { Kind::Rail }));
+                        p.cost += if road { 40.0 } else { 80.0 };
+                    } else if (road && k == Kind::Rail) || (!road && k == Kind::Road) {
+                        p.ops.push(Op::Set(i, Kind::Crossing));
+                        p.cost += 60.0;
+                    } else if matches!(k, Kind::Lot(_)) && self.tiles[i].building.is_some() {
+                        p.note = Some("Buildings in the way: bulldoze first".into());
+                    }
+                }
+            }
+            Tool::Depot => {
+                if let Some(&i) = cells.first() {
+                    if !self.empty_land(i) {
+                        p.note = Some("Depot needs clear land".into());
+                    } else if !neighbors(i).any(|j| self.tiles[j].kind.is_rail()) {
+                        p.note = Some("Depot must touch the railway".into());
+                    } else {
+                        p.ops.push(Op::Set(i, Kind::Depot));
+                        p.cost += 800.0;
+                    }
+                }
+            }
+            Tool::Streetcar => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    if matches!(t.kind, Kind::Road | Kind::Crossing) && !t.streetcar {
+                        p.ops.push(Op::Streetcar(i));
+                        p.cost += 60.0;
+                    }
+                }
+                if p.ops.is_empty() {
+                    p.note = Some("Streetcar track goes on existing roads".into());
+                }
+            }
+            Tool::Zone(z) => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    let ok = t.kind == Kind::Empty
+                        || (matches!(t.kind, Kind::Lot(zz) if zz != z) && t.building.is_none());
+                    if ok {
+                        p.ops.push(Op::Set(i, Kind::Lot(z)));
+                        p.cost += 5.0;
+                    }
+                }
+            }
+            Tool::Bulldoze => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    if t.building.is_some() {
+                        demolish(&mut p, i); // lot keeps its zoning
+                    } else if t.kind != Kind::Empty {
+                        p.ops.push(Op::Set(i, Kind::Empty));
+                        p.cost += 10.0;
+                    }
+                }
+            }
+            Tool::Parking => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() {
+                        continue;
+                    }
+                    if t.building.is_some() {
+                        demolish(&mut p, i);
+                    }
+                    p.ops.push(Op::Set(i, Kind::Parking));
+                    p.cost += 250.0;
+                }
+            }
+            Tool::RemoveRail => {
+                for &i in &cells {
+                    match self.tiles[i].kind {
+                        Kind::Rail => {
+                            p.ops.push(Op::Set(i, Kind::Empty));
+                            p.cost += 30.0;
+                        }
+                        Kind::Crossing => {
+                            p.ops.push(Op::Set(i, Kind::Road));
+                            p.cost += 30.0;
+                        }
+                        Kind::Depot => {
+                            p.ops.push(Op::Set(i, Kind::Empty));
+                            p.cost += 100.0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Tool::Widen => {
+                let roads: Vec<usize> = cells
+                    .iter()
+                    .copied()
+                    .filter(|&i| matches!(self.tiles[i].kind, Kind::Road | Kind::Crossing) && !self.tiles[i].wide)
+                    .collect();
+                if roads.is_empty() {
+                    p.note = Some("Drag along a narrow road".into());
+                    return p;
+                }
+                // Street orientation decides which sides are frontage.
+                let horizontal = if roads.len() > 1 {
+                    let (x0, x1) = roads.iter().fold((W, 0), |(a, b), &i| (a.min(i % W), b.max(i % W)));
+                    let (y0, y1) = roads.iter().fold((H, 0), |(a, b), &i| (a.min(i / W), b.max(i / W)));
+                    x1 - x0 >= y1 - y0
+                } else {
+                    let i = roads[0];
+                    let x = i % W;
+                    (x > 0 && self.tiles[i - 1].kind.is_road()) || (x + 1 < W && self.tiles[i + 1].kind.is_road())
+                };
+                let side_of = |i: usize, s: i32| -> Option<usize> {
+                    let (x, y) = ((i % W) as i32, (i / W) as i32);
+                    let (nx, ny) = if horizontal { (x, y + s) } else { (x + s, y) };
+                    (nx >= 0 && ny >= 0 && nx < W as i32 && ny < H as i32).then(|| ny as usize * W + nx as usize)
+                };
+                // Cost of taking one side's frontage for the whole drag.
+                let side_cost = |s: i32| -> f64 {
+                    roads
+                        .iter()
+                        .map(|&i| match side_of(i, s) {
+                            None => f64::INFINITY,
+                            Some(j) => {
+                                let k = self.tiles[j].kind;
+                                if k.is_road() || k == Kind::Verge {
+                                    0.0
+                                } else if k.is_rail() {
+                                    f64::INFINITY
+                                } else {
+                                    let (c, d, _) = self.demolish_cost(j);
+                                    c + d as f64 * 10.0 // prefer displacing fewer people
+                                }
+                            }
+                        })
+                        .sum()
+                };
+                let s = if side_cost(-1) <= side_cost(1) { -1 } else { 1 };
+                for &i in &roads {
+                    let Some(j) = side_of(i, s) else { continue };
+                    let k = self.tiles[j].kind;
+                    if k.is_rail() {
+                        continue;
+                    }
+                    if !(k.is_road() || k == Kind::Verge) {
+                        if self.tiles[j].building.is_some() {
+                            demolish(&mut p, j);
+                        }
+                        p.ops.push(Op::Set(j, Kind::Verge));
+                    }
+                    p.ops.push(Op::Widen(i));
+                    p.cost += 150.0;
+                }
+            }
+        }
+        if p.ops.is_empty() && p.note.is_none() {
+            p.note = Some("Nothing to do here".into());
+        }
+        p
+    }
+
+    /// Apply a tool. Returns the executed plan (with a note on failure).
+    pub fn apply(&mut self, tool: Tool, cells: &[usize]) -> Plan {
+        let mut p = self.plan(tool, cells);
+        if p.ops.is_empty() {
+            return p;
+        }
+        if p.cost > self.money.max(0.0) {
+            p.note = Some(format!("Can't afford ${:.0}", p.cost));
+            p.ops.clear();
+            return p;
+        }
+        self.money -= p.cost;
+        let mut left = 0;
+        for op in p.ops.clone() {
+            match op {
+                Op::Demolish(i) => left += self.demolish(i),
+                Op::Set(i, k) => {
+                    let t = &mut self.tiles[i];
+                    let was_road = t.kind.is_road();
+                    t.kind = k;
+                    t.building = None;
+                    if !k.is_road() || (k == Kind::Depot && !was_road) {
+                        t.wide = false;
+                        t.streetcar = false;
+                        t.vol = 0.0;
+                    }
+                }
+                Op::Streetcar(i) => self.tiles[i].streetcar = true,
+                Op::Widen(i) => self.tiles[i].wide = true,
+            }
+        }
+        if p.displaced > 0 {
+            self.say(&format!(
+                "{} displaced {} residents ({} left town); ${:.0} incl. compensation",
+                tool.name(),
+                p.displaced,
+                left,
+                p.cost
+            ));
+        }
+        self.refresh_network();
+        p
+    }
+
+    /// Tear down a building; residents try to move elsewhere in town.
+    /// Returns how many left town.
+    fn demolish(&mut self, i: usize) -> u32 {
+        let Some(b) = self.tiles[i].building.take() else { return 0 };
+        let t = &mut self.tiles[i];
+        t.employed = 0;
+        t.car_commuters = 0;
+        t.eff_jobs = 0;
+        if b.kind.zone() != Zone::Res || b.abandoned {
+            return 0;
+        }
+        let mut movers = b.occ as u32;
+        let mut vac = self.vacancies(0.15);
+        for (j, _) in vac.iter_mut() {
+            if movers == 0 {
+                break;
+            }
+            let bj = self.tiles[*j].building.as_mut().unwrap();
+            let room = (bj.cap - bj.occ) as u32;
+            let k = room.min(movers);
+            bj.occ += k as u16;
+            movers -= k;
+        }
+        self.stats.departures += movers;
+        movers
+    }
+
+    /// Residential buildings with free units and desirability >= `min`,
+    /// most desirable first.
+    fn vacancies(&self, min: f32) -> Vec<(usize, f32)> {
+        let mut v: Vec<(usize, f32)> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let b = t.building.as_ref()?;
+                (b.kind.zone() == Zone::Res && !b.abandoned && b.occ < b.cap && t.connected && t.desir >= min)
+                    .then_some((i, t.desir))
+            })
+            .collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
+    }
+
+    // ------------------------------------------------------------------
+    // Network
+    // ------------------------------------------------------------------
+
+    /// Recompute which tiles are connected to the outside world.
+    pub fn refresh_network(&mut self) {
+        let rail = self.rail_reach();
+        // Road entrances: roads on the map edge, plus depots on a live railway.
+        let mut seen = vec![false; N];
+        let mut q: Vec<usize> = (0..N)
+            .filter(|&i| {
+                let k = self.tiles[i].kind;
+                (k.is_road() && on_edge(i)) || (k == Kind::Depot && rail[i].is_some())
+            })
+            .collect();
+        for &i in &q {
+            seen[i] = true;
+        }
+        while let Some(i) = q.pop() {
+            for j in neighbors(i) {
+                if !seen[j] && self.tiles[j].kind.is_road() {
+                    seen[j] = true;
+                    q.push(j);
+                }
+            }
+        }
+        for i in 0..N {
+            let c = if self.tiles[i].kind.is_road() {
+                seen[i]
+            } else if matches!(self.tiles[i].kind, Kind::Lot(_)) {
+                neighbors(i).any(|j| seen[j])
+            } else {
+                false
+            };
+            self.tiles[i].connected = c;
+        }
+    }
+
+    /// BFS over rail from edge tiles; returns the next tile toward the edge
+    /// (`Some(self)` for edge tiles) for every rail tile reachable.
+    fn rail_reach(&self) -> Vec<Option<usize>> {
+        let mut next = vec![None; N];
+        let mut q = std::collections::VecDeque::new();
+        for i in 0..N {
+            if self.tiles[i].kind.is_rail() && on_edge(i) {
+                next[i] = Some(i);
+                q.push_back(i);
+            }
+        }
+        while let Some(i) = q.pop_front() {
+            for j in neighbors(i) {
+                if next[j].is_none() && self.tiles[j].kind.is_rail() {
+                    next[j] = Some(i);
+                    q.push_back(j);
+                }
+            }
+        }
+        next
+    }
+
+    fn build_net(&mut self) {
+        let era2 = self.era2();
+        let cs = self.car_share();
+        for i in 0..N {
+            let t = &self.tiles[i];
+            self.net.road[i] = t.kind.is_road() && t.connected;
+            self.net.tram[i] = self.net.road[i] && t.streetcar;
+            let f = t.congestion_factor();
+            let crossing = if t.kind == Kind::Crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
+            self.net.car_cost[i] = CAR_MIN * f + crossing;
+            // Streetcars share the lane with cars; they jam with the traffic.
+            self.net.ride_cost[i] = RIDE_MIN * f.min(4.0);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Monthly simulation
+    // ------------------------------------------------------------------
+
+    pub fn tick(&mut self) {
+        if self.collapsed.is_some() {
+            return;
+        }
+        self.month += 1;
+        self.era_events();
+        self.refresh_network();
+        self.build_net();
+        let mut st = Stats { month: self.month, ..Stats::default() };
+        st.departures = std::mem::take(&mut self.stats.departures);
+
+        self.update_workplaces();
+        self.commute(&mut st);
+        self.freight();
+        self.lot_numbers();
+        self.migration(&mut st);
+        self.growth();
+        self.aging();
+        self.budget(&mut st);
+        self.finish_stats(&mut st);
+        self.check_collapse();
+    }
+
+    fn era_events(&mut self) {
+        let (y, m) = (self.year(), self.month % 12);
+        if m == 0 && y == WARN_YEAR {
+            self.say("Motorcars are coming. By 1915 they'll crowd narrow streets and trucks will take freight from the railway.");
+        }
+        if m == 0 && y == SHIFT_YEAR - 1 {
+            self.say("One year until the motor age. Think about which streets can be widened.");
+        }
+        if m == 0 && y == SHIFT_YEAR {
+            self.say("1915: the motor age. Car ownership climbs; trucks replace rail freight. New tools: Widen road, Parking lot, Remove rail.");
+        }
+        if m == 0 && y == SHIFT_YEAR + 5 {
+            self.say("Households want detached houses and somewhere to park. Old rowhouses and shops without parking are losing tenants.");
+        }
+    }
+
+    /// Effective jobs at each workplace: mills need freight, shops need customers.
+    fn update_workplaces(&mut self) {
+        let ts = self.truck_share();
+        let rail = self.rail_reach();
+        let depots: Vec<usize> =
+            (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some() && self.tiles[i].connected).collect();
+        // Truck exits: road tiles connected to a road on the map edge.
+        let mut edge_road = vec![false; N];
+        let mut q: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind.is_road() && on_edge(i)).collect();
+        for &i in &q {
+            edge_road[i] = true;
+        }
+        while let Some(i) = q.pop() {
+            for j in neighbors(i) {
+                if !edge_road[j] && self.tiles[j].kind.is_road() {
+                    edge_road[j] = true;
+                    q.push(j);
+                }
+            }
+        }
+        for i in 0..N {
+            let Some(b) = &self.tiles[i].building else { continue };
+            if b.abandoned {
+                self.tiles[i].eff_jobs = 0;
+                continue;
+            }
+            match b.kind.zone() {
+                Zone::Ind => {
+                    let connected = self.tiles[i].connected;
+                    let rail_ok = connected && depots.iter().any(|&d| manhattan(d, i) <= 6);
+                    let road_ok = connected && self.frontage(i).any(|j| edge_road[j]);
+                    let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
+                    let b = self.tiles[i].building.as_ref().unwrap();
+                    let jobs = b.cap as f32 * f * (0.5 + 0.5 * b.condition);
+                    self.tiles[i].freight = f;
+                    self.tiles[i].eff_jobs = jobs.round() as u16;
+                }
+                Zone::Com => {
+                    let (mut people, mut shops) = (0.0f32, 0.0f32);
+                    for (j, _) in within(i, 8) {
+                        if let Some(bj) = &self.tiles[j].building {
+                            match bj.kind.zone() {
+                                Zone::Res => people += bj.occ as f32,
+                                Zone::Com if !bj.abandoned => shops += bj.cap as f32,
+                                _ => {}
+                            }
+                        }
+                    }
+                    let b = self.tiles[i].building.as_ref().unwrap();
+                    let demand = (people / (shops * 5.0).max(1.0)).min(1.0);
+                    let appeal = (0.4 + self.tiles[i].desir).clamp(0.0, 1.0);
+                    let jobs = if self.tiles[i].connected { b.cap as f32 * demand * appeal } else { 0.0 };
+                    self.tiles[i].eff_jobs = jobs.round() as u16;
+                }
+                Zone::Res => {}
+            }
+        }
+    }
+
+    /// Match residents to jobs over the network and load the links.
+    fn commute(&mut self, st: &mut Stats) {
+        let era2 = self.era2();
+        let cs = self.car_share();
+        let mut open: Vec<u16> = self.tiles.iter().map(|t| t.eff_jobs).collect();
+        let parking: Vec<bool> = (0..N)
+            .map(|i| era2 && self.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() != Zone::Res) && self.has_parking_near(i))
+            .collect();
+        let mut homes: Vec<usize> = (0..N)
+            .filter(|&i| {
+                let t = &self.tiles[i];
+                t.connected && t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0)
+            })
+            .collect();
+        self.shuffle(&mut homes);
+        let mut new_vol = vec![0.0f32; N];
+        let mut riders = vec![0.0f32; N];
+        let mut commute_total = 0.0f32;
+
+        for &h in &homes {
+            let workers = self.tiles[h].building.as_ref().unwrap().occ as u32;
+            let owners = self.sround(workers as f32 * cs).min(workers);
+            let mut rem = [workers - owners, owners]; // [no car, car owners]
+            let mut seeds = Vec::new();
+            for j in neighbors(h) {
+                if self.net.road[j] {
+                    seeds.push((j, WALK, 0.5));
+                    if owners > 0 {
+                        seeds.push((j, CAR, 0.5));
+                    }
+                }
+            }
+            // (state, count, minutes, used car)
+            let mut got: Vec<(usize, u32, f32, bool)> = Vec::new();
+            let tiles = &self.tiles;
+            self.search.run(&self.net, &seeds, COMMUTE_BUDGET, |tile, mode, t| {
+                for j in neighbors(tile) {
+                    if open[j] == 0 || tiles[j].building.as_ref().is_none_or(|b| b.kind.zone() == Zone::Res) {
+                        continue;
+                    }
+                    if mode == CAR {
+                        let tt = t + if parking[j] || !era2 { 0.0 } else { PARKING_PENALTY };
+                        if tt > COMMUTE_BUDGET || rem[1] == 0 {
+                            continue;
+                        }
+                        let k = rem[1].min(open[j] as u32);
+                        rem[1] -= k;
+                        open[j] -= k as u16;
+                        got.push((tile * MODES + mode, k, tt, true));
+                    } else {
+                        for c in 0..2 {
+                            let k = rem[c].min(open[j] as u32);
+                            if k > 0 {
+                                rem[c] -= k;
+                                open[j] -= k as u16;
+                                got.push((tile * MODES + mode, k, t, false));
+                            }
+                        }
+                    }
+                }
+                rem[0] + rem[1] > 0
+            });
+            let (mut employed, mut cars, mut minutes) = (0u32, 0u32, 0.0f32);
+            for &(s, k, t, car) in &got {
+                employed += k;
+                minutes += t * k as f32;
+                let mut rode = false;
+                self.search.trace(s, |tile, mode| match mode {
+                    CAR => new_vol[tile] += k as f32,
+                    RIDE => {
+                        riders[tile] += k as f32;
+                        rode = true;
+                    }
+                    _ => new_vol[tile] += k as f32 * 0.02,
+                });
+                if car {
+                    cars += k;
+                    st.car_trips += k;
+                } else if rode {
+                    st.transit_trips += k;
+                } else {
+                    st.walk_trips += k;
+                }
+            }
+            commute_total += minutes;
+            let t = &mut self.tiles[h];
+            t.employed = employed as u16;
+            t.car_commuters = cars as u16;
+            t.commute = if employed > 0 { minutes / employed as f32 } else { 0.0 };
+        }
+        for i in 0..N {
+            let t = &mut self.tiles[i];
+            if t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res) && !homes.contains(&i) {
+                t.employed = 0;
+                t.car_commuters = 0;
+                t.commute = 0.0;
+            }
+            if let Some(b) = t.building.as_mut()
+                && b.kind.zone() != Zone::Res
+            {
+                b.occ = t.eff_jobs - open[i];
+            }
+        }
+        // Trucks: workplaces ship freight by road to the map edge.
+        let ts = self.truck_share();
+        if ts > 0.0 {
+            let seeds: Vec<(usize, usize, f32)> =
+                (0..N).filter(|&i| on_edge(i) && self.net.road[i]).map(|i| (i, CAR, 0.0)).collect();
+            self.search.run(&self.net, &seeds, 1e6, |_, _, _| true);
+            for i in 0..N {
+                let Some(b) = &self.tiles[i].building else { continue };
+                if b.kind.zone() == Zone::Res || b.occ == 0 {
+                    continue;
+                }
+                let trucks = b.occ as f32 * if b.kind.zone() == Zone::Ind { 0.2 } else { 0.06 } * ts;
+                let best = neighbors(i)
+                    .map(|j| j * MODES + CAR)
+                    .min_by(|&a, &b| self.search.dist(a).total_cmp(&self.search.dist(b)));
+                if let Some(s) = best
+                    && self.search.dist(s).is_finite()
+                {
+                    self.search.trace(s, |tile, _| new_vol[tile] += trucks * 1.5);
+                }
+            }
+        }
+        for i in 0..N {
+            let t = &mut self.tiles[i];
+            if t.kind.is_road() {
+                t.vol = 0.5 * t.vol + 0.5 * new_vol[i];
+                t.riders = riders[i];
+            } else if t.kind != Kind::Rail {
+                t.vol = 0.0;
+                t.riders = 0.0;
+            }
+        }
+        let emp: u32 = homes.iter().map(|&h| self.tiles[h].employed as u32).sum();
+        st.avg_commute = if emp > 0 { commute_total / emp as f32 } else { 0.0 };
+    }
+
+    /// Rail freight from mills to the edge (for the traffic overlay and soot).
+    fn freight(&mut self) {
+        let rail = self.rail_reach();
+        let ts = self.truck_share();
+        for t in self.tiles.iter_mut().filter(|t| t.kind == Kind::Rail) {
+            t.vol *= 0.5;
+        }
+        let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
+        for i in 0..N {
+            let Some(b) = &self.tiles[i].building else { continue };
+            if b.kind.zone() != Zone::Ind || b.occ == 0 {
+                continue;
+            }
+            let tons = b.occ as f32 * (1.0 - ts) * 0.5;
+            let Some(&d) = depots.iter().filter(|&&d| manhattan(d, i) <= 6).min_by_key(|&&d| manhattan(d, i)) else {
+                continue;
+            };
+            let mut c = d;
+            let mut guard = 0;
+            while let Some(n) = rail[c] {
+                if self.tiles[c].kind == Kind::Rail {
+                    self.tiles[c].vol += tons * 0.5;
+                }
+                if n == c || guard > N {
+                    break;
+                }
+                c = n;
+                guard += 1;
+            }
+        }
+    }
+
+    /// Access, pollution, congestion, crime and desirability for every lot.
+    fn lot_numbers(&mut self) {
+        let era2 = self.era2();
+        let cs = self.car_share();
+        // Access field: time from any home to the nearest workplace and back.
+        let job_seeds: Vec<(usize, usize, f32)> = (0..N)
+            .filter(|&i| self.tiles[i].eff_jobs > 0)
+            .flat_map(|i| neighbors(i).filter(|&j| self.net.road[j]).collect::<Vec<_>>())
+            .flat_map(|j| [(j, WALK, 0.5), (j, CAR, 0.5)])
+            .collect();
+        let home_seeds: Vec<(usize, usize, f32)> = (0..N)
+            .filter(|&i| self.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0))
+            .flat_map(|i| neighbors(i).filter(|&j| self.net.road[j]).collect::<Vec<_>>())
+            .flat_map(|j| [(j, WALK, 0.5), (j, CAR, 0.5)])
+            .collect();
+        let mut to_jobs = vec![f32::INFINITY; N];
+        let mut to_homes = vec![f32::INFINITY; N];
+        for (seeds, out) in [(&job_seeds, &mut to_jobs), (&home_seeds, &mut to_homes)] {
+            if seeds.is_empty() {
+                continue;
+            }
+            self.search.run(&self.net, seeds, COMMUTE_BUDGET, |_, _, _| true);
+            for (i, o) in out.iter_mut().enumerate() {
+                if !self.net.road[i] {
+                    continue;
+                }
+                let tt = self.search.transit_dist(i);
+                let tc = self.search.dist(i * MODES + CAR);
+                *o = if cs > 0.0 { (1.0 - cs) * tt.min(1e3) + cs * tt.min(tc).min(1e3) } else { tt };
+            }
+        }
+
+        // Pollution from mills, rail freight and (era 2) motor traffic.
+        let mut poll = vec![0.0f32; N];
+        for i in 0..N {
+            let t = &self.tiles[i];
+            if let Some(b) = &t.building
+                && b.kind.zone() == Zone::Ind
+                && b.occ > 0
+            {
+                let s = b.occ as f32 / 40.0 * 0.35;
+                for (j, d) in within(i, 5) {
+                    poll[j] += s * (1.0 - d as f32 / 6.0);
+                }
+            }
+            if t.kind == Kind::Rail && t.vol > 0.5 {
+                for j in neighbors(i) {
+                    poll[j] += 0.05;
+                }
+            }
+            if era2 && t.kind.is_road() && t.vol > 1.0 {
+                let s = 0.12 * (t.vol / t.capacity()).min(2.0);
+                for j in neighbors(i) {
+                    poll[j] += s;
+                }
+            }
+        }
+
+        // Crime sources: vacancy, unemployment, neglect. Nothing else.
+        for i in 0..N {
+            let t = &self.tiles[i];
+            let src = match &t.building {
+                None => 0.0,
+                Some(b) if b.abandoned => 1.0,
+                Some(b) => {
+                    let vac = match b.kind.zone() {
+                        Zone::Res => 1.0 - b.occupancy(),
+                        _ => 1.0 - (b.occ as f32 / b.cap.max(1) as f32),
+                    };
+                    let unemp = if b.kind.zone() == Zone::Res && b.occ > 0 {
+                        1.0 - t.employed as f32 / b.occ as f32
+                    } else {
+                        0.0
+                    };
+                    let neglect = 1.0 - b.condition;
+                    (0.35 * vac * vac + 0.45 * unemp + 0.4 * neglect * neglect).min(1.0)
+                }
+            };
+            self.tiles[i].crime_src = src;
+        }
+
+        for i in 0..N {
+            let Some(zone) = self.tiles[i].zone() else {
+                let t = &mut self.tiles[i];
+                t.pollution = poll[i].min(1.0);
+                continue;
+            };
+            let connected = self.tiles[i].connected;
+            let front: Vec<usize> = self.frontage(i).collect();
+            let t_best = match zone {
+                Zone::Res => front.iter().map(|&j| to_jobs[j]).fold(f32::INFINITY, f32::min),
+                _ => front.iter().map(|&j| to_homes[j]).fold(f32::INFINITY, f32::min),
+            };
+            let mut access = if connected { (1.0 - t_best / COMMUTE_BUDGET).clamp(0.0, 1.0) } else { 0.0 };
+            let worst_jam = front.iter().map(|&j| self.tiles[j].congestion_factor()).fold(1.0, f32::max);
+            let congestion = ((worst_jam - 1.0) / 3.0).clamp(0.0, 1.0) * 0.3;
+            let tram = front.iter().any(|&j| self.tiles[j].streetcar);
+            let parking = self.has_parking_near(i);
+            let (mut w, mut c) = (0.0f32, 0.0f32);
+            for (j, d) in within(i, 3) {
+                if self.tiles[j].building.is_some() {
+                    let wt = 1.0 / (1.0 + d as f32);
+                    w += wt;
+                    c += wt * self.tiles[j].crime_src;
+                }
+            }
+            let crime = if w > 0.0 { c / w } else { 0.0 };
+
+            let t = &self.tiles[i];
+            let (cond, occ_emp) = match &t.building {
+                Some(b) => {
+                    let emp = if zone == Zone::Res && b.occ > 0 { t.employed as f32 / b.occ as f32 } else { 1.0 };
+                    (b.condition, emp)
+                }
+                None => (1.0, 1.0),
+            };
+            if zone == Zone::Res && t.building.as_ref().is_some_and(|b| b.occ > 0) {
+                access = 0.5 * access + 0.5 * occ_emp * (connected as u8 as f32);
+            }
+            if zone == Zone::Ind {
+                access *= 0.3 + 0.7 * t.freight;
+            }
+            let pollution = poll[i].min(1.0);
+            let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * crime;
+            if tram && !era2 {
+                d += 0.08;
+            }
+            if era2 {
+                let strength = cs / 0.7;
+                match t.building.as_ref().map(|b| b.kind) {
+                    Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
+                    Some(BKind::Detached) => d += 0.05,
+                    Some(BKind::Store) if !parking => d -= 0.1 * strength,
+                    _ => {}
+                }
+            }
+            if zone == Zone::Ind {
+                d += 0.5 * pollution; // mills don't mind each other's smoke
+            }
+            let t = &mut self.tiles[i];
+            t.access = access;
+            t.pollution = pollution;
+            t.congestion = congestion;
+            t.crime = crime;
+            t.desir = d.clamp(0.0, 1.0);
+        }
+    }
+
+    /// People leave, move within town, and arrive.
+    fn migration(&mut self, st: &mut Stats) {
+        // Departures: unemployment and undesirable homes.
+        for i in 0..N {
+            let t = &self.tiles[i];
+            let Some(b) = &t.building else { continue };
+            if b.kind.zone() != Zone::Res || b.occ == 0 {
+                continue;
+            }
+            let unemployed = (b.occ - t.employed.min(b.occ)) as f32;
+            let leave_rate = if t.desir < 0.3 { (0.3 - t.desir) * 0.5 } else { 0.0 };
+            let x = unemployed * 0.06 + b.occ as f32 * leave_rate;
+            let occ = b.occ;
+            let k = self.sround(x).min(occ as u32) as u16;
+            self.tiles[i].building.as_mut().unwrap().occ -= k;
+            st.departures += k as u32;
+        }
+        // Moves within town: residents of poor buildings take better vacancies.
+        let mut vac = self.vacancies(0.3);
+        if let Some(&(_, top)) = vac.first() {
+            for i in 0..N {
+                let d = self.tiles[i].desir;
+                let Some(b) = &self.tiles[i].building else { continue };
+                if b.kind.zone() != Zone::Res || b.occ == 0 || d > top - 0.2 {
+                    continue;
+                }
+                let occ = b.occ;
+                let mut k = self.sround(occ as f32 * 0.05) as u16;
+                for (j, dj) in vac.iter_mut() {
+                    if k == 0 || *dj < d + 0.2 {
+                        break;
+                    }
+                    if *j == i {
+                        continue;
+                    }
+                    let bj = self.tiles[*j].building.as_mut().unwrap();
+                    let m = (bj.cap - bj.occ).min(k);
+                    bj.occ += m;
+                    k -= m;
+                    self.tiles[i].building.as_mut().unwrap().occ -= m;
+                }
+            }
+            vac = self.vacancies(0.3);
+        }
+        // Arrivals: settlers plus people drawn by open jobs.
+        let pop = self.population() as f32;
+        let jobs: f32 = self.tiles.iter().map(|t| t.eff_jobs as f32).sum();
+        let employed: f32 = self.tiles.iter().map(|t| t.employed as f32).sum();
+        let open = jobs - employed;
+        let unemployed = pop - employed;
+        let pull = ((open - unemployed) * 0.15).max(0.0);
+        let base = if self.year() < 1895 { 8.0 } else { 3.0 };
+        let mut arrivals = self.sround(base + pull);
+        st.arrivals = arrivals;
+        for (j, _) in vac {
+            if arrivals == 0 {
+                break;
+            }
+            let b = self.tiles[j].building.as_mut().unwrap();
+            let m = (b.cap - b.occ).min(arrivals as u16);
+            b.occ += m;
+            arrivals -= m as u32;
+        }
+        // Unhoused arrivals become demand for new housing.
+        self.housing_demand = self.housing_demand * 0.7 + arrivals as f32;
+    }
+
+    /// Empty zoned lots sprout buildings when reachable and in demand.
+    fn growth(&mut self) {
+        let era2 = self.era2();
+        let mut lots: Vec<usize> = (0..N)
+            .filter(|&i| {
+                let t = &self.tiles[i];
+                matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.connected
+            })
+            .collect();
+        if lots.is_empty() {
+            return;
+        }
+        self.shuffle(&mut lots);
+        let pop = self.population() as f32;
+        let employed: f32 = self.tiles.iter().map(|t| t.employed as f32).sum();
+        let jobs: f32 = self.tiles.iter().map(|t| t.eff_jobs as f32).sum();
+        let ind_jobs: f32 = self
+            .tiles
+            .iter()
+            .filter(|t| t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Ind))
+            .map(|t| t.eff_jobs as f32)
+            .sum();
+        let com_cap: f32 = self
+            .tiles
+            .iter()
+            .filter_map(|t| t.building.as_ref())
+            .filter(|b| b.kind.zone() == Zone::Com && !b.abandoned)
+            .map(|b| b.cap as f32)
+            .sum();
+        let open = jobs - employed;
+        let mut res_n = (self.housing_demand / 10.0).ceil() as i32;
+        let mut ind_n = (((pop - employed) + 20.0 + pop * 0.05 - open) / 40.0).ceil() as i32;
+        if ind_jobs > pop * 1.3 + 40.0 {
+            ind_n = 0;
+        }
+        let mut com_n = ((pop * 0.12 - com_cap) / 10.0).ceil() as i32;
+        let ts = self.truck_share();
+        let rail = self.rail_reach();
+        let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
+
+        for i in lots {
+            let zone = self.tiles[i].zone().unwrap();
+            if self.rand() > 0.35 {
+                continue;
+            }
+            let kind = match zone {
+                Zone::Res if res_n > 0 => {
+                    res_n -= 1;
+                    if era2 {
+                        BKind::Detached
+                    } else {
+                        let dense = self.frontage(i).any(|j| self.tiles[j].streetcar)
+                            || depots.iter().any(|&d| manhattan(d, i) <= 5)
+                            || within(i, 4).any(|(j, _)| {
+                                self.tiles[j].building.as_ref().is_some_and(|b| b.kind == BKind::Mill)
+                            });
+                        if dense { BKind::Tenement } else { BKind::Rowhouse }
+                    }
+                }
+                Zone::Ind if ind_n > 0 => {
+                    let rail_ok = depots.iter().any(|&d| manhattan(d, i) <= 6);
+                    if !rail_ok && ts < 0.3 {
+                        continue; // mills need the railway
+                    }
+                    ind_n -= 1;
+                    if era2 { BKind::Factory } else { BKind::Mill }
+                }
+                Zone::Com if com_n > 0 => {
+                    com_n -= 1;
+                    if era2 { BKind::Store } else { BKind::Shop }
+                }
+                _ => continue,
+            };
+            if zone == Zone::Res {
+                self.housing_demand = (self.housing_demand - kind.capacity() as f32).max(0.0);
+            }
+            self.tiles[i].building = Some(Building::new(kind));
+        }
+    }
+
+    /// Condition: age wears buildings down, rents pay for upkeep, empty
+    /// buildings rot.
+    fn aging(&mut self) {
+        let mut abandoned = 0;
+        for t in self.tiles.iter_mut() {
+            let desir = t.desir;
+            let Some(b) = t.building.as_mut() else { continue };
+            if b.abandoned {
+                continue;
+            }
+            b.age_months += 1;
+            let occ = b.occupancy();
+            let mut dc = -0.0012 + 0.0016 * occ * (0.4 + desir);
+            if b.occ == 0 && b.age_months > 6 {
+                dc -= 0.006;
+            }
+            b.condition = (b.condition + dc).clamp(0.0, 1.0);
+            if b.condition < 0.08 && b.occ == 0 {
+                b.abandoned = true;
+                abandoned += 1;
+            }
+        }
+        if abandoned > 0 {
+            self.say(&format!("{abandoned} building(s) abandoned and boarded up"));
+        }
+    }
+
+    fn budget(&mut self, st: &mut Stats) {
+        let (mut inc, mut exp) = (0.0f64, 0.0f64);
+        for t in &self.tiles {
+            if let Some(b) = &t.building {
+                match b.kind.zone() {
+                    Zone::Res => inc += b.occ as f64 * 0.25 * (0.5 + t.desir as f64),
+                    _ => inc += b.occ as f64 * 0.15,
+                }
+            }
+            inc += t.riders as f64 * 0.01; // fares (per rider per tile)
+            exp += match t.kind {
+                Kind::Road => {
+                    if t.wide {
+                        1.5
+                    } else {
+                        0.6
+                    }
+                }
+                Kind::Rail => 1.0,
+                Kind::Crossing => 1.2,
+                Kind::Depot => 20.0,
+                Kind::Parking => 0.5,
+                _ => 0.0,
+            };
+            if t.streetcar {
+                exp += 1.5;
+            }
+        }
+        self.money += inc - exp;
+        st.income = inc;
+        st.expenses = exp;
+    }
+
+    fn finish_stats(&mut self, st: &mut Stats) {
+        for t in &self.tiles {
+            let Some(b) = &t.building else { continue };
+            if b.abandoned {
+                st.abandoned += 1;
+                continue;
+            }
+            match b.kind.zone() {
+                Zone::Res => {
+                    st.pop += b.occ as u32;
+                    st.housing += b.cap as u32;
+                    st.employed += t.employed as u32;
+                }
+                _ => st.jobs += t.eff_jobs as u32,
+            }
+        }
+        st.vacancy = if st.housing > 0 { 1.0 - st.pop as f32 / st.housing as f32 } else { 0.0 };
+        st.unemployment = if st.pop > 0 { 1.0 - st.employed as f32 / st.pop as f32 } else { 0.0 };
+        self.peak_pop = self.peak_pop.max(st.pop);
+        self.stats = st.clone();
+        if self.month % 12 == 0 {
+            self.history.push(st.clone());
+        }
+    }
+
+    fn check_collapse(&mut self) {
+        let pop = self.stats.pop;
+        let reason = if self.money < INSOLVENT_AT {
+            Some(format!("Insolvent: the town owes ${:.0}. Creditors take over.", -self.money))
+        } else if self.peak_pop >= 400 && (pop as f32) < self.peak_pop as f32 * 0.3 {
+            Some(format!("Collapse: population fell to {pop} from a peak of {}.", self.peak_pop))
+        } else if self.year() >= 1895 && pop < 50 {
+            Some(format!("Ghost town: only {pop} residents in {}.", self.year()))
+        } else {
+            None
+        };
+        if let Some(r) = reason {
+            self.say(&r);
+            self.collapsed = Some(r);
+        }
+    }
+}
+
+/// A ready-made rail-era town, used by tests and the `--demo` start.
+pub fn demo_town(w: &mut World) {
+    let cells = |x0: usize, y0: usize, x1: usize, y1: usize| -> Vec<usize> {
+        let mut v = Vec::new();
+        for y in y0.min(y1)..=y0.max(y1) {
+            for x in x0.min(x1)..=x0.max(x1) {
+                v.push(idx(x, y));
+            }
+        }
+        v
+    };
+    w.money = 1e9; // build freely, then reset
+    // Depot north of the mainline, main street running south across the tracks.
+    w.apply(Tool::Depot, &[idx(30, 25)]);
+    w.apply(Tool::Road, &cells(30, 24, 30, 24));
+    w.apply(Tool::Road, &cells(14, 34, 50, 34)); // extend the country road east
+    w.apply(Tool::Road, &cells(30, 18, 30, 45)); // main street (crosses rail)
+    for y in [20, 22, 38, 41, 44] {
+        w.apply(Tool::Road, &cells(18, y, 46, y));
+    }
+    for x in [18, 24, 36, 42, 46] {
+        w.apply(Tool::Road, &cells(x, 18, x, 24));
+        w.apply(Tool::Road, &cells(x, 34, x, 45));
+    }
+    w.apply(Tool::Road, &cells(18, 18, 46, 18));
+    w.apply(Tool::Road, &cells(18, 24, 46, 24));
+    // Mills along the tracks
+    w.apply(Tool::Zone(Zone::Ind), &cells(19, 25, 29, 25));
+    w.apply(Tool::Zone(Zone::Ind), &cells(31, 25, 45, 25));
+    w.apply(Tool::Zone(Zone::Ind), &cells(19, 27, 45, 27));
+    w.apply(Tool::Road, &cells(18, 28, 46, 28));
+    // Shops on main street, housing everywhere else
+    w.apply(Tool::Zone(Zone::Com), &cells(29, 35, 29, 44));
+    w.apply(Tool::Zone(Zone::Com), &cells(31, 35, 31, 44));
+    w.apply(Tool::Zone(Zone::Res), &cells(18, 18, 46, 23));
+    w.apply(Tool::Zone(Zone::Res), &cells(18, 35, 46, 45));
+    w.apply(Tool::Streetcar, &cells(30, 18, 30, 45));
+    w.apply(Tool::Streetcar, &cells(18, 41, 46, 41));
+    w.money = START_MONEY;
+}
+
+#[cfg(test)]
+mod tests;

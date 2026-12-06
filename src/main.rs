@@ -188,34 +188,13 @@ impl Game {
     }
 
     fn toast(&mut self, s: impl Into<String>) {
-        self.toast = Some((s.into(), 4.0));
+        let s = s.into();
+        let secs = 3.0 + s.len() as f32 / 25.0;
+        self.toast = Some((s, secs));
     }
 
     fn drag_cells(&self, a: (usize, usize), b: (usize, usize)) -> Vec<usize> {
-        let mut v = Vec::new();
-        if self.tool == Tool::Depot {
-            v.push(idx(b.0, b.1));
-        } else if self.tool.is_line() {
-            // L-shaped: along the longer axis first.
-            let (dx, dy) = (b.0 as i32 - a.0 as i32, b.1 as i32 - a.1 as i32);
-            let corner = if dx.abs() >= dy.abs() { (b.0, a.1) } else { (a.0, b.1) };
-            for (p, q) in [(a, corner), (corner, b)] {
-                let (x0, x1) = (p.0.min(q.0), p.0.max(q.0));
-                let (y0, y1) = (p.1.min(q.1), p.1.max(q.1));
-                for y in y0..=y1 {
-                    for x in x0..=x1 {
-                        v.push(idx(x, y));
-                    }
-                }
-            }
-        } else {
-            for y in a.1.min(b.1)..=a.1.max(b.1) {
-                for x in a.0.min(b.0)..=a.0.max(b.0) {
-                    v.push(idx(x, y));
-                }
-            }
-        }
-        v
+        drag_cells(self.tool, a, b)
     }
 
     fn select_tool(&mut self, t: Tool) {

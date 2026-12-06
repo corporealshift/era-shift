@@ -7,7 +7,11 @@ fn main() {
     let seed = args.iter().find_map(|s| s.parse().ok()).unwrap_or(7);
     let retrofit = args.iter().any(|a| a == "retrofit");
     let mut w = World::new(seed);
-    demo_town(&mut w);
+    if args.iter().any(|a| a == "scratch") {
+        scratch_town(&mut w);
+    } else {
+        demo_town(&mut w);
+    }
     let t0 = Instant::now();
     let mut worst_ms = 0.0f64;
     println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp");
@@ -71,4 +75,29 @@ fn retrofit_town(w: &mut World) {
     let p = w.apply(Tool::Road, &line(46, 28, 63, 28));
     log(w, "truck road east", p);
     println!("  retrofit total ${:.0}", m0 - w.money);
+}
+
+/// What a new player might build in 1885 with the starting $15,000 (paid for).
+fn scratch_town(w: &mut World) {
+    let r = |x0: usize, y0: usize, x1: usize, y1: usize| -> Vec<usize> {
+        let mut v = Vec::new();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                v.push(idx(x, y));
+            }
+        }
+        v
+    };
+    let m0 = w.money;
+    w.apply(Tool::Depot, &[idx(20, 25)]);
+    w.apply(Tool::Road, &r(14, 18, 14, 33)); // link down to the country road
+    w.apply(Tool::Road, &r(20, 18, 20, 24));
+    for y in [18, 21, 24] {
+        w.apply(Tool::Road, &r(10, y, 28, y));
+    }
+    w.apply(Tool::Zone(Zone::Ind), &r(15, 25, 27, 25));
+    w.apply(Tool::Zone(Zone::Res), &r(10, 19, 28, 20));
+    w.apply(Tool::Zone(Zone::Res), &r(10, 22, 28, 23));
+    w.apply(Tool::Zone(Zone::Com), &r(21, 19, 21, 23));
+    println!("  scratch build cost ${:.0}, left ${:.0}", m0 - w.money, w.money);
 }

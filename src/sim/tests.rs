@@ -201,3 +201,33 @@ fn streetcar_beats_walking_on_long_trips() {
     let tram = w.search.transit_dist(idx(40, 34));
     assert!(tram < walk * 0.6, "walk {walk} tram {tram}");
 }
+
+#[test]
+fn drag_shapes() {
+    let l = drag_cells(Tool::Road, (2, 2), (6, 4));
+    assert_eq!(l.len(), 5 + 2, "L: 5 along x then 2 more down");
+    assert!(l.contains(&idx(6, 2)) && l.contains(&idx(6, 4)) && !l.contains(&idx(2, 4)));
+    let r = drag_cells(Tool::Zone(Zone::Res), (6, 4), (2, 2));
+    assert_eq!(r.len(), 15);
+    assert_eq!(drag_cells(Tool::Depot, (1, 1), (9, 9)), vec![idx(9, 9)]);
+}
+
+#[test]
+fn full_game_from_scratch_runs_to_1930() {
+    let mut w = World::new(42);
+    w.apply(Tool::Depot, &[idx(20, 25)]);
+    w.apply(Tool::Road, &drag_cells(Tool::Road, (14, 33), (14, 18)));
+    w.apply(Tool::Road, &drag_cells(Tool::Road, (20, 24), (20, 18)));
+    for y in [18, 21, 24] {
+        w.apply(Tool::Road, &drag_cells(Tool::Road, (10, y), (28, y)));
+    }
+    w.apply(Tool::Zone(Zone::Ind), &rect(15, 25, 27, 25));
+    w.apply(Tool::Zone(Zone::Res), &rect(10, 19, 28, 23));
+    assert!(w.money > 8000.0);
+    while w.year() < 1930 {
+        w.tick();
+    }
+    assert!(w.collapsed.is_none(), "{:?}", w.collapsed);
+    assert!(w.peak_pop > 300);
+    assert!(w.stats.pop < w.peak_pop, "a passive player loses people to the motor age");
+}

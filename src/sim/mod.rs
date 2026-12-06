@@ -1451,6 +1451,33 @@ impl World {
     }
 }
 
+/// Tiles covered by dragging `tool` from `a` to `b`: an L along the longer
+/// axis first for line tools, a rectangle for area tools, one tile for depots.
+pub fn drag_cells(tool: Tool, a: (usize, usize), b: (usize, usize)) -> Vec<usize> {
+    let mut v = Vec::new();
+    let mut span = |p: (usize, usize), q: (usize, usize)| {
+        for y in p.1.min(q.1)..=p.1.max(q.1) {
+            for x in p.0.min(q.0)..=p.0.max(q.0) {
+                let i = idx(x, y);
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }
+        }
+    };
+    if tool == Tool::Depot {
+        span(b, b);
+    } else if tool.is_line() {
+        let (dx, dy) = (b.0 as i32 - a.0 as i32, b.1 as i32 - a.1 as i32);
+        let corner = if dx.abs() >= dy.abs() { (b.0, a.1) } else { (a.0, b.1) };
+        span(a, corner);
+        span(corner, b);
+    } else {
+        span(a, b);
+    }
+    v
+}
+
 /// A ready-made rail-era town, used by tests and the `--demo` start.
 pub fn demo_town(w: &mut World) {
     let cells = |x0: usize, y0: usize, x1: usize, y1: usize| -> Vec<usize> {

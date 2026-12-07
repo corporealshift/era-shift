@@ -836,6 +836,14 @@ impl EraCity {
         env.set_ambient_light_energy(0.55);
         env.set_tonemapper(ToneMapper::FILMIC);
         env.set_ssao_enabled(true);
+        env.set_ssao_intensity(1.6);
+        // Aerial perspective: distant hills and the sea's far edge fade into a
+        // light haze.
+        env.set_fog_enabled(true);
+        env.set_fog_light_color(Color::from_rgb(0.74, 0.80, 0.88));
+        env.set_fog_density(0.0016);
+        env.set_fog_aerial_perspective(0.35);
+        env.set_fog_sky_affect(0.0);
         let mut we = WorldEnvironment::new_alloc();
         we.set_environment(&env);
         self.base_mut().add_child(&we);
@@ -890,9 +898,10 @@ impl EraCity {
             node.set_multimesh(&mm);
             match model {
                 Model::Smoke => {
-                    let mut sm = vertex_color_material();
-                    sm.set_transparency(Transparency::ALPHA_DEPTH_PRE_PASS);
-                    sm.set_roughness(1.0);
+                    let mut shader = godot::classes::Shader::new_gd();
+                    shader.set_code(include_str!("smoke.gdshader"));
+                    let mut sm = godot::classes::ShaderMaterial::new_gd();
+                    sm.set_shader(&shader);
                     node.set_material_override(&sm);
                     node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
                 }
@@ -1238,7 +1247,9 @@ impl EraCity {
         let Some(vp) = self.base().get_viewport() else { return };
         let over_ui = vp.gui_get_hovered_control().is_some();
         let m = vp.get_mouse_position();
-        self.hover = if over_ui { None } else { self.pick(m) };
+        // No cursor highlight while the HUD is hidden (clean screenshots).
+        let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
+        self.hover = if over_ui || !hud { None } else { self.pick(m) };
     }
 
     // ------------------------------------------------------------ sim

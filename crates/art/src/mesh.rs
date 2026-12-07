@@ -116,6 +116,9 @@ pub fn code_of(c: Rgba) -> u8 {
     ((1.0 - c[3]) * 64.0).round() as u8
 }
 
+/// Painted window frames and sash bars.
+pub const WINDOW_FRAME: Rgba = [0.86, 0.84, 0.78, 1.0];
+
 pub fn darken(c: Rgba, k: f32) -> Rgba {
     [c[0] * k, c[1] * k, c[2] * k, c[3]]
 }
@@ -292,46 +295,25 @@ impl Mesh {
         wall: Rgba,
     ) {
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
+        // Eaves and verges overhang the walls; a ridge cap runs along the top.
+        let o = 0.022;
+        let ridge = darken(roof, 0.72);
         if !along_z {
             let zm = 0.5 * (z0 + z1);
-            self.quad_out(
-                [x0, y, z1],
-                [x1, y, z1],
-                [x1, y + h, zm],
-                [x0, y + h, zm],
-                roof,
-                inside,
-            );
-            self.quad_out(
-                [x0, y, z0],
-                [x1, y, z0],
-                [x1, y + h, zm],
-                [x0, y + h, zm],
-                roof,
-                inside,
-            );
+            let ye = y - h / (0.5 * (z1 - z0)).max(1e-3) * o;
+            self.quad_out([x0 - o, ye, z1 + o], [x1 + o, ye, z1 + o], [x1 + o, y + h, zm], [x0 - o, y + h, zm], roof, inside);
+            self.quad_out([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], [x1 + o, y + h, zm], [x0 - o, y + h, zm], roof, inside);
             self.tri_out([x0, y, z0], [x0, y, z1], [x0, y + h, zm], wall, inside);
             self.tri_out([x1, y, z0], [x1, y, z1], [x1, y + h, zm], wall, inside);
+            self.beam([x0 - o, y + h + 0.003, zm], [x1 + o, y + h + 0.003, zm], 0.007, ridge);
         } else {
             let xm = 0.5 * (x0 + x1);
-            self.quad_out(
-                [x1, y, z0],
-                [x1, y, z1],
-                [xm, y + h, z1],
-                [xm, y + h, z0],
-                roof,
-                inside,
-            );
-            self.quad_out(
-                [x0, y, z0],
-                [x0, y, z1],
-                [xm, y + h, z1],
-                [xm, y + h, z0],
-                roof,
-                inside,
-            );
+            let ye = y - h / (0.5 * (x1 - x0)).max(1e-3) * o;
+            self.quad_out([x1 + o, ye, z0 - o], [x1 + o, ye, z1 + o], [xm, y + h, z1 + o], [xm, y + h, z0 - o], roof, inside);
+            self.quad_out([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], [xm, y + h, z1 + o], [xm, y + h, z0 - o], roof, inside);
             self.tri_out([x0, y, z0], [x1, y, z0], [xm, y + h, z0], wall, inside);
             self.tri_out([x0, y, z1], [x1, y, z1], [xm, y + h, z1], wall, inside);
+            self.beam([xm, y + h + 0.003, z0 - o], [xm, y + h + 0.003, z1 + o], 0.007, ridge);
         }
     }
 
@@ -525,28 +507,32 @@ impl Mesh {
                 for i in 0..n {
                     let u0 = a0 + w * (i as f32 + 0.25);
                     let u1 = a0 + w * (i as f32 + 0.75);
-                    if along_x {
-                        for z in [z0 - e, z1 + e] {
-                            self.quad_out(
-                                [u0, wy0, z],
-                                [u1, wy0, z],
-                                [u1, wy1, z],
-                                [u0, wy1, z],
-                                color,
-                                inside,
-                            );
+                    let sides: [f32; 2] = if along_x { [z0, z1] } else { [x0, x1] };
+                    for (k, plane) in sides.into_iter().enumerate() {
+                        let out = if k == 0 { -1.0 } else { 1.0 };
+                        // A point on this face: u along it, y up, d out from the wall.
+                        let p = |u: f32, y: f32, d: f32| -> V3 {
+                            if along_x { [u, y, plane + out * d] } else { [plane + out * d, y, u] }
+                        };
+                        self.quad_out(p(u0, wy0, e), p(u1, wy0, e), p(u1, wy1, e), p(u0, wy1, e), color, inside);
+                        // Painted frame, a sash bar and a mullion, and a sill.
+                        let fw = (u1 - u0) * 0.09;
+                        let d = e + 0.002;
+                        let frame = WINDOW_FRAME;
+                        for (ua, ub, ya, yb) in [
+                            (u0, u1, wy0, wy0 + fw),
+                            (u0, u1, wy1 - fw, wy1),
+                            (u0, u0 + fw, wy0, wy1),
+                            (u1 - fw, u1, wy0, wy1),
+                            (0.5 * (u0 + u1) - fw * 0.35, 0.5 * (u0 + u1) + fw * 0.35, wy0, wy1),
+                            (u0, u1, wy0 + (wy1 - wy0) * 0.55 - fw * 0.35, wy0 + (wy1 - wy0) * 0.55 + fw * 0.35),
+                        ] {
+                            self.quad_out(p(ua, ya, d), p(ub, ya, d), p(ub, yb, d), p(ua, yb, d), frame, inside);
                         }
-                    } else {
-                        for x in [x0 - e, x1 + e] {
-                            self.quad_out(
-                                [x, wy0, u0],
-                                [x, wy0, u1],
-                                [x, wy1, u1],
-                                [x, wy1, u0],
-                                color,
-                                inside,
-                            );
-                        }
+                        let sill = [0.70, 0.67, 0.60, 1.0];
+                        let (sa, sb, sy) = (u0 - fw, u1 + fw, wy0 - fw * 0.8);
+                        self.quad_out(p(sa, sy, d + 0.008), p(sb, sy, d + 0.008), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);
+                        self.quad_out(p(sa, wy0, 0.0), p(sb, wy0, 0.0), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);
                     }
                 }
             }

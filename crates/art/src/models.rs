@@ -197,10 +197,17 @@ impl Model {
             Model::FireWagon => fire_wagon(&mut m),
             Model::Ship => ship(&mut m),
             Model::Smoke => {
+                // Three puffs with smooth, radial normals (the smoke shader
+                // fades them toward their outlines).
                 let c = rgb(0.9, 0.9, 0.9);
-                m.sphere([0.0, 0.0, 0.0], [0.08, 0.07, 0.08], c, 7, 4);
-                m.sphere([0.05, 0.02, 0.03], [0.055, 0.05, 0.055], c, 6, 3);
-                m.sphere([-0.04, 0.025, -0.03], [0.05, 0.045, 0.05], c, 6, 3);
+                for (centre, r) in [([0.0, 0.0, 0.0], [0.08, 0.07, 0.08]), ([0.05, 0.02, 0.03], [0.055, 0.05, 0.055]), ([-0.04, 0.025, -0.03], [0.05, 0.045, 0.05])] {
+                    let from = m.positions.len();
+                    m.sphere(centre, r, c, 12, 7);
+                    for k in from..m.positions.len() {
+                        let d = sub(m.positions[k], centre);
+                        m.normals[k] = normalize([d[0] / r[0], d[1] / r[1], d[2] / r[2]]);
+                    }
+                }
             }
         }
         m

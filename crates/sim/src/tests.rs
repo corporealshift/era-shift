@@ -342,10 +342,11 @@ fn fire_stations_contain_fires() {
             for t in w.tiles.iter_mut() {
                 t.fire_cov = cov;
             }
-            lost[k] += w.ignite(idx(6, 33)).0;
+            let crew = (cov > 0.0).then_some((0, 1));
+            lost[k] += w.ignite_with(idx(6, 33), crew).0;
         }
     }
-    assert!(lost[1] * 4 < lost[0], "uncovered {} vs covered {}", lost[0], lost[1]);
+    assert!(lost[1] * 2 < lost[0], "uncovered {} vs covered {}", lost[0], lost[1]);
 }
 
 #[test]
@@ -869,4 +870,47 @@ fn taxes_raise_money_but_drive_people_off() {
     assert!(hi.stats.income > lo.stats.income, "{} vs {}", hi.stats.income, lo.stats.income);
     let d = |w: &World| w.tiles.iter().filter(|t| t.building.is_some()).map(|t| t.desir).sum::<f32>();
     assert!(d(&hi) < d(&lo));
+}
+
+#[test]
+fn the_nearest_station_answers_and_distance_costs_time() {
+    let mut w = World::new(3);
+    demo_town(&mut w);
+    w.fire_unlocked = true;
+    w.money = 1e6;
+    w.apply(Tool::Service(SKind::Fire), &[idx(31, 29)]);
+    for _ in 0..36 {
+        w.tick();
+    }
+    let st = idx(31, 29);
+    assert!(w.tiles[st].staff > 0, "station unstaffed");
+    // Built lots by their dispatch, if any.
+    let mut near = None;
+    let mut far = None;
+    for i in 0..N {
+        if w.tiles[i].building.is_none() {
+            continue;
+        }
+        if let Some((s, eta)) = w.dispatch(i) {
+            assert_eq!(s as usize, st);
+            if eta == 1 && near.is_none() {
+                near = Some(i);
+            }
+            if eta >= 3 {
+                far = Some(i);
+            }
+        }
+    }
+    let (near, far) = (near.expect("a lot next to the station"), far.expect("a lot further off"));
+    assert!(manhattan(near, st) < manhattan(far, st));
+    // Until the crew arrives, a fire burns unopposed.
+    let b = w.tiles[far].building.as_mut().unwrap();
+    b.condition = 1.0;
+    w.start_fire(far);
+    let eta = w.tiles[far].building.as_ref().unwrap().crew.unwrap().1;
+    assert!(eta >= 3);
+}
+
+fn manhattan(a: usize, b: usize) -> usize {
+    (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W)
 }

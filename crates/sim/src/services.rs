@@ -473,9 +473,9 @@ impl World {
             st.fires += 1;
             self.fires_total += 1;
             let (x, y) = (i % W, i / W);
-            // Spotted early: a bucket brigade or the station puts it out.
-            let contain = 0.3 + 0.6 * self.tiles[i].fire_cov;
-            if self.rand() < contain {
+            // Spotted early: neighbours with buckets put it out. Anything
+            // bigger needs the fire department to come.
+            if self.rand() < 0.3 {
                 if let Some(b) = self.tiles[i].building.as_mut() {
                     b.condition = (b.condition - 0.1).max(0.0);
                 }
@@ -495,12 +495,38 @@ impl World {
     }
 
     fn set_alight(&mut self, i: usize) {
-        if let Some(b) = self.tiles[i].building.as_mut()
-            && b.fire == 0
-            && !b.ruin
-        {
-            b.fire = 1;
+        let ok = self.tiles[i].building.as_ref().is_some_and(|b| b.fire == 0 && !b.ruin);
+        if !ok {
+            return;
         }
+        let crew = self.dispatch(i);
+        let b = self.tiles[i].building.as_mut().unwrap();
+        b.fire = 1;
+        b.crew = crew;
+    }
+
+    /// The staffed fire station that can reach lot `i` soonest along the
+    /// roads, and how many months its crew takes to get there (1-4).
+    pub fn dispatch(&self, i: usize) -> Option<(u32, u8)> {
+        let reach = SKind::Fire.reach();
+        let mut best: Option<(u32, f32)> = None;
+        for st in 0..N {
+            let t = &self.tiles[st];
+            if t.kind != Kind::Service(SKind::Fire) || !t.connected || t.staff == 0 {
+                continue;
+            }
+            let kerb: Vec<usize> = neighbors(i).collect();
+            let tm = self
+                .response(st, reach)
+                .into_iter()
+                .filter(|(r, _)| kerb.contains(r))
+                .map(|(_, tm)| tm)
+                .fold(f32::INFINITY, f32::min);
+            if tm.is_finite() && best.is_none_or(|(_, b)| tm < b) {
+                best = Some((st as u32, tm));
+            }
+        }
+        best.map(|(st, tm)| (st, 1 + (tm * 3.0 / reach).floor().min(3.0) as u8))
     }
 
     /// Buildings on fire right now.
@@ -514,8 +540,11 @@ impl World {
         let burning: Vec<usize> = self.burning().collect();
         let mut catch = Vec::new();
         for c in burning {
-            let cov = self.tiles[c].fire_cov;
+            let here = self.tiles[c].fire_cov;
             let b = self.tiles[c].building.as_mut().unwrap();
+            // The crew fights it once it has arrived; until then only volunteers.
+            let arrived = b.crew.is_some_and(|(_, eta)| b.fire > eta);
+            let cov = if arrived { here } else { 0.0 };
             let kind = b.kind;
             // Everyone gets out.
             if kind.zone() == Zone::Res && !b.abandoned {
@@ -559,7 +588,9 @@ impl World {
                     }
                     p *= 0.25;
                 }
-                p *= 1.0 - 0.85 * self.tiles[j].fire_cov;
+                if arrived {
+                    p *= 1.0 - 0.85 * self.tiles[j].fire_cov; // the crew wets down the neighbours
+                }
                 if self.rand() < p {
                     catch.push(j);
                 }
@@ -583,7 +614,17 @@ impl World {
     /// Start a fire on `i` and let it run its course without the early
     /// catch. Returns (buildings burned out, residents displaced).
     pub fn ignite(&mut self, i: usize) -> (u32, u32) {
+        self.ignite_with(i, None)
+    }
+
+    /// `ignite`, optionally with a crew already on its way (station, months).
+    pub fn ignite_with(&mut self, i: usize, crew: Option<(u32, u8)>) -> (u32, u32) {
         self.set_alight(i);
+        if let Some(c) = crew
+            && let Some(b) = self.tiles[i].building.as_mut()
+        {
+            b.crew = Some(c);
+        }
         let (mut lost, mut displaced) = (0, 0);
         for _ in 0..60 {
             if self.burning().next().is_none() {

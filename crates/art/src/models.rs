@@ -23,6 +23,8 @@ pub enum Model {
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
+    /// Horse-drawn steam pumper (rail era).
+    FireWagon,
     /// Coastal steamer, bow toward +Z.
     Ship,
     Park,
@@ -71,6 +73,7 @@ impl Model {
             Model::Ruin(1),
             Model::Ruin(2),
             Model::FireEngine,
+            Model::FireWagon,
             Model::Ship,
         ];
         for l in 1..=3 {
@@ -135,6 +138,7 @@ impl Model {
             Model::Flame => flame(&mut m),
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
+            Model::FireWagon => fire_wagon(&mut m),
             Model::Ship => ship(&mut m),
             Model::Smoke => {
                 let c = rgb(0.9, 0.9, 0.9);
@@ -1037,6 +1041,26 @@ fn fire_engine(m: &mut Mesh) {
     }
     m.block(v(-0.02, 0.16, 0.14), v(0.02, 0.18, 0.17), rgb(1.0, 0.85, 0.3)); // lamp
     wheels(m, 0.075, &[-0.13, 0.12], 0.03);
+}
+
+fn fire_wagon(m: &mut Mesh) {
+    // A pair of greys pulling a red steam pumper with a brass boiler.
+    let red = rgb(0.72, 0.12, 0.10);
+    let brass = rgb(0.85, 0.68, 0.30);
+    let grey = rgb(0.78, 0.76, 0.72);
+    for x in [-0.035, 0.035] {
+        m.cuboid(v(x - 0.022, 0.06, 0.1), v(x + 0.022, 0.11, 0.22), grey, grey);
+        m.block(v(x - 0.016, 0.1, 0.21), v(x + 0.016, 0.15, 0.26), grey);
+        for (dx, z) in [(-0.018, 0.11), (0.008, 0.11), (-0.018, 0.2), (0.008, 0.2)] {
+            m.block(v(x + dx, 0.0, z), v(x + dx + 0.01, 0.06, z + 0.012), darken(grey, 0.6));
+        }
+    }
+    m.block(v(-0.004, 0.07, 0.02), v(0.004, 0.08, 0.12), DARK_WOOD); // pole
+    m.cuboid(v(-0.06, 0.05, -0.18), v(0.06, 0.1, 0.03), red, red); // chassis
+    m.block(v(-0.05, 0.1, 0.0), v(0.05, 0.15, 0.04), DARK_WOOD); // driver's box
+    m.cylinder(0.0, -0.11, 0.1, 0.24, 0.04, 10, brass, brass); // boiler
+    m.cylinder(0.0, -0.11, 0.24, 0.3, 0.015, 6, IRON, IRON); // stack
+    wheels(m, 0.07, &[-0.13, 0.0], 0.035);
 }
 
 fn flame(m: &mut Mesh) {

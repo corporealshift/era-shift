@@ -137,11 +137,14 @@ fn smoothstep(x: f32) -> f32 {
 pub struct SceneState {
     /// Per tile: the structure last seen and when it appeared (seconds).
     seen: Vec<Option<(Model, f32)>>,
+    /// How far the sim is into the current month (0..1), so fire crews
+    /// move smoothly between monthly ticks.
+    pub month_frac: f32,
 }
 
 impl SceneState {
     pub fn new() -> Self {
-        SceneState { seen: Vec::new() }
+        SceneState { seen: Vec::new(), month_frac: 0.0 }
     }
 
     /// Everything to draw this frame. `time` is a running clock in seconds.
@@ -307,13 +310,63 @@ impl SceneState {
                     p.tint = [g, g, g, 0.95 * (1.0 - ph)];
                     out.push(p);
                 }
-                // An engine at the kerb when a station's crew is on it.
-                if t.fire_cov > 0.0
-                    && let Some(j) = neighbors(i).find(|&j| w.tiles[j].kind.is_road())
+            }
+            // The fire crew: drives from its station along the roads, fights
+            // the fire at the kerb, then goes home.
+            if let Some(b) = &t.building
+                && let Some((st, eta)) = b.crew
+            {
+                let frac = self.month_frac.clamp(0.0, 1.0);
+                let eta = eta.max(1) as f32;
+                // Progress along the route: 0 at the station, 1 at the fire.
+                let (prog, fighting) = if b.fire > 0 {
+                    let p = ((b.fire as f32 - 1.0 + frac) / eta).min(1.0);
+                    (p, p >= 1.0)
+                } else {
+                    let base = if b.ruin { 24 } else { 12 };
+                    let since = base as i32 - t.burn.min(base) as i32; // months since it ended
+                    match since {
+                        0 => (1.0, false),
+                        1 | 2 => (1.0 - ((since - 1) as f32 + frac) / 2.0, false),
+                        _ => (-1.0, false),
+                    }
+                };
+                if prog >= 0.0
+                    && let Some(route) = crew_route(w, st as usize, i)
                 {
-                    let yaw = yaw_toward(j, i) + std::f32::consts::FRAC_PI_2;
-                    let pc = add(tile_centre(j), scale(sub(c, tile_centre(j)), 0.25));
-                    out.push(Instance::new(Model::FireEngine, pc, yaw));
+                    let model = if w.era2() { Model::FireEngine } else { Model::FireWagon };
+                    let pts: Vec<V3> = route.iter().map(|&r| tile_centre(r)).collect();
+                    let kerb = *pts.last().unwrap();
+                    let park = add(kerb, scale(sub(c, kerb), 0.25));
+                    let mut path = pts.clone();
+                    path.push(park);
+                    let segs = (path.len() - 1) as f32;
+                    let f = prog * segs;
+                    let k = (f.floor() as usize).min(path.len() - 2);
+                    let u = f - k as f32;
+                    let (a, bb) = (path[k], path[k + 1]);
+                    let pos = add(a, scale(sub(bb, a), u));
+                    let dir = sub(bb, a);
+                    let yaw = if prog >= 1.0 {
+                        yaw_toward(*route.last().unwrap(), i) + std::f32::consts::FRAC_PI_2
+                    } else {
+                        dir[0].atan2(dir[2])
+                    };
+                    out.push(Instance::new(model, [pos[0], 0.006, pos[2]], yaw));
+                    if fighting {
+                        // Hose streams arcing onto the building.
+                        let h = building_height(b.kind, b.level).max(0.4);
+                        for q in 0..6 {
+                            let ph = (time * 1.6 + q as f32 / 6.0).fract();
+                            let p0 = add(pos, scale(sub(c, pos), ph));
+                            let y = 0.15 + (h * 0.8) * (ph * (2.0 - ph));
+                            let mut wtr = Instance::new(Model::Smoke, [p0[0], y, p0[2]], 0.0);
+                            let sz = 0.35 + 0.5 * ph;
+                            wtr.scale = [sz, sz, sz];
+                            wtr.tint = [0.75, 0.85, 1.0, 0.8];
+                            out.push(wtr);
+                        }
+                    }
                 }
             }
             // A smouldering shell for a few months after it burns out.
@@ -395,4 +448,37 @@ impl SceneState {
         let _ = neighbors(0);
         out
     }
+}
+
+/// Road route from fire station `st` to the kerb of lot `lot` (tile list,
+/// first next to the station, last next to the lot).
+fn crew_route(w: &World, st: usize, lot: usize) -> Option<Vec<usize>> {
+    let road = |i: usize| w.tiles[i].kind.is_road() && w.tiles[i].connected;
+    let mut prev = vec![usize::MAX; N];
+    let mut q = std::collections::VecDeque::new();
+    for j in neighbors(st) {
+        if road(j) {
+            prev[j] = j;
+            q.push_back(j);
+        }
+    }
+    while let Some(i) = q.pop_front() {
+        if neighbors(lot).any(|k| k == i) {
+            let mut out = vec![i];
+            let mut c = i;
+            while prev[c] != c {
+                c = prev[c];
+                out.push(c);
+            }
+            out.reverse();
+            return Some(out);
+        }
+        for j in neighbors(i) {
+            if road(j) && prev[j] == usize::MAX {
+                prev[j] = i;
+                q.push_back(j);
+            }
+        }
+    }
+    None
 }

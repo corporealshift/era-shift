@@ -1140,6 +1140,7 @@ impl EraCity {
             }
             self.terrain_key = Some(key);
         }
+        self.scene.month_frac = self.acc;
         let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
         if self.gallery {
             list.extend(gallery_instances());

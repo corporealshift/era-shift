@@ -161,11 +161,15 @@ pub struct Building {
     /// Burned out: a roofless shell, cleared after a while or by bulldozing.
     #[serde(default)]
     pub ruin: bool,
+    /// The fire station whose crew answered the last fire here, and the
+    /// months it took them to arrive (see `World::dispatch`).
+    #[serde(default)]
+    pub crew: Option<(u32, u8)>,
 }
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }

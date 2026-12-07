@@ -284,9 +284,12 @@ impl World {
                 _ => None,
             })
             .collect();
+        let funded = self.service_eff();
         for (i, s) in stations {
             let t = &self.tiles[i];
             let staffing = if t.eff_jobs > 0 { t.staff as f32 / t.eff_jobs as f32 } else { 0.0 };
+            // A cut budget means fewer patrols, shorter hours, bigger classes.
+            let staffing = if finance::budgeted(s) { staffing * funded } else { staffing };
             if staffing <= 0.0 {
                 continue;
             }

@@ -13,6 +13,9 @@
 
 use crate::*;
 
+/// Zoning a tile of farmland: next to nothing, so a young town is ringed
+/// with farms (they pay their way and feed the town).
+pub const FARM_ZONE_COST: f64 = 1.0;
 /// People one field feeds, before improvements.
 pub const FOOD_PER_FIELD: f32 = 9.0;
 /// Hands a field needs, by the years they're true from: a team and

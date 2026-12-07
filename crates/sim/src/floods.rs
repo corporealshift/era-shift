@@ -13,6 +13,8 @@ pub const FLOOD_REACH: u32 = 3;
 /// Chance of a flood each spring on a map with a river.
 pub const FLOOD_CHANCE: f32 = 0.3;
 pub const LEVEE_COST: f64 = 60.0;
+/// Monthly upkeep of a levee tile.
+pub const LEVEE_UPKEEP: f64 = 0.3;
 /// Desirability for homes with a view.
 pub const VIEW_HILL: f32 = 0.08;
 pub const VIEW_WATER: f32 = 0.05;

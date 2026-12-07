@@ -391,11 +391,107 @@ fn industry_raises_fire_risk() {
 }
 
 #[test]
-fn insolvency_collapses_the_town() {
+fn insolvency_collapses_the_town_after_a_grace_period() {
     let mut w = World::new(1);
     w.money = INSOLVENT_AT - 1.0;
     w.tick();
-    assert!(w.collapsed.as_deref().unwrap_or("").starts_with("Insolvent"));
+    assert!(w.collapsed.is_none(), "the creditors give notice first");
+    assert_eq!(w.alarm(), finance::Alarm::Notice);
+    assert!(w.log.iter().any(|l| l.contains("CREDITORS' NOTICE")));
+    for _ in 0..finance::GRACE_MONTHS {
+        w.tick();
+    }
+    assert!(w.collapsed.as_deref().unwrap_or("").starts_with("Insolvent"), "{:?}", w.collapsed);
+}
+
+#[test]
+fn getting_back_above_the_line_lifts_the_notice() {
+    let mut w = World::new(1);
+    w.money = INSOLVENT_AT - 1.0;
+    w.tick();
+    assert!(w.notice_until.is_some());
+    w.money = 0.0;
+    w.tick();
+    assert!(w.notice_until.is_none() && w.collapsed.is_none());
+    // Owing far too much ends it at once.
+    w.money = finance::RUIN_AT - 1.0;
+    w.tick();
+    assert!(w.collapsed.as_deref().unwrap_or("").starts_with("Ruined"));
+}
+
+#[test]
+fn bonds_pay_now_and_cost_later() {
+    let mut w = World::new(1);
+    let m0 = w.money;
+    let msg = w.issue_bond();
+    assert!(msg.contains("bonds"), "{msg}");
+    assert_eq!(w.money, m0 + finance::BOND_SIZE);
+    assert!(w.debt() > 0.0);
+    w.issue_bond();
+    assert!(w.bond_refused().is_some(), "a town with no income can only borrow the floor");
+    let pay = w.bonds[0].payment;
+    assert!(pay > finance::BOND_SIZE / finance::BOND_MONTHS as f64, "with interest");
+    let owed = w.debt();
+    w.tick();
+    assert!((w.ledger.bonds - 2.0 * pay).abs() < 1e-6);
+    assert!(w.debt() < owed);
+    let total: f64 = (0..finance::BOND_MONTHS).map(|_| pay).sum();
+    assert!(total < finance::BOND_SIZE * 1.4, "ten years at about 5%: {total}");
+    let m = w.money;
+    w.repay_bond();
+    assert!(w.money < m && w.bonds.len() == 1);
+}
+
+#[test]
+fn service_cuts_save_money_and_weaken_coverage() {
+    let mut w = World::new(1);
+    demo_town(&mut w);
+    for _ in 0..24 {
+        w.tick();
+    }
+    let i = (0..N).find(|&i| w.tiles[i].kind == Kind::Service(SKind::Police)).unwrap();
+    let full_cost = w.ledger.services;
+    let near = (0..N).filter(|&j| w.tiles[j].police > 0.0).max_by(|&a, &b| w.tiles[a].police.total_cmp(&w.tiles[b].police)).unwrap();
+    let full_cov = w.tiles[near].police;
+    w.adjust_service_budget(-1);
+    w.adjust_service_budget(-1);
+    assert_eq!(w.service_budget, 0.5);
+    w.tick();
+    assert!(w.ledger.services < full_cost - SKind::Police.upkeep() * 0.4, "{} vs {full_cost}", w.ledger.services);
+    assert!(w.tiles[near].police < full_cov * 0.8);
+    let _ = i;
+    w.adjust_service_budget(1);
+    w.adjust_service_budget(1);
+    w.adjust_service_budget(1);
+    assert_eq!(w.service_budget, 1.0);
+}
+
+#[test]
+fn taxes_are_felt_gradually() {
+    let mut w = World::new(1);
+    w.adjust_tax(4.0);
+    w.tick();
+    let felt = w.tax_felt();
+    assert!(felt > BASE_TAX_PCT && felt < BASE_TAX_PCT + 1.5, "{felt}");
+    for _ in 0..18 {
+        w.tick();
+    }
+    assert!(w.tax_felt() > BASE_TAX_PCT + 3.8);
+}
+
+#[test]
+fn the_treasurer_warns_before_the_money_runs_out() {
+    let mut w = World::new(1);
+    // A depot and a road with no town to pay for them.
+    w.money = 2000.0;
+    w.apply(Tool::Depot, &[idx(20, 25)]);
+    w.apply(Tool::Road, &rect(14, 26, 14, 33));
+    for _ in 0..3 {
+        w.tick();
+    }
+    assert!(w.trend() < 0.0);
+    assert!(w.months_to_broke().is_some());
+    assert!(w.log.iter().any(|l| l.contains("treasurer warns")), "{:?}", &w.log[w.log.len().saturating_sub(5)..]);
 }
 
 #[test]
@@ -1465,4 +1561,13 @@ fn ledger_lines_add_up_to_the_books() {
     assert!((l.income() - w.stats.income).abs() < 1e-6 && (l.expenses() - w.stats.expenses).abs() < 1e-6);
     let sum: f64 = l.lines().iter().map(|(_, v)| v).sum();
     assert!((sum - (w.stats.income - w.stats.expenses)).abs() < 6.0, "only lines under $0.50 are left out");
+}
+
+#[test]
+fn dollars_read_well() {
+    use finance::dollars;
+    assert_eq!(dollars(-2267.4), "-$2,267");
+    assert_eq!(dollars(-0.2), "$0");
+    assert_eq!(dollars(1_234_567.0), "$1,234,567");
+    assert_eq!(dollars(999.0), "$999");
 }

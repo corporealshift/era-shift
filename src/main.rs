@@ -122,6 +122,8 @@ struct Game {
     toast: Option<(String, f32)>,
     pop_series: Vec<u32>,
     reached_1930: bool,
+    /// The money warning last shown.
+    alarm_seen: finance::Alarm,
     three_d: bool,
     v3d: view3d::View3D,
 }
@@ -222,6 +224,7 @@ impl Game {
             toast: None,
             pop_series: Vec::new(),
             reached_1930: false,
+            alarm_seen: finance::Alarm::Fine,
             three_d: true,
             v3d: view3d::View3D::new(),
         };
@@ -326,6 +329,20 @@ impl Game {
         }
         if is_key_pressed(KeyCode::F7) {
             self.world.adjust_tax(1.0);
+        }
+        if is_key_pressed(KeyCode::F10) {
+            let msg = self.world.issue_bond();
+            self.toast(msg);
+        }
+        if is_key_pressed(KeyCode::F11) {
+            let msg = self.world.repay_bond();
+            self.toast(msg);
+        }
+        if is_key_pressed(KeyCode::F3) {
+            self.world.adjust_service_budget(-1);
+        }
+        if is_key_pressed(KeyCode::F4) {
+            self.world.adjust_service_budget(1);
         }
         if is_key_pressed(KeyCode::F5) {
             let msg = self.world.save();
@@ -490,6 +507,17 @@ impl Game {
             if self.world.month == month_before {
                 continue;
             }
+            // Money warnings, louder as they get worse.
+            if self.world.alarm_said > self.alarm_seen {
+                let said = self.world.log.iter().rev().take(8).find(|l| l.contains("treasurer") || l.contains("overdrawn") || l.contains("CREDITORS")).cloned();
+                if let Some(l) = said {
+                    self.toast(l);
+                }
+                if self.world.alarm_said >= finance::Alarm::InTheRed {
+                    self.speed = 0;
+                }
+            }
+            self.alarm_seen = self.world.alarm_said;
             if !fire_before && self.world.fire_unlocked {
                 self.toast("Industry brings fire risk. Fire stations unlocked (X). Check O for fire danger.");
             }
@@ -740,6 +768,9 @@ impl Game {
             if let Tool::Service(sk) = self.tool {
                 lines.push((format!("Upkeep ${:.0}/mo, {} staff", sk.upkeep(), sk.staff()), WHITE));
             }
+            if plan.upkeep.abs() >= 0.5 {
+                lines.push((format!("{:+.0}/mo upkeep", plan.upkeep), WHITE));
+            }
             if plan.cost > self.world.money {
                 lines.push(("Not enough money".into(), Color::new(1.0, 0.4, 0.4, 1.0)));
             }
@@ -816,13 +847,16 @@ impl Game {
         // Top bar
         draw_rectangle(0.0, 0.0, sw, TOP, Color::new(0.08, 0.08, 0.09, 1.0));
         let era = w.era_name();
-        let net = st.income - st.expenses;
-        let money_col = if w.money < 0.0 { Color::new(1.0, 0.4, 0.4, 1.0) } else { WHITE };
+        let money_col = match w.alarm() {
+            finance::Alarm::Fine => WHITE,
+            finance::Alarm::Falling => Color::new(1.0, 0.8, 0.4, 1.0),
+            _ => Color::new(1.0, 0.4, 0.4, 1.0),
+        };
         let mut x = 10.0;
         for (txt, col) in [
             (format!("{}  {}", w.date_string(), era), Color::new(0.95, 0.85, 0.55, 1.0)),
             (format!("Pop {}", st.pop), WHITE),
-            (format!("${:.0} ({:+.0}/mo)", w.money, net), money_col),
+            (format!("{} ({:+.0}/mo{})", finance::dollars(w.money), w.trend(), w.money_outlook()), money_col),
             (format!("Tax {:.0}%", w.tax_pct()), WHITE),
             (format!("Vacant {:.0}%", st.vacancy * 100.0), heat(1.0 - st.vacancy * 3.0)),
             (format!("Jobless {:.0}%", st.unemployment * 100.0), heat(1.0 - st.unemployment * 4.0)),
@@ -905,6 +939,14 @@ impl Game {
         );
         line(&mut y, &format!("Truck freight {:.0}%   Abandoned {}", w.truck_share() * 100.0, st.abandoned), WHITE);
         line(&mut y, &format!("Income ${:.0}  Upkeep ${:.0} /mo", st.income, st.expenses), WHITE);
+        for (name, v) in w.ledger.lines().into_iter().filter(|(_, v)| *v < -5.0) {
+            line(&mut y, &format!("  {name} {:.0}", -v), grey);
+        }
+        line(
+            &mut y,
+            &format!("Services {:.0}% (F3/F4)  Bonds {} (F10/F11)", w.service_budget * 100.0, finance::dollars(w.debt())),
+            WHITE,
+        );
         line(
             &mut y,
             &format!("Crime {:.0}%   Fires {} ({} lost)", st.crime * 100.0, w.fires_total, w.burned_total),

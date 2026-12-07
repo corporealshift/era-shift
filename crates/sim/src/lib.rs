@@ -51,6 +51,8 @@ pub const START_MONEY: f64 = 15_000.0;
 /// the books, upkeep, wear, fires and the calendar's events are monthly.
 pub const STEPS_PER_MONTH: u32 = 3;
 pub const INSOLVENT_AT: f64 = -5_000.0;
+/// Zoning a lot for homes, mills or shops.
+pub const ZONE_COST: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Zone {
@@ -505,6 +507,9 @@ pub struct Plan {
     /// Jobs that would be lost.
     pub jobs_lost: u32,
     pub note: Option<String>,
+    /// What it adds to the monthly upkeep (negative: saves).
+    #[serde(default)]
+    pub upkeep: f64,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -604,6 +609,24 @@ pub struct World {
     /// Last month's accounts, line by line.
     #[serde(default)]
     pub ledger: finance::Ledger,
+    /// The tax rate as residents feel it (follows `tax` over about a year).
+    #[serde(default = "default_tax")]
+    pub tax_felt: f32,
+    /// Municipal bonds still being paid off.
+    #[serde(default)]
+    pub bonds: Vec<finance::Bond>,
+    /// Share of full funding for police, fire, schools and hospitals.
+    #[serde(default = "full_budget")]
+    pub service_budget: f32,
+    /// The change in money each recent month (up to a year).
+    #[serde(default)]
+    pub net_history: Vec<f64>,
+    /// While the creditors' notice runs: the month they take over.
+    #[serde(default)]
+    pub notice_until: Option<u32>,
+    /// The worst money warning already given (so each is said once).
+    #[serde(default)]
+    pub alarm_said: finance::Alarm,
     rng: u64,
     #[serde(skip, default = "Search::new")]
     search: Search,
@@ -693,6 +716,12 @@ impl World {
             floods_total: 0,
             flood_damage_total: 0,
             ledger: finance::Ledger::default(),
+            tax_felt: BASE_TAX_PCT,
+            bonds: Vec::new(),
+            service_budget: 1.0,
+            net_history: Vec::new(),
+            notice_until: None,
+            alarm_said: finance::Alarm::Fine,
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
                 let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -895,7 +924,14 @@ impl World {
     }
 
     /// Work out what a tool would do over `cells` without changing anything.
+    /// What dragging `tool` over `cells` would do, cost and add to upkeep.
     pub fn plan(&self, tool: Tool, cells: &[usize]) -> Plan {
+        let mut p = self.plan_ops(tool, cells);
+        p.upkeep = self.plan_upkeep(&p.ops);
+        p
+    }
+
+    fn plan_ops(&self, tool: Tool, cells: &[usize]) -> Plan {
         let mut p = Plan::default();
         if let Some(why) = self.tool_locked(tool) {
             p.note = Some(why);
@@ -1045,7 +1081,7 @@ impl World {
                     }
                     if ok {
                         p.ops.push(Op::Set(i, Kind::Lot(z)));
-                        p.cost += 5.0;
+                        p.cost += if z == Zone::Farm { farms::FARM_ZONE_COST } else { ZONE_COST };
                     }
                 }
             }
@@ -1484,6 +1520,7 @@ impl World {
         self.bridges_age();
         self.epidemics(&mut st);
         self.budget(&mut st);
+        self.finance_month();
         self.offers();
         self.finish_stats(&mut st);
         self.check_collapse();
@@ -1804,7 +1841,7 @@ impl World {
     fn lot_numbers(&mut self) {
         let (_, food_share, food_matters) = self.food();
         let backward = self.backwardness();
-        let tax_pts = self.tax_pct();
+        let tax_pts = self.tax_felt();
         let era2 = self.era2();
         let cs = self.car_share();
         // Access field: time from any home to the nearest workplace and back.
@@ -1919,7 +1956,7 @@ impl World {
             let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
             d += 0.05 * t.police + 0.03 * t.fire_cov + 0.08 * t.college;
             d += 0.12 * t.park + t.landmark + 0.03 * t.health;
-            d -= TAX_DESIRABILITY * (tax_pts - BASE_TAX_PCT); // high taxes drive people off
+            d -= TAX_DESIRABILITY * (tax_pts - BASE_TAX_PCT); // high taxes drive people off (as they're felt)
             if t.sick > 0 {
                 d -= 0.15;
             }
@@ -2450,8 +2487,10 @@ impl World {
 
     fn check_collapse(&mut self) {
         let pop = self.stats.pop;
-        let reason = if self.money < INSOLVENT_AT {
-            Some(format!("Insolvent: the town owes ${:.0}. Creditors take over.", -self.money))
+        let reason = if self.money < finance::RUIN_AT {
+            Some(format!("Ruined: the town owes ${:.0}. The creditors take over at once.", -self.money))
+        } else if self.notice_until.is_some_and(|m| self.month >= m) && self.money < INSOLVENT_AT {
+            Some(format!("Insolvent: the creditors' notice ran out with the town owing ${:.0}. They take over.", -self.money))
         } else if self.peak_pop >= 400 && (pop as f32) < self.peak_pop as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {}.", self.peak_pop))
         } else if self.year() >= 1895 && pop < 50 {
@@ -2512,6 +2551,10 @@ pub fn drag_cells(tool: Tool, a: (usize, usize), b: (usize, usize)) -> Vec<usize
 /// A ready-made rail-era town, used by tests and the `--demo` start.
 fn default_tax() -> f32 {
     BASE_TAX_PCT
+}
+
+fn full_budget() -> f32 {
+    1.0
 }
 
 pub fn demo_town(w: &mut World) {

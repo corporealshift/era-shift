@@ -168,6 +168,44 @@ fn style(bg: Color, border: Color, width: i32, radius: i32, margin: f32) -> Gd<g
 
 /// HUD theme in the style of the era: walnut and brass for the rail era,
 /// charcoal, chrome and teal for the motor age. Serif type throughout.
+/// The side panel's budget block: last month's books by line, the debt,
+/// and the levers.
+fn budget_text(w: &World) -> String {
+    let l = &w.ledger;
+    let mut s = format!("Budget: {} in, {} out a month (trend {:+.0})\n", finance::dollars(l.income()), finance::dollars(l.expenses()), w.trend());
+    let lines = l.lines();
+    let (inc, out): (Vec<_>, Vec<_>) = lines.iter().partition(|(_, v)| *v > 0.0);
+    let fmt = |v: &[&(&str, f64)]| v.iter().map(|(n, v)| format!("{n} {:.0}", v.abs())).collect::<Vec<_>>().join(", ");
+    if !inc.is_empty() {
+        s += &format!("  In: {}\n", fmt(&inc));
+    }
+    if !out.is_empty() {
+        s += &format!("  Out: {}\n", fmt(&out));
+    }
+    s += &format!("Tax {:.0}%", w.tax_pct());
+    if (w.tax_felt() - w.tax_pct()).abs() >= 0.3 {
+        s += &format!(" (felt as {:.1}%)", w.tax_felt());
+    }
+    s += &format!("   Services {:.0}%", w.service_budget * 100.0);
+    s += &format!("\nBonds owed {} of {}", finance::dollars(w.debt()), finance::dollars(w.credit_limit()));
+    if w.bond_refused().is_none() {
+        s += &format!("  (next: ${:.0}/mo at {:.1}%)", w.bond_payment(), finance::bond_rate(w.year_f()) * 100.0);
+    }
+    match w.alarm() {
+        finance::Alarm::Notice => {
+            s += &format!(
+                "\nCREDITORS' NOTICE: {} months to get back above -${:.0}",
+                w.notice_left().unwrap_or(0),
+                -INSOLVENT_AT
+            )
+        }
+        finance::Alarm::InTheRed => s += &format!("\nOverdrawn: 1% a month interest; notice at -${:.0}", -INSOLVENT_AT),
+        finance::Alarm::Falling => s += &format!("\nThe money runs out in about {:.0} months", w.months_to_broke().unwrap_or(0.0).ceil()),
+        finance::Alarm::Fine => {}
+    }
+    s
+}
+
 fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
     let mut theme = godot::classes::Theme::new_gd();
     let mut font = godot::classes::SystemFont::new_gd();
@@ -298,6 +336,9 @@ pub struct EraCity {
     synth: sound::Synth,
     audio: Option<Gd<AudioStreamGeneratorPlayback>>,
     muted: bool,
+    /// The money warning last shown (see `finance::Alarm`).
+    alarm_seen: finance::Alarm,
+    budget_label: Option<Gd<Label>>,
     burning_before: usize,
     side: Option<Gd<PanelContainer>>,
     ui_motor: bool,
@@ -363,6 +404,8 @@ impl INode3D for EraCity {
             synth: sound::Synth::new(),
             audio: None,
             muted: false,
+            alarm_seen: finance::Alarm::Fine,
+            budget_label: None,
             burning_before: 0,
             side: None,
             ui_motor: false,
@@ -412,6 +455,12 @@ impl INode3D for EraCity {
                 self.traffic.update(&self.world, 1.0 / 30.0);
             }
             self.clock = 10.0;
+        }
+        // Stage the books for screenshots: --money N (then a month passes).
+        if let Some(m) = arg("--money").and_then(|s| s.parse::<f64>().ok()) {
+            self.world.money = m;
+            self.world.tick();
+            self.alarm_seen = self.world.alarm_said;
         }
         if let Some(c) = arg("--clock").and_then(|s| s.parse::<f32>().ok()) {
             self.clock = c;
@@ -626,6 +675,7 @@ impl EraCity {
         self.traffic = Traffic::new(seed as u64 ^ 0x5eed);
         self.terrain_key = None;
         self.reached_1930 = false;
+        self.alarm_seen = finance::Alarm::Fine;
         self.set_speed(0);
     }
 
@@ -713,6 +763,32 @@ impl EraCity {
     }
 
     #[func]
+    pub fn issue_bond(&mut self) {
+        let msg = self.world.issue_bond();
+        self.synth.play(if self.world.bonds.is_empty() { sound::Sfx::Click } else { sound::Sfx::Cash });
+        self.show_toast(&msg);
+    }
+
+    #[func]
+    pub fn repay_bond(&mut self) {
+        let msg = self.world.repay_bond();
+        self.synth.play(sound::Sfx::Click);
+        self.show_toast(&msg);
+    }
+
+    #[func]
+    pub fn services_down(&mut self) {
+        self.world.adjust_service_budget(-1);
+        self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
+    pub fn services_up(&mut self) {
+        self.world.adjust_service_budget(1);
+        self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
     pub fn save_game(&mut self) {
         let msg = self.world.save();
         self.show_toast(&msg);
@@ -727,6 +803,7 @@ impl EraCity {
                 self.traffic = Traffic::new(self.world.month as u64 ^ 0x5eed);
                 self.terrain_key = None;
                 self.reached_1930 = self.world.year() >= 1930;
+                self.alarm_seen = self.world.alarm_said;
                 self.set_speed(0);
                 let msg = format!("Loaded {}. Paused.", self.world.date_string());
                 self.show_toast(&msg);
@@ -1067,6 +1144,28 @@ impl EraCity {
             files.add_child(&b);
         }
         col.add_child(&files);
+        // The town's books and the levers to mend them.
+        let mut budget = label("", 13);
+        budget.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        budget.set_custom_minimum_size(Vector2::new(280.0, 0.0));
+        col.add_child(&budget);
+        self.budget_label = Some(budget);
+        let mut levers = HBoxContainer::new_alloc();
+        for (text, method, tip) in [
+            ("Bonds  F10", "issue_bond", "Sell $5,000 of municipal bonds, repaid over ten years"),
+            ("Repay  F11", "repay_bond", "Pay off the largest bond early"),
+            ("Services −  F3", "services_down", "Cut the police, fire, school and hospital budgets"),
+            ("+  F4", "services_up", "Restore service budgets"),
+        ] {
+            let mut b = Button::new_alloc();
+            b.set_text(text);
+            b.set_tooltip_text(tip);
+            b.add_theme_font_size_override("font_size", 13);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            levers.add_child(&b);
+        }
+        col.add_child(&levers);
         col.add_child(&label("Overlays", 15));
         let mut grid = GridContainer::new_alloc();
         grid.set_columns(2);
@@ -1240,6 +1339,14 @@ impl EraCity {
             self.muted = !self.muted;
             let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
             self.show_toast(msg);
+        } else if key == Key::F10 {
+            self.issue_bond();
+        } else if key == Key::F11 {
+            self.repay_bond();
+        } else if key == Key::F3 {
+            self.services_down();
+        } else if key == Key::F4 {
+            self.services_up();
         } else if key == Key::F5 {
             self.save_game();
         } else if key == Key::F9 {
@@ -1406,6 +1513,35 @@ impl EraCity {
             if !new_month {
                 continue;
             }
+            // Money warnings: say each once, louder as they get worse.
+            let alarm = self.world.alarm_said;
+            if alarm > self.alarm_seen {
+                let w = &self.world;
+                let msg = match alarm {
+                    finance::Alarm::Falling => format!(
+                        "The treasurer warns: losing ${:.0} a month; the money runs out in about {:.0} months. See the budget in the side panel.",
+                        -w.trend(),
+                        w.months_to_broke().unwrap_or(0.0).ceil()
+                    ),
+                    finance::Alarm::InTheRed => format!(
+                        "Overdrawn: the bank charges 1% a month, and at -${:.0} the creditors step in. Paused. Raise taxes (F7), cut services (F3) or sell bonds (F10).",
+                        -INSOLVENT_AT
+                    ),
+                    _ => format!(
+                        "CREDITORS' NOTICE: {} months to get the balance back above -${:.0}, or they take over the town. Paused.",
+                        w.notice_left().unwrap_or(0),
+                        -INSOLVENT_AT
+                    ),
+                };
+                self.show_toast(&msg);
+                self.synth.play(sound::Sfx::Offer);
+                if alarm >= finance::Alarm::InTheRed {
+                    self.set_speed(0);
+                } else if self.speed == 3 {
+                    self.set_speed(1);
+                }
+            }
+            self.alarm_seen = alarm;
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;
                 self.set_speed(0);
@@ -1601,14 +1737,15 @@ impl EraCity {
         let st = &w.stats;
         let era = w.era_name();
         let mut top = format!(
-            "{} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
+            "{} {:02}:{:02}  {}    Pop {}    {} ({:+.0}/mo{})    Tax {:.0}%    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
             w.date_string(),
             self.tod as u32,
             ((self.tod.fract()) * 60.0) as u32 / 10 * 10,
             era,
             st.pop,
-            w.money,
-            st.income - st.expenses,
+            finance::dollars(w.money),
+            w.trend(),
+            w.money_outlook(),
             w.tax_pct(),
             st.vacancy * 100.0,
             st.unemployment * 100.0,
@@ -1628,7 +1765,7 @@ impl EraCity {
         }
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let info = format!(
-            "Commutes: walk {:.0}%  tram {:.0}%  car {:.0}%\nAvg commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {}\nIncome ${:.0}   Upkeep ${:.0} /mo\nCrime {:.0}%   Fires {} ({} lost)\nServices ${:.0}/mo   Peak pop {}{}\nTool: {}{}",
+            "Commutes: walk {:.0}%  tram {:.0}%  car {:.0}%\nAvg commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {}\nCrime {:.0}%   Fires {} ({} lost)\nServices ${:.0}/mo   Peak pop {}{}\nTool: {}{}",
             st.walk_trips as f32 / trips * 100.0,
             st.transit_trips as f32 / trips * 100.0,
             st.car_trips as f32 / trips * 100.0,
@@ -1636,8 +1773,6 @@ impl EraCity {
             w.car_share() * 100.0,
             w.truck_share() * 100.0,
             st.abandoned,
-            st.income,
-            st.expenses,
             st.crime * 100.0,
             w.fires_total,
             w.burned_total,
@@ -1669,6 +1804,12 @@ impl EraCity {
             (Some(a), Some(b)) => {
                 let p = w.plan(self.build_tool(), &drag_cells(self.tool, a, b));
                 let mut s = format!("{}  ${:.0}", self.tool.name(), p.cost);
+                if p.upkeep.abs() >= 0.5 {
+                    s += &format!("   {:+.0}/mo upkeep", p.upkeep);
+                }
+                if p.cost > w.money.max(0.0) {
+                    s += "\nCan't afford it";
+                }
                 if p.displaced > 0 {
                     s += &format!("\nDisplaces {} residents", p.displaced);
                 }
@@ -1688,6 +1829,28 @@ impl EraCity {
         }
         if let Some(l) = self.info.as_mut() {
             l.set_text(&info);
+        }
+        let budget = budget_text(w);
+        let alarm = w.alarm();
+        if let Some(l) = self.budget_label.as_mut() {
+            l.set_text(&budget);
+            let c = match alarm {
+                finance::Alarm::Fine => Color::from_rgb(0.92, 0.92, 0.88),
+                finance::Alarm::Falling => Color::from_rgb(1.0, 0.8, 0.35),
+                _ => Color::from_rgb(1.0, 0.45, 0.4),
+            };
+            l.add_theme_color_override("font_color", c);
+        }
+        if let Some(l) = self.hud.as_mut() {
+            // Flash the top bar while the creditors' notice runs.
+            let flash = alarm == finance::Alarm::Notice && (self.clock * 2.0).fract() < 0.5;
+            let c = match alarm {
+                finance::Alarm::Fine => Color::from_rgb(1.0, 1.0, 1.0),
+                finance::Alarm::Falling => Color::from_rgb(1.0, 0.85, 0.45),
+                _ if flash => Color::from_rgb(1.0, 1.0, 1.0),
+                _ => Color::from_rgb(1.0, 0.5, 0.45),
+            };
+            l.add_theme_color_override("font_color", c);
         }
         if let Some(l) = self.hover_info.as_mut() {
             l.set_text(&hover);

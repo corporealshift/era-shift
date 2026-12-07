@@ -68,6 +68,7 @@ take a screenshot and quit), which are mainly for testing.
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
+| **F** Farmland | Zone farmland ($5 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
@@ -148,6 +149,37 @@ Piped water also makes homes more desirable, and by the motor age people
 expect it. Hydrants on streets with mains help the fire brigade. The **A**
 overlay shows who drinks what. `--water` (screenshots) builds and upgrades a
 waterworks as the town grows.
+
+## Farming
+
+The early town lives on the farms around it. Zone farmland (F) along a
+country road and farm families settle it: a farmhouse and barn every few
+tiles, the rest wheat, corn, pasture or orchard (chosen by the tile). Each
+field feeds about 9 people, more on flat river silt and less on hills, and
+needs hands:
+
+| From | Hands a field needs | Yield | Farmstead |
+|---|---|---|---|
+| 1885 | 3 (horse teams, harvest gangs) | x1.0 | gable barn, windmill |
+| 1900 | 2 (steel ploughs, reapers) | x1.3 | gambrel barn, wooden silo |
+| 1915 | 1 (tractors) | x1.7 | concrete silo, tractor shed |
+| 1925 | 1 (fertiliser, combines) | x2.1 | |
+
+When machines replace hands they move to town and look for homes and work.
+While the town can't feed itself, food comes in dear by rail and homes are
+less desirable (up to 12% at 0% home-grown). This matters fully before 1900
+and fades to a quarter by 1920, once refrigerated railcars and trucks bring
+cheap food. The HUD shows "Food N% home-grown" while it matters. The town
+earns on produce sold locally, plus a smaller price on surplus shipped from
+a depot within 10 tiles (or by truck in the motor age). Farm families shop
+in town, which helps stores within 12 tiles. An April flood ruins that
+year's crop on the land it covers. September brings the harvest report.
+
+Fields follow the year: winter stubble, ploughed in April, shoots in rows,
+green, gold wheat cut and stood in shocks in July and August, corn standing
+until October, ploughed again in November. Cows graze from April to
+October, and haystacks stand through the winter. Plough teams, and later
+tractors, work the fields in spring and at harvest.
 
 ## Seasons
 
@@ -259,7 +291,9 @@ for screenshots.
 
 - `crates/sim/`: the simulation (no rendering). `lib.rs` has the world, tools
   and monthly tick; `traffic.rs` has the multimodal Dijkstra and congestion
-  curve; `services.rs` has services, ports, crime and fire; `tests.rs` has the
+  curve; `services.rs` has services, ports, crime and fire; `water.rs`
+  waterworks and wells; `farms.rs` farmland and food; `floods.rs` spring
+  floods and levees; `tests.rs` has the
   headless tests.
 - `crates/art/`: engine-agnostic 3D. `models.rs` holds the procedural
   low-poly buildings and vehicles; `terrain.rs` the ground, coast, roads and

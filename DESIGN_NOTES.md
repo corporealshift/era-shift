@@ -99,10 +99,31 @@ with Accept / Decline, and lapses after six months. As built:
   upgrades with G; waterborne share of epidemics; floods foul wells and
   open reservoirs; desirability, hydrants, Water overlay (A), `--water`.
 
+## Done in the trees and farming round (7 Dec 2026)
+
+- Broadleaf trees rebuilt: smooth-shaded lumps (`Mesh::lump`) on a trunk
+  with fork limbs and twigs inside the crown; each tree has its own autumn
+  colour; bare limbs in winter (LEAVES fragments discarded).
+- Farming (`crates/sim/src/farms.rs`): Farm zone (F) and BKind::Farm; crops
+  by tile (`crop_of`); hands per field fall 3/2/1 (1885/1900/1915) and
+  released hands become housing demand; yields by soil (slope, height,
+  river silt) and tech; food share and a desirability penalty that fades
+  1900-1920; produce income in `budget`; floods ruin crops; farm shoppers
+  boost stores. Farmland links through farmland up to three fields from a
+  road. Art: farmsteads by era x 4 variants, corn plants, wheat shocks,
+  cows, orchards, haystacks, fences, plough teams, tractors;
+  CROP_GRAIN/CROP_ROW materials coloured by the `season` uniform. Wild
+  flowers only bloom April-September.
+
 ## Where I stopped, and what's next
 
-All of the above is committed; 57 sim tests pass, both front ends build,
-selftest runs at 138 fps. Ideas in rough priority order:
+All of the above is committed; 59 sim tests pass, both front ends build,
+selftest runs at 124 fps. Ideas in rough priority order:
+
+0. Farming follow-ups: farmland in generated maps' starting scenarios (the
+   demo town has it); the Depression's farm crisis (prices fall, farms
+   abandoned in the 1930s); a grain elevator by the depot; a Farm overlay
+   (soil and output).
 
 1. Sewers: the other half of sanitation. Sewage into the river poisons the
    intakes of towns (and waterworks) downstream; treatment works from the

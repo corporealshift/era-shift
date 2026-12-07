@@ -1981,3 +1981,69 @@ fn raised_rail_lifts_the_line_over_roads_and_water() {
     assert!(b.kind == Kind::Rail && b.bridge && b.rail_deck.is_some());
     assert!(r.plan_upkeep(&[Op::RailDeck(at(31, 47), 0.5)]) > 0.0);
 }
+
+/// `farm_town` with a branch line and a country lane north of the river,
+/// and (if asked) a staffed grain elevator between them by the fields.
+fn elevator_town(elevator: bool) -> World {
+    let mut w = farm_town();
+    for x in 0..=OX + 14 {
+        w.tiles[idx(x, OY + 48)].kind = Kind::Rail;
+    }
+    let lane: Vec<usize> = (0..=OX + 14).map(|x| idx(x, OY + 46)).collect();
+    w.apply(Tool::Road, &lane);
+    if elevator {
+        let p = w.apply(Tool::Service(SKind::GrainElevator), &[at(10, 47)]);
+        assert!(p.note.is_none(), "{:?}", p.note);
+    }
+    w.refresh_network();
+    if elevator {
+        w.tiles[at(10, 47)].staff = SKind::GrainElevator.staff();
+    }
+    w
+}
+
+#[test]
+fn the_farm_crisis_forecloses_farms_an_elevator_carries_them() {
+    use farms::*;
+    assert!((farm_price(1925.0) - 0.75).abs() < 0.01 && farm_price(1932.6) < 0.45 && farm_price(1943.5) > 1.0);
+    // An elevator must stand by the railway.
+    let mut w = elevator_town(false);
+    assert!(w.plan(Tool::Service(SKind::GrainElevator), &[at(10, 45)]).note.is_some_and(|n| n.contains("railway")));
+    let mut e = elevator_town(true);
+    assert_eq!(e.elevators(), vec![at(10, 47)]);
+    let mut st = Stats::default();
+    for k in [&mut w, &mut e] {
+        k.month = (1932 - START_YEAR) as u32 * 12 + 1;
+        for _ in 0..3 {
+            k.farm_month(&mut st);
+        }
+    }
+    assert!(e.food_income > w.food_income * 1.3, "the elevator pays better and holds for a better price: {} vs {}", e.food_income, w.food_income);
+    // Spring 1932: the bank comes for the farms without an elevator.
+    for k in [&mut w, &mut e] {
+        k.month = (1932 - START_YEAR) as u32 * 12 + 2;
+        for _ in 0..12 {
+            k.farm_crisis();
+        }
+    }
+    assert!(w.farms_foreclosed > 0, "foreclosures");
+    assert!(w.tiles.iter().any(|t| t.building.as_ref().is_some_and(|b| b.kind == BKind::Farm && b.abandoned)));
+    assert_eq!(e.farms_foreclosed, 0, "the elevator's farms hold on");
+    // Federal payments while the AAA runs.
+    e.month = (1935 - START_YEAR) as u32 * 12;
+    assert!(e.farm_aid() > 0.0);
+    e.month = (1925 - START_YEAR) as u32 * 12;
+    assert_eq!(e.farm_aid(), 0.0);
+    // The Dust Bowl: a dry summer away from the river.
+    let field = (4..12).flat_map(|x| (51..54).map(move |y| at(x, y))).find(|&i| crop_of(i) != Crop::Farmstead && e.tiles[i].connected).unwrap();
+    e.month = (1933 - START_YEAR) as u32 * 12 + 6;
+    let wet = e.farm_output(field);
+    e.month = (1934 - START_YEAR) as u32 * 12 + 6;
+    assert!(e.drought() && e.farm_output(field) < wet * 0.8);
+    // Good prices bring the families back.
+    w.month = (1944 - START_YEAR) as u32 * 12 + 2;
+    for _ in 0..10 {
+        w.farm_crisis();
+    }
+    assert!(!w.tiles.iter().any(|t| t.connected && t.building.as_ref().is_some_and(|b| b.kind == BKind::Farm && b.abandoned)));
+}

@@ -477,8 +477,9 @@ pub enum Tool {
     ElevatedRail,
 }
 
+
 impl Tool {
-    pub const ALL: [Tool; 25] = [
+    pub const ALL: [Tool; 26] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -504,6 +505,7 @@ impl Tool {
         Tool::Service(SKind::Mall),
         Tool::Sewer,
         Tool::Service(SKind::SewageWorks),
+        Tool::Service(SKind::GrainElevator),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -668,6 +670,9 @@ pub struct World {
     /// Where the sewers empty, this month.
     #[serde(skip)]
     pub discharges: Vec<sewers::Discharge>,
+    /// Farms the bank has taken (see `farms::farm_crisis`).
+    #[serde(default)]
+    pub farms_foreclosed: u32,
     /// The first streetcar suburb has been announced.
     #[serde(default)]
     pub suburb_said: bool,
@@ -834,6 +839,7 @@ impl World {
             discharges: Vec::new(),
             sewage_warned: false,
             suburb_said: false,
+            farms_foreclosed: 0,
             farm_released: 0,
             food_income: 0.0,
             infill_total: 0,
@@ -1856,6 +1862,7 @@ impl World {
         self.migration(&mut st);
         self.growth();
         self.farm_month(&mut st);
+        self.farm_crisis();
         self.aging();
         self.levels();
         self.renewal();

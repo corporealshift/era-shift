@@ -106,7 +106,9 @@ impl World {
         }
         let hands = (b.occ as f32 / self.farm_hands().max(1) as f32).min(1.0);
         let flood = if t.crop_lost { 0.25 } else { 1.0 };
-        FOOD_PER_FIELD * self.soil(i) * self.farm_tech() * hands * flood * (0.6 + 0.4 * b.condition)
+        // The Dust Bowl: land by the river holds its water better.
+        let dry = if self.drought() { if self.near_river(i) { 0.75 } else { 0.4 } } else { 1.0 };
+        FOOD_PER_FIELD * self.soil(i) * self.farm_tech() * hands * flood * dry * (0.6 + 0.4 * b.condition)
     }
 
     /// People a farm tile holds: the family in the farmhouse, hands on a field.
@@ -165,14 +167,27 @@ impl World {
         let rail = self.rail_reach();
         let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
         let truck = self.truck_share();
-        let shipped: f32 = (0..N)
-            .filter(|&i| self.tiles[i].building.as_ref().is_some_and(|b| b.kind == BKind::Farm))
-            .filter(|&i| truck > 0.5 || depots.iter().any(|&d| manhattan(d, i) <= FARM_DEPOT_REACH))
-            .map(|i| self.farm_output(i))
-            .sum::<f32>()
-            .min((grown - local).max(0.0));
+        let elevators = self.elevators();
+        // What each farm can ship and what it gets for it: through an
+        // elevator if one is near, else to a dealer at the depot.
+        let mut can_ship = 0.0f32;
+        let mut value = 0.0f64;
+        for i in 0..N {
+            if !self.tiles[i].building.as_ref().is_some_and(|b| b.kind == BKind::Farm) {
+                continue;
+            }
+            let (p, via) = self.farm_price_at(i, &elevators);
+            if !(via || truck > 0.5 || depots.iter().any(|&d| manhattan(d, i) <= FARM_DEPOT_REACH)) {
+                continue;
+            }
+            let out = self.farm_output(i);
+            can_ship += out;
+            value += out as f64 * FOOD_PRICE_EXPORT * p as f64 * if via { ELEVATOR_PREMIUM } else { 1.0 };
+        }
+        let surplus = (grown - local).max(0.0);
+        let shipped_value = if can_ship > 0.0 { value * (surplus / can_ship).min(1.0) as f64 } else { 0.0 };
         // (Paid into the town's accounts by `budget`.)
-        self.food_income = local as f64 * FOOD_PRICE_LOCAL + shipped as f64 * FOOD_PRICE_EXPORT;
+        self.food_income = local as f64 * FOOD_PRICE_LOCAL * self.farm_price() as f64 + shipped_value;
         let _ = st;
         // Harvest home.
         let m = self.month % 12;
@@ -231,5 +246,151 @@ impl World {
             .filter(|b| b.kind == BKind::Farm && !b.abandoned)
             .map(|b| b.occ as f32 * 2.0)
             .sum()
+    }
+}
+
+// ---------------------------------------------------------------- the farm crisis
+
+/// Farms within this distance of a staffed grain elevator ship through it.
+pub const ELEVATOR_REACH: usize = 14;
+/// What a farm gets for its grain through an elevator, against selling to
+/// a dealer at the depot.
+pub const ELEVATOR_PREMIUM: f64 = 1.35;
+/// An elevator stores the harvest to sell when prices are better: its farms
+/// never sell below this share of the normal price.
+pub const ELEVATOR_FLOOR: f32 = 0.65;
+/// The Agricultural Adjustment Act: the government pays farmers to plant
+/// less, per working field, a month.
+pub const AAA_YEARS: (i32, i32) = (1933, 1942);
+pub const AAA_PER_FIELD: f64 = 0.6;
+/// The Dust Bowl summers.
+pub const DROUGHT_YEARS: [i32; 2] = [1934, 1936];
+/// Below this price farms are foreclosed each spring.
+pub const FORECLOSE_BELOW: f32 = 0.6;
+
+/// Farm prices against normal: high in the Great War, a slump from 1920,
+/// the collapse after the crash, the New Deal and the next war.
+pub fn farm_price(y: f32) -> f32 {
+    let lerp = |a: f32, b: f32, y0: f32, y1: f32| a + (b - a) * ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+    match y {
+        y if y < 1914.0 => 1.0,
+        y if y < 1920.0 => lerp(1.0, 1.25, 1914.0, 1918.0),
+        y if y < 1929.75 => lerp(1.25, 0.75, 1920.0, 1922.0),
+        y if y < 1933.0 => lerp(0.75, 0.4, 1929.75, 1932.5),
+        y if y < 1941.0 => lerp(0.4, 0.75, 1933.0, 1940.0),
+        y if y < 1946.0 => lerp(0.75, 1.1, 1941.0, 1943.0),
+        _ => 1.0,
+    }
+}
+
+impl World {
+    pub fn farm_price(&self) -> f32 {
+        farm_price(self.year_f())
+    }
+
+    /// A drought summer (the crop is short): the Dust Bowl years.
+    pub fn drought(&self) -> bool {
+        DROUGHT_YEARS.contains(&self.year()) && (4..=8).contains(&(self.month % 12))
+    }
+
+    /// Working grain elevators.
+    pub fn elevators(&self) -> Vec<usize> {
+        (0..N)
+            .filter(|&i| self.tiles[i].kind == Kind::Service(SKind::GrainElevator) && self.tiles[i].connected && self.tiles[i].staff > 0)
+            .collect()
+    }
+
+    /// The price farm i gets, and whether it ships through an elevator.
+    pub fn farm_price_at(&self, i: usize, elevators: &[usize]) -> (f32, bool) {
+        let p = self.farm_price();
+        if elevators.iter().any(|&e| manhattan(e, i) <= ELEVATOR_REACH) { (p.max(ELEVATOR_FLOOR), true) } else { (p, false) }
+    }
+
+    /// Working fields (not farmsteads, not abandoned).
+    pub fn working_fields(&self) -> usize {
+        (0..N)
+            .filter(|&i| crop_of(i) != Crop::Farmstead && self.tiles[i].building.as_ref().is_some_and(|b| b.kind == BKind::Farm && !b.abandoned))
+            .count()
+    }
+
+    /// Federal farm payments this month.
+    pub fn farm_aid(&self) -> f64 {
+        let y = self.year();
+        if y >= AAA_YEARS.0 && y < AAA_YEARS.1 { AAA_PER_FIELD * self.working_fields() as f64 } else { 0.0 }
+    }
+
+    /// Each spring while prices are ruinous, the bank forecloses on farms
+    /// that can't pay (poor land, and no elevator to hold the grain); when
+    /// prices come back, new families take up the empty farms.
+    pub(crate) fn farm_crisis(&mut self) {
+        let m = self.month % 12;
+        let y = self.year();
+        if m == 0 {
+            match y {
+                1921 => self.say("1921: the wartime boom in grain is over and farm prices fall by a third. Farms near a grain elevator (/) can store the harvest and sell when prices are better."),
+                1930 => self.say("1930: with the crash, farm prices are collapsing. Farmers who can't meet their mortgage will lose their farms to the bank."),
+                1933 => self.say("1933: the Agricultural Adjustment Act. Washington pays farmers to plant less (federal grants for every working field), and prices start to climb."),
+                1934 | 1936 => self.say(&format!("{y}: the rains have failed. Drought and dust storms: fields away from the river will yield little this summer.")),
+                1941 => self.say("1941: war in Europe, and the world wants American grain again. Farm prices are climbing."),
+                _ => {}
+            }
+        }
+        if m != 2 {
+            return;
+        }
+        let price = self.farm_price();
+        let elevators = self.elevators();
+        if price < FORECLOSE_BELOW {
+            let mut lost = 0u32;
+            let (mut moved, mut left) = (0u32, 0u32);
+            let homes: Vec<usize> = (0..N)
+                .filter(|&i| crop_of(i) == Crop::Farmstead && self.tiles[i].building.as_ref().is_some_and(|b| b.kind == BKind::Farm && !b.abandoned))
+                .collect();
+            for f in homes {
+                let (p, _) = self.farm_price_at(f, &elevators);
+                let risk = ((FORECLOSE_BELOW - p) / 0.2).clamp(0.0, 1.0) * 0.3 * (1.3 - self.soil(f)).clamp(0.3, 1.0);
+                if risk <= 0.0 || self.rand() >= risk {
+                    continue;
+                }
+                lost += 1;
+                // The farm and its fields.
+                for (j, _) in within(f, 2) {
+                    let t = &mut self.tiles[j];
+                    if let Some(b) = t.building.as_mut()
+                        && b.kind == BKind::Farm
+                        && !b.abandoned
+                    {
+                        b.abandoned = true;
+                        let k = b.occ as u32;
+                        b.occ = 0;
+                        t.employed = 0;
+                        moved += k / 2;
+                        left += k - k / 2;
+                    }
+                }
+            }
+            if lost > 0 {
+                self.farms_foreclosed += lost;
+                self.housing_demand += moved as f32;
+                self.say(&format!(
+                    "Foreclosures: the bank has taken {lost} farm(s). {moved} of their people came to town looking for work; {left} took to the road west.{}",
+                    if elevators.is_empty() { " A grain elevator (/) by the railway would let farms hold their grain for better prices." } else { "" }
+                ));
+            }
+        } else if price >= 0.85 {
+            let mut back = 0;
+            for i in 0..N {
+                let resettle = self.tiles[i].building.as_ref().is_some_and(|b| b.kind == BKind::Farm && b.abandoned) && self.tiles[i].connected;
+                if resettle && self.rand() < 0.3 {
+                    let b = self.tiles[i].building.as_mut().unwrap();
+                    b.abandoned = false;
+                    b.condition = 0.7;
+                    back += 1;
+                }
+            }
+            if back > 0 {
+                self.say(&format!("Good prices bring families back to the land: {back} empty farm tile(s) taken up again."));
+            }
+        }
     }
 }

@@ -27,6 +27,8 @@ pub enum SKind {
     Waterworks,
     /// Treats the sewage of the sewers beside it (from 1915): see `sewers`.
     SewageWorks,
+    /// Stores and ships the farms' grain by the railway: see `farms`.
+    GrainElevator,
     // Landmarks: these only arrive through special offers.
     SteelWorks,
     RailYard,
@@ -41,7 +43,7 @@ pub enum SKind {
 
 impl SKind {
     /// Services the player can build.
-    pub const ALL: [SKind; 9] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital, SKind::Waterworks, SKind::SewageWorks];
+    pub const ALL: [SKind; 10] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital, SKind::Waterworks, SKind::SewageWorks, SKind::GrainElevator];
 
     /// Built only by accepting a special offer.
     pub fn landmark(self) -> bool {
@@ -70,6 +72,7 @@ impl SKind {
             SKind::Hospital => "Hospital",
             SKind::Waterworks => "Waterworks",
             SKind::SewageWorks => "Sewage works",
+            SKind::GrainElevator => "Grain elevator",
             SKind::SteelWorks => "Steel works",
             SKind::RailYard => "Rail yard",
             SKind::Fairground => "Fairground",
@@ -89,6 +92,7 @@ impl SKind {
             SKind::Hospital => 2200.0,
             SKind::Waterworks => 1600.0,
             SKind::SewageWorks => 1800.0,
+            SKind::GrainElevator => 1100.0,
             SKind::Mall => 6000.0,
             SKind::TownCentre => malls::REDEVELOP_COST,
             _ => 0.0,
@@ -105,6 +109,7 @@ impl SKind {
             SKind::Hospital => 35.0,
             SKind::Waterworks => 20.0,
             SKind::SewageWorks => 18.0,
+            SKind::GrainElevator => 6.0,
             SKind::Mall => 30.0,
             SKind::TownCentre => 20.0,
             _ => 0.0,
@@ -122,6 +127,7 @@ impl SKind {
             SKind::Hospital => 25,
             SKind::Waterworks => 10,
             SKind::SewageWorks => 8,
+            SKind::GrainElevator => 4,
             SKind::SteelWorks => 160,
             SKind::RailYard => 60,
             SKind::Fairground => 30,

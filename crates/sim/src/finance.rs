@@ -296,6 +296,7 @@ impl World {
         if self.relief_until.is_some_and(|m| self.month < m) {
             l.grants += RELIEF_GRANT;
         }
+        l.grants += self.farm_aid();
         l.municipal = MUNICIPAL_PER_RESIDENT * self.population() as f64;
         l.bonds = self.bonds.iter().map(|b| b.payment).sum();
         l.overdraft = (-self.money).max(0.0) * OVERDRAFT_RATE;

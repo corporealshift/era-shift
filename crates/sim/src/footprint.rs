@@ -14,7 +14,7 @@ impl SKind {
     /// Width and depth in tiles, unturned.
     pub fn footprint(self) -> (usize, usize) {
         match self {
-            SKind::Police | SKind::Fire | SKind::Park => (1, 1),
+            SKind::Police | SKind::Fire | SKind::Park | SKind::GrainElevator => (1, 1),
             SKind::School | SKind::Hospital | SKind::Waterworks | SKind::Port | SKind::SewageWorks => (2, 1),
             SKind::College | SKind::Asylum => (2, 2),
             SKind::RailYard => (3, 1),
@@ -119,6 +119,9 @@ impl World {
         }
         if s == SKind::SewageWorks && !front.iter().any(|&j| self.tiles[j].kind == Kind::Water || self.tiles[j].bridge) {
             return Some("A sewage works must be on the water, to let out what it has treated".into());
+        }
+        if s == SKind::GrainElevator && !front.iter().any(|&j| self.tiles[j].kind.is_rail()) {
+            return Some("A grain elevator must stand beside the railway".into());
         }
         if s == SKind::RailYard && !front.iter().any(|&j| self.tiles[j].kind == Kind::Rail) {
             return Some("A rail yard must be beside the railway".into());

@@ -56,6 +56,8 @@ pub enum Model {
     Waterworks(u8),
     /// Settling tanks and a pump house (1915 on).
     SewageWorks,
+    /// A grain elevator: 0 the timber elevator, 1 concrete silos (1915 on).
+    GrainElevator(u8),
     /// Farmhouse, barn and yard, by era: 0 gable barn and windmill (1885),
     /// 1 gambrel barn, wooden silo and windmill (1900), 2 concrete silo and
     /// tractor shed (1915); and a variant 0..4 (barn paint, windmill).
@@ -131,6 +133,7 @@ impl Model {
                 | Model::Asylum
                 | Model::Waterworks(_)
                 | Model::SewageWorks
+                | Model::GrainElevator(_)
                 | Model::Farmstead(..)
                 | Model::Grounds(_)
         )
@@ -154,6 +157,8 @@ impl Model {
             Model::Waterworks(1),
             Model::Waterworks(2),
             Model::SewageWorks,
+            Model::GrainElevator(0),
+            Model::GrainElevator(1),
             Model::Farmstead(0, 0),
             Model::Farmstead(0, 1),
             Model::Farmstead(0, 2),
@@ -272,6 +277,7 @@ impl Model {
             Model::Asylum => asylum(&mut m),
             Model::Waterworks(t) => waterworks(&mut m, t),
             Model::SewageWorks => sewage_works(&mut m),
+            Model::GrainElevator(k) => grain_elevator(&mut m, k),
             Model::Farmstead(e, k) => farmstead(&mut m, e, k),
             Model::CropRows(r) => crop_rows(&mut m, r),
             Model::Sheaf => sheaf(&mut m),
@@ -3428,6 +3434,53 @@ fn prop(m: &mut Mesh, k: u8) {
             m.blob(v(0.0, 0.02, 0.0), [0.06, 0.035, 0.045], r);
             m.blob(v(0.045, 0.012, 0.02), [0.03, 0.02, 0.03], darken(r, 0.9));
         }
+    }
+}
+
+/// A grain elevator by the track, front (the road) toward +Z, the railway
+/// behind. Before 1915 the tall timber "prairie cathedral": a cribbed bin
+/// house with a cupola (the headhouse) on top, a driveway shed for the
+/// wagons, a spout over the track. After, a row of concrete silos with a
+/// headhouse on the end.
+fn grain_elevator(m: &mut Mesh, kind: u8) {
+    let iron = with(rgb(0.26, 0.28, 0.27), mat::METAL);
+    if kind == 0 {
+        let wall = with(rgb(0.62, 0.30, 0.20), mat::PLANKS);
+        let roof = with(rgb(0.40, 0.40, 0.42), mat::METAL);
+        // The bin house.
+        m.cuboid(v(-0.2, 0.0, -0.22), v(0.2, 0.95, 0.12), wall, wall);
+        m.gable(-0.22, -0.24, 0.22, 0.14, 0.95, 0.14, true, roof, wall);
+        // The cupola on the ridge.
+        m.cuboid(v(-0.08, 1.0, -0.12), v(0.08, 1.2, 0.02), wall, wall);
+        m.gable(-0.1, -0.14, 0.1, 0.04, 1.2, 0.07, true, roof, wall);
+        m.block(v(-0.04, 1.05, 0.021), v(0.04, 1.12, 0.026), WINDOW);
+        // Painted name band and a few small windows up the face.
+        m.block(v(-0.2, 0.72, 0.121), v(0.2, 0.8, 0.126), with(rgb(0.92, 0.90, 0.84), mat::PAINT));
+        for y in [0.3f32, 0.55] {
+            m.block(v(-0.03, y, 0.121), v(0.03, y + 0.06, 0.126), WINDOW);
+        }
+        // Driveway shed for the farmers' wagons.
+        m.cuboid(v(-0.26, 0.0, 0.12), v(0.18, 0.18, 0.36), wall, wall);
+        m.gable(-0.28, 0.1, 0.2, 0.38, 0.18, 0.08, false, roof, wall);
+        m.block(v(-0.12, 0.0, 0.361), v(0.04, 0.14, 0.366), DARK_WOOD);
+        // Spout over the track.
+        m.beam(v(0.0, 0.7, -0.22), v(0.0, 0.25, -0.46), 0.015, iron);
+    } else {
+        let concrete = CONCRETE;
+        // Four silos in a row along the track, the headhouse at the end.
+        for k in 0..4 {
+            let x = -0.3 + 0.18 * k as f32;
+            m.cylinder(x, -0.16, 0.0, 1.0, 0.09, 14, concrete, concrete);
+            m.cylinder(x, 0.02, 0.0, 1.0, 0.09, 14, concrete, concrete);
+        }
+        m.block(v(-0.4, 1.0, -0.26), v(0.24, 1.04, 0.12), concrete); // gallery deck
+        m.cuboid(v(0.24, 0.0, -0.26), v(0.44, 1.3, 0.12), concrete, concrete);
+        m.windows(v(0.24, 0.0, -0.26), v(0.44, 1.3, 0.12), 6, 1, 1, WINDOW);
+        m.block(v(-0.36, 1.04, -0.12), v(0.24, 1.12, -0.02), concrete); // conveyor gallery
+        // Truck dump shed in front, spout over the track behind.
+        let shed = with(rgb(0.55, 0.55, 0.52), mat::METAL);
+        m.cuboid(v(0.12, 0.0, 0.14), v(0.46, 0.16, 0.36), shed, shed);
+        m.beam(v(0.34, 0.9, -0.26), v(0.34, 0.25, -0.46), 0.015, iron);
     }
 }
 

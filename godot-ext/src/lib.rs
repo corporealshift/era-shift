@@ -58,7 +58,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 25] = [
+const TOOL_KEYS: [Key; 26] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -84,10 +84,11 @@ const TOOL_KEYS: [Key; 25] = [
     Key::K,
     Key::SEMICOLON,
     Key::APOSTROPHE,
+    Key::SLASH,
 ];
-const TOOL_LABELS: [&str; 25] = [
+const TOOL_LABELS: [&str; 26] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage", "/ Elevator",
 ];
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
@@ -152,7 +153,7 @@ fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
 /// The toolbar's groups, by index into `Tool::ALL`.
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
     ("Build", &[0, 1, 2, 3, 8, 9, 18, 21]),
-    ("Zone", &[4, 5, 6, 20]),
+    ("Zone", &[4, 5, 6, 20, 25]),
     ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 23, 24, 22]),
     ("Clear", &[7, 10]),
 ];
@@ -903,6 +904,22 @@ impl INode3D for EraCity {
                 (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
                 // --view yaw,pitch,dist,x,z: x and z in valley coordinates.
                 self.target = Vector3::new(p[3] + OX as f32, 0.0, p[4] + OY as f32);
+            }
+        }
+        // --build tool,x,y: use tool N (in toolbar order) at valley (x,y),
+        // staff whatever it builds, and look at it.
+        if let Some(spec) = arg("--build") {
+            let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if v.len() == 3 && v[0] < Tool::ALL.len() {
+                let i = era_sim::at(v[1], v[2]);
+                self.world.money = self.world.money.max(1e5);
+                let p = self.world.apply(Tool::ALL[v[0]], &[i]);
+                let a = self.world.anchor(i);
+                if let Kind::Service(s) = self.world.tiles[a].kind {
+                    self.world.tiles[a].staff = s.staff();
+                }
+                godot_print!("[build] {} at ({},{}): note {:?}", Tool::ALL[v[0]].name(), v[1], v[2], p.note);
+                (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new((i % W) as f32 + 0.5, 0.0, (i / W) as f32 + 0.5), 0.9, 0.5, 7.0);
             }
         }
         // --raise-rail x0,x1: raise the main line (valley row 26) between

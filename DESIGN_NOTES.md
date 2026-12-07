@@ -365,6 +365,31 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: the farm crisis and grain elevators (7 Dec 2026)
+
+- `farms::farm_price(year)`: 1.0, up to 1.25 in the Great War, 0.75
+  after the 1920-21 slump, 0.4 by 1932, back to 0.75 by 1940 and 1.1 in
+  the next war. It scales produce income, local and shipped.
+- Foreclosures (`farm_crisis`, each March while the price is under 0.6):
+  each farmstead is lost with a chance that rises as the price falls,
+  higher on poor soil; its fields go with it. Half its people come to
+  town (housing demand), half go west. `World::farms_foreclosed` counts
+  them. Once the price is back above 0.85, families take up abandoned
+  connected farms again.
+- The AAA (1933-41): federal grants of $0.6 a month per working field.
+  The Dust Bowl summers (1934, 1936): fields yield 40%, or 75% by the
+  river.
+- `SKind::GrainElevator` (`/`, 1x1, beside the railway, $1,100, 4 staff):
+  farms within 14 tiles get a 1.35x price and a floor of 0.65 (they store
+  the grain and sell later), which also keeps them above the foreclosure
+  line. They ship through it even without a depot nearby.
+- Art: `Model::GrainElevator(0)`, a red timber elevator with a cupola,
+  driveway shed and spout; `(1)` concrete silos with a headhouse (tech 2).
+- Balance: the 5-seed check is about unchanged (failure dates move a few
+  months either way). Produce is a small share of town income.
+- `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
+  and look at it.
+
 ## Done: raised rail (7 Dec 2026)
 
 - `Tile::rail_deck: Option<f32>`: the track's height on a viaduct, separate

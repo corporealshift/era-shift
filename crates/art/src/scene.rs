@@ -124,6 +124,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::Hospital => Model::Hospital,
                 SKind::Waterworks => Model::Waterworks(t.tech.min(2)),
                 SKind::SewageWorks => Model::SewageWorks,
+                SKind::GrainElevator => Model::GrainElevator((t.tech >= 2) as u8),
                 SKind::SteelWorks => Model::SteelWorks,
                 SKind::RailYard => {
                     return Some((

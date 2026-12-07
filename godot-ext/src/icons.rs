@@ -373,6 +373,14 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.36, 0.14, 0.66, 0.38, ink);
             c.poly(&[(0.32, 0.16), (0.51, 0.04), (0.7, 0.16)], ink);
         }
+        // Grain elevator: the tall bin house with its cupola, by the track.
+        25 => {
+            c.rect(0.3, 0.2, 0.7, 0.86, ink);
+            c.poly(&[(0.26, 0.22), (0.5, 0.06), (0.74, 0.22)], ink);
+            c.rect(0.42, 0.0, 0.58, 0.12, ink);
+            c.rect(0.34, 0.5, 0.66, 0.56, accent);
+            c.rect(0.04, 0.9, 0.96, 0.95, with_alpha(ink, 0.6));
+        }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }
     c.finish()

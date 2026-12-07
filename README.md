@@ -389,6 +389,15 @@ demand, or under 5% vacancy). The residents stay. So density spreads
 out from the depot, the main street and the tram lines, and the edges stay
 loose for a long time.
 
+**Streetcar suburbs.** From 1888 (the electric streetcar), homes zoned on or
+beside a streetcar line at least ten tiles from any depot, and away from
+the mills, are built as suburban houses whatever the land is worth: two-
+storey foursquares and bungalows with deep porches, set back behind a lawn
+and a hedge. They hold 8 people instead of a cottage's 6, pay 35% more in
+tax (clerks and their families), and are never replaced by rowhouses (deed
+restrictions). Running a line out into open country and zoning along it
+grows a suburb; in the motor age the detached house takes over.
+
 ## Farming
 
 The early town lives on the farms around it. Zone farmland (F) along a

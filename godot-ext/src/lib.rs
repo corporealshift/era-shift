@@ -905,6 +905,14 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3] + OX as f32, 0.0, p[4] + OY as f32);
             }
         }
+        // --look-suburb: point the camera at the first streetcar-suburb house.
+        if args.iter().any(|a| a == "--look-suburb") {
+            let w = &self.world;
+            if let Some(i) = (0..N).filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.suburb)).max_by_key(|&i| (0..N).filter(|&j| manhattan(i, j) <= 3 && w.tiles[j].building.as_ref().is_some_and(|b| b.suburb)).count()) {
+                godot_print!("[suburb] at ({},{})", i % W, i / W);
+                (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new((i % W) as f32 + 0.5, 0.0, (i / W) as f32 + 0.5), 0.5, 0.62, 9.0);
+            }
+        }
         // --sewers: a sewered street draining into the river above a waterworks.
         if args.iter().any(|a| a == "--sewers") {
             match era_sim::sewers::sewer_showcase(&mut self.world) {
@@ -2760,6 +2768,7 @@ fn tile_text(w: &World, i: usize) -> String {
     let (x, y) = (i % W, i / W);
     let head = match (&t.building, t.kind) {
         (Some(b), _) if b.abandoned => format!("Abandoned {}", b.kind.name()),
+        (Some(b), _) if b.suburb => "Streetcar-suburb house (deed-restricted: stays a house; its people ride the cars to work)".to_string(),
         (Some(b), _) => b.kind.name().to_string(),
         (None, Kind::Lot(z)) => format!("{z:?} zone (empty)"),
         (None, Kind::Service(s)) if w.site_of(i).w * w.site_of(i).h > 1 => format!("{} ({}x{})", s.name(), w.site_of(i).w, w.site_of(i).h),

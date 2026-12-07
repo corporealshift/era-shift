@@ -223,11 +223,19 @@ pub struct Building {
     /// the kind's own era, 2.. for the later looks of the motor-age kinds.
     #[serde(default)]
     pub style: u8,
+    /// A streetcar-suburb house: see `density::suburb_site`.
+    #[serde(default)]
+    pub suburb: bool,
 }
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0 }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false }
+    }
+    /// Capacity at its level (a suburb house is roomier than a cottage).
+    pub fn level_cap(&self) -> u16 {
+        let c = level_capacity(self.kind, self.level);
+        if self.suburb { (c as f32 * density::SUBURB_CAP as f32 / self.kind.capacity() as f32).round() as u16 } else { c }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -647,6 +655,9 @@ pub struct World {
     /// Where the sewers empty, this month.
     #[serde(skip)]
     pub discharges: Vec<sewers::Discharge>,
+    /// The first streetcar suburb has been announced.
+    #[serde(default)]
+    pub suburb_said: bool,
     /// The town has been told its waterworks drinks its sewage.
     #[serde(default)]
     pub sewage_warned: bool,
@@ -745,13 +756,13 @@ pub fn on_edge(i: usize) -> bool {
     x == 0 || y == 0 || x == W - 1 || y == H - 1
 }
 
-fn manhattan(a: usize, b: usize) -> usize {
+pub fn manhattan(a: usize, b: usize) -> usize {
     let (ax, ay) = ((a % W) as i32, (a / W) as i32);
     let (bx, by) = ((b % W) as i32, (b / W) as i32);
     ((ax - bx).abs() + (ay - by).abs()) as usize
 }
 
-fn within(i: usize, r: i32) -> impl Iterator<Item = (usize, i32)> {
+pub fn within(i: usize, r: i32) -> impl Iterator<Item = (usize, i32)> {
     let (x, y) = ((i % W) as i32, (i / W) as i32);
     (-r..=r).flat_map(move |dy| {
         (-r..=r).filter_map(move |dx| {
@@ -809,6 +820,7 @@ impl World {
             bodies: (Vec::new(), Vec::new()),
             discharges: Vec::new(),
             sewage_warned: false,
+            suburb_said: false,
             farm_released: 0,
             food_income: 0.0,
             infill_total: 0,
@@ -2468,6 +2480,17 @@ impl World {
             }
             let mut b = Building::new(kind);
             b.style = self.style_now();
+            if kind == BKind::Cottage && self.suburb_site(i) {
+                b.suburb = true;
+                b.cap = density::SUBURB_CAP;
+                if !self.suburb_said {
+                    self.suburb_said = true;
+                    let (x, y) = (i % W, i / W);
+                    self.say(&format!(
+                        "A streetcar suburb is starting at ({x},{y}): clerks and their families build roomy houses on quiet lots out along the line and ride the cars in to work."
+                    ));
+                }
+            }
             if kind == BKind::Farm {
                 b.occ = 1; // hands come month by month
             }
@@ -2717,7 +2740,7 @@ impl World {
             if b.level > 1 && b.condition < 0.3 {
                 b.level -= 1;
                 b.streak = 0;
-                b.cap = level_capacity(b.kind, b.level);
+                b.cap = b.level_cap();
                 let lost = b.occ.saturating_sub(b.cap);
                 b.occ = b.occ.min(b.cap);
                 if b.kind.zone() == Zone::Res {
@@ -2733,7 +2756,7 @@ impl World {
             if b.streak >= LEVEL_MONTHS[(b.level - 1) as usize] {
                 b.level += 1;
                 b.streak = 0;
-                b.cap = level_capacity(b.kind, b.level);
+                b.cap = b.level_cap();
                 b.condition = (b.condition + 0.1).min(1.0);
                 ups += 1;
             }

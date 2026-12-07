@@ -11,6 +11,8 @@ pub enum Model {
     Detached(u8, u8),
     /// A rail-era cottage on a big lot: variant, level.
     Cottage(u8, u8),
+    /// A streetcar-suburb house (variant, level).
+    Suburban(u8, u8),
     Apartment(u8, u8),
     /// Later styles of the motor-age kinds: (style 0..4, variant, level).
     /// Style 0 1940s-50s, 1 1960s-70s, 2 1980s-90s, 3 2000s-10s.
@@ -101,6 +103,7 @@ impl Model {
                 | Model::Tenement(..)
                 | Model::Detached(..)
                 | Model::Cottage(..)
+                | Model::Suburban(..)
                 | Model::Apartment(..)
                 | Model::Mill(..)
                 | Model::Factory(..)
@@ -195,6 +198,7 @@ impl Model {
                     Model::Tenement(k, l),
                     Model::Detached(k, l),
                     Model::Cottage(k, l),
+                    Model::Suburban(k, l),
                     Model::Apartment(k, l),
                     Model::Shop(k, l),
                     Model::Store(k, l),
@@ -240,6 +244,7 @@ impl Model {
             Model::Tenement(v, l) => tenement(&mut m, v, l),
             Model::Detached(v, l) => detached(&mut m, v, l),
             Model::Cottage(v, l) => cottage(&mut m, v, l),
+            Model::Suburban(v, l) => suburban(&mut m, v, l),
             Model::Apartment(v, l) => apartment(&mut m, v, l),
             Model::Mill(v, l) => mill(&mut m, v, l),
             Model::Factory(v, l) => factory(&mut m, v, l),
@@ -960,6 +965,61 @@ fn tenement_dumbbell(m: &mut Mesh, var: u8, lvl: u8) {
 /// picket fence, kitchen garden, a fruit tree, the privy and a washing
 /// line. Level 2 adds a kitchen wing at the back, level 3 a dormer and a
 /// veranda. The road is toward +Z.
+/// A streetcar-suburb house: a two-storey foursquare (or, every third, a
+/// low bungalow) under a hipped roof, a deep porch across the front, set
+/// back behind a lawn and a clipped hedge.
+fn suburban(m: &mut Mesh, var: u8, lvl: u8) {
+    let brick = var % 5 == 4;
+    let wall = if brick { BRICKS[(var as usize / 5) % 4] } else { CLAPBOARD[(var as usize + 1) % 4] };
+    let roof = HOUSE_ROOFS[(var as usize + 1) % 4];
+    let bungalow = var % 3 == 2;
+    let (x0, z0, x1, z1) = (-0.24, -0.2, 0.2, 0.14);
+    let h = if bungalow { 0.12 } else { 0.24 };
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), if bungalow { 1 } else { 2 }, 2, 2, WINDOW);
+    m.hip(x0 - 0.03, z0 - 0.03, x1 + 0.03, z1 + 0.03, h, if bungalow { 0.09 } else { 0.11 }, roof);
+    // A dormer in the front of the roof.
+    if !bungalow || lvl >= 2 {
+        let (dx0, dx1) = (-0.07, 0.03);
+        m.cuboid(v(dx0, h, z1 - 0.06), v(dx1, h + 0.06, z1 - 0.01), wall, wall);
+        m.hip(dx0 - 0.01, z1 - 0.07, dx1 + 0.01, z1, h + 0.06, 0.03, roof);
+        m.block(v(dx0 + 0.025, h + 0.012, z1 - 0.009), v(dx1 - 0.025, h + 0.048, z1 - 0.005), WINDOW);
+    }
+    let cx = -0.02;
+    door(m, cx, z1, 0.045, 0.1, DARK_WOOD);
+    // The porch: floor, posts on stone piers, its own low roof.
+    let pz = z1 + 0.11;
+    m.block(v(x0, 0.0, z1), v(x1, 0.03, pz), WOOD);
+    for x in [x0 + 0.01, cx - 0.1, cx + 0.08, x1 - 0.03] {
+        m.block(v(x - 0.005, 0.0, pz - 0.025), v(x + 0.025, 0.05, pz - 0.0), STONE);
+        m.block(v(x, 0.05, pz - 0.02), v(x + 0.02, 0.11, pz - 0.005), TRIM);
+    }
+    m.quad_out(v(x0 - 0.01, 0.125, z1), v(x1 + 0.01, 0.125, z1), v(x1 + 0.01, 0.105, pz + 0.01), v(x0 - 0.01, 0.105, pz + 0.01), roof, v(cx, 0.0, z1 + 0.05));
+    m.block(v(x0 - 0.01, 0.1, pz - 0.01), v(x1 + 0.01, 0.11, pz + 0.01), TRIM);
+    m.block(v(cx - 0.04, 0.0, pz), v(cx + 0.04, 0.015, pz + 0.04), STONE); // steps
+    // A chimney up the side.
+    m.block(v(x1 - 0.01, 0.0, -0.06), v(x1 + 0.03, h + 0.15, -0.02), with(rgb(0.55, 0.3, 0.22), mat::BRICK));
+    if lvl >= 3 {
+        // A sleeping porch over the back.
+        m.cuboid(v(x0 + 0.04, 0.0, z0 - 0.1), v(x1 - 0.08, h * 0.8, z0), wall, wall);
+        m.windows(v(x0 + 0.04, 0.0, z0 - 0.1), v(x1 - 0.08, h * 0.8, z0), 1, 3, 1, WINDOW);
+        m.hip(x0 + 0.03, z0 - 0.11, x1 - 0.07, z0 + 0.01, h * 0.8, 0.04, roof);
+    }
+    // Lawn, a path to the street, and a clipped hedge along the front.
+    let lawn = with(rgb(0.36, 0.58, 0.28), mat::GRASS);
+    m.block(v(-0.47, 0.0, 0.27), v(0.47, 0.004, 0.44), lawn);
+    m.block(v(cx - 0.03, 0.0, pz + 0.04), v(cx + 0.03, 0.006, 0.47), rgb(0.66, 0.62, 0.55));
+    let hedge = with(rgb(0.22, 0.40, 0.18), mat::FOLIAGE);
+    for (a, b) in [(-0.47f32, cx - 0.06), (cx + 0.06, 0.47)] {
+        m.block(v(a, 0.0, 0.43), v(b, 0.05, 0.47), hedge);
+    }
+    // A shade tree on the lawn.
+    if var % 2 == 0 {
+        m.cylinder(0.33, 0.33, 0.0, 0.12, 0.012, 6, DARK_WOOD, DARK_WOOD);
+        m.lump(v(0.33, 0.18, 0.33), [0.09, 0.08, 0.09], 300 + var as u32, with(rgb(0.30, 0.50, 0.22), mat::FOLIAGE));
+    }
+}
+
 fn cottage(m: &mut Mesh, var: u8, lvl: u8) {
     let brick = var % 4 == 3;
     let wall = if brick { BRICKS[(var as usize / 4) % 4] } else { CLAPBOARD[var as usize % 4] };

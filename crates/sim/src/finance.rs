@@ -253,7 +253,10 @@ impl World {
         for (i, t) in self.tiles.iter().enumerate() {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
-                    Zone::Res => l.homes += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64) * wages * rate,
+                    Zone::Res => {
+                        let class = if b.suburb { density::SUBURB_TAX } else { 1.0 };
+                        l.homes += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64) * wages * rate * class
+                    }
                     _ => l.business += b.occ as f64 * 0.15 * (0.9 + 0.1 * b.level as f64) * rate,
                 }
             }

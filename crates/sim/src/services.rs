@@ -334,6 +334,10 @@ impl World {
                 }
                 continue;
             }
+            // Only the services that answer calls cover lots by response time.
+            if s.reach() <= 0.0 {
+                continue;
+            }
             // School buses (the 1945 generation on) bring pupils from further.
             let limit = if s == SKind::School && self.tiles[i].tech >= 3 { s.reach() * 1.5 } else { s.reach() };
             let reached = self.response(i, limit);
@@ -603,7 +607,7 @@ impl World {
                 b.fire = 0;
                 b.ruin = true;
                 b.level = 1;
-                b.cap = kind.capacity();
+                b.cap = b.level_cap();
                 self.tiles[c].burn = 24;
                 self.tiles[c].employed = 0;
                 self.tiles[c].eff_jobs = 0;

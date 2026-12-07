@@ -871,14 +871,18 @@ fn hospitals_cut_epidemic_risk_and_parks_lift_desirability() {
     w.tiles[i].health = 1.0;
     assert!(w.epidemic_risk(i) < r0 * 0.2);
     // Park next to a home: desirability goes up next month.
-    let home = (0..N).find(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && !b.abandoned)).unwrap();
+    // (By jobless residents, who staff the park.)
+    let home = jobless_home(&w);
     let spot = within(home, 2).map(|(j, _)| j).find(|&j| w.tiles[j].kind == Kind::Empty && neighbors(j).any(|k| w.tiles[k].kind.is_road()));
     if let Some(spot) = spot {
         let d0 = w.tiles[home].desir;
         w.money = 1e6;
         w.apply(Tool::Service(SKind::Park), &[spot]);
         assert_eq!(w.tiles[spot].kind, Kind::Service(SKind::Park));
-        w.tick();
+        let m = w.month;
+        while w.month == m {
+            w.tick();
+        }
         assert!(w.tiles[home].park > 0.0);
         assert!(w.tiles[home].desir > d0 - 0.05, "{d0} -> {}", w.tiles[home].desir);
     }
@@ -1748,7 +1752,13 @@ fn big_services_cover_several_tiles_and_go_as_one() {
     w.money = 1e6;
     w.college_unlocked = true;
     // A college takes two by two, facing a road from any side.
-    let spot = (0..N).find(|&i| w.plan(Tool::Service(SKind::College), &[i]).note.is_none() && !w.plan(Tool::Service(SKind::College), &[i]).ops.is_empty()).unwrap();
+    // Near the most jobless, who take its jobs.
+    let jobless = jobless_home(&w);
+    let spot = (0..N)
+        .filter(|&i| manhattan(i, jobless) < 12)
+        .filter(|&i| w.plan(Tool::Service(SKind::College), &[i]).note.is_none() && !w.plan(Tool::Service(SKind::College), &[i]).ops.is_empty())
+        .min_by_key(|&i| manhattan(i, jobless))
+        .unwrap();
     let p = w.apply(Tool::Service(SKind::College), &[spot]);
     let site = p.site.unwrap();
     assert_eq!((site.w, site.h), (2, 2));
@@ -1756,7 +1766,7 @@ fn big_services_cover_several_tiles_and_go_as_one() {
     assert!(tiles.contains(&spot));
     assert_eq!(tiles.iter().filter(|&&i| w.tiles[i].kind == Kind::Service(SKind::College)).count(), 1);
     assert!(tiles.iter().all(|&i| w.service_at(i) == Some(SKind::College) && w.anchor(i) == site.anchor));
-    for _ in 0..3 {
+    for _ in 0..3 * STEPS_PER_MONTH {
         w.tick();
         if w.tiles[site.anchor].staff > 0 {
             break;
@@ -1908,4 +1918,30 @@ fn sewers_drain_into_the_river_and_foul_the_intakes_downstream() {
     assert!(w.tiles[tap].water_q > q1 + (q0 - q1) * 0.7, "treated: {q1} -> {}", w.tiles[tap].water_q);
     // Upstream of an outfall the river is clean.
     assert_eq!(w.sewage_at(at(20, 50)), 0.0);
+}
+
+/// The home with the most residents out of work.
+fn jobless_home(w: &World) -> usize {
+    (0..N)
+        .filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && !b.abandoned))
+        .max_by_key(|&i| w.tiles[i].building.as_ref().unwrap().occ.saturating_sub(w.tiles[i].employed))
+        .unwrap()
+}
+
+#[test]
+fn streetcar_suburbs_grow_out_along_the_lines() {
+    let w = grown_demo(1, 1912);
+    let subs: Vec<usize> = (0..N).filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.suburb)).collect();
+    assert!(!subs.is_empty(), "the demo town's tram lines grow suburbs");
+    let depots: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Depot).collect();
+    for &i in &subs {
+        let b = w.tiles[i].building.as_ref().unwrap();
+        assert_eq!(b.kind, BKind::Cottage);
+        assert!(b.cap >= density::SUBURB_CAP, "roomier than a cottage");
+        assert!(within(i, 1).any(|(j, _)| w.tiles[j].streetcar), "on the line");
+        assert!(depots.iter().all(|&d| manhattan(d, i) >= density::SUBURB_FROM_DEPOT), "out of walking reach of the depot");
+    }
+    // Near the depot, homes are the ordinary kind.
+    assert!((0..N).any(|i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && !b.suburb)));
+    assert!(w.log.iter().any(|m| m.contains("streetcar suburb")));
 }

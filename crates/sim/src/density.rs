@@ -19,6 +19,15 @@ pub const LV_ROWHOUSE: f32 = 0.35;
 /// ... tenements (rail era) or apartment blocks (motor age).
 pub const LV_TENEMENT: f32 = 0.65;
 pub const LV_APARTMENT: f32 = 0.6;
+/// Streetcar suburbs: houses built along a tram line out of walking reach
+/// of the depot and the mills (from 1888, the electric streetcar) hold more
+/// people than a cottage, pay more in tax, and keep their low density (deed
+/// restrictions: they are never replaced by rowhouses).
+pub const SUBURB_YEAR: i32 = 1888;
+pub const SUBURB_CAP: u16 = 8;
+pub const SUBURB_FROM_DEPOT: usize = 10;
+pub const SUBURB_TAX: f64 = 1.35;
+
 /// Chance a month that a qualifying home is replaced, and the most per month.
 pub const INFILL_P: f32 = 0.06;
 pub const INFILL_MAX: u32 = 4;
@@ -90,9 +99,27 @@ impl World {
         }
     }
 
+    /// Whether a rail-era home on lot i would be a streetcar-suburb house:
+    /// on or beside a streetcar line, well away from the depot and the
+    /// mills.
+    pub fn suburb_site(&self, i: usize) -> bool {
+        if self.year() < SUBURB_YEAR || self.era() != Era::Rail {
+            return false;
+        }
+        if !within(i, 1).any(|(j, _)| self.tiles[j].streetcar) {
+            return false;
+        }
+        let far = (0..N).filter(|&d| self.tiles[d].kind == Kind::Depot).all(|d| manhattan(d, i) >= SUBURB_FROM_DEPOT);
+        let mills = within(i, 4).any(|(j, _)| self.tiles[j].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Ind));
+        far && !mills
+    }
+
     /// The home that suits lot `i` today.
     pub fn home_for(&self, i: usize, motor: bool) -> BKind {
         let t = &self.tiles[i];
+        if !motor && self.suburb_site(i) {
+            return BKind::Cottage;
+        }
         // Nobody builds denser where nobody wants to live.
         let lv = if t.desir < 0.35 { t.land_value.min(LV_ROWHOUSE - 0.01) } else { t.land_value };
         if motor {
@@ -124,7 +151,7 @@ impl World {
             if b.kind.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin {
                 continue;
             }
-            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || t.desir < 0.4 {
+            if b.suburb || b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || t.desir < 0.4 {
                 continue;
             }
             let want = self.home_for(i, motor);

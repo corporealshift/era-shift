@@ -93,6 +93,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Rowhouse => Model::Rowhouse(variant(i), l),
                 BKind::Tenement => Model::Tenement(variant(i), l),
                 BKind::Detached => Model::Detached(variant(i), l),
+                BKind::Cottage if b.suburb => Model::Suburban(variant(i), l),
                 BKind::Cottage => Model::Cottage(variant(i), l),
                 BKind::Apartment => Model::Apartment(variant(i), l),
                 BKind::Mill => Model::Mill(variant(i) % WORKS_VARIANTS, l),

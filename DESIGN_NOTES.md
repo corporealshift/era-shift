@@ -365,6 +365,26 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: streetcar suburbs (7 Dec 2026)
+
+- `Building::suburb`. `density::suburb_site(i)`: rail era from 1888, a
+  streetcar on the lot's tile or one beside it, every depot at least 10 tiles
+  away, no workplace within 4. `home_for` then gives a cottage whatever the
+  land value, and growth marks it a suburb house with capacity 8 (levels
+  scale from that via `Building::level_cap`). They pay `SUBURB_TAX` 1.35 on
+  home tax and are skipped by infill. One-time message on the first.
+- Art: `Model::Suburban(v, l)`: foursquare or (every third) bungalow,
+  hipped roof, dormer, deep porch on stone piers, lawn, hedge, a shade
+  tree; a sleeping porch at level 3. Tile info names it. `--look-suburb`
+  aims the camera at the thickest cluster.
+- Balance (5 seeds to 1941): the levers strategy still 5/5; selective +
+  retrofit without levers 3/5 (was 2/5); the failing strategies fail a little
+  later (modern: 1932-33 -> 1933-35). Two tests picked the first valid site
+  in index order (the town's far corner) and relied on jobless workers
+  reaching it; they now pick a site by the most jobless home.
+- Also: services with no response reach (sewage works, malls) skip the
+  coverage-by-response step explicitly.
+
 ## Done: sewers and river water intakes (7 Dec 2026)
 
 - `sewers.rs`. `Tile::sewer` (streets) and `Tile::sewered` (lots), the

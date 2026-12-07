@@ -365,6 +365,36 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: sewers and river water intakes (7 Dec 2026)
+
+- `sewers.rs`. `Tile::sewer` (streets) and `Tile::sewered` (lots), the
+  Sewer tool (`;`, a line tool like levees, $30/tile, 0.15/mo) and
+  `SKind::SewageWorks` (`'`, 1915, 2x1 on the water). Monthly
+  `compute_sewers` (before `compute_water`) finds each network; it drains to
+  a staffed sewage works beside it, or else to its lowest outfall (a sewered
+  street beside water); a network with neither does nothing. Each records a
+  `Discharge` (people's worth of sewage, treated or not).
+- Bodies of water (`water_bodies`, flood-filled monthly with bridges counted
+  as water): the sea is a body that reaches the map edge and isn't a river.
+  `sewage_at(tile)`: river tiles get what is upstream (lower x), halving
+  every 24 tiles; lakes spread it by distance; the sea, nothing.
+- Intakes: a waterworks next to river or lake water draws from it, and its
+  quality drops by 0.9 x fouling x what its technology passes (1, 0.5,
+  0.12). Otherwise deep wells: 65% capacity, no sewage.
+- Health: sewered lots keep 55% of the well risk and 40% of the crowding
+  term in `epidemic_risk`. The waterborne outbreak hint names sewage in the
+  intake; a one-time warning when sewage first reaches an intake.
+- Art: manhole covers on sewered streets, a murky scum on fouled water,
+  a sewage works model (pump house, two settling tanks, aeration channel),
+  a Sewers overlay, tile info for intakes, outfalls and sewered lots,
+  `--sewers` showcase. Reports: a Sewers row in Residents served (a
+  warning on the card, never red).
+- Balance: the 5-seed report runs are identical (the report mayor builds no
+  sewers, and the demo map has no river, so its waterworks keeps its wells'
+  full capacity well inside its load). Deep wells' 65% only bites a works
+  serving more than 1,300 people in 1885. Untuned: whether players will bother
+  with sewers before a waterworks; they pay off mainly in tenement districts.
+
 ## Done: reporting screens (7 Dec 2026)
 
 - Sim (`reports.rs`): `World::records` gets a `Record` every month

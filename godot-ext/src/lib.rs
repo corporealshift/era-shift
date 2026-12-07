@@ -58,7 +58,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 23] = [
+const TOOL_KEYS: [Key; 25] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -82,10 +82,12 @@ const TOOL_KEYS: [Key; 23] = [
     Key::F,
     Key::J,
     Key::K,
+    Key::SEMICOLON,
+    Key::APOSTROPHE,
 ];
-const TOOL_LABELS: [&str; 23] = [
+const TOOL_LABELS: [&str; 25] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage",
 ];
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
@@ -151,7 +153,7 @@ fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
     ("Build", &[0, 1, 2, 3, 8, 9, 18, 21]),
     ("Zone", &[4, 5, 6, 20]),
-    ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 22]),
+    ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 23, 24, 22]),
     ("Clear", &[7, 10]),
 ];
 const OVERLAY_KEYS: [Key; 13] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A, Key::S, Key::D];
@@ -901,6 +903,23 @@ impl INode3D for EraCity {
                 (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
                 // --view yaw,pitch,dist,x,z: x and z in valley coordinates.
                 self.target = Vector3::new(p[3] + OX as f32, 0.0, p[4] + OY as f32);
+            }
+        }
+        // --sewers: a sewered street draining into the river above a waterworks.
+        if args.iter().any(|a| a == "--sewers") {
+            match era_sim::sewers::sewer_showcase(&mut self.world) {
+                Some(c) => {
+                    let w = &self.world;
+                    godot_print!("[sewers] at ({},{}) discharges {:?}", c % W, c / W, w.discharges);
+                    for i in 0..N {
+                        if w.tiles[i].kind == Kind::Service(SKind::Waterworks) {
+                            godot_print!("[sewers] works ({},{}) intake {:?} sewage {:.2}", i % W, i / W, w.intake(i), w.intake_sewage(i));
+                        }
+                    }
+                    (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new((c % W) as f32 + 2.0, 0.0, (c / W) as f32), 0.35, 0.8, 22.0);
+                    self.terrain_key = None;
+                }
+                None => godot_print!("[sewers] no room by a river on this map"),
             }
         }
         if args.iter().any(|a| a == "--bridges") {
@@ -2728,6 +2747,10 @@ fn gallery_instances() -> Vec<era_art::Instance> {
 }
 
 /// Multi-line description of a tile for the side panel.
+fn neighbors_wet(w: &World, i: usize) -> bool {
+    era_sim::traffic::neighbors(i).any(|j| w.tiles[j].kind == Kind::Water || w.tiles[j].bridge)
+}
+
 fn tile_text(w: &World, i: usize) -> String {
     // Part of a big building: show the building.
     if let Kind::Annex(a) = w.tiles[i].kind {
@@ -2805,7 +2828,40 @@ fn tile_text(w: &World, i: usize) -> String {
             if t.fouled > 0 {
                 s += "Flooded: the supply is fouled\n";
             }
+            match w.intake(i) {
+                era_sim::sewers::Intake::Fresh(at) => {
+                    let what = if w.tiles[at].river { "the river" } else { "the lake" };
+                    let foul = w.intake_sewage(i);
+                    if foul > 0.02 {
+                        s += &format!("Draws from {what}: SEWAGE in the intake ({:.0}% fouled; filters and chlorine take some out)\n", foul * 100.0);
+                    } else {
+                        s += &format!("Draws from {what}: clean\n");
+                    }
+                }
+                era_sim::sewers::Intake::DeepWells => {
+                    s += &format!("No river or lake beside it: deep wells, {:.0}% of the water a river works gives, safe from sewage\n", era_sim::sewers::WELLS_CAPACITY * 100.0);
+                }
+            }
         }
+        if sk == SKind::SewageWorks {
+            let d = w.discharges.iter().find(|d| d.treated && w.around(i).contains(&d.at));
+            match d {
+                Some(d) => s += &format!("Treats the sewage of its sewers ({:.0} people's worth still goes out untreated)\n", d.people),
+                None => s += "No sewers drain to it yet: lay a sewer (;) along the street beside it\n",
+            }
+        }
+    }
+    if t.kind.is_road() && t.sewer {
+        s += if neighbors_wet(w, i) { "Sewer under the street, with its outfall here\n" } else { "Sewer under the street\n" };
+    }
+    if t.kind == Kind::Water && !w.bodies.1.is_empty() {
+        let foul = w.sewage_at(i);
+        if foul > 30.0 {
+            s += &format!("Sewage in the water (about {foul:.0} people's)\n");
+        }
+    }
+    if t.building.is_some() {
+        s += if t.sewered { "On the sewers\n" } else { "Privy in the yard (no sewer)\n" };
     }
     if t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res) {
         if t.water > 0.05 {

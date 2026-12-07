@@ -61,6 +61,10 @@ impl World {
             // A flood over the works fouls an open reservoir; filters cope
             // better, and chlorine nearly always.
             let quality = if t.fouled > 0 { [0.1, 0.5, 0.85][tech] } else { WATER_QUALITY[tech] };
+            // Sewage in the river or lake it draws from, less what the
+            // filters and chlorine take out.
+            let quality = quality * (1.0 - 0.9 * self.intake_sewage(w) * sewers::INTAKE_PASS[tech]);
+            let capacity = WATER_CAPACITY[tech] * if self.intake(w) == sewers::Intake::DeepWells { sewers::WELLS_CAPACITY } else { 1.0 };
             // Mains: breadth-first along roads from the works' frontage.
             let mut dist = vec![u32::MAX; N];
             let mut q = VecDeque::new();
@@ -98,7 +102,7 @@ impl World {
                 .filter_map(|&l| self.tiles[l].building.as_ref())
                 .map(|b| if b.kind.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 })
                 .sum();
-            let eff = staffing * (WATER_CAPACITY[tech] / load.max(1.0)).min(1.0);
+            let eff = staffing * (capacity / load.max(1.0)).min(1.0);
             for &l in &lots {
                 let t = &mut self.tiles[l];
                 if eff > t.water || (eff >= t.water * 0.95 && quality > t.water_q) {
@@ -135,6 +139,10 @@ impl World {
             .count();
         if mills >= 2 {
             well *= 1.25;
+        }
+        // Sewers take the privies away from beside the well.
+        if t.sewered {
+            well *= sewers::SEWERED_WELL;
         }
         let piped = 1.0 - t.water_q;
         t.water * piped + (1.0 - t.water) * well

@@ -531,7 +531,15 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
         match t.kind {
             Kind::Water => {
                 let shade = 0.92 + 0.08 * hash01(i, 2);
+                // Sewage clouds the water below an outfall.
+                let foul = if w.bodies.1.is_empty() { 0.0 } else { (w.sewage_at(i) / sewers::SEWAGE_FOUL).min(1.0) };
                 m.flat(x0, z0, x1, z1, WATER_Y, tint(darken(WATER, shade)));
+                // Sewage clouds the water below an outfall: a scum on the
+                // surface, thinning downstream.
+                if foul > 0.06 {
+                    let murk = mix([0.30, 0.42, 0.44, 1.0], [0.40, 0.34, 0.18, 1.0], foul.sqrt());
+                    m.flat(x0, z0, x1, z1, WATER_Y + 0.03, tint(murk));
+                }
                 // Banks where the land drops into the water (shortened where
                 // the land's corner is cut back).
                 let bank = [0.55, 0.48, 0.36, 1.0];
@@ -857,6 +865,11 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         tint(col)
                     };
                     m.flat(x0, z0, x1, z1, 0.004, col);
+                    // A manhole cover over the sewer.
+                    if t.sewer {
+                        let iron = tint([0.20, 0.20, 0.21, 1.0]);
+                        m.flat(cx + 0.14, cz + 0.14, cx + 0.26, cz + 0.26, 0.0068, iron);
+                    }
                     // Along the street: wheel ruts in the dirt, courses of setts.
                     let horizontal = {
                         let mut h = neighbors(i)

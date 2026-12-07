@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 23] = [
+const TOOL_KEYS: [KeyCode; 25] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -68,11 +68,13 @@ const TOOL_KEYS: [KeyCode; 23] = [
     KeyCode::F,
     KeyCode::J,
     KeyCode::K,
+    KeyCode::Semicolon,
+    KeyCode::Apostrophe,
 ];
-const TOOL_KEY_LABELS: [&str; 23] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J", "K"];
-const TOOL_SHORT: [&str; 23] = [
+const TOOL_KEY_LABELS: [&str; 25] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J", "K", ";", "'"];
+const TOOL_SHORT: [&str; 25] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land", "Mall",
+    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land", "Mall", "Sewer", "Sewage",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -85,6 +87,7 @@ fn service_color(s: SKind) -> Color {
         SKind::Park => Color::new(0.25, 0.60, 0.25, 1.0),
         SKind::Hospital => Color::new(0.92, 0.92, 0.92, 1.0),
         SKind::Waterworks => Color::new(0.30, 0.55, 0.85, 1.0),
+        SKind::SewageWorks => Color::new(0.45, 0.42, 0.25, 1.0),
         SKind::SteelWorks => Color::new(0.35, 0.25, 0.22, 1.0),
         SKind::RailYard => Color::new(0.45, 0.40, 0.35, 1.0),
         SKind::Fairground => Color::new(0.95, 0.80, 0.40, 1.0),
@@ -104,6 +107,7 @@ fn service_letter(s: SKind) -> &'static str {
         SKind::Park => "*",
         SKind::Hospital => "+",
         SKind::Waterworks => "~",
+        SKind::SewageWorks => "s",
         SKind::SteelWorks => "W",
         SKind::RailYard => "Y",
         SKind::Fairground => "E",
@@ -198,6 +202,7 @@ fn tool_color(t: Tool) -> Color {
     match t {
         Tool::Road | Tool::Widen | Tool::ElevatedRoad => Color::new(0.45, 0.45, 0.45, 1.0),
         Tool::Levee => Color::new(0.40, 0.55, 0.30, 1.0),
+        Tool::Sewer => Color::new(0.45, 0.42, 0.25, 1.0),
         Tool::Rail | Tool::RemoveRail => Color::new(0.45, 0.32, 0.22, 1.0),
         Tool::Depot => Color::new(0.50, 0.30, 0.55, 1.0),
         Tool::Streetcar => Color::new(0.85, 0.68, 0.15, 1.0),

@@ -1849,3 +1849,63 @@ fn reports_keep_a_record_every_month_and_sum_the_years_books() {
     assert_eq!(b.records.len(), 30);
     assert_eq!(b.books.len(), w.books.len());
 }
+
+#[test]
+fn sewers_drain_into_the_river_and_foul_the_intakes_downstream() {
+    let (mut w, deep) = water_town();
+    // A second waterworks on the riverbank downstream (east) of the street.
+    w.apply(Tool::Road, &[at(42, 51), at(42, 52), at(42, 53)]);
+    let river_works = at(40, 51);
+    let p = w.apply(Tool::Service(SKind::Waterworks), &[river_works]);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    w.tiles[river_works].eff_jobs = 10;
+    w.tiles[river_works].staff = 10;
+    let tap = at(44, 53);
+    w.tiles[tap].kind = Kind::Lot(Zone::Res);
+    w.tiles[tap].building = Some(Building::new(BKind::Cottage));
+    for x in [28, 34] {
+        for y in [53, 55] {
+            w.tiles[at(x, y)].building.as_mut().unwrap().occ = 400;
+        }
+    }
+    w.compute_sewers();
+    w.compute_water();
+    assert_eq!(w.intake(deep), sewers::Intake::DeepWells, "no river beside it");
+    assert!(matches!(w.intake(river_works), sewers::Intake::Fresh(_)));
+    let (q0, deep_q) = (w.tiles[tap].water_q, w.tiles[at(28, 53)].water_q);
+    assert!(q0 > 0.4);
+    let home = at(28, 53);
+    let risk0 = w.water_risk(at(34, 55));
+    // A sewer that reaches no water drains nothing.
+    let street: Vec<usize> = (24..=36).map(|x| at(x, 54)).collect();
+    let p = w.apply(Tool::Sewer, &street);
+    assert!(p.note.as_deref().is_some_and(|n| n.contains("nowhere")), "{:?}", p.note);
+    w.compute_sewers();
+    assert!(!w.tiles[home].sewered && w.discharges.is_empty());
+    // Run it out to the river upstream of the intake.
+    let lane = [at(30, 51), at(30, 52), at(30, 53)];
+    w.apply(Tool::Road, &lane);
+    w.apply(Tool::Sewer, &lane);
+    w.compute_sewers();
+    w.compute_water();
+    assert!(w.tiles[home].sewered && w.tiles[at(34, 55)].sewered);
+    assert_eq!(w.discharges.len(), 1);
+    assert!(!w.discharges[0].treated);
+    assert!(w.water_risk(at(34, 55)) < risk0 * 0.7, "no privies by the well");
+    let q1 = w.tiles[tap].water_q;
+    assert!(q1 < q0 * 0.6, "sewage in the intake: {q0} -> {q1}");
+    assert!((w.tiles[home].water_q - deep_q).abs() < 1e-6, "deep wells don't drink the river");
+    // Sewage works come in 1915, on the water, and treat it.
+    let site = at(31, 51);
+    assert!(w.plan(Tool::Service(SKind::SewageWorks), &[site]).ops.is_empty());
+    w.month = ((sewers::SEWAGE_WORKS_YEAR - START_YEAR) * 12) as u32;
+    let p = w.apply(Tool::Service(SKind::SewageWorks), &[site]);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    w.tiles[site].staff = SKind::SewageWorks.staff();
+    w.compute_sewers();
+    w.compute_water();
+    assert!(w.discharges[0].treated);
+    assert!(w.tiles[tap].water_q > q1 + (q0 - q1) * 0.7, "treated: {q1} -> {}", w.tiles[tap].water_q);
+    // Upstream of an outfall the river is clean.
+    assert_eq!(w.sewage_at(at(20, 50)), 0.0);
+}

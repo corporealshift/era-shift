@@ -20,6 +20,7 @@ pub mod malls;
 pub mod wear;
 pub mod footprint;
 pub mod reports;
+pub mod sewers;
 use traffic::*;
 
 pub const W: usize = 128;
@@ -285,6 +286,12 @@ pub struct Tile {
     /// An earthen levee on open land: floodwater can't pass it.
     #[serde(default)]
     pub levee: bool,
+    /// On a street: a sewer runs under it (see `sewers`).
+    #[serde(default)]
+    pub sewer: bool,
+    /// On a lot: drained by a working sewer.
+    #[serde(default)]
+    pub sewered: bool,
     /// Months a flood still lies on this tile.
     #[serde(default)]
     pub flooded: u8,
@@ -380,6 +387,8 @@ impl Tile {
             deck_built: 0,
             river: false,
             levee: false,
+            sewer: false,
+            sewered: false,
             flooded: 0,
             fouled: 0,
             crop_lost: false,
@@ -449,10 +458,12 @@ pub enum Tool {
     Levee,
     /// Buy an adjoining parcel of land.
     BuyLand,
+    /// Lay sewers under streets.
+    Sewer,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 23] = [
+    pub const ALL: [Tool; 25] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -476,6 +487,8 @@ impl Tool {
         Tool::Zone(Zone::Farm),
         Tool::BuyLand,
         Tool::Service(SKind::Mall),
+        Tool::Sewer,
+        Tool::Service(SKind::SewageWorks),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -495,6 +508,7 @@ impl Tool {
             Tool::ElevatedRoad => "Elevated road",
             Tool::Levee => "Levee",
             Tool::BuyLand => "Buy land",
+            Tool::Sewer => "Sewer",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -502,7 +516,7 @@ impl Tool {
     }
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
-        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee)
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee | Tool::Sewer)
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
@@ -523,6 +537,8 @@ pub enum Op {
     Deck(usize, f32),
     /// Raise an earthen levee on open land.
     Levee(usize),
+    /// Lay a sewer under a street.
+    Sewer(usize),
     /// Bring a service up to this year's technology.
     Modernise(usize),
     /// Pave a road to a surface.
@@ -625,6 +641,15 @@ pub struct World {
     /// Of those, typhoid and cholera (bad water).
     #[serde(default)]
     pub epidemics_water: u32,
+    /// Bodies of water and which are the sea (see `sewers`).
+    #[serde(skip)]
+    pub bodies: (Vec<u32>, Vec<bool>),
+    /// Where the sewers empty, this month.
+    #[serde(skip)]
+    pub discharges: Vec<sewers::Discharge>,
+    /// The town has been told its waterworks drinks its sewage.
+    #[serde(default)]
+    pub sewage_warned: bool,
     /// Farmhands machines replaced, who went to town.
     #[serde(default)]
     pub farm_released: u32,
@@ -781,6 +806,9 @@ impl World {
             levelups_total: 0,
             epidemics_total: 0,
             epidemics_water: 0,
+            bodies: (Vec::new(), Vec::new()),
+            discharges: Vec::new(),
+            sewage_warned: false,
             farm_released: 0,
             food_income: 0.0,
             infill_total: 0,
@@ -1127,6 +1155,22 @@ impl World {
                     }
                 }
             }
+            Tool::Sewer => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    if t.kind.is_road() && t.kind != Kind::Depot && !t.sewer {
+                        p.ops.push(Op::Sewer(i));
+                        p.cost += sewers::SEWER_COST;
+                    }
+                }
+                if p.ops.is_empty() {
+                    p.note = Some("Sewers go under streets: drag along them".into());
+                } else if !cells.iter().any(|&i| self.tiles[i].kind.is_road() && neighbors(i).any(|j| self.tiles[j].kind == Kind::Water || self.tiles[j].bridge))
+                    && !cells.iter().any(|&i| self.has_sewer(i))
+                {
+                    p.note = Some("A sewer drains nowhere until it reaches water (an outfall) or a sewage works".into());
+                }
+            }
             Tool::Levee => {
                 for &i in &cells {
                     let t = &self.tiles[i];
@@ -1410,6 +1454,7 @@ impl World {
                     if !k.is_road() || (k == Kind::Depot && !was_road) {
                         t.wide = false;
                         t.streetcar = false;
+                        t.sewer = false;
                         t.vol = 0.0;
                     }
                     self.grow_foot(i, k);
@@ -1437,6 +1482,7 @@ impl World {
                     self.tiles[i].paved = to;
                     self.tiles[i].wear = 0.0; // a new surface
                 }
+                Op::Sewer(i) => self.tiles[i].sewer = true,
                 Op::Levee(i) => {
                     self.tiles[i].levee = true;
                     self.tiles[i].forest = 0.0;
@@ -1710,6 +1756,7 @@ impl World {
         self.commute(&mut st);
         self.freight();
         self.compute_services();
+        self.compute_sewers();
         self.compute_water();
         self.lot_numbers();
         self.compute_land_value();
@@ -1723,6 +1770,7 @@ impl World {
         self.fires(&mut st);
         self.floods();
         self.water_month();
+        self.sewage_month();
         self.modern_month();
         self.bridges_age();
         self.wear_month();
@@ -2520,6 +2568,12 @@ impl World {
         }
         w.refresh_network();
         w.build_net();
+        w.bodies = w.water_bodies();
+        let sewered: Vec<bool> = w.tiles.iter().map(|t| t.sewered).collect();
+        w.compute_sewers();
+        for (t, s) in w.tiles.iter_mut().zip(sewered) {
+            t.sewered = s;
+        }
         Ok(w)
     }
 

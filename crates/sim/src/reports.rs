@@ -155,6 +155,7 @@ impl World {
         if have(SKind::Waterworks) {
             rows.push(("Piped water", |t| t.water));
         }
+        rows.push(("Sewers", |t| t.sewered as u8 as f32));
         let mut all = 0.0;
         let mut got = vec![0.0; rows.len()];
         let mut strength = vec![0.0; rows.len()];
@@ -223,7 +224,7 @@ impl World {
         });
         for (name, share, strength) in self.coverage_shares() {
             if share < 0.5 {
-                let mark = if share < 0.2 { Mark::Bad } else { Mark::Warn };
+                let mark = if share < 0.2 && name != "Sewers" { Mark::Bad } else { Mark::Warn };
                 out.push((mark, if share == 0.0 { format!("{name}: no residents served.") } else { format!("{name}: only {:.0}% of residents served.", share * 100.0) }));
             } else if strength < 0.4 {
                 out.push((Mark::Warn, format!("{name}: stretched thin ({:.0}% strength where it reaches); build more, or modernise.", strength * 100.0)));

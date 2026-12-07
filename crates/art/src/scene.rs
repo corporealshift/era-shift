@@ -122,6 +122,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::Park => Model::Park,
                 SKind::Hospital => Model::Hospital,
                 SKind::Waterworks => Model::Waterworks(t.tech.min(2)),
+                SKind::SewageWorks => Model::SewageWorks,
                 SKind::SteelWorks => Model::SteelWorks,
                 SKind::RailYard => {
                     return Some((
@@ -212,7 +213,7 @@ pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
     let g = match model {
         Model::School | Model::SchoolGen(_) => GROUNDS_FIELD,
         Model::Hospital if era2 => GROUNDS_PARKING,
-        Model::Waterworks(_) => GROUNDS_RESERVOIR,
+        Model::Waterworks(_) | Model::SewageWorks => GROUNDS_RESERVOIR,
         Model::SteelWorks => GROUNDS_YARD,
         Model::Fairground => GROUNDS_FAIR,
         Model::Mall(0) => GROUNDS_PARKING,

@@ -25,6 +25,8 @@ pub enum SKind {
     Hospital,
     /// Piped water along the streets: see `water`.
     Waterworks,
+    /// Treats the sewage of the sewers beside it (from 1915): see `sewers`.
+    SewageWorks,
     // Landmarks: these only arrive through special offers.
     SteelWorks,
     RailYard,
@@ -39,7 +41,7 @@ pub enum SKind {
 
 impl SKind {
     /// Services the player can build.
-    pub const ALL: [SKind; 8] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital, SKind::Waterworks];
+    pub const ALL: [SKind; 9] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital, SKind::Waterworks, SKind::SewageWorks];
 
     /// Built only by accepting a special offer.
     pub fn landmark(self) -> bool {
@@ -67,6 +69,7 @@ impl SKind {
             SKind::Park => "Park",
             SKind::Hospital => "Hospital",
             SKind::Waterworks => "Waterworks",
+            SKind::SewageWorks => "Sewage works",
             SKind::SteelWorks => "Steel works",
             SKind::RailYard => "Rail yard",
             SKind::Fairground => "Fairground",
@@ -85,6 +88,7 @@ impl SKind {
             SKind::Park => 250.0,
             SKind::Hospital => 2200.0,
             SKind::Waterworks => 1600.0,
+            SKind::SewageWorks => 1800.0,
             SKind::Mall => 6000.0,
             SKind::TownCentre => malls::REDEVELOP_COST,
             _ => 0.0,
@@ -100,6 +104,7 @@ impl SKind {
             SKind::Park => 4.0,
             SKind::Hospital => 35.0,
             SKind::Waterworks => 20.0,
+            SKind::SewageWorks => 18.0,
             SKind::Mall => 30.0,
             SKind::TownCentre => 20.0,
             _ => 0.0,
@@ -116,6 +121,7 @@ impl SKind {
             SKind::Park => 2,
             SKind::Hospital => 25,
             SKind::Waterworks => 10,
+            SKind::SewageWorks => 8,
             SKind::SteelWorks => 160,
             SKind::RailYard => 60,
             SKind::Fairground => 30,
@@ -200,6 +206,7 @@ impl World {
             )),
             SKind::School if self.year() < SCHOOL_YEAR => Some(format!("Schools unlock in {SCHOOL_YEAR}")),
             SKind::Hospital if self.year() < HOSPITAL_YEAR => Some(format!("Hospitals unlock in {HOSPITAL_YEAR}")),
+            SKind::SewageWorks if self.year() < sewers::SEWAGE_WORKS_YEAR => Some(format!("Sewage works arrive in {}", sewers::SEWAGE_WORKS_YEAR)),
             SKind::Mall if self.year() < malls::MALL_YEAR => Some(format!("Shopping malls arrive in {}", malls::MALL_YEAR)),
             SKind::TownCentre => Some("Redevelop a dead mall to make a town centre (Mall tool on the mall)".into()),
             s if s.landmark() => Some("Landmarks only come through special offers".into()),
@@ -720,9 +727,9 @@ impl World {
         // Medicine and sanitation improve over the years.
         let y = self.year_f();
         let medicine = if y < 1900.0 { 1.0 } else if y < SHIFT_YEAR as f32 { 0.6 } else { 0.35 };
-        let crowd = within(i, 2).filter(|(j, _)| self.tiles[*j].building.as_ref().is_some_and(|b| b.kind == BKind::Tenement && b.occupancy() > 0.8)).count();
+        let crowd = if t.sewered { sewers::SEWERED_CROWD } else { 1.0 } * within(i, 2).filter(|(j, _)| self.tiles[*j].building.as_ref().is_some_and(|b| b.kind == BKind::Tenement && b.occupancy() > 0.8)).count() as f32;
         let water = water::NOT_WATERBORNE + (1.0 - water::NOT_WATERBORNE) * self.water_risk(i);
-        base * b.occupancy() * medicine * (1.0 + 0.25 * crowd as f32) * (1.0 - 0.85 * t.health) * water
+        base * b.occupancy() * medicine * (1.0 + 0.25 * crowd) * (1.0 - 0.85 * t.health) * water
     }
 
     /// Typhoid, cholera, influenza: outbreaks in crowded districts kill or
@@ -768,6 +775,8 @@ impl World {
                 " Floodwater fouled the wells. A waterworks (G) would pipe clean water in."
             } else if waterborne && self.tiles[i].water < 0.3 {
                 " The wells are to blame: a waterworks (G) would pipe clean water in."
+            } else if waterborne && self.discharges.iter().any(|d| !d.treated) && (0..N).any(|w| self.tiles[w].kind == Kind::Service(SKind::Waterworks) && self.intake_sewage(w) > 0.15) {
+                " The waterworks is drawing sewage from upstream: move the sewer outfall downstream of its intake, or treat the sewage."
             } else if waterborne {
                 " The town's water is unsafe: upgrade the waterworks (G) when filtration comes."
             } else if self.tiles[i].health < 0.2 {

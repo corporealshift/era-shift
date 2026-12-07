@@ -181,6 +181,9 @@ impl World {
             }
             _ => {}
         }
+        if t.sewer && t.kind.is_road() {
+            u[0] += sewers::SEWER_UPKEEP;
+        }
         if t.deck.is_some() {
             u[0] += floods::DECK_UPKEEP[t.deck_style.min(2) as usize];
         }
@@ -199,7 +202,7 @@ impl World {
             }
             let i = match *op {
                 Op::Buy(_) => unreachable!(),
-                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Modernise(i) | Op::Pave(i, _) => i,
+                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::Modernise(i) | Op::Pave(i, _) => i,
             };
             let t = changed.entry(i).or_insert_with(|| self.tiles[i].clone());
             match *op {
@@ -207,7 +210,7 @@ impl World {
                 Op::Set(_, k) => {
                     t.kind = k;
                     if !k.is_road() {
-                        (t.wide, t.streetcar, t.paved, t.deck) = (false, false, 0, None);
+                        (t.wide, t.streetcar, t.paved, t.deck, t.sewer) = (false, false, 0, None, false);
                     }
                     t.tech = if let Kind::Service(s) = k { self.tech_for(s) } else { 0 };
                 }
@@ -225,6 +228,7 @@ impl World {
                     t.deck_style = self.deck_style_now();
                 }
                 Op::Levee(_) => t.levee = true,
+                Op::Sewer(_) => t.sewer = true,
                 Op::Modernise(_) => {
                     if let Kind::Service(s) = t.kind {
                         t.tech = self.tech_for(s);

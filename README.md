@@ -74,6 +74,8 @@ take a screenshot and quit), which are mainly for testing.
 | **F** Farmland | Zone farmland ($1 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
 | **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each of the next dozen costs 30% more; after that each costs 5% more than the last. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, 12 by 1985, 15 by 2000, then no limit but the price: the 128x128 map has 60 parcels to buy. The town pays upkeep on roads and rail only in its home valley and on land it has bought; the county keeps up the rest. |
 | **K** Mall | A shopping mall ($6,000, from 1956). See Malls below. Use K on a dead mall to redevelop it into a town centre ($5,000). |
+| **;** Sewer | Lays a sewer under the streets you drag along ($30 a tile, small upkeep). It works once it reaches water (an outfall) or a sewage works. See Sewers below. |
+| **'** Sewage works | Treats the sewage of the sewers beside it (from 1915, $1,800, 8 staff; 2x1, on the water). |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (must face a road; the big ones take several tiles: see Big buildings below). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
@@ -132,7 +134,7 @@ telegraph poles, and the countryside gets bushes, flowers and rocks.
 | Size | Buildings |
 |---|---|
 | 1 tile | police station, fire station, park |
-| 2x1 | school (with its playing field), hospital (lawn, or a car park from 1945), waterworks (with its reservoir), port (a quay along the water) |
+| 2x1 | school (with its playing field), hospital (lawn, or a car park from 1945), waterworks (with its reservoir), sewage works, port (a quay along the water) |
 | 2x2 | college, state asylum |
 | 3x1 | rail yard (sidings along the line) |
 | 3x2 | steel works (with its ore yard), fairground, mall (with its car park), town centre (with its square) |
@@ -190,6 +192,31 @@ Piped water also makes homes more desirable, and by the motor age people
 expect it. Hydrants on streets with mains help the fire brigade. The **A**
 overlay shows who drinks what. `--water` (screenshots) builds and upgrades a
 waterworks as the town grows.
+
+**Where the water comes from.** A waterworks beside a river or lake draws
+from it (its intake). One with no fresh water beside it sinks deep wells:
+it supplies only 65% as many people, but nothing the town pours into the
+river reaches it. The sea is no use for drinking.
+
+### Sewers
+
+Sewers (;) run under the streets. A network starts working once it reaches
+water, where a sewered street meets the river, a lake or the sea (its
+outfall), or once it passes a sewage works. Lots along a working sewer lose
+their privies: their wells carry about half the risk, and crowding breeds
+less disease.
+
+The sewage has to go somewhere. Into the sea it goes away. Into a river it
+fouls the water downstream (rivers flow east), thinning over a couple of
+dozen tiles. Into a lake it fouls the lake. A waterworks drinking from
+fouled water pipes it into every home on its mains: an 1885 reservoir
+passes it all on, sand filters (1900) take out half, and chlorine (1915)
+nearly all. So run outfalls below the intake, or from 1915 build a sewage
+works on the water (') to treat what drains through it (it leaves 12%,
+for up to 5,000 people). The Sewers overlay (side panel) shows sewered lots,
+the sewers and the sewage in the water; a waterworks' tile info says
+whether its intake is clean. `--sewers` (screenshots) lays out a sewered
+street draining into the river above a waterworks, on a map with a river.
 
 ## Keeping up with the times
 

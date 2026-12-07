@@ -52,6 +52,8 @@ pub enum Model {
     /// Waterworks by technology: 0 pumping station and reservoir (1885),
     /// 1 sand filters and iron water tower (1900), 2 treatment plant (1915).
     Waterworks(u8),
+    /// Settling tanks and a pump house (1915 on).
+    SewageWorks,
     /// Farmhouse, barn and yard, by era: 0 gable barn and windmill (1885),
     /// 1 gambrel barn, wooden silo and windmill (1900), 2 concrete silo and
     /// tractor shed (1915); and a variant 0..4 (barn paint, windmill).
@@ -125,6 +127,7 @@ impl Model {
                 | Model::Fairground
                 | Model::Asylum
                 | Model::Waterworks(_)
+                | Model::SewageWorks
                 | Model::Farmstead(..)
                 | Model::Grounds(_)
         )
@@ -147,6 +150,7 @@ impl Model {
             Model::Waterworks(0),
             Model::Waterworks(1),
             Model::Waterworks(2),
+            Model::SewageWorks,
             Model::Farmstead(0, 0),
             Model::Farmstead(0, 1),
             Model::Farmstead(0, 2),
@@ -262,6 +266,7 @@ impl Model {
             Model::Fairground => fairground(&mut m),
             Model::Asylum => asylum(&mut m),
             Model::Waterworks(t) => waterworks(&mut m, t),
+            Model::SewageWorks => sewage_works(&mut m),
             Model::Farmstead(e, k) => farmstead(&mut m, e, k),
             Model::CropRows(r) => crop_rows(&mut m, r),
             Model::Sheaf => sheaf(&mut m),
@@ -3363,6 +3368,34 @@ fn prop(m: &mut Mesh, k: u8) {
             m.blob(v(0.0, 0.02, 0.0), [0.06, 0.035, 0.045], r);
             m.blob(v(0.045, 0.012, 0.02), [0.03, 0.02, 0.03], darken(r, 0.9));
         }
+    }
+}
+
+/// A 1915 sewage works: a brick pump house by the road, two round
+/// settling tanks with their skimmer bridges, and an aeration channel.
+fn sewage_works(m: &mut Mesh) {
+    let brick = with(rgb(0.56, 0.32, 0.24), mat::BRICK);
+    let murk = with(rgb(0.30, 0.30, 0.20), mat::WATER);
+    let iron = with(rgb(0.26, 0.28, 0.27), mat::METAL);
+    // Pump house.
+    m.cuboid(v(-0.44, 0.0, 0.12), v(-0.04, 0.24, 0.42), brick, brick);
+    m.windows(v(-0.44, 0.0, 0.12), v(-0.04, 0.24, 0.42), 1, 3, 2, WINDOW);
+    m.gable(-0.46, 0.10, -0.02, 0.44, 0.24, 0.09, false, SLATE, brick);
+    door(m, -0.24, 0.42, 0.06, 0.13, DARK_WOOD);
+    m.cylinder(-0.38, 0.16, 0.0, 0.5, 0.03, 8, brick, darken(brick, 0.5));
+    // Two round settling tanks.
+    for (cx, cz) in [(0.2, -0.22), (0.2, 0.2)] {
+        m.cylinder(cx, cz, 0.0, 0.06, 0.19, 20, CONCRETE, CONCRETE);
+        m.cylinder(cx, cz, 0.06, 0.062, 0.17, 20, murk, murk);
+        m.cylinder(cx, cz, 0.06, 0.1, 0.015, 6, iron, iron);
+        m.beam(v(cx - 0.18, 0.08, cz), v(cx + 0.18, 0.08, cz), 0.008, iron);
+    }
+    // Aeration channel along the back.
+    m.block(v(-0.46, 0.0, -0.46), v(-0.04, 0.04, -0.12), CONCRETE);
+    m.flat(-0.44, -0.44, -0.06, -0.14, 0.042, murk);
+    for k in 0..4 {
+        let x = -0.42 + k as f32 * 0.11;
+        m.beam(v(x, 0.05, -0.44), v(x, 0.05, -0.14), 0.005, iron);
     }
 }
 

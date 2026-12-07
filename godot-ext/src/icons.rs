@@ -352,6 +352,27 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.32, 0.02, 0.34, 0.12, ink);
             c.rect(0.18, 0.02, 0.34, 0.04, ink);
         }
+        // Sewer: a pipe under the street, running out to the water.
+        23 => {
+            c.rect(0.04, 0.14, 0.96, 0.3, with_alpha(ink, 0.55));
+            c.rect(0.08, 0.46, 0.72, 0.66, ink);
+            c.ring(0.74, 0.56, 0.14, 0.05, ink);
+            c.rect(0.3, 0.3, 0.38, 0.46, ink);
+            for k in 0..3 {
+                let x = 0.1 + k as f32 * 0.3;
+                c.line((x, 0.86), (x + 0.12, 0.8), 0.06, accent);
+                c.line((x + 0.12, 0.8), (x + 0.24, 0.86), 0.06, accent);
+            }
+        }
+        // Sewage works: two round tanks and a pump house.
+        24 => {
+            c.ring(0.3, 0.62, 0.2, 0.07, ink);
+            c.circle(0.3, 0.62, 0.11, accent);
+            c.ring(0.72, 0.62, 0.2, 0.07, ink);
+            c.circle(0.72, 0.62, 0.11, accent);
+            c.rect(0.36, 0.14, 0.66, 0.38, ink);
+            c.poly(&[(0.32, 0.16), (0.51, 0.04), (0.7, 0.16)], ink);
+        }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }
     c.finish()

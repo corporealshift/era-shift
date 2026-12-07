@@ -26,12 +26,14 @@ pub enum Overlay {
     FireCover,
     Health,
     Parks,
+    /// Sewered lots, the sewers, and sewage in the water.
+    Sewage,
 }
 
 impl Overlay {
     /// (overlay, key letter, label) in toolbar order.
     /// A blank key means the overlay has a button but no key.
-    pub const LIST: [(Overlay, char, &'static str); 17] = [
+    pub const LIST: [(Overlay, char, &'static str); 18] = [
         (Overlay::Access, 'Q', "Access"),
         (Overlay::Condition, 'W', "Condition"),
         (Overlay::Desirability, 'E', "Desirability"),
@@ -49,6 +51,7 @@ impl Overlay {
         (Overlay::FireCover, ' ', "Fire cover"),
         (Overlay::Health, ' ', "Hospitals"),
         (Overlay::Parks, ' ', "Parks"),
+        (Overlay::Sewage, ' ', "Sewers"),
     ];
 
     pub fn from_index(i: i32) -> Overlay {
@@ -69,6 +72,7 @@ impl Overlay {
             Overlay::Crime | Overlay::Pollution => "red = high",
             Overlay::FireDanger => "red = likely to burn",
             Overlay::Police | Overlay::School | Overlay::FireCover | Overlay::Health | Overlay::Parks => "red = no coverage",
+            Overlay::Sewage => "green = on the sewers; red = privies, or sewage in the water",
             Overlay::Coverage => "average cover from the services the town can build now; red = little",
             Overlay::LandValue => "green = valuable land (by the depot, the tram, a busy town)",
             Overlay::Wear => "red = worn out (slow, jammed, half the service), green = in good repair",
@@ -100,6 +104,18 @@ pub fn value(w: &World, i: usize, o: Overlay) -> Option<f32> {
         Overlay::FireCover => t.zone().map(|_| t.fire_cov),
         Overlay::Health => t.zone().map(|_| t.health),
         Overlay::Parks => t.zone().map(|_| t.park.min(1.0)),
+        Overlay::Sewage => {
+            if t.building.is_some() {
+                Some(if t.sewered { 1.0 } else { 0.0 })
+            } else if t.kind.is_road() {
+                t.sewer.then_some(0.8)
+            } else if t.kind == Kind::Water && !w.bodies.1.is_empty() {
+                let s = w.sewage_at(i);
+                (s > 10.0).then(|| 1.0 - (s / sewers::SEWAGE_FOUL).min(1.0))
+            } else {
+                None
+            }
+        }
         Overlay::LandValue => t.zone().map(|_| (t.land_value / 1.0).clamp(0.0, 1.0)),
         Overlay::Wear => {
             if t.kind.is_road() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_)) {

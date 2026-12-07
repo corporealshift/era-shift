@@ -272,6 +272,40 @@ survives 1/5 without levers, 5/5 with the prudent mayor ($0.7-4.0k).
 Modern + retrofit: 0/5, 1/5 with levers (a second ends $8.6k in debt).
 Retrofit with 16% taxes: 0/5, by emigration.
 
+## Next: eras past 1980, building styles, malls (Kyle, 7 Dec 2026)
+
+Kyle: "there's some fun to be done with later eras past 1980 too ... a
+building aesthetic that we can use to shift from 40s and 50s to 60s and
+70s, and again from 80s and 90s into the 2000s and 2010s. plus the move to
+malls, then away from them. and maybe schools and other amenities change a
+lot during those eras too". Not started; the plan:
+
+1. Eras: add 1985 (80s/90s) and 2000 (2000s/2010s), game to 2020.
+   `TECH_YEARS`, `BEHIND_EFF`, `TECH_UPKEEP`, `tech_name` gain two levels
+   (`TOP_TECH` = 6); `Era` gains two variants; land caps (Modern gets a
+   cap, the last era none); `economy()` and `era_name()` extended.
+2. Building styles without new kinds: a `style: u8` on `Building`, set from
+   the year when built (rail, motor, 40s/50s, 60s/70s, 80s/90s,
+   2000s/2010s). `scene.rs` passes it to the Detached / Apartment /
+   Factory / Store models (models.rs ~l.1000-1924), which branch on it:
+   ranch house, split-level, postmodern gable, modern townhouse; slab
+   blocks, glass towers. Renewal: buildings two or more styles behind can
+   rebuild in the current style.
+3. Malls: a Mall service from 1956. Wide car catchment, a business-tax
+   boost, and it pulls trade from main-street Shops and Stores nearby.
+   Traffic falls from the 1990s and online shopping arrives in 2000; by
+   2010 it's a dead mall (upkeep, blight on its neighbours) until the
+   player redevelops it (use the tool again) into a mixed-use centre
+   (homes and jobs, a desirability boost).
+4. Amenities: two more generations of school, hospital, police, fire and
+   park (open-plan, computer labs, 1:1 laptops; regional medical centre;
+   sports fields), each dearer to run, so keeping up keeps squeezing the
+   budget.
+5. UI palettes: 1970 earthy brown, orange and avocado; 1985 pastel teal
+   and pink; 2000 dark and blue (keeps "ending in dark modern"). Then
+   rerun the 5 seeds, add screenshots to `screenshots/index.html`, and
+   report.
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, SceneState, Traffic, terrain};
 use era_sim::*;
+mod icons;
 mod sound;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
@@ -206,19 +207,80 @@ fn budget_text(w: &World) -> String {
     s
 }
 
+/// The UI's colours for one era. Everything the theme draws comes from
+/// here (icons are drawn white and tinted by `text` / `ink`), so a new
+/// look is a new palette.
+struct UiPalette {
+    /// Panel background.
+    panel: Color,
+    /// Panel and button borders.
+    edge: Color,
+    /// Button face.
+    button: Color,
+    /// Pressed button face (the selected tool).
+    accent: Color,
+    /// Text and icons on the accent.
+    ink: Color,
+    /// Text and icons elsewhere.
+    text: Color,
+    /// Font weight.
+    weight: i32,
+}
+
+fn palette(motor: bool) -> UiPalette {
+    if motor {
+        UiPalette {
+            panel: rgba(0.10, 0.12, 0.13, 0.84),
+            edge: rgba(0.62, 0.68, 0.70, 1.0),
+            button: rgba(0.17, 0.20, 0.22, 1.0),
+            accent: rgba(0.22, 0.62, 0.62, 1.0),
+            ink: rgba(0.04, 0.08, 0.08, 1.0),
+            text: rgba(0.90, 0.94, 0.93, 1.0),
+            weight: 500,
+        }
+    } else {
+        UiPalette {
+            panel: rgba(0.15, 0.10, 0.07, 0.84),
+            edge: rgba(0.74, 0.58, 0.30, 1.0),
+            button: rgba(0.26, 0.18, 0.12, 1.0),
+            accent: rgba(0.78, 0.62, 0.30, 1.0),
+            ink: rgba(0.14, 0.09, 0.04, 1.0),
+            text: rgba(0.96, 0.90, 0.76, 1.0),
+            weight: 400,
+        }
+    }
+}
+
+/// A tool's icon as a texture (white, tinted by the theme).
+fn tool_icon(k: usize) -> Gd<godot::classes::ImageTexture> {
+    let px = icons::draw(k, [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.55]);
+    let img = godot::classes::Image::create_from_data(
+        icons::SIZE as i32,
+        icons::SIZE as i32,
+        false,
+        godot::classes::image::Format::RGBA8,
+        &PackedByteArray::from(px.as_slice()),
+    )
+    .expect("icon image");
+    godot::classes::ImageTexture::create_from_image(&img).expect("icon texture")
+}
+
 fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
     let mut theme = godot::classes::Theme::new_gd();
     let mut font = godot::classes::SystemFont::new_gd();
     let names: PackedStringArray = ["Noto Serif", "DejaVu Serif", "Liberation Serif", "serif"].iter().map(|s| GString::from(*s)).collect();
     font.set_font_names(&names);
-    font.set_font_weight(if motor { 500 } else { 400 });
+    let p = palette(motor);
+    font.set_font_weight(p.weight);
     theme.set_default_font(&font);
     theme.set_default_font_size(15);
-    let (panel, edge, button, accent, ink, text) = if motor {
-        (rgba(0.10, 0.12, 0.13, 0.84), rgba(0.62, 0.68, 0.70, 1.0), rgba(0.17, 0.20, 0.22, 1.0), rgba(0.22, 0.62, 0.62, 1.0), rgba(0.04, 0.08, 0.08, 1.0), rgba(0.90, 0.94, 0.93, 1.0))
-    } else {
-        (rgba(0.15, 0.10, 0.07, 0.84), rgba(0.74, 0.58, 0.30, 1.0), rgba(0.26, 0.18, 0.12, 1.0), rgba(0.78, 0.62, 0.30, 1.0), rgba(0.14, 0.09, 0.04, 1.0), rgba(0.96, 0.90, 0.76, 1.0))
-    };
+    let UiPalette { panel, edge, button, accent, ink, text, .. } = p;
+    for name in ["icon_normal_color", "icon_hover_color", "icon_focus_color"] {
+        theme.set_color(name, "Button", text);
+    }
+    theme.set_color("icon_pressed_color", "Button", ink);
+    theme.set_color("icon_hover_pressed_color", "Button", ink);
+    theme.set_color("icon_disabled_color", "Button", text.darkened(0.5));
     theme.set_stylebox("panel", "PanelContainer", &style(panel, edge, 2, 5, 8.0));
     theme.set_stylebox("normal", "Button", &style(button, edge.darkened(0.45), 1, 3, 5.0));
     theme.set_stylebox("hover", "Button", &style(button.lightened(0.15), edge, 1, 3, 5.0));
@@ -1216,8 +1278,12 @@ impl EraCity {
         bottom.set_v_grow_direction(GrowDirection::BEGIN);
         let mut tools = HBoxContainer::new_alloc();
         let tool_group = ButtonGroup::new_gd();
-        for t in TOOL_LABELS {
-            let b = toggle(t, Some(&tool_group));
+        for (k, t) in TOOL_LABELS.iter().enumerate() {
+            let mut b = toggle(t, Some(&tool_group));
+            b.set_button_icon(&tool_icon(k));
+            b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+            b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+            b.set_tooltip_text(Tool::ALL[k].name());
             tools.add_child(&b);
             self.tool_buttons.push(b);
         }

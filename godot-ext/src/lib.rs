@@ -1604,6 +1604,11 @@ impl EraCity {
             st.unemployment * 100.0,
             st.jobs
         );
+        // While the town lives on its own farms, show how well they feed it.
+        let (_, food_share, food_matters) = w.food();
+        if food_matters > 0.3 {
+            top += &format!("    Food {:.0}% home-grown", food_share * 100.0);
+        }
         let yf = w.year_f();
         if yf >= WARN_YEAR as f32 && yf < SHIFT_YEAR as f32 {
             top += &format!("    Motor age in {:.1} yrs", SHIFT_YEAR as f32 - yf);
@@ -1813,8 +1818,34 @@ fn tile_text(w: &World, i: usize) -> String {
     } else if t.kind.is_road() && t.water > 0.0 {
         s += "Water main under the street\n";
     }
+    if let Some(b) = &t.building
+        && b.kind == era_sim::BKind::Farm
+    {
+        use era_sim::farms::*;
+        let crop = crop_of(i);
+        let what = match crop {
+            Crop::Farmstead => "Farmhouse and barn",
+            Crop::Wheat => "Wheat",
+            Crop::Corn => "Corn",
+            Crop::Pasture => "Pasture (dairy)",
+            Crop::Orchard => "Orchard",
+        };
+        s += &format!("{what}: feeds {:.0}   soil {:.0}%\n", w.farm_output(i), w.soil(i) * 100.0);
+        if !t.connected {
+            s += "Too far from a road to work (three fields deep at most)\n";
+        }
+        if t.crop_lost {
+            s += "The flood ruined this year's crop\n";
+        }
+        let (grown, share, _) = w.food();
+        s += &format!("Town's farms feed {grown:.0}: {:.0}% of the town\n", share * 100.0);
+    }
     if let Some(b) = &t.building {
-        let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };
+        let what = match b.kind.zone() {
+            Zone::Res => "residents",
+            Zone::Farm => "farm folk",
+            _ => "workers",
+        };
         s += &format!("{} / {} {what}   condition {:.0}%\n", b.occ, b.cap, b.condition * 100.0);
         s += &w.level_line(i).unwrap_or_default();
         s += "\n";

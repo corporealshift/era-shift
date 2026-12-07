@@ -214,6 +214,44 @@ Still loose, for a later round:
   starting grid (or charging it against a larger purse) would teach the
   upkeep lesson more gently.
 
+## Done in the UI, land and eras round (7 Dec 2026)
+
+Kyle's asks, relayed from his other session: the build preview clipped by
+hills, a better tools UI with a picture per tool and a different colour
+scheme that changes with each era, edge scrolling, a minimap, buying
+adjoining land with rising prices and per-era caps, and the eras after
+1940.
+
+- Build preview drapes over the terrain (4x4 per tile, no depth test).
+- Toolbar grouped Build / Zone / Services / Clear with drawn icons
+  (`icons.rs`, 22 pictures tinted by the theme); collapsible, scrolling
+  side panel; tooltips say why a locked tool is locked.
+- Era themes (`UiPalette`): rail paper and brass with a serif, motor ivory
+  and teal, postwar slate and orange, modern dark and blue; a title card
+  and fade when an era begins.
+- Edge scrolling (12 px, only with focus and after the mouse has moved);
+  minimap (192 px, click or drag to move the camera).
+- Land (`land.rs`): 16x16 parcels, the middle four owned at the start,
+  $1,500 then x1.3 a parcel, caps 3 / 6 / 9 / none by era. The map is
+  still 64x64: "no limit" means the whole valley. A bigger world means
+  making W and H runtime values (about 290 uses) and retuning mapgen; it
+  is the obvious next step if players run out of valley.
+- Eras: postwar boom (1945) and modern city (1970), game to 1980. Two more
+  service technology generations; economy 1.12 then 0.97; baby boom
+  arrivals 1946-1965; car share to ~92%.
+
+What the long report says (seed 1, `report 1 long prudent services
+selective retrofit`): a careful but static town (it never zones new
+land) holds about 1,300-1,500 people through the boom and goes insolvent
+around 1971, with taxes at 16% and bonds piling up. Population, not
+spending, is the problem: the boom's arrivals have nowhere to work. A
+real player would annex and build. Worth playtesting before tuning:
+- whether the late eras need growth hooks (suburban zoning, highway
+  interchanges, shopping centres) so expanding pays;
+- whether the rail and tram lines' $166 a month of upkeep with almost no
+  fares should prompt the player, or fade on its own;
+- no building style yet for 1945+ (still motor-age models).
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,
@@ -233,7 +271,8 @@ selftest runs at 124 fps. Ideas in rough priority order:
 3. Snow and night in the macroquad build (it has no shader; tint the
    vertex colours).
 4. Raising rail (viaducts for trains) and per-segment height control.
-5. A third building style for 1940+ (see below).
+5. A third building style for 1945+ (see below), and late-era growth
+   hooks (see the UI, land and eras round).
 6. The bridges showcase runs at a loss (it is a camera set, not a town).
 
 ## Still rough

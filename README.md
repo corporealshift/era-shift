@@ -3,7 +3,8 @@
 A prototype city builder about retrofitting. You build a rail town in 1885.
 In 1915 the motor age arrives, and nothing upgrades for free. Rail-era streets,
 track and buildings stay as they are, and changing them costs money and
-displaces the people who live there.
+displaces the people who live there. The Depression follows in 1929, the
+postwar boom in 1945 and the modern city in 1970; the game runs to 1980.
 
 Native desktop game in Rust. There are two front ends over the same simulation
 and the same procedural low-poly models:
@@ -70,11 +71,14 @@ take a screenshot and quit), which are mainly for testing.
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
 | **F** Farmland | Zone farmland ($1 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
+| **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each one after costs 30% more. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, then no limit but the price. |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
 | **Tab** / **H** | Hide the side panel / the whole HUD (Godot build). |
+| Mouse at the window edge | Scrolls the map (Godot build). |
+| Minimap | Bottom left (Godot build): the whole valley with the view outlined. Click or drag on it to move the camera. |
 | **F6** / **F7** | Lower / raise the property tax (5-16%, normally 10%). The revenue changes at once; residents feel the change over about a year. Each point above 10% makes the town less desirable; each point below makes it more so. |
 | **F10** / **F11** | Sell $5,000 of municipal bonds / pay off the largest bond early. See Money below. |
 | **F3** / **F4** | Cut / restore the budgets of the police, fire, schools, hospital, college and parks (100%, 75%, 50%). |
@@ -166,12 +170,23 @@ the technology of their day and fall behind as the years pass:
 | 1885 | horse-drawn steam pumper | foot patrols | one-room schoolhouse |
 | 1900 | fire alarm telegraph, ladder wagon | telephone call boxes | graded school |
 | 1915 | motor fire engines | motor patrol cars | high school with laboratories |
+| 1945 | radio-dispatched engines and ladder trucks | two-way radio cars | consolidated school with buses |
+| 1970 | computer dispatch and paramedics | computer dispatch and 911 | comprehensive school |
 
-An outdated service covers less: 60% of its coverage one era behind, 30%
-two behind. A fire or police station that hasn't been motorised still
-turns out with horses in the motor age. Use the service's tool on it to
-modernise: its build cost for each era it catches up. Modern equipment
-also costs more to run (10% more at the 1900 standard, 25% at 1915).
+An outdated service covers less: 60% of its coverage one generation
+behind, 30% two behind, 20% three and 15% four. A fire or police station
+that hasn't been motorised still turns out with horses in the motor age.
+Use the service's tool on it to modernise: its build cost for each
+generation it catches up. Modern equipment also costs more to run (10% more
+at the 1900 standard, 25% at 1915, 45% at 1945, 70% at 1970). The waterworks
+tops out at the 1915 treatment plant.
+
+**After the Depression.** The postwar boom (1945) lifts the economy above
+its 1920s level and a baby boom brings families until the mid-1960s; car
+ownership climbs past 90%. The modern city (1970) cools the economy again
+and puts every service built before it a generation behind. The UI takes on
+each era's look: paper and brass, motor-age ivory and teal, postwar slate
+and orange, modern dark and blue, with a title card as each era begins.
 
 **Streets** start as dirt. Drag the Road tool over a street to pave it:
 setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. Widening a
@@ -412,13 +427,16 @@ for screenshots.
   curve; `services.rs` has services, ports, crime and fire; `water.rs`
   waterworks and wells; `farms.rs` farmland and food; `floods.rs` spring
   floods and levees; `finance.rs` the ledger, bonds, service budgets,
-  warnings and the creditors' notice; `tests.rs` has the headless tests.
+  warnings and the creditors' notice; `land.rs` parcels and annexation;
+  `modern.rs` technology generations and paving; `tests.rs` has the
+  headless tests.
 - `crates/art/`: engine-agnostic 3D. `models.rs` holds the procedural
   low-poly buildings and vehicles; `terrain.rs` the ground, coast, roads and
   rails; `scene.rs` places buildings (they rise when built, weather with
   condition, smoke and burn); `anim.rs` animates traffic from sim volumes.
 - `src/main.rs`, `src/view3d.rs`: macroquad front end
-- `godot-ext/src/lib.rs`: Godot front end (`EraCity` node)
+- `godot-ext/src/lib.rs`: Godot front end (`EraCity` node): HUD, era
+  themes, minimap, edge scrolling; `icons.rs` draws the tool icons
 - `godot/`: Godot project (`project.godot`, `main.tscn`, `.gdextension`)
 - `DESIGN_NOTES.md`: backlog of ideas for later rounds
 - `examples/report.rs`: headless balance report

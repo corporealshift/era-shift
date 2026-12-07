@@ -76,7 +76,7 @@ take a screenshot and quit), which are mainly for testing.
 | **K** Mall | A shopping mall ($6,000, from 1956). See Malls below. Use K on a dead mall to redevelop it into a town centre ($5,000). |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
-| **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
+| **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (must face a road; the big ones take several tiles: see Big buildings below). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
 | **Tab** / **H** | Hide the side panel / the whole HUD (Godot build). |
 | Mouse at the window edge | Scrolls the map (Godot build). |
@@ -88,7 +88,7 @@ take a screenshot and quit), which are mainly for testing.
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
 | **[** / **]** (or **Tab**) | 1x speed (a month every 1.5 s, a year in 18 s) / 3x speed (2 months/s) |
-| **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy |
+| **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy. While placing a building that isn't square, **R** turns it instead. |
 | **T Y U** | Extra overlays: Traffic, Crime, Pollution |
 | **I O P** | Police coverage, Fire danger, School coverage |
 | **Esc** | Cancel the current drag |
@@ -117,6 +117,29 @@ factories four, chosen per lot, so a street rarely repeats. Run the Godot
 build with `--variants 1` (or 2, 3) to see every variant at a level. Streets
 get gas lamps (electric after 1915), hydrants and benches, the railway gets
 telegraph poles, and the countryside gets bushes, flowers and rocks.
+
+**Big buildings.** Public buildings and landmarks take the room they need:
+
+| Size | Buildings |
+|---|---|
+| 1 tile | police station, fire station, park |
+| 2x1 | school (with its playing field), hospital (lawn, or a car park from 1945), waterworks (with its reservoir), port (a quay along the water) |
+| 2x2 | college, state asylum |
+| 3x1 | rail yard (sidings along the line) |
+| 3x2 | steel works (with its ore yard), fairground, mall (with its car park), town centre (with its square) |
+
+The cursor shows the whole footprint before you build, red where it won't
+fit; **R** turns a building that isn't square. If it doesn't fit with the
+cursor at its corner, it shifts or turns to fit round the cursor. All of it
+must be on the town's land, clear of buildings and roads, not too steep, and
+no more than a gentle fall across (it stands level on one foundation). It
+must face a road from any side (a port the water, a rail yard the railway).
+Coverage, staff and water mains reach it from its whole frontage, so a big
+building has a little more reach. Bulldozing any tile of it takes the whole
+building; widening a road goes round it. Homes, shops and works stay one
+building to a lot. Godot shots: `--footprints` puts every big building up
+near the middle of town, and `--preview x,z,x,z --tool N` (with `--turn`)
+shows a placement.
 
 ## Day and night
 

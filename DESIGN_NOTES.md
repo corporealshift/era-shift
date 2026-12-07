@@ -313,6 +313,49 @@ Limits:
   schools keep their old models.
 - The 64x64 valley runs out of land to buy by about 1970.
 
+## Done: multi-tile buildings (7 Dec 2026)
+
+Kyle: "seems like we need to make it so there can be buildings that cover
+multiple tiles next. many of the existing things should be multi tile too".
+
+- `footprint.rs`: a building's anchor tile keeps its `Kind::Service`, staff
+  and tech; the rest are `Kind::Annex(anchor)`; `Tile.foot` holds the built
+  size (so it can be turned). `SKind::footprint()`: school, hospital,
+  waterworks, port 2x1; college, asylum 2x2; rail yard 3x1; steel works,
+  fairground, mall, town centre 3x2; police, fire, park 1x1.
+- `service_site` (player: owned land) and `offer_fit` (landmarks: the
+  company buys its land) try the turned way first, then shifts round the
+  cursor, then the other way. Refusals: off the map, not owned, not clear,
+  too steep, falls more than 1.2, no road (port: water, rail yard: rail).
+- Frontage-wide: `around()` for connection, coverage (`response`), water
+  mains; `frontage()` for access; commuters map an annex to its anchor.
+  Bulldoze clears the footprint; widening skips services and annexes (it
+  used to swallow a one-tile service, and cut big ones in half); orphaned
+  annexes are cleared in `refresh_network`.
+- Art: `scene::layout` puts the main model on the footprint's biggest square
+  (scaled, 1.35x taller at 2x2), facing the side with most road, and
+  `Model::Grounds` on the rest; ports and rail yards repeat their model
+  along the frontage. One plinth under the whole footprint. Pads run
+  seamlessly across it. Godot: footprint preview (red if refused), R to
+  turn, the bulldozer highlights the whole building.
+
+5 seeds to 1941 (old -> new): passive collapses on all 5 (unchanged); the
+levers strategy (selective + retrofit + prudent) survives 5/5 (unchanged;
+1940 money $1.2-4.9k vs $0.9-5.9k); selective + retrofit without levers 3/5
+(was 1/5; not traced, likely the wider reach from a whole frontage); modern and
+modern + prudent fail on all 5 (as before); retrofit + prudent collapses on
+all 5 (unchanged). The first run lost the levers strategy two seeds: the
+scripted mayor's 2x1 schools didn't fit at their fixed spots in a built-up
+town, and widening cut the waterworks. It now looks up to 3 tiles round.
+
+Left as one building per lot, on purpose for now:
+- Homes, shops, mills and works grow lot by lot (the organic density
+  work). Big zoned buildings (a mill or a big box covering 2-3 lots) would
+  need lot assembly: a building buying out its neighbours as it levels up.
+  That's the natural next step if Kyle wants mills and big boxes bigger.
+- Depots (stations) are road-and-rail network nodes; a multi-tile station
+  would need platforms in the rail network.
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

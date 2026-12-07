@@ -107,6 +107,10 @@ pub mod mat {
     pub const WATER: u8 = 27;
     /// Broadleaf crowns: turn in autumn, fall bare in winter.
     pub const LEAVES: u8 = 28;
+    /// Fields: grain (wheat, oats) and row crops (corn, potatoes); the
+    /// shader colours them by the season.
+    pub const CROP_GRAIN: u8 = 29;
+    pub const CROP_ROW: u8 = 30;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

@@ -93,6 +93,7 @@ impl World {
         let (reach, rise) = if severe { (FLOOD_REACH + 2, 0.25) } else { (FLOOD_REACH, 0.0) };
         let plain = self.floodplain(reach, rise);
         self.foul_wells(&plain);
+        self.flood_crops(&plain);
         let mut damaged = 0u32;
         let mut displaced = 0u32;
         for i in 0..N {

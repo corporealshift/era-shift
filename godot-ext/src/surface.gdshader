@@ -16,6 +16,8 @@ uniform float snow = 0.0;
 uniform float autumn = 0.0;
 /// Broadleaf trees bare (0 in leaf, 1 all bare).
 uniform float bare = 0.0;
+/// Time of year, months from January (0..12), for the fields.
+uniform float season = 6.0;
 /// Night: fraction of windows lit, street lamps (0..1), and their colours.
 uniform float lights = 0.0;
 uniform float lamps = 0.0;
@@ -54,6 +56,8 @@ const float FLOOD = 25.0;
 const float LAMP = 26.0;
 const float WATER = 27.0;
 const float LEAVES = 28.0;
+const float CROP_GRAIN = 29.0;
+const float CROP_ROW = 30.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -282,6 +286,41 @@ void fragment() {
 			emit = window_tint * window_tint * k * 1.6;
 			c = mix(c, window_tint * 0.3, 0.6);
 		}
+	} else if (code == CROP_GRAIN || code == CROP_ROW) {
+		// A field through the year: stubble over winter, ploughed in April,
+		// rows of shoots, green, ripening gold (grain) or tall green (corn),
+		// then harvest stubble and the autumn ploughing.
+		vec2 cell = floor(xz);
+		bool along_x = fract(sin(dot(cell, vec2(41.3, 17.9))) * 9731.0) < 0.5;
+		float u = along_x ? xz.y : xz.x;
+		float pitch = code == CROP_GRAIN ? 0.045 : 0.12;
+		float row = 0.5 + 0.5 * cos(u / pitch * 6.2832);
+		float m = season;
+		bool grain = code == CROP_GRAIN;
+		vec3 soil = vec3(0.30, 0.22, 0.15);
+		vec3 ploughed = mix(soil * 0.75, soil * 1.15, row);
+		vec3 stubble = mix(vec3(0.60, 0.52, 0.34), vec3(0.48, 0.40, 0.26), row * 0.6);
+		vec3 green = mix(vec3(0.30, 0.50, 0.18), vec3(0.40, 0.60, 0.24), noise2(xz * 3.0));
+		vec3 gold = mix(vec3(0.80, 0.66, 0.30), vec3(0.88, 0.76, 0.40), noise2(xz * 4.0));
+		float shoots = smoothstep(3.6, 5.2, m);
+		float ripe = grain ? smoothstep(5.2, 6.3, m) : smoothstep(8.2, 9.2, m);
+		float cut = grain ? smoothstep(6.8, 6.95, m) : smoothstep(9.6, 9.9, m);
+		float plough = smoothstep(10.4, 10.9, m);
+		vec3 col;
+		if (m < 3.0) {
+			col = mix(stubble, ploughed, 0.35); // winter: old stubble
+		} else if (m < 3.4) {
+			col = mix(mix(stubble, ploughed, 0.35), ploughed, (m - 3.0) / 0.4);
+		} else if (cut > 0.0) {
+			col = mix(stubble, ploughed, plough);
+		} else {
+			vec3 crop = mix(green, gold, ripe);
+			// Young crops show soil between the rows.
+			float cover = mix(row * 0.8, 1.0, smoothstep(4.6, 6.0, m));
+			col = mix(ploughed, crop, shoots * cover);
+		}
+		c = to_linear(col) * (0.9 + 0.2 * noise2(xz * 9.0));
+		rough = 0.95;
 	} else if (code == WATER) {
 		// A reservoir or basin: deep blue-green, the sky toward grazing
 		// angles, slow ripples; skinned with grey ice in deep winter.

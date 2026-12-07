@@ -1215,3 +1215,80 @@ fn clean_water_cuts_typhoid_and_floods_foul_wells_and_reservoirs() {
     }
     assert_eq!(w.tiles[well].fouled, 0);
 }
+
+/// Fields three deep on the river flats north of a country road (row 54),
+/// and a fourth row too far back to work.
+fn farm_town() -> World {
+    let mut w = river_world();
+    let road: Vec<usize> = (0..=20).map(|x| idx(x, 54)).collect();
+    w.apply(Tool::Road, &road);
+    for x in 4..12 {
+        for y in 50..54 {
+            if y == 50 && x != 6 {
+                continue;
+            }
+            let i = idx(x, y);
+            w.tiles[i].kind = Kind::Lot(Zone::Farm);
+            w.tiles[i].river = false;
+            w.tiles[i].building = Some(Building::new(BKind::Farm));
+            w.tiles[i].building.as_mut().unwrap().occ = 1;
+        }
+    }
+    w.tick();
+    w
+}
+
+#[test]
+fn farms_take_on_hands_feed_the_town_and_lose_them_to_machines() {
+    let mut w = farm_town();
+    assert!(w.tiles[idx(6, 51)].connected, "back fields are worked from the front");
+    assert!(!w.tiles[idx(6, 50)].connected, "but not four fields deep");
+    let mut st = Stats::default();
+    for _ in 0..6 {
+        w.farm_month(&mut st);
+    }
+    let field = (4..12).map(|x| idx(x, 52)).find(|&i| farms::crop_of(i) != farms::Crop::Farmstead).unwrap();
+    assert_eq!(w.tiles[field].building.as_ref().unwrap().occ, 3, "1885: three hands a field");
+    let (grown, _, _) = w.food();
+    assert!(grown > 100.0, "{grown}");
+    // River silt beats the hill farm.
+    assert!(w.soil(idx(5, 51)) > w.soil(idx(5, 56)));
+    // Tractors: a field needs one hand; the rest go to town.
+    let before = w.housing_demand;
+    w.month = (1915 - START_YEAR) as u32 * 12 + 2;
+    w.farm_month(&mut st);
+    assert_eq!(w.tiles[field].building.as_ref().unwrap().occ, 1);
+    assert!(w.farm_released >= 30, "{}", w.farm_released);
+    assert!(w.housing_demand > before + 30.0);
+    let (grown2, _, _) = w.food();
+    assert!(grown2 > grown, "machines grow more with fewer hands: {grown} -> {grown2}");
+}
+
+#[test]
+fn floods_ruin_the_crop_and_a_town_without_farms_pays_for_food() {
+    let mut w = farm_town();
+    let mut st = Stats::default();
+    for _ in 0..6 {
+        w.farm_month(&mut st);
+    }
+    let field = (4..12).map(|x| idx(x, 53)).find(|&i| farms::crop_of(i) != farms::Crop::Farmstead).unwrap();
+    let good = w.farm_output(field);
+    let mut plain = vec![0u8; N];
+    plain[field] = 1;
+    w.flood_crops(&plain);
+    assert!(w.farm_output(field) < 0.3 * good);
+    // A town of 160 with no farms: food comes in dear in 1890, hardly matters by 1930.
+    let mut w = river_world();
+    for x in [28, 34] {
+        let i = idx(x, 53);
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].building = Some(Building::new(BKind::Tenement));
+        w.tiles[i].building.as_mut().unwrap().occ = 80;
+    }
+    w.month = 5 * 12;
+    let (_, share, matters) = w.food();
+    assert_eq!(share, 0.0);
+    assert_eq!(matters, 1.0);
+    w.month = 45 * 12;
+    assert!(w.food().2 <= 0.25 + 1e-6);
+}

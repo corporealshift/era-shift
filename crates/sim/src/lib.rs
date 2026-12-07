@@ -10,6 +10,7 @@ pub use services::SKind;
 pub mod events;
 pub mod floods;
 pub mod water;
+pub mod farms;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -48,6 +49,8 @@ pub enum Zone {
     Res,
     Ind,
     Com,
+    /// Farmland: settled by farm families, feeds the town.
+    Farm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -61,6 +64,8 @@ pub enum BKind {
     Factory,
     Shop,
     Store,
+    /// A farm: farmstead or fields (see `farms::crop_of`).
+    Farm,
 }
 
 impl BKind {
@@ -69,6 +74,7 @@ impl BKind {
             BKind::Rowhouse | BKind::Tenement | BKind::Detached | BKind::Apartment => Zone::Res,
             BKind::Mill | BKind::Factory => Zone::Ind,
             BKind::Shop | BKind::Store => Zone::Com,
+            BKind::Farm => Zone::Farm,
         }
     }
     pub fn capacity(self) -> u16 {
@@ -81,12 +87,13 @@ impl BKind {
             BKind::Factory => 50,
             BKind::Shop => 10,
             BKind::Store => 16,
+            BKind::Farm => 8,
         }
     }
     /// The era whose style this building is built in.
     pub fn era(self) -> Era {
         match self {
-            BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop => Era::Rail,
+            BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop | BKind::Farm => Era::Rail,
             BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store => Era::Motor,
         }
     }
@@ -114,6 +121,7 @@ impl BKind {
             BKind::Factory => "Factory",
             BKind::Shop => "Shop",
             BKind::Store => "Store",
+            BKind::Farm => "Farm",
         }
     }
 }
@@ -235,6 +243,9 @@ pub struct Tile {
     /// its reservoir).
     #[serde(default)]
     pub fouled: u8,
+    /// A flood ruined this season's crop here.
+    #[serde(default)]
+    pub crop_lost: bool,
     /// Piped water supply (0..1) and how safe it is (0..1); on roads, the
     /// mains.
     #[serde(default)]
@@ -309,6 +320,7 @@ impl Tile {
             levee: false,
             flooded: 0,
             fouled: 0,
+            crop_lost: false,
             water: 0.0,
             water_q: 0.0,
             water_tech: 0,
@@ -372,7 +384,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 20] = [
+    pub const ALL: [Tool; 21] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -393,6 +405,7 @@ impl Tool {
         Tool::Service(SKind::Hospital),
         Tool::Levee,
         Tool::Service(SKind::Waterworks),
+        Tool::Zone(Zone::Farm),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -403,6 +416,7 @@ impl Tool {
             Tool::Zone(Zone::Res) => "Residential",
             Tool::Zone(Zone::Ind) => "Industry",
             Tool::Zone(Zone::Com) => "Commercial",
+            Tool::Zone(Zone::Farm) => "Farmland",
             Tool::Bulldoze => "Bulldoze",
             Tool::Widen => "Widen road",
             Tool::Parking => "Parking lot",
@@ -523,6 +537,12 @@ pub struct World {
     /// Of those, typhoid and cholera (bad water).
     #[serde(default)]
     pub epidemics_water: u32,
+    /// Farmhands machines replaced, who went to town.
+    #[serde(default)]
+    pub farm_released: u32,
+    /// Last month's produce sales (paid in `budget`).
+    #[serde(default)]
+    pub food_income: f64,
     /// A special offer waiting for the player's answer.
     #[serde(default)]
     pub offer: Option<events::Offer>,
@@ -625,6 +645,8 @@ impl World {
             levelups_total: 0,
             epidemics_total: 0,
             epidemics_water: 0,
+            farm_released: 0,
+            food_income: 0.0,
             offer: None,
             offers_made: Vec::new(),
             offers_taken: Vec::new(),
@@ -1273,6 +1295,17 @@ impl World {
             };
             self.tiles[i].connected = c;
         }
+        // Back fields are worked from the farm in front: farmland links
+        // through neighbouring farmland up to three fields from the road.
+        for _ in 0..2 {
+            let back: Vec<usize> = (0..N)
+                .filter(|&i| self.tiles[i].kind == Kind::Lot(Zone::Farm) && !self.tiles[i].connected)
+                .filter(|&i| neighbors(i).any(|j| self.tiles[j].kind == Kind::Lot(Zone::Farm) && self.tiles[j].connected))
+                .collect();
+            for i in back {
+                self.tiles[i].connected = true;
+            }
+        }
     }
 
     /// BFS over rail from edge tiles; returns the next tile toward the edge
@@ -1338,6 +1371,7 @@ impl World {
         self.lot_numbers();
         self.migration(&mut st);
         self.growth();
+        self.farm_month(&mut st);
         self.aging();
         self.levels();
         self.renewal();
@@ -1432,6 +1466,8 @@ impl World {
                     if ports.iter().any(|&d| manhattan(d, i) <= 8) {
                         people += 150.0; // sailors, travellers and trade
                     }
+                    // Market day: farm families come to town to shop.
+                    people += self.farm_shoppers(i);
                     let b = self.tiles[i].building.as_ref().unwrap();
                     let demand = (people / (shops * 5.0).max(1.0)).min(1.0) * econ;
                     let appeal = (0.4 + self.tiles[i].desir).clamp(0.0, 1.0);
@@ -1439,6 +1475,8 @@ impl World {
                     self.tiles[i].eff_jobs = jobs.round() as u16;
                 }
                 Zone::Res => {}
+                // Farm families work their own land.
+                Zone::Farm => self.tiles[i].eff_jobs = 0,
             }
         }
     }
@@ -1540,7 +1578,7 @@ impl World {
                 t.commute = 0.0;
             }
             if let Some(b) = t.building.as_mut()
-                && b.kind.zone() != Zone::Res
+                && !matches!(b.kind.zone(), Zone::Res | Zone::Farm)
             {
                 b.occ = t.eff_jobs - open[i];
             }
@@ -1575,7 +1613,7 @@ impl World {
             }
             let mut from: Vec<usize> = within(l, 15)
                 .map(|(j, _)| j)
-                .filter(|&j| self.tiles[j].building.as_ref().is_some_and(|b| b.kind.zone() != Zone::Res && b.occ > 0))
+                .filter(|&j| self.tiles[j].building.as_ref().is_some_and(|b| !matches!(b.kind.zone(), Zone::Res | Zone::Farm) && b.occ > 0))
                 .collect();
             from.sort_by_key(|&j| manhattan(j, l));
             for j in from {
@@ -1661,6 +1699,7 @@ impl World {
 
     /// Access, pollution, congestion, crime and desirability for every lot.
     fn lot_numbers(&mut self) {
+        let (_, food_share, food_matters) = self.food();
         let tax_pts = self.tax_pct();
         let era2 = self.era2();
         let cs = self.car_share();
@@ -1807,6 +1846,10 @@ impl World {
                 if near_water[i] {
                     d += floods::VIEW_WATER;
                 }
+            }
+            // Food brought in dear by rail while the farms can't feed the town.
+            if zone == Zone::Res {
+                d -= farms::FOOD_PENALTY * (1.0 - food_share) * food_matters;
             }
             // Piped water sells a house; by the motor age people expect it.
             d += 0.05 * t.water;
@@ -1975,12 +2018,24 @@ impl World {
                     com_n -= 1;
                     if era2 { BKind::Store } else { BKind::Shop }
                 }
+                // Settlers take up farmland along the roads; fewer once the
+                // tractor makes farming a business of few hands.
+                Zone::Farm => {
+                    if self.rand() > if self.year() < 1915 { 0.6 } else { 0.3 } {
+                        continue;
+                    }
+                    BKind::Farm
+                }
                 _ => continue,
             };
             if zone == Zone::Res {
                 self.housing_demand = (self.housing_demand - kind.capacity() as f32).max(0.0);
             }
-            self.tiles[i].building = Some(Building::new(kind));
+            let mut b = Building::new(kind);
+            if kind == BKind::Farm {
+                b.occ = 1; // hands come month by month
+            }
+            self.tiles[i].building = Some(b);
         }
     }
 
@@ -2096,6 +2151,9 @@ impl World {
         if b.abandoned {
             return Some("abandoned");
         }
+        if b.kind == BKind::Farm {
+            return Some("farms grow by machinery, not levels");
+        }
         if b.level >= MAX_LEVEL {
             return Some("top level");
         }
@@ -2139,7 +2197,7 @@ impl World {
             let ok = self.level_blocker(i).is_none();
             let t = &mut self.tiles[i];
             let Some(b) = t.building.as_mut() else { continue };
-            if b.abandoned {
+            if b.abandoned || b.kind == BKind::Farm {
                 continue;
             }
             if b.level > 1 && b.condition < 0.3 {
@@ -2237,7 +2295,7 @@ impl World {
         const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
         let wages = 0.4 + 0.6 * self.economy() as f64;
         let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
-        let (mut inc, mut exp) = (0.0f64, self.deck_upkeep() + self.water_upkeep_extra());
+        let (mut inc, mut exp) = (self.food_income, self.deck_upkeep() + self.water_upkeep_extra());
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
@@ -2297,6 +2355,13 @@ impl World {
                     st.pop += b.occ as u32;
                     st.housing += b.cap as u32;
                     st.employed += t.employed as u32;
+                }
+                // Farm folk live and work on the land.
+                Zone::Farm => {
+                    st.pop += b.occ as u32;
+                    st.housing += b.occ as u32;
+                    st.employed += b.occ as u32;
+                    st.jobs += b.occ as u32;
                 }
                 _ => st.jobs += t.eff_jobs as u32,
             }
@@ -2434,6 +2499,14 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Road, &cells(50, 49, 58, 49));
     w.apply(Tool::Road, &cells(58, 40, 58, 48));
     w.apply(Tool::Zone(Zone::Res), &cells(59, 40, 60, 48));
+    // Farms along the country road west of town, and up and down a lane.
+    w.apply(Tool::Road, &cells(8, 28, 8, 40));
+    w.apply(Tool::Zone(Zone::Farm), &cells(2, 31, 15, 33));
+    w.apply(Tool::Zone(Zone::Farm), &cells(2, 35, 15, 37));
+    w.apply(Tool::Zone(Zone::Farm), &cells(5, 28, 7, 30));
+    w.apply(Tool::Zone(Zone::Farm), &cells(9, 28, 11, 30));
+    w.apply(Tool::Zone(Zone::Farm), &cells(5, 38, 7, 40));
+    w.apply(Tool::Zone(Zone::Farm), &cells(9, 38, 11, 40));
     w.money = START_MONEY + 6000.0; // a going concern has some savings
 }
 

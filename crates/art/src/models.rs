@@ -36,6 +36,20 @@ pub enum Model {
     /// Waterworks by technology: 0 pumping station and reservoir (1885),
     /// 1 sand filters and iron water tower (1900), 2 treatment plant (1915).
     Waterworks(u8),
+    /// Farmhouse, barn and yard, by era: 0 gable barn and windmill (1885),
+    /// 1 gambrel barn, wooden silo and windmill (1900), 2 concrete silo and
+    /// tractor shed (1915); and a variant 0..4 (barn paint, windmill).
+    Farmstead(u8, u8),
+    /// Corn rows across a field: 0 growing green, 1 ripe.
+    CropRows(u8),
+    /// A shock of wheat sheaves stood up to dry after the harvest.
+    Sheaf,
+    Haystack,
+    /// 0 Holstein, 1 Jersey.
+    Cow(u8),
+    FruitTree,
+    /// Field work: 0 a horse team with a plough, 1 a tractor.
+    FarmTeam(u8),
     Tree(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
@@ -87,6 +101,7 @@ impl Model {
                 | Model::Fairground
                 | Model::Asylum
                 | Model::Waterworks(_)
+                | Model::Farmstead(..)
         )
     }
 
@@ -107,6 +122,27 @@ impl Model {
             Model::Waterworks(0),
             Model::Waterworks(1),
             Model::Waterworks(2),
+            Model::Farmstead(0, 0),
+            Model::Farmstead(0, 1),
+            Model::Farmstead(0, 2),
+            Model::Farmstead(0, 3),
+            Model::Farmstead(1, 0),
+            Model::Farmstead(1, 1),
+            Model::Farmstead(1, 2),
+            Model::Farmstead(1, 3),
+            Model::Farmstead(2, 0),
+            Model::Farmstead(2, 1),
+            Model::Farmstead(2, 2),
+            Model::Farmstead(2, 3),
+            Model::CropRows(0),
+            Model::CropRows(1),
+            Model::Sheaf,
+            Model::Haystack,
+            Model::Cow(0),
+            Model::Cow(1),
+            Model::FruitTree,
+            Model::FarmTeam(0),
+            Model::FarmTeam(1),
             Model::Truck,
             Model::Wagon,
             Model::Streetcar,
@@ -182,6 +218,28 @@ impl Model {
             Model::Fairground => fairground(&mut m),
             Model::Asylum => asylum(&mut m),
             Model::Waterworks(t) => waterworks(&mut m, t),
+            Model::Farmstead(e, k) => farmstead(&mut m, e, k),
+            Model::CropRows(r) => crop_rows(&mut m, r),
+            Model::Sheaf => sheaf(&mut m),
+            Model::Haystack => {
+                let straw = rgb(0.80, 0.68, 0.38);
+                m.lump(v(0.0, 0.05, 0.0), [0.08, 0.07, 0.08], 41, straw);
+                m.cone(0.0, 0.0, 0.09, 0.13, 0.05, 8, darken(straw, 0.9));
+            }
+            Model::Cow(k) => cow(&mut m, k),
+            Model::FruitTree => {
+                let from = m.colors.len();
+                m.cylinder(0.0, 0.0, 0.0, 0.07, 0.012, 6, rgb(0.36, 0.26, 0.17), rgb(0.36, 0.26, 0.17));
+                for (k, (dx, dz)) in [(-0.025f32, 0.0f32), (0.025, 0.01), (0.0, -0.025)].into_iter().enumerate() {
+                    m.beam(v(0.0, 0.06, 0.0), v(dx * 1.6, 0.1, dz * 1.6), 0.004, rgb(0.36, 0.26, 0.17));
+                    m.lump(v(dx, 0.11 + 0.01 * k as f32, dz), [0.05, 0.04, 0.05], 60 + k as u32, rgb(0.34, 0.52, 0.22));
+                }
+                for c in &mut m.colors[from..] {
+                    let code = if c[1] > c[0] * 1.1 { mat::LEAVES } else { mat::BARK };
+                    c[3] = mat::alpha(code);
+                }
+            }
+            Model::FarmTeam(k) => farm_team(&mut m, k),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Prop(k) => prop(&mut m, k),
             Model::Plinth => {
@@ -3052,7 +3110,7 @@ pub const LAMP_GLOW: Rgba = with([1.0, 0.95, 0.75, 1.0], mat::LAMP);
 
 /// Props: 0 gas lamp, 1 electric street light (arm toward +Z), 2 telegraph
 /// pole, 3 hydrant, 4 bench, 5 bush, 6 flowers, 7 rock.
-pub const PROPS: u8 = 9;
+pub const PROPS: u8 = 10;
 pub const PROP_GAS_LAMP: u8 = 0;
 pub const PROP_STREET_LIGHT: u8 = 1;
 pub const PROP_POLE: u8 = 2;
@@ -3063,6 +3121,8 @@ pub const PROP_FLOWERS: u8 = 6;
 pub const PROP_ROCK: u8 = 7;
 /// Cast-iron hand pump over a yard well (homes without piped water).
 pub const PROP_PUMP: u8 = 8;
+/// Post-and-rail fence along a field edge (along X, one tile long).
+pub const PROP_FENCE: u8 = 9;
 
 fn prop(m: &mut Mesh, k: u8) {
     match k {
@@ -3147,6 +3207,16 @@ fn prop(m: &mut Mesh, k: u8) {
                     v(x + 0.007, 0.028, z + 0.007),
                     c,
                 );
+            }
+        }
+        PROP_FENCE => {
+            let w = with(rgb(0.52, 0.42, 0.30), mat::PLANKS);
+            for k in 0..5 {
+                let x = -0.49 + 0.245 * k as f32;
+                m.block(v(x - 0.006, 0.0, -0.006), v(x + 0.006, 0.06, 0.006), w);
+            }
+            for y in [0.025, 0.05] {
+                m.block(v(-0.495, y - 0.004, -0.003), v(0.495, y + 0.004, 0.003), w);
             }
         }
         PROP_PUMP => {
@@ -3253,6 +3323,207 @@ fn waterworks(m: &mut Mesh, tech: u8) {
             m.cuboid(v(0.22, 0.0, 0.2), v(0.42, 0.14, 0.4), concrete, darken(concrete, 0.8)); // chlorine house
             m.windows(v(0.22, 0.0, 0.2), v(0.42, 0.14, 0.4), 1, 2, 2, WINDOW);
         }
+    }
+}
+
+/// A gambrel ("barn") roof over x0..x1, z0..z1 from eave height `y`, rising
+/// `h`, ridge along Z, with the pentagon gable ends walled in `wall`.
+fn gambrel(m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, roof: Rgba, wall: Rgba) {
+    let w = x1 - x0;
+    let cx = 0.5 * (x0 + x1);
+    // Section: eave, knee, ridge, knee, eave.
+    let sec = [(x0 - 0.01, y), (x0 + 0.17 * w, y + 0.6 * h), (cx, y + h), (x1 - 0.17 * w, y + 0.6 * h), (x1 + 0.01, y)];
+    let inside = v(cx, y + 0.3 * h, 0.5 * (z0 + z1));
+    for k in 0..4 {
+        let (a, b) = (sec[k], sec[k + 1]);
+        m.quad_out(v(a.0, a.1, z0 - 0.012), v(b.0, b.1, z0 - 0.012), v(b.0, b.1, z1 + 0.012), v(a.0, a.1, z1 + 0.012), roof, inside);
+    }
+    for z in [z0, z1] {
+        let c = v(cx, y + 0.45 * h, z);
+        let pts = [v(x0, y, z), v(x0 + 0.17 * w, y + 0.6 * h, z), v(cx, y + h, z), v(x1 - 0.17 * w, y + 0.6 * h, z), v(x1, y, z)];
+        for k in 0..4 {
+            m.tri_out(c, pts[k], pts[k + 1], wall, v(cx, y, 0.5 * (z0 + z1)));
+        }
+        m.tri_out(c, pts[4], pts[0], wall, v(cx, y, 0.5 * (z0 + z1)));
+    }
+}
+
+/// Farmhouse with a porch, the barn, and by era a windmill, silo or
+/// tractor shed; the road is toward +Z.
+fn farmstead(m: &mut Mesh, era: u8, var: u8) {
+    let white = with([rgb(0.90, 0.88, 0.82), rgb(0.86, 0.82, 0.68), rgb(0.88, 0.88, 0.86), rgb(0.74, 0.80, 0.82)][var as usize % 4], mat::SIDING);
+    // Barn red, weathered grey boards, ochre, red again.
+    let red = with([rgb(0.62, 0.17, 0.12), rgb(0.52, 0.48, 0.42), rgb(0.72, 0.52, 0.22), rgb(0.55, 0.16, 0.13)][var as usize % 4], mat::SIDING);
+    let windmill = var % 2 == 0;
+    let shingle = with(rgb(0.30, 0.26, 0.24), mat::SHINGLE);
+    let trim = rgb(0.92, 0.9, 0.86);
+    // Farmhouse.
+    m.cuboid(v(-0.44, 0.0, 0.12), v(-0.14, 0.2, 0.36), white, white);
+    m.windows(v(-0.44, 0.0, 0.12), v(-0.14, 0.2, 0.36), 2, 3, 2, WINDOW);
+    m.gable(-0.46, 0.1, -0.12, 0.38, 0.2, 0.1, false, shingle, white);
+    door(m, -0.29, 0.36, 0.045, 0.09, DARK_WOOD);
+    m.block(v(-0.42, 0.0, 0.36), v(-0.16, 0.02, 0.43), WOOD); // porch floor
+    for x in [-0.41, -0.29, -0.17] {
+        m.block(v(x - 0.005, 0.02, 0.42), v(x + 0.005, 0.1, 0.43), trim);
+    }
+    m.block(v(-0.43, 0.1, 0.355), v(-0.15, 0.11, 0.44), shingle);
+    m.block(v(-0.22, 0.2, 0.2), v(-0.19, 0.34, 0.24), with(rgb(0.55, 0.3, 0.22), mat::BRICK)); // chimney
+    // Barn: gable before 1900, gambrel after.
+    let (bx0, bz0, bx1, bz1) = (0.0, -0.44, 0.38, 0.02);
+    m.cuboid(v(bx0, 0.0, bz0), v(bx1, 0.2, bz1), red, red);
+    if era == 0 {
+        m.gable(bx0 - 0.015, bz0 - 0.015, bx1 + 0.015, bz1 + 0.015, 0.2, 0.15, true, shingle, red);
+    } else {
+        gambrel(m, bx0, bz0, bx1, bz1, 0.2, 0.17, with(rgb(0.32, 0.30, 0.30), mat::SHINGLE), red);
+    }
+    // Big doors on the yard side with a white X brace, a hay door above.
+    let dz = bz1 + 0.002;
+    m.block(v(0.11, 0.0, bz1), v(0.27, 0.15, dz), darken(red, 0.8));
+    m.beam(v(0.115, 0.005, dz + 0.002), v(0.265, 0.145, dz + 0.002), 0.004, trim);
+    m.beam(v(0.115, 0.145, dz + 0.002), v(0.265, 0.005, dz + 0.002), 0.004, trim);
+    m.block(v(0.16, 0.22, bz1), v(0.22, 0.28, dz), darken(red, 0.7));
+    match era {
+        0 | 1 if windmill => {
+            // A water-pumping windmill on a timber lattice.
+            let (wx, wz) = (-0.33, -0.3);
+            let wood = with(rgb(0.55, 0.47, 0.36), mat::PLANKS);
+            for (dx, dz) in [(-0.04f32, -0.04f32), (0.04, -0.04), (0.04, 0.04), (-0.04, 0.04)] {
+                m.beam(v(wx + dx, 0.0, wz + dz), v(wx + dx * 0.3, 0.5, wz + dz * 0.3), 0.005, wood);
+            }
+            for y in [0.15, 0.32] {
+                m.block(v(wx - 0.035, y, wz - 0.035), v(wx + 0.035, y + 0.006, wz + 0.035), wood);
+            }
+            let hub = v(wx, 0.52, wz + 0.03);
+            for k in 0..12 {
+                let a = k as f32 * std::f32::consts::TAU / 12.0;
+                m.beam(hub, v(wx + a.cos() * 0.07, 0.52 + a.sin() * 0.07, wz + 0.03), 0.006, rgb(0.8, 0.78, 0.72));
+            }
+            m.block(v(wx - 0.003, 0.5, wz - 0.12), v(wx + 0.003, 0.56, wz - 0.03), rgb(0.8, 0.78, 0.72)); // vane
+            m.cylinder(wx + 0.1, wz + 0.02, 0.0, 0.05, 0.04, 10, wood, with(rgb(0.2, 0.32, 0.4), mat::WATER)); // tank
+        }
+        0 | 1 => {
+            // A woodpile and the well's hand pump.
+            m.block(v(-0.42, 0.0, -0.36), v(-0.2, 0.05, -0.3), DARK_WOOD);
+            m.cylinder(-0.3, -0.18, 0.0, 0.03, 0.03, 8, STONE, STONE);
+            m.block(v(-0.305, 0.03, -0.185), v(-0.295, 0.08, -0.175), IRON);
+        }
+        _ => {
+            // Tractor shed: open-fronted, a lean-to roof.
+            let tin = with(rgb(0.55, 0.55, 0.55), mat::METAL);
+            m.block(v(-0.44, 0.0, -0.44), v(-0.42, 0.13, -0.18), WOOD);
+            m.block(v(-0.2, 0.0, -0.44), v(-0.18, 0.13, -0.18), WOOD);
+            m.block(v(-0.44, 0.0, -0.44), v(-0.18, 0.15, -0.42), WOOD);
+            m.quad_out(v(-0.46, 0.16, -0.46), v(-0.16, 0.16, -0.46), v(-0.16, 0.12, -0.16), v(-0.46, 0.12, -0.16), tin, v(-0.3, 0.0, -0.3));
+        }
+    }
+    if era >= 1 {
+        let (sx, sz) = (0.41, 0.18);
+        let side = if era == 1 { with(rgb(0.58, 0.46, 0.32), mat::PLANKS) } else { CONCRETE };
+        m.cylinder(sx, sz, 0.0, 0.46, 0.065, 12, side, side);
+        if era == 1 {
+            for y in [0.1, 0.22, 0.34] {
+                m.cylinder(sx, sz, y, y + 0.008, 0.067, 12, IRON, IRON);
+            }
+        }
+        m.cone(sx, sz, 0.46, 0.52, 0.07, 12, with(rgb(0.45, 0.45, 0.46), mat::METAL));
+    }
+    // A kitchen garden fence and a few hens' worth of yard.
+    let fence = with(rgb(0.85, 0.83, 0.78), mat::PAINT);
+    m.block(v(-0.46, 0.0, 0.46), v(-0.1, 0.035, 0.465), fence);
+}
+
+/// Rows of corn plants across the tile (rows along Z): each plant a stalk
+/// and a few drooping leaves, a tassel on top.
+fn crop_rows(m: &mut Mesh, ripe: u8) {
+    let c = if ripe == 0 { rgb(0.30, 0.52, 0.20) } else { rgb(0.70, 0.62, 0.36) };
+    let leaf = with(c, mat::FOLIAGE);
+    let tassel = with(if ripe == 0 { rgb(0.70, 0.66, 0.36) } else { rgb(0.55, 0.45, 0.28) }, mat::FOLIAGE);
+    let mut seed = 17u32;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 8) as f32 / 16_777_216.0
+    };
+    for k in 0..8 {
+        let x = -0.42 + 0.12 * k as f32;
+        for p in 0..14 {
+            let z = -0.45 + 0.065 * p as f32 + 0.02 * rnd();
+            let px = x + 0.012 * (rnd() - 0.5);
+            let h = 0.075 + 0.02 * rnd();
+            let shade = 0.85 + 0.2 * rnd();
+            let col = darken(leaf, shade);
+            m.beam(v(px, 0.0, z), v(px, h, z), 0.0035, col);
+            for l in 0..3 {
+                let a = rnd() * std::f32::consts::TAU;
+                let y = h * (0.35 + 0.2 * l as f32);
+                let (dx, dz) = (a.cos() * 0.03, a.sin() * 0.03);
+                let base = v(px, y, z);
+                let tip = v(px + dx, y - 0.012, z + dz);
+                let side = v(-a.sin() * 0.006, 0.0, a.cos() * 0.006);
+                let mid = v(px + dx * 0.5 + side[0], y + 0.008, z + dz * 0.5 + side[2]);
+                let mid2 = v(px + dx * 0.5 - side[0], y + 0.008, z + dz * 0.5 - side[2]);
+                m.tri_out(base, mid, tip, col, v(px, y - 1.0, z));
+                m.tri_out(base, mid2, tip, col, v(px, y - 1.0, z));
+            }
+            m.beam(v(px, h, z), v(px, h + 0.014, z), 0.003, tassel);
+        }
+    }
+}
+
+fn sheaf(m: &mut Mesh) {
+    let straw = rgb(0.84, 0.72, 0.42);
+    for (k, a) in [0.0f32, 1.6, 3.2, 4.7].into_iter().enumerate() {
+        let (dx, dz) = (a.cos() * 0.012, a.sin() * 0.012);
+        m.beam(v(dx * 2.0, 0.0, dz * 2.0), v(dx * 0.3, 0.07, dz * 0.3), 0.011 + 0.001 * k as f32, darken(straw, 0.9 + 0.03 * k as f32));
+    }
+    m.cone(0.0, 0.0, 0.06, 0.09, 0.018, 6, straw);
+}
+
+fn cow(m: &mut Mesh, k: u8) {
+    let (coat, patch) = if k == 0 { (rgb(0.92, 0.91, 0.88), rgb(0.12, 0.12, 0.12)) } else { (rgb(0.58, 0.38, 0.22), rgb(0.46, 0.29, 0.17)) };
+    // A deep, barrel body on short legs, the head carried low.
+    m.lump(v(0.0, 0.042, 0.0), [0.026, 0.024, 0.045], 70 + k as u32, coat);
+    if k == 0 {
+        m.lump(v(0.012, 0.05, 0.012), [0.017, 0.017, 0.02], 75, patch);
+        m.lump(v(-0.014, 0.046, -0.02), [0.014, 0.016, 0.016], 76, patch);
+    }
+    for (x, z) in [(-0.014f32, -0.03f32), (0.014, -0.03), (-0.014, 0.03), (0.014, 0.03)] {
+        m.beam(v(x, 0.0, z), v(x, 0.028, z), 0.0055, darken(coat, 0.8));
+    }
+    m.lump(v(0.0, 0.04, 0.052), [0.013, 0.014, 0.018], 77, coat); // head
+    m.block(v(-0.009, 0.028, 0.064), v(0.009, 0.04, 0.073), rgb(0.82, 0.62, 0.58)); // muzzle
+    for x in [-0.016f32, 0.016] {
+        m.beam(v(x * 0.5, 0.05, 0.05), v(x, 0.056, 0.048), 0.0025, rgb(0.85, 0.82, 0.74)); // horns
+    }
+    m.beam(v(0.0, 0.05, -0.044), v(0.0, 0.02, -0.05), 0.002, darken(coat, 0.6)); // tail
+}
+
+/// A plough team: two horses and a ploughman, or a tractor; heading +Z.
+fn farm_team(m: &mut Mesh, k: u8) {
+    let iron = with(rgb(0.25, 0.25, 0.26), mat::METAL);
+    if k == 0 {
+        horse(m, -0.03, 0.1, rgb(0.40, 0.26, 0.16), 0.3);
+        horse(m, 0.03, 0.1, rgb(0.28, 0.2, 0.14), -0.3);
+        m.beam(v(0.0, 0.07, 0.02), v(0.0, 0.03, -0.1), 0.004, WOOD);
+        m.beam(v(0.0, 0.03, -0.1), v(0.0, 0.0, -0.13), 0.006, iron); // share
+        m.beam(v(-0.015, 0.06, -0.15), v(0.0, 0.03, -0.1), 0.003, WOOD); // handles
+        m.beam(v(0.015, 0.06, -0.15), v(0.0, 0.03, -0.1), 0.003, WOOD);
+        driver(m, 0.0, 0.0, -0.18, rgb(0.3, 0.32, 0.4));
+    } else {
+        let body = with(rgb(0.42, 0.44, 0.46), mat::PAINT);
+        let red = with(rgb(0.68, 0.18, 0.12), mat::PAINT);
+        m.cuboid(v(-0.022, 0.035, -0.02), v(0.022, 0.07, 0.09), body, body); // engine and tank
+        m.block(v(-0.024, 0.03, 0.085), v(0.024, 0.075, 0.095), darken(body, 0.6)); // radiator
+        m.cylinder(0.0, 0.06, 0.07, 0.1, 0.005, 6, IRON, IRON); // exhaust
+        m.block(v(-0.02, 0.07, -0.04), v(0.02, 0.078, -0.01), IRON); // seat
+        for x in [-0.045f32, 0.045] {
+            m.cylinder_x(x - 0.012, x + 0.012, 0.045, -0.03, 0.045, 12, iron, red);
+        }
+        for x in [-0.03f32, 0.03] {
+            m.cylinder_x(x - 0.008, x + 0.008, 0.025, 0.07, 0.025, 10, iron, red);
+        }
+        driver(m, 0.0, 0.03, -0.035, rgb(0.3, 0.32, 0.4));
+        m.beam(v(0.0, 0.03, -0.06), v(0.0, 0.01, -0.13), 0.004, iron);
+        m.block(v(-0.05, 0.0, -0.15), v(0.05, 0.02, -0.13), iron); // disc harrow
     }
 }
 

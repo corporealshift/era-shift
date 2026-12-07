@@ -88,6 +88,10 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Factory => Model::Factory(variant(i) % WORKS_VARIANTS, l),
                 BKind::Shop => Model::Shop(variant(i), l),
                 BKind::Store => Model::Store(variant(i), l),
+                BKind::Farm => match era_sim::farms::crop_of(i) {
+                    era_sim::farms::Crop::Farmstead => Model::Farmstead(farm_era(w.year()), (hash(i, 600) % 4) as u8),
+                    _ => return None, // fields: see `farm_instances`
+                },
             }
         }
         (None, Kind::Depot) => {
@@ -142,6 +146,7 @@ pub fn building_height(k: BKind, level: u8) -> f32 {
         BKind::Apartment => 0.45 + 0.2 * l,
         BKind::Mill | BKind::Factory => 0.35 + 0.1 * l,
         BKind::Shop | BKind::Store => 0.25 + 0.1 * l,
+        BKind::Farm => 0.3,
     }
 }
 
@@ -501,6 +506,7 @@ impl SceneState {
             if ov == Overlay::None {
                 props(w, i, &mut out, era2);
             }
+            farm_instances(w, i, (w.month % 12) as f32 + self.month_frac, time, &mut out);
             // Trees on open land and verges
             let tree_p = match t.kind {
                 Kind::Empty => 0.13f32.max(t.forest * 1.2),
@@ -604,6 +610,100 @@ fn crew_route(w: &World, st: usize, lot: usize) -> Option<Vec<usize>> {
     None
 }
 
+/// Which farmstead buildings a farm has this year (see `Model::Farmstead`).
+pub fn farm_era(year: i32) -> u8 {
+    if year < 1900 {
+        0
+    } else if year < 1915 {
+        1
+    } else {
+        2
+    }
+}
+
+/// What's growing or grazing on a farm tile this month (`month` 0..12 from
+/// January): corn coming up and ripening, wheat shocks after the harvest,
+/// cows on pasture and their fences, orchards, a plough team or tractor in
+/// the spring and harvest months.
+fn farm_instances(w: &World, i: usize, month: f32, time: f32, out: &mut Vec<Instance>) {
+    use crate::models::PROP_FENCE;
+    use era_sim::farms::{Crop, crop_of};
+    let t = &w.tiles[i];
+    let Some(b) = &t.building else { return };
+    if b.kind != BKind::Farm || b.abandoned || b.ruin {
+        return;
+    }
+    let c = tile_centre(i);
+    let crop = crop_of(i);
+    let rows_yaw = if hash(i, 500) % 2 == 0 { 0.0 } else { std::f32::consts::FRAC_PI_2 };
+    let at = |dx: f32, dz: f32| [c[0] + dx, 0.0, c[2] + dz];
+    let lost = t.crop_lost;
+    match crop {
+        Crop::Corn if (4.6..9.9).contains(&month) && !lost => {
+            let grow = ((month - 4.6) / 2.4).clamp(0.12, 1.0);
+            let mut inst = Instance::new(Model::CropRows(if month > 8.4 { 1 } else { 0 }), at(0.0, 0.0), rows_yaw);
+            inst.scale = [1.0, grow * 1.6, 1.0];
+            out.push(inst);
+        }
+        Crop::Wheat if (6.9..9.0).contains(&month) && !lost => {
+            for a in 0..4 {
+                for bb in 0..3 {
+                    let k = (a * 3 + bb) as u32;
+                    let (dx, dz) = (-0.33 + 0.22 * a as f32 + 0.04 * hash01(i, 510 + k), -0.3 + 0.3 * bb as f32 + 0.04 * hash01(i, 520 + k));
+                    out.push(Instance::new(Model::Sheaf, at(dx, dz), hash01(i, 530 + k) * 6.0));
+                }
+            }
+        }
+        Crop::Pasture => {
+            if (3.5..11.0).contains(&month) {
+                for k in 0..3u32 {
+                    let ph = hash01(i, 540 + k) * 6.28;
+                    let wander = (time * 0.03 + ph).sin() * 0.08;
+                    let (dx, dz) = (-0.25 + 0.25 * k as f32 + wander, -0.2 + 0.4 * hash01(i, 550 + k));
+                    let yaw = ph + (time * 0.02 + ph).sin() * 0.6;
+                    out.push(Instance::new(Model::Cow((hash(i, 560 + k) % 2) as u8), at(dx, dz), yaw));
+                }
+            }
+            if !(3.0..7.6).contains(&month) {
+                out.push(Instance::new(Model::Haystack, at(0.32, 0.32), 0.0));
+            }
+            // Fences where the pasture meets anything else.
+            for (j, dx, dz, yaw) in [(i + 1, 0.48, 0.0, std::f32::consts::FRAC_PI_2), (i.wrapping_sub(1), -0.48, 0.0, std::f32::consts::FRAC_PI_2), (i + W, 0.0, 0.48, 0.0), (i.wrapping_sub(W), 0.0, -0.48, 0.0)] {
+                let same = j < N && w.tiles[j].building.as_ref().is_some_and(|b| b.kind == BKind::Farm) && crop_of(j) == Crop::Pasture;
+                if !same {
+                    out.push(Instance::new(Model::Prop(PROP_FENCE), at(dx, dz), yaw));
+                }
+            }
+        }
+        Crop::Orchard => {
+            for a in 0..3 {
+                for bb in 0..3 {
+                    let mut inst = Instance::new(Model::FruitTree, at(-0.3 + 0.3 * a as f32, -0.3 + 0.3 * bb as f32), hash01(i, 570 + a * 3 + bb) * 6.0);
+                    inst.scale = [1.3, 1.3, 1.3];
+                    out.push(inst);
+                }
+            }
+        }
+        Crop::Farmstead => {
+            if !(3.0..7.6).contains(&month) {
+                out.push(Instance::new(Model::Haystack, at(0.3, 0.32), 0.0));
+            }
+        }
+        _ => {}
+    }
+    // Field work: ploughing in April, the harvest in August and September.
+    let working = (3.0..4.3).contains(&month) || (crop == Crop::Wheat && (6.4..7.0).contains(&month)) || (crop == Crop::Corn && (9.0..9.8).contains(&month));
+    if matches!(crop, Crop::Wheat | Crop::Corn) && working && hash(i, 580) % 3 == 0 {
+        let ph = hash01(i, 590) * 6.28;
+        let s = (time * 0.12 + ph).sin();
+        let heading = (time * 0.12 + ph).cos() >= 0.0;
+        let (dx, dz) = if rows_yaw == 0.0 { (-0.3 + 0.6 * hash01(i, 591), s * 0.38) } else { (s * 0.38, -0.3 + 0.6 * hash01(i, 591)) };
+        let yaw = rows_yaw + if heading { 0.0 } else { std::f32::consts::PI };
+        let team = if w.year() >= 1915 { 1 } else { 0 };
+        out.push(Instance::new(Model::FarmTeam(team), at(dx, dz), yaw));
+    }
+}
+
 /// Lamps, hydrants and benches on streets with buildings beside them;
 /// telegraph poles along the railway; bushes, flowers and rocks in the
 /// country.
@@ -611,8 +711,10 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
     use crate::models::*;
     let t = &w.tiles[i];
     let c = tile_centre(i);
-    let built =
-        |j: usize| w.tiles[j].building.is_some() || matches!(w.tiles[j].kind, Kind::Service(_));
+    // Street furniture is for town streets, not country roads past farms.
+    let built = |j: usize| {
+        w.tiles[j].building.as_ref().is_some_and(|b| b.kind != BKind::Farm) || matches!(w.tiles[j].kind, Kind::Service(_))
+    };
     if t.kind == Kind::Road && !t.bridge {
         if let Some(j) = neighbors(i).find(|&j| built(j)) {
             let d = sub(tile_centre(j), c);

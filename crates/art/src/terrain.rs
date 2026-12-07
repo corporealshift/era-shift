@@ -702,6 +702,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         Zone::Res => [0.45, 0.78, 0.35, 1.0],
                         Zone::Ind => [0.90, 0.72, 0.25, 1.0],
                         Zone::Com => [0.40, 0.62, 0.95, 1.0],
+                        Zone::Farm => [0.86, 0.66, 0.28, 1.0],
                     };
                     let (a, b) = (0.12 + 0.1 * hash01(i, 11), 0.12 + 0.1 * hash01(i, 12));
                     m.flat(x0 + a, z0 + b, x0 + a + 0.45, z0 + b + 0.4, 0.001, tint(mix(base, CLEARED, 0.35)));
@@ -719,8 +720,20 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         (Zone::Res, _) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
                         (Zone::Ind, _) => with([0.52, 0.48, 0.42, 1.0], mat::MACADAM),
                         (Zone::Com, _) => with([0.66, 0.64, 0.60, 1.0], mat::PAVING),
+                        (Zone::Farm, _) => {
+                            use era_sim::farms::{Crop, crop_of};
+                            match crop_of(i) {
+                                Crop::Wheat => with([0.50, 0.42, 0.28, 1.0], mat::CROP_GRAIN),
+                                Crop::Corn => with([0.46, 0.38, 0.26, 1.0], mat::CROP_ROW),
+                                Crop::Pasture => mix(base, [0.30, 0.55, 0.22, 1.0], 0.35),
+                                Crop::Orchard => mix(base, [0.42, 0.62, 0.30, 1.0], 0.3),
+                                Crop::Farmstead => mix(base, with([0.52, 0.44, 0.32, 1.0], mat::DIRT), 0.5),
+                            }
+                        }
                     };
-                    m.flat(x0 + 0.04, z0 + 0.04, x1 - 0.04, z1 - 0.04, 0.002, tint(pad));
+                    // Fields run right to the fence line; other lots keep a margin.
+                    let e = if z == Zone::Farm { 0.015 } else { 0.04 };
+                    m.flat(x0 + e, z0 + e, x1 - e, z1 - e, 0.002, tint(pad));
                 }
             }
             Kind::Parking => {

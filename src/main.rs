@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 20] = [
+const TOOL_KEYS: [KeyCode; 21] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -65,6 +65,7 @@ const TOOL_KEYS: [KeyCode; 20] = [
     KeyCode::M,
     KeyCode::L,
     KeyCode::G,
+    KeyCode::F,
 ];
 const TOOL_KEY_LABELS: [&str; 18] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M"];
 const TOOL_SHORT: [&str; 18] = [
@@ -171,6 +172,7 @@ fn building_color(k: BKind) -> Color {
         BKind::Factory => Color::new(0.58, 0.54, 0.48, 1.0),
         BKind::Shop => Color::new(0.33, 0.43, 0.70, 1.0),
         BKind::Store => Color::new(0.48, 0.64, 0.88, 1.0),
+        BKind::Farm => Color::new(0.82, 0.68, 0.36, 1.0),
     }
 }
 
@@ -179,6 +181,7 @@ fn zone_color(z: Zone) -> Color {
         Zone::Res => Color::new(0.45, 0.72, 0.42, 1.0),
         Zone::Ind => Color::new(0.80, 0.70, 0.35, 1.0),
         Zone::Com => Color::new(0.45, 0.60, 0.85, 1.0),
+        Zone::Farm => Color::new(0.85, 0.70, 0.38, 1.0),
     }
 }
 

@@ -160,6 +160,7 @@ fn ignition_base(k: BKind) -> f32 {
         BKind::Store => 0.00012,
         BKind::Detached => 0.00006,
         BKind::Apartment => 0.00008, // fireproof concrete and steel
+        BKind::Farm => 0.00006,      // a barn fire now and then
     }
 }
 
@@ -171,6 +172,7 @@ fn combustible(k: BKind) -> f32 {
         BKind::Shop | BKind::Store => 0.8,
         BKind::Detached => 0.3,
         BKind::Apartment => 0.25,
+        BKind::Farm => 0.5,
     }
 }
 
@@ -385,7 +387,7 @@ impl World {
             let targets = match b.kind.zone() {
                 Zone::Com => 0.12,
                 Zone::Ind => 0.05,
-                Zone::Res => 0.0,
+                Zone::Res | Zone::Farm => 0.0,
             };
             let crowding = if b.kind == BKind::Tenement { 0.06 } else { 0.0 };
             let pressure = 0.45 * unemp + 0.3 * vac * vac + 0.3 * neglect * neglect + targets + crowding

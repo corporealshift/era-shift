@@ -166,9 +166,9 @@ impl SceneState {
                     for k in 0..4 {
                         let ph = (time * 0.25 + k as f32 / 4.0 + hash01(i, 3)).fract();
                         let mut p = Instance::new(Model::Smoke, [base[0] + ph * 0.35, top + ph * 0.7, base[2] + ph * 0.12], 0.0);
-                        let sz = 0.6 + ph * 1.8;
+                        let sz = 0.5 + ph * 1.4;
                         p.scale = [sz, sz, sz];
-                        let grey = if b.kind == BKind::Mill { 0.55 + 0.3 * ph } else { 0.75 + 0.15 * ph };
+                        let grey = if b.kind == BKind::Mill { 0.72 + 0.22 * ph } else { 0.85 + 0.1 * ph };
                         p.tint = [grey, grey, grey, 1.0];
                         out.push(p);
                     }

@@ -1022,7 +1022,7 @@ async fn main() {
         }
     }
     if let Some(o) = arg("--overlay") {
-        if let Some(l) = Overlay::LIST.iter().find(|l| l.2.starts_with(o.as_str())) {
+        if let Some(l) = Overlay::LIST.iter().find(|l| l.2[2..].to_lowercase().starts_with(&o.to_lowercase())) {
             g.overlay = l.0;
         }
     }

@@ -5,8 +5,15 @@ In 1915 the motor age arrives, and nothing upgrades for free. Rail-era streets,
 track and buildings stay as they are, and changing them costs money and
 displaces the people who live there.
 
-Native desktop game in Rust with [macroquad](https://macroquad.rs). Graphics are
-placeholder colored tiles.
+Native desktop game in Rust. There are two front ends over the same simulation
+and the same procedural low-poly models:
+
+- **macroquad** (`cargo run`): runs today. 3D by default; **G** switches to
+  the old 2D tile view. Lighting is baked into vertex colours.
+- **Godot 4** (`godot/`): the real-engine build. A Rust GDExtension
+  (`godot-ext/`, via [gdext](https://godot-rust.github.io)) owns the sim and
+  builds the scene, camera, HUD and animation, with real lights, shadows,
+  sky and SSAO. It needs Godot 4.5 or newer; see below.
 
 ## Run
 
@@ -20,6 +27,18 @@ cargo run --release --example report services   # same, building police/fire/sch
 cargo run --release --example report services retrofit
 ```
 
+### Godot build
+
+```sh
+sudo pacman -S godot           # Godot 4.7 on Arch; any 4.5+ works
+./godot/build.sh               # builds the extension and copies it into godot/bin
+godot --path godot             # play
+godot --path godot -- --demo   # demo town
+godot --path godot -- --demo --skip-to 1920 --shot /tmp/city.png   # screenshot and quit
+```
+
+The Godot build has the same tools, keys and overlays as the macroquad build.
+
 The first build takes about a minute. Other flags: `--seed N`, plus
 `--skip-to YEAR`, `--overlay Q..U` and `--shot out.png` (fast-forward,
 take a screenshot and quit), which are mainly for testing.
@@ -29,8 +48,11 @@ take a screenshot and quit), which are mainly for testing.
 | Input | Action |
 |---|---|
 | Left drag | Use tool. Line tools draw an L; zoning, bulldoze and parking draw a rectangle. A tooltip shows cost and displacement first. |
-| Right / middle drag, arrow keys | Pan |
+| Right drag | 3D: orbit (rotate and tilt). 2D: pan |
+| Middle drag, arrow keys | Pan |
+| **,** / **.** | Rotate the camera |
 | Mouse wheel | Zoom; **Home** resets the view |
+| **G** | Switch between the 3D and 2D views (macroquad build) |
 | **1** Road, **2** Rail, **3** Depot, **4** Streetcar | Infrastructure (streetcar track goes on existing roads) |
 | **5** Homes, **6** Industry, **7** Shops | Zone empty land |
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
@@ -128,10 +150,16 @@ Hover over any tile to see its numbers in the side panel.
 
 ## Code layout
 
-- `src/sim/mod.rs`: world, tools, monthly tick (no rendering, no macroquad)
-- `src/sim/traffic.rs`: multimodal Dijkstra and the congestion curve
-- `src/sim/services.rs`: services, ports, crime and fire
+- `crates/sim/`: the simulation (no rendering). `lib.rs` has the world, tools
+  and monthly tick; `traffic.rs` has the multimodal Dijkstra and congestion
+  curve; `services.rs` has services, ports, crime and fire; `tests.rs` has the
+  headless tests.
+- `crates/art/`: engine-agnostic 3D. `models.rs` holds the procedural
+  low-poly buildings and vehicles; `terrain.rs` the ground, coast, roads and
+  rails; `scene.rs` places buildings (they rise when built, weather with
+  condition, smoke and burn); `anim.rs` animates traffic from sim volumes.
+- `src/main.rs`, `src/view3d.rs`: macroquad front end
+- `godot-ext/src/lib.rs`: Godot front end (`EraCity` node)
+- `godot/`: Godot project (`project.godot`, `main.tscn`, `.gdextension`)
 - `DESIGN_NOTES.md`: backlog of ideas for later rounds
-- `src/sim/tests.rs`: headless unit and scenario tests
-- `src/main.rs`: macroquad front end
 - `examples/report.rs`: headless balance report

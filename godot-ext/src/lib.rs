@@ -1,6 +1,850 @@
+//! Godot 4 front end for Era Shift.
+//!
+//! One node, `EraCity`, does everything: it owns the sim, builds the 3D scene
+//! (terrain, instanced buildings and vehicles, sky, sun with shadows), the
+//! orbit camera and the HUD, and handles input. Keeping it in Rust means the
+//! compiler checks it; the Godot project only has to instance this node.
+
+use std::collections::HashMap;
+
+use era_art::mesh::Mesh as ArtMesh;
+use era_art::{Model, Overlay, SceneState, Traffic, terrain};
+use era_sim::*;
+use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
+use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
+use godot::classes::environment::{AmbientSource, BgMode, ToneMapper};
+use godot::classes::light_3d::Param;
+use godot::classes::mesh::{ArrayType, PrimitiveType};
+use godot::classes::multi_mesh::TransformFormat;
+use godot::classes::{
+    ArrayMesh, Button, ButtonGroup, Camera3D, CanvasLayer, Control, DirectionalLight3D, Environment, GridContainer,
+    HBoxContainer, INode3D, InputEvent, InputEventKey, InputEventMouseButton, InputEventMouseMotion, Label,
+    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Os, PanelContainer, ProceduralSkyMaterial, Sky, StandardMaterial3D,
+    VBoxContainer, WorldEnvironment,
+};
+use godot::global::{Key, MouseButton};
 use godot::prelude::*;
 
 struct EraShiftExtension;
 
 #[gdextension]
 unsafe impl ExtensionLibrary for EraShiftExtension {}
+
+/// Keyboard shortcut for each tool, in `Tool::ALL` order.
+const TOOL_KEYS: [Key; 16] = [
+    Key::KEY_1,
+    Key::KEY_2,
+    Key::KEY_3,
+    Key::KEY_4,
+    Key::KEY_5,
+    Key::KEY_6,
+    Key::KEY_7,
+    Key::KEY_8,
+    Key::KEY_9,
+    Key::KEY_0,
+    Key::MINUS,
+    Key::Z,
+    Key::X,
+    Key::C,
+    Key::V,
+    Key::B,
+];
+const TOOL_LABELS: [&str; 16] = [
+    "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port",
+];
+const OVERLAY_KEYS: [Key; 10] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P];
+
+fn v3(p: [f32; 3]) -> Vector3 {
+    Vector3::new(p[0], p[1], p[2])
+}
+
+/// Convert an art mesh into a Godot ArrayMesh. Godot treats clockwise
+/// triangles as front faces, so the winding is reversed.
+fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
+    let verts: PackedVector3Array = m.positions.iter().map(|p| v3(*p)).collect();
+    let normals: PackedVector3Array = m.normals.iter().map(|n| v3(*n)).collect();
+    let colors: PackedColorArray = m.colors.iter().map(|c| Color::from_rgba(c[0], c[1], c[2], c[3])).collect();
+    let mut idx: Vec<i32> = Vec::with_capacity(m.indices.len());
+    for t in m.indices.chunks(3) {
+        idx.extend_from_slice(&[t[0] as i32, t[2] as i32, t[1] as i32]);
+    }
+    let indices = PackedInt32Array::from(idx.as_slice());
+    let mut arrays = VarArray::new();
+    arrays.resize(ArrayType::MAX.ord() as usize, &Variant::nil());
+    arrays.set(ArrayType::VERTEX.ord() as usize, &verts.to_variant());
+    arrays.set(ArrayType::NORMAL.ord() as usize, &normals.to_variant());
+    arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
+    arrays.set(ArrayType::INDEX.ord() as usize, &indices.to_variant());
+    let mut mesh = ArrayMesh::new_gd();
+    if !m.indices.is_empty() {
+        mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays.upcast_any_array());
+    }
+    mesh
+}
+
+fn vertex_color_material() -> Gd<StandardMaterial3D> {
+    let mut mat = StandardMaterial3D::new_gd();
+    mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
+    mat.set_cull_mode(CullMode::DISABLED);
+    mat.set_roughness(0.9);
+    mat
+}
+
+fn label(text: &str, size: i32) -> Gd<Label> {
+    let mut l = Label::new_alloc();
+    l.set_text(text);
+    l.add_theme_font_size_override("font_size", size);
+    l
+}
+
+fn toggle(text: &str, group: Option<&Gd<ButtonGroup>>) -> Gd<Button> {
+    let mut b = Button::new_alloc();
+    b.set_text(text);
+    b.set_toggle_mode(true);
+    b.add_theme_font_size_override("font_size", 13);
+    if let Some(g) = group {
+        b.set_button_group(g);
+    }
+    b
+}
+
+#[derive(GodotClass)]
+#[class(base = Node3D)]
+pub struct EraCity {
+    base: Base<Node3D>,
+    world: World,
+    scene: SceneState,
+    traffic: Traffic,
+    clock: f32,
+    acc: f32,
+    speed: u32,
+    tool: Tool,
+    overlay: Overlay,
+    demo: bool,
+    reached_1930: bool,
+    // camera
+    camera: Option<Gd<Camera3D>>,
+    target: Vector3,
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    orbiting: bool,
+    panning: bool,
+    // scene nodes
+    material: Option<Gd<StandardMaterial3D>>,
+    terrain_node: Option<Gd<MeshInstance3D>>,
+    terrain_key: Option<(u32, Overlay, usize)>,
+    highlight: Option<Gd<MeshInstance3D>>,
+    multis: HashMap<Model, Gd<MultiMesh>>,
+    // input
+    drag: Option<(usize, usize)>,
+    hover: Option<(usize, usize)>,
+    // ui
+    hud: Option<Gd<Label>>,
+    info: Option<Gd<Label>>,
+    hover_info: Option<Gd<Label>>,
+    log: Option<Gd<Label>>,
+    tip: Option<Gd<Label>>,
+    toast: Option<Gd<Label>>,
+    toast_left: f32,
+    tool_buttons: Vec<Gd<Button>>,
+    overlay_buttons: Vec<Gd<Button>>,
+    speed_buttons: Vec<Gd<Button>>,
+    // screenshots: (frames left, path)
+    shot: Option<(u32, String)>,
+}
+
+#[godot_api]
+impl INode3D for EraCity {
+    fn init(base: Base<Node3D>) -> Self {
+        EraCity {
+            base,
+            world: World::new(1885),
+            scene: SceneState::new(),
+            traffic: Traffic::new(7),
+            clock: 0.0,
+            acc: 0.0,
+            speed: 0,
+            tool: Tool::Road,
+            overlay: Overlay::None,
+            demo: false,
+            reached_1930: false,
+            camera: None,
+            target: Vector3::new(32.0, 0.0, 34.0),
+            yaw: 0.6,
+            pitch: 0.85,
+            dist: 40.0,
+            orbiting: false,
+            panning: false,
+            material: None,
+            terrain_node: None,
+            terrain_key: None,
+            highlight: None,
+            multis: HashMap::new(),
+            drag: None,
+            hover: None,
+            hud: None,
+            info: None,
+            hover_info: None,
+            log: None,
+            tip: None,
+            toast: None,
+            toast_left: 0.0,
+            tool_buttons: Vec::new(),
+            overlay_buttons: Vec::new(),
+            speed_buttons: Vec::new(),
+            shot: None,
+        }
+    }
+
+    fn ready(&mut self) {
+        self.build_environment();
+        self.build_scene_nodes();
+        self.build_ui();
+        // Command line after `--`: --demo, --seed N, --skip-to YEAR, --overlay N, --shot file.png, --view yaw,pitch,dist,x,z
+        let args: Vec<String> = Os::singleton().get_cmdline_user_args().as_slice().iter().map(|s| s.to_string()).collect();
+        let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(1885);
+        self.new_game(seed, args.iter().any(|a| a == "--demo"));
+        if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
+            while self.world.year() < y && self.world.collapsed.is_none() {
+                self.world.tick();
+            }
+            for _ in 0..300 {
+                self.traffic.update(&self.world, 1.0 / 30.0);
+            }
+            self.clock = 10.0;
+        }
+        if let Some(o) = arg("--overlay").and_then(|s| s.parse::<i32>().ok()) {
+            self.set_overlay(o);
+        }
+        if let Some(v) = arg("--view") {
+            let p: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+            if p.len() == 5 {
+                (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
+                self.target = Vector3::new(p[3], 0.0, p[4]);
+            }
+        }
+        if let Some(path) = arg("--shot") {
+            self.shot = Some((30, path));
+        }
+    }
+
+    fn process(&mut self, delta: f64) {
+        let dt = (delta as f32).min(0.1);
+        self.clock += dt;
+        self.poll_ui();
+        self.camera_keys(dt);
+        self.step(dt);
+        if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() {
+            self.traffic.update(&self.world, if self.speed > 0 { dt } else { 0.0 });
+        }
+        self.update_hover();
+        self.render();
+        self.update_ui(dt);
+        if let Some((n, path)) = self.shot.clone() {
+            if n == 0 {
+                if let Some(vp) = self.base().get_viewport()
+                    && let Some(tex) = vp.get_texture()
+                    && let Some(img) = tex.get_image()
+                {
+                    img.save_png(path.as_str());
+                }
+                self.base().get_tree().quit();
+                self.shot = None;
+            } else {
+                self.shot = Some((n - 1, path));
+            }
+        }
+    }
+
+    fn unhandled_input(&mut self, event: Gd<InputEvent>) {
+        if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
+            if k.is_pressed() && !k.is_echo() {
+                self.key(k.get_keycode());
+            }
+            return;
+        }
+        if let Ok(mb) = event.clone().try_cast::<InputEventMouseButton>() {
+            let pressed = mb.is_pressed();
+            match mb.get_button_index() {
+                MouseButton::LEFT => {
+                    if pressed {
+                        self.drag = self.pick(mb.get_position());
+                    } else if let Some(a) = self.drag.take() {
+                        let b = self.pick(mb.get_position()).unwrap_or(a);
+                        let cells = drag_cells(self.tool, a, b);
+                        let p = self.world.apply(self.tool, &cells);
+                        if let Some(n) = p.note {
+                            self.show_toast(&n);
+                        }
+                    }
+                }
+                MouseButton::RIGHT => self.orbiting = pressed,
+                MouseButton::MIDDLE => self.panning = pressed,
+                MouseButton::WHEEL_UP if pressed => self.dist = (self.dist * 0.9).max(4.0),
+                MouseButton::WHEEL_DOWN if pressed => self.dist = (self.dist / 0.9).min(90.0),
+                _ => {}
+            }
+            return;
+        }
+        if let Ok(mm) = event.try_cast::<InputEventMouseMotion>() {
+            let r = mm.get_relative();
+            if self.orbiting {
+                self.yaw -= r.x * 0.006;
+                self.pitch = (self.pitch + r.y * 0.004).clamp(0.25, 1.45);
+            }
+            if self.panning {
+                let (s, c) = self.yaw.sin_cos();
+                let fwd = Vector3::new(-s, 0.0, -c);
+                let right = Vector3::new(c, 0.0, -s);
+                self.target += (right * -r.x + fwd * r.y) * self.dist * 0.0025;
+            }
+        }
+    }
+}
+
+#[godot_api]
+impl EraCity {
+    /// Start a new game (or the demo town).
+    #[func]
+    pub fn new_game(&mut self, seed: i64, demo: bool) {
+        self.world = World::new(seed as u64);
+        self.demo = demo;
+        if demo {
+            demo_town(&mut self.world);
+            self.world.say("Demo town loaded: a working rail-era town. Fast-forward to see 1915 arrive.");
+        } else {
+            self.show_toast("1885. Build a depot on the railway (3) or a port on the harbour (B), streets to it (1), then zone homes (5), mills (6) and shops (7). Space starts time.");
+        }
+        self.scene = SceneState::new();
+        self.traffic = Traffic::new(seed as u64 ^ 0x5eed);
+        self.terrain_key = None;
+        self.reached_1930 = false;
+        self.speed = 0;
+    }
+
+    #[func]
+    pub fn set_overlay(&mut self, index: i32) {
+        self.overlay = Overlay::from_index(index);
+        for (k, b) in self.overlay_buttons.iter_mut().enumerate() {
+            b.set_pressed_no_signal(k as i32 == index);
+        }
+    }
+
+    #[func]
+    pub fn date(&self) -> GString {
+        GString::from(self.world.date_string().as_str())
+    }
+}
+
+impl EraCity {
+    // ------------------------------------------------------------ setup
+
+    fn build_environment(&mut self) {
+        let mut sky_mat = ProceduralSkyMaterial::new_gd();
+        sky_mat.set_sky_top_color(Color::from_rgb(0.38, 0.55, 0.80));
+        sky_mat.set_sky_horizon_color(Color::from_rgb(0.78, 0.84, 0.90));
+        sky_mat.set_ground_bottom_color(Color::from_rgb(0.25, 0.30, 0.25));
+        let mut sky = Sky::new_gd();
+        sky.set_material(&sky_mat);
+        let mut env = Environment::new_gd();
+        env.set_background(BgMode::SKY);
+        env.set_sky(&sky);
+        env.set_ambient_source(AmbientSource::SKY);
+        env.set_ambient_light_energy(0.9);
+        env.set_tonemapper(ToneMapper::FILMIC);
+        env.set_ssao_enabled(true);
+        let mut we = WorldEnvironment::new_alloc();
+        we.set_environment(&env);
+        self.base_mut().add_child(&we);
+
+        let mut sun = DirectionalLight3D::new_alloc();
+        sun.set_shadow(true);
+        sun.set_param(Param::ENERGY, 1.2);
+        sun.set_param(Param::SHADOW_MAX_DISTANCE, 120.0);
+        sun.set_rotation(Vector3::new(-0.9, 0.7, 0.0));
+        self.base_mut().add_child(&sun);
+
+        let mut cam = Camera3D::new_alloc();
+        cam.set_fov(43.0);
+        cam.set_far(400.0);
+        self.base_mut().add_child(&cam);
+        self.camera = Some(cam);
+    }
+
+    fn build_scene_nodes(&mut self) {
+        let mat = vertex_color_material();
+        let mut terrain = MeshInstance3D::new_alloc();
+        terrain.set_material_override(&mat);
+        self.base_mut().add_child(&terrain);
+        self.terrain_node = Some(terrain);
+
+        for model in Model::all() {
+            let mut mm = MultiMesh::new_gd();
+            mm.set_transform_format(TransformFormat::TRANSFORM_3D);
+            mm.set_use_colors(true);
+            mm.set_mesh(&to_array_mesh(&model.build()));
+            let mut node = MultiMeshInstance3D::new_alloc();
+            node.set_multimesh(&mm);
+            node.set_material_override(&mat);
+            self.base_mut().add_child(&node);
+            self.multis.insert(model, mm);
+        }
+
+        let mut hl_mat = StandardMaterial3D::new_gd();
+        hl_mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
+        hl_mat.set_transparency(Transparency::ALPHA);
+        hl_mat.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+        let mut hl = MeshInstance3D::new_alloc();
+        hl.set_material_override(&hl_mat);
+        self.base_mut().add_child(&hl);
+        self.highlight = Some(hl);
+        self.material = Some(mat);
+    }
+
+    fn build_ui(&mut self) {
+        let mut layer = CanvasLayer::new_alloc();
+        let mut root = Control::new_alloc();
+        root.set_anchors_preset(LayoutPreset::FULL_RECT);
+        root.set_mouse_filter(MouseFilter::IGNORE);
+
+        // Top bar
+        let mut top = PanelContainer::new_alloc();
+        top.set_anchors_preset(LayoutPreset::TOP_WIDE);
+        let hud = label("", 18);
+        top.add_child(&hud);
+        root.add_child(&top);
+
+        // Right panel
+        let mut side = PanelContainer::new_alloc();
+        side.set_anchors_preset(LayoutPreset::RIGHT_WIDE);
+        side.set_h_grow_direction(GrowDirection::BEGIN);
+        side.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        let mut col = VBoxContainer::new_alloc();
+        let mut speeds = HBoxContainer::new_alloc();
+        let speed_group = ButtonGroup::new_gd();
+        for t in ["Pause (Space)", "1x  [", "3x  ]"] {
+            let b = toggle(t, Some(&speed_group));
+            speeds.add_child(&b);
+            self.speed_buttons.push(b);
+        }
+        col.add_child(&speeds);
+        col.add_child(&label("Overlays", 15));
+        let mut grid = GridContainer::new_alloc();
+        grid.set_columns(2);
+        let mut ov_group = ButtonGroup::new_gd();
+        ov_group.set_allow_unpress(true);
+        for (k, (_, key, name)) in Overlay::LIST.iter().enumerate() {
+            let b = toggle(&format!("{key} {name}"), Some(&ov_group));
+            grid.add_child(&b);
+            self.overlay_buttons.push(b);
+            let _ = k;
+        }
+        col.add_child(&grid);
+        let info = label("", 14);
+        col.add_child(&info);
+        let hover_info = label("", 14);
+        col.add_child(&hover_info);
+        let mut log = label("", 12);
+        log.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        log.set_custom_minimum_size(Vector2::new(280.0, 0.0));
+        col.add_child(&log);
+        side.add_child(&col);
+        root.add_child(&side);
+
+        // Bottom toolbar
+        let mut bottom = PanelContainer::new_alloc();
+        bottom.set_anchors_preset(LayoutPreset::BOTTOM_WIDE);
+        bottom.set_v_grow_direction(GrowDirection::BEGIN);
+        let mut tools = HBoxContainer::new_alloc();
+        let tool_group = ButtonGroup::new_gd();
+        for t in TOOL_LABELS {
+            let b = toggle(t, Some(&tool_group));
+            tools.add_child(&b);
+            self.tool_buttons.push(b);
+        }
+        bottom.add_child(&tools);
+        root.add_child(&bottom);
+
+        // Tooltip and toast
+        let tip = label("", 14);
+        root.add_child(&tip);
+        let mut toast = label("", 20);
+        toast.set_anchors_preset(LayoutPreset::CENTER_TOP);
+        toast.set_position(Vector2::new(200.0, 80.0));
+        toast.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        toast.set_custom_minimum_size(Vector2::new(700.0, 0.0));
+        root.add_child(&toast);
+
+        layer.add_child(&root);
+        self.base_mut().add_child(&layer);
+        self.hud = Some(hud);
+        self.info = Some(info);
+        self.hover_info = Some(hover_info);
+        self.log = Some(log);
+        self.tip = Some(tip);
+        self.toast = Some(toast);
+        self.tool_buttons[0].set_pressed_no_signal(true);
+        self.speed_buttons[0].set_pressed_no_signal(true);
+    }
+
+    // ------------------------------------------------------------ input
+
+    fn select_tool(&mut self, k: usize) {
+        let t = Tool::ALL[k];
+        if let Some(why) = self.world.tool_locked(t) {
+            self.show_toast(&why);
+        } else {
+            self.tool = t;
+        }
+        let cur = Tool::ALL.iter().position(|x| *x == self.tool).unwrap_or(0);
+        for (i, b) in self.tool_buttons.iter_mut().enumerate() {
+            b.set_pressed_no_signal(i == cur);
+        }
+    }
+
+    fn set_speed(&mut self, s: u32) {
+        self.speed = s;
+        let k = match s {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        };
+        for (i, b) in self.speed_buttons.iter_mut().enumerate() {
+            b.set_pressed_no_signal(i == k);
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        if let Some(k) = TOOL_KEYS.iter().position(|x| *x == key) {
+            self.select_tool(k);
+        } else if let Some(k) = OVERLAY_KEYS.iter().position(|x| *x == key) {
+            let cur = Overlay::LIST.iter().position(|o| o.0 == self.overlay).map(|p| p as i32).unwrap_or(-1);
+            self.set_overlay(if cur == k as i32 { -1 } else { k as i32 });
+        } else if key == Key::SPACE {
+            self.set_speed(if self.speed == 0 { 1 } else { 0 });
+        } else if key == Key::BRACKETLEFT {
+            self.set_speed(1);
+        } else if key == Key::BRACKETRIGHT {
+            self.set_speed(3);
+        } else if key == Key::ESCAPE {
+            self.drag = None;
+        } else if key == Key::HOME {
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(32.0, 0.0, 34.0), 0.6, 0.85, 40.0);
+        } else if key == Key::ENTER && self.world.collapsed.is_some() {
+            let demo = self.demo;
+            self.new_game(self.world.month as i64 + 1, demo);
+        }
+    }
+
+    /// Follow button presses (toggle groups) made with the mouse.
+    fn poll_ui(&mut self) {
+        let tool_now = self.tool_buttons.iter().position(|b| b.is_pressed());
+        let cur = Tool::ALL.iter().position(|x| *x == self.tool);
+        if tool_now.is_some() && tool_now != cur {
+            self.select_tool(tool_now.unwrap());
+        }
+        let ov_now = self.overlay_buttons.iter().position(|b| b.is_pressed()).map(|p| p as i32).unwrap_or(-1);
+        if Overlay::from_index(ov_now) != self.overlay {
+            self.overlay = Overlay::from_index(ov_now);
+        }
+        if let Some(k) = self.speed_buttons.iter().position(|b| b.is_pressed()) {
+            let s = [0, 1, 3][k];
+            if s != self.speed {
+                self.speed = s;
+            }
+        }
+    }
+
+    fn camera_keys(&mut self, dt: f32) {
+        let input = godot::classes::Input::singleton();
+        let (s, c) = self.yaw.sin_cos();
+        let fwd = Vector3::new(-s, 0.0, -c);
+        let right = Vector3::new(c, 0.0, -s);
+        let sp = self.dist * 0.9 * dt;
+        if input.is_key_pressed(Key::UP) {
+            self.target += fwd * sp;
+        }
+        if input.is_key_pressed(Key::DOWN) {
+            self.target -= fwd * sp;
+        }
+        if input.is_key_pressed(Key::LEFT) {
+            self.target -= right * sp;
+        }
+        if input.is_key_pressed(Key::RIGHT) {
+            self.target += right * sp;
+        }
+        if input.is_key_pressed(Key::COMMA) {
+            self.yaw += 1.5 * dt;
+        }
+        if input.is_key_pressed(Key::PERIOD) {
+            self.yaw -= 1.5 * dt;
+        }
+        self.target.x = self.target.x.clamp(0.0, W as f32);
+        self.target.z = self.target.z.clamp(0.0, H as f32);
+        let off = Vector3::new(
+            self.dist * self.pitch.cos() * self.yaw.sin(),
+            self.dist * self.pitch.sin(),
+            self.dist * self.pitch.cos() * self.yaw.cos(),
+        );
+        let (target, pos) = (self.target, self.target + off);
+        if let Some(cam) = self.camera.as_mut() {
+            cam.look_at_from_position(pos, target);
+        }
+    }
+
+    /// Tile under a screen position (ray onto the ground plane).
+    fn pick(&self, screen: Vector2) -> Option<(usize, usize)> {
+        let cam = self.camera.as_ref()?;
+        let o = cam.project_ray_origin(screen);
+        let d = cam.project_ray_normal(screen);
+        if d.y.abs() < 1e-6 {
+            return None;
+        }
+        let t = -o.y / d.y;
+        if t < 0.0 {
+            return None;
+        }
+        let p = o + d * t;
+        (p.x >= 0.0 && p.z >= 0.0 && (p.x as usize) < W && (p.z as usize) < H).then(|| (p.x as usize, p.z as usize))
+    }
+
+    fn update_hover(&mut self) {
+        let Some(vp) = self.base().get_viewport() else { return };
+        let over_ui = vp.gui_get_hovered_control().is_some();
+        let m = vp.get_mouse_position();
+        self.hover = if over_ui { None } else { self.pick(m) };
+    }
+
+    // ------------------------------------------------------------ sim
+
+    fn step(&mut self, dt: f32) {
+        if self.world.collapsed.is_some() || self.speed == 0 {
+            return;
+        }
+        self.acc += dt * if self.speed == 3 { 6.0 } else { 2.0 };
+        let mut n = 0;
+        while self.acc >= 1.0 && n < 4 {
+            self.acc -= 1.0;
+            n += 1;
+            let era2_before = self.world.era2();
+            let fire_before = self.world.fire_unlocked;
+            let college_before = self.world.college_unlocked;
+            self.world.tick();
+            if !era2_before && self.world.era2() {
+                self.set_speed(0);
+                self.show_toast("1915: the motor age has arrived. Paused. New tools: 9 Widen, 0 Parking, - Unrail.");
+            }
+            if !fire_before && self.world.fire_unlocked {
+                self.show_toast("Industry brings fire risk. Fire stations unlocked (X).");
+            }
+            if !college_before && self.world.college_unlocked {
+                self.show_toast("A benefactor offers to endow a college. College unlocked (V).");
+            }
+            if self.world.year() >= 1930 && !self.reached_1930 {
+                self.reached_1930 = true;
+                self.set_speed(0);
+                let msg = format!("1930 reached with {} residents (peak {}).", self.world.stats.pop, self.world.peak_pop);
+                self.show_toast(&msg);
+            }
+        }
+        self.acc = self.acc.min(1.0);
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    fn render(&mut self) {
+        let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty).count());
+        if self.terrain_key != Some(key) {
+            let mesh = to_array_mesh(&terrain::terrain(&self.world, self.overlay));
+            if let Some(t) = self.terrain_node.as_mut() {
+                t.set_mesh(&mesh);
+            }
+            self.terrain_key = Some(key);
+        }
+        let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
+        list.extend(self.traffic.instances());
+        let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
+        for inst in &list {
+            let (s, c) = inst.yaw.sin_cos();
+            let [sx, sy, sz] = inst.scale;
+            let [px, py, pz] = inst.pos;
+            let t = inst.tint;
+            // 3x4 row-major transform (rotation about Y times scale), then colour.
+            by_model.entry(inst.model).or_default().extend_from_slice(&[
+                c * sx, 0.0, s * sz, px, 0.0, sy, 0.0, py, -s * sx, 0.0, c * sz, pz, t[0], t[1], t[2], t[3],
+            ]);
+        }
+        for (model, mm) in self.multis.iter_mut() {
+            let buf = by_model.remove(model).unwrap_or_default();
+            let n = (buf.len() / 16) as i32;
+            if mm.get_instance_count() != n {
+                mm.set_instance_count(n);
+            }
+            if n > 0 {
+                mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));
+            }
+        }
+        // Tool preview highlight
+        let cells: Vec<usize> = match (self.drag, self.hover) {
+            (Some(a), Some(b)) => drag_cells(self.tool, a, b),
+            (Some(a), None) => drag_cells(self.tool, a, a),
+            (None, Some(b)) => vec![idx(b.0, b.1)],
+            _ => Vec::new(),
+        };
+        let mut hm = ArtMesh::new();
+        for &i in &cells {
+            let (x, z) = ((i % W) as f32, (i / W) as f32);
+            hm.flat(x + 0.03, z + 0.03, x + 0.97, z + 0.97, 0.04, [1.0, 0.95, 0.6, 0.45]);
+        }
+        if let Some(h) = self.highlight.as_mut() {
+            h.set_mesh(&to_array_mesh(&hm));
+        }
+    }
+
+    // ------------------------------------------------------------ hud
+
+    fn show_toast(&mut self, msg: &str) {
+        if let Some(t) = self.toast.as_mut() {
+            t.set_text(msg);
+            t.set_visible(true);
+        }
+        self.toast_left = 3.0 + msg.len() as f32 / 25.0;
+    }
+
+    fn update_ui(&mut self, dt: f32) {
+        let w = &self.world;
+        let st = &w.stats;
+        let era = if w.era2() { "MOTOR AGE" } else { "RAIL ERA" };
+        let mut top = format!(
+            "{}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
+            w.date_string(),
+            era,
+            st.pop,
+            w.money,
+            st.income - st.expenses,
+            st.vacancy * 100.0,
+            st.unemployment * 100.0,
+            st.jobs
+        );
+        let yf = w.year_f();
+        if yf >= WARN_YEAR as f32 && yf < SHIFT_YEAR as f32 {
+            top += &format!("    Motor age in {:.1} yrs", SHIFT_YEAR as f32 - yf);
+        }
+        if let Some(c) = &w.collapsed {
+            top = format!("THE TOWN HAS COLLAPSED: {c}  (Enter to start over)");
+        }
+        let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+        let info = format!(
+            "Commutes: walk {:.0}%  tram {:.0}%  car {:.0}%\nAvg commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {}\nIncome ${:.0}   Upkeep ${:.0} /mo\nCrime {:.0}%   Fires {} ({} lost)\nServices ${:.0}/mo   Peak pop {}\nTool: {}{}",
+            st.walk_trips as f32 / trips * 100.0,
+            st.transit_trips as f32 / trips * 100.0,
+            st.car_trips as f32 / trips * 100.0,
+            st.avg_commute,
+            w.car_share() * 100.0,
+            w.truck_share() * 100.0,
+            st.abandoned,
+            st.income,
+            st.expenses,
+            st.crime * 100.0,
+            w.fires_total,
+            w.burned_total,
+            st.service_upkeep,
+            w.peak_pop,
+            self.tool.name(),
+            if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
+        );
+        let hover = self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default();
+        let log: Vec<&str> = w.log.iter().rev().take(10).map(|s| s.as_str()).collect();
+        let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
+        // Tooltip: cost and displacement of the current drag
+        let tip = match (self.drag, self.hover) {
+            (Some(a), Some(b)) => {
+                let p = w.plan(self.tool, &drag_cells(self.tool, a, b));
+                let mut s = format!("{}  ${:.0}", self.tool.name(), p.cost);
+                if p.displaced > 0 {
+                    s += &format!("\nDisplaces {} residents", p.displaced);
+                }
+                if p.jobs_lost > 0 {
+                    s += &format!("\nDestroys {} jobs", p.jobs_lost);
+                }
+                if let Some(n) = p.note {
+                    s += &format!("\n{n}");
+                }
+                s
+            }
+            _ => String::new(),
+        };
+        let mouse = self.base().get_viewport().map(|v| v.get_mouse_position()).unwrap_or(Vector2::ZERO);
+        if let Some(l) = self.hud.as_mut() {
+            l.set_text(&top);
+        }
+        if let Some(l) = self.info.as_mut() {
+            l.set_text(&info);
+        }
+        if let Some(l) = self.hover_info.as_mut() {
+            l.set_text(&hover);
+        }
+        if let Some(l) = self.log.as_mut() {
+            l.set_text(&log);
+        }
+        if let Some(l) = self.tip.as_mut() {
+            l.set_text(&tip);
+            l.set_position(mouse + Vector2::new(18.0, 10.0));
+        }
+        self.toast_left -= dt;
+        if self.toast_left <= 0.0
+            && let Some(t) = self.toast.as_mut()
+        {
+            t.set_visible(false);
+        }
+        // Grey out locked tools
+        let locked: Vec<bool> = Tool::ALL.iter().map(|t| self.world.tool_locked(*t).is_some()).collect();
+        for (b, l) in self.tool_buttons.iter_mut().zip(locked) {
+            b.set_modulate(if l { Color::from_rgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE });
+        }
+    }
+}
+
+/// Multi-line description of a tile for the side panel.
+fn tile_text(w: &World, i: usize) -> String {
+    let t = &w.tiles[i];
+    let (x, y) = (i % W, i / W);
+    let head = match (&t.building, t.kind) {
+        (Some(b), _) if b.abandoned => format!("Abandoned {}", b.kind.name()),
+        (Some(b), _) => b.kind.name().to_string(),
+        (None, Kind::Lot(z)) => format!("{z:?} zone (empty)"),
+        (None, Kind::Service(s)) => s.name().to_string(),
+        (None, Kind::Road) if t.wide => "Wide road".into(),
+        (None, k) => format!("{k:?}"),
+    };
+    let mut s = format!("({x},{y}) {head}\n");
+    if t.kind.is_road() {
+        s += &format!("Traffic {:.0}/{:.0}  x{:.1} travel time\n", t.vol, t.capacity(), t.congestion_factor());
+    }
+    if let Kind::Service(sk) = t.kind {
+        s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());
+    }
+    if let Some(b) = &t.building {
+        let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };
+        s += &format!("{} / {} {what}   condition {:.0}%\n", b.occ, b.cap, b.condition * 100.0);
+    }
+    if t.zone().is_some() {
+        s += &format!(
+            "Access {:.0}%  Desirability {:.0}%\nCrime {:.0}%  Pollution {:.0}%\nPolice {:.0}%  Fire {:.0}%  School {:.0}%\n",
+            t.access * 100.0,
+            t.desir * 100.0,
+            t.crime * 100.0,
+            t.pollution * 100.0,
+            t.police * 100.0,
+            t.fire_cov * 100.0,
+            t.school * 100.0
+        );
+        if !t.connected {
+            s += "No road access\n";
+        }
+    }
+    s
+}

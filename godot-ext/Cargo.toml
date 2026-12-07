@@ -10,4 +10,4 @@ crate-type = ["cdylib"]
 [dependencies]
 era-sim = { path = "../crates/sim" }
 era-art = { path = "../crates/art" }
-godot = "0.5"
+godot = { version = "0.5", features = ["api-4-5"] }

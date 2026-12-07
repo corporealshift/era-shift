@@ -208,11 +208,15 @@ pub struct Building {
     /// months it took them to arrive (see `World::dispatch`).
     #[serde(default)]
     pub crew: Option<(u32, u8)>,
+    /// The decade style it was built in (see `World::style_now`): 0 for
+    /// the kind's own era, 2.. for the later looks of the motor-age kinds.
+    #[serde(default)]
+    pub style: u8,
 }
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0 }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -2324,6 +2328,7 @@ impl World {
                 self.housing_demand = (self.housing_demand - kind.capacity() as f32).max(0.0);
             }
             let mut b = Building::new(kind);
+            b.style = self.style_now();
             if kind == BKind::Farm {
                 b.occ = 1; // hands come month by month
             }
@@ -2566,9 +2571,58 @@ impl World {
 
     /// Older-era buildings on lots that suit the new era get torn down and
     /// rebuilt in the new style, a few at a time, once they're worn or empty.
+    /// The look new buildings go up in: 0 before 1945 (each kind's own
+    /// era), then 2 for the 1940s-50s, 3 the 1960s-70s, 4 the 1980s-90s and
+    /// 5 the 2000s-10s.
+    pub fn style_now(&self) -> u8 {
+        match self.year() {
+            y if y >= 2000 => 5,
+            y if y >= 1980 => 4,
+            y if y >= 1960 => 3,
+            y if y >= POSTWAR_YEAR => 2,
+            _ => 0,
+        }
+    }
+
+    /// Old motor-age buildings (two decade-styles behind) that are run down
+    /// or empty, on land still worth building on, are rebuilt in the
+    /// current look.
+    fn restyle(&mut self) {
+        let now = self.style_now();
+        if now < 3 {
+            return;
+        }
+        let mut n = 0;
+        for i in 0..N {
+            let desir = self.tiles[i].desir;
+            let Some(b) = &self.tiles[i].building else { continue };
+            if b.kind.successor().is_some() || b.kind == BKind::Farm || b.fire > 0 || b.ruin {
+                continue;
+            }
+            let style = b.style.max(1);
+            let tired = b.abandoned || b.condition < 0.45 || b.occupancy() < 0.5;
+            if style + 2 > now || !tired || desir < 0.35 || self.rand() > 0.04 {
+                continue;
+            }
+            let old = self.tiles[i].building.take().unwrap();
+            let mut nb = Building::new(old.kind);
+            nb.style = now;
+            nb.occ = old.occ.min(nb.cap);
+            self.tiles[i].building = Some(nb);
+            n += 1;
+        }
+        self.renewed_total += n;
+        if n > 0 {
+            let look = ["", "", "postwar", "sixties", "eighties", "twenty-first-century"][now as usize];
+            self.say(&format!("{n} tired building(s) torn down and rebuilt in the {look} style"));
+        }
+    }
+
     pub(crate) fn renewal(&mut self) {
+        self.restyle();
         let mut n = 0;
         let cands: Vec<usize> = (0..N).filter(|&i| self.tiles[i].building.is_some() && self.renewal_blocker(i).is_none()).collect();
+        let style = self.style_now();
         for i in cands {
             if self.rand() > 0.06 {
                 continue;
@@ -2577,6 +2631,7 @@ impl World {
             let old = t.building.take().unwrap();
             let kind = old.kind.successor().unwrap();
             let mut nb = Building::new(kind);
+            nb.style = style;
             nb.occ = old.occ.min(nb.cap);
             if kind.zone() == Zone::Res {
                 self.housing_demand += old.occ.saturating_sub(nb.occ) as f32;

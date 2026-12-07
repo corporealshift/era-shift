@@ -567,6 +567,8 @@ pub struct EraCity {
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
     gallery: bool,
+    /// `--later`: the later-decade building looks side by side.
+    later_gallery: bool,
     /// `--variants L`: every shape variant of every building type at level L.
     variants: Option<u8>,
     /// `--tour`: seconds into a scripted camera flight (for recording video).
@@ -663,6 +665,7 @@ impl INode3D for EraCity {
             shot: None,
             selftest: None,
             gallery: false,
+            later_gallery: false,
             variants: None,
             tour: None,
             elevated: false,
@@ -743,7 +746,8 @@ impl INode3D for EraCity {
         }
         // Jump the calendar without simulating (to look at a later era): --set-year Y.
         if let Some(y) = arg("--set-year").and_then(|s| s.parse::<i32>().ok()) {
-            self.world.month = ((y - START_YEAR).max(0) * 12) as u32;
+            let m = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 12) - 1;
+            self.world.month = ((y - START_YEAR).max(0) * 12) as u32 + m;
         }
         // Show a tool drag for screenshots: --preview x0,z0,x1,z1 (with the current tool).
         if let Some(v) = arg("--preview") {
@@ -807,6 +811,15 @@ impl INode3D for EraCity {
             self.terrain_key = None;
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.0, 0.0, 43.0), 0.0, 0.7, 14.5);
         }
+        // --later: the later-decade looks: rows house, flats, shops, works;
+        // columns 1940s-50s, 60s-70s, 80s-90s, 2000s-10s at levels 1-3.
+        if args.iter().any(|a| a == "--later") {
+            self.later_gallery = true;
+            self.world = World::new(1);
+            self.world.month = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(7).clamp(1, 12) - 1;
+            self.terrain_key = None;
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.5, 0.0, 40.5), 0.25, 0.55, 12.5);
+        }
         if args.iter().any(|a| a == "--gallery") {
             // Every building at every level, on open land south of the railway.
             self.gallery = true;
@@ -854,7 +867,7 @@ impl INode3D for EraCity {
         } else if args.iter().any(|a| a == "--night") {
             self.tod = 22.0;
             self.day_cycle = false;
-        } else if self.shot.is_some() || self.selftest.is_some() || self.gallery || self.variants.is_some() {
+        } else if self.shot.is_some() || self.selftest.is_some() || self.gallery || self.later_gallery || self.variants.is_some() {
             // Screenshots keep the old midday light unless asked otherwise.
             self.tod = 12.0;
             self.day_cycle = false;
@@ -965,7 +978,7 @@ impl EraCity {
     #[func]
     pub fn new_game(&mut self, seed: i64, demo: bool) {
         // The selftest's scripted clicks are laid out for the classic map.
-        let classic = demo || self.selftest.is_some() || self.gallery || self.variants.is_some();
+        let classic = demo || self.selftest.is_some() || self.gallery || self.later_gallery || self.variants.is_some();
         self.world = if classic { World::new(seed as u64) } else { World::generated(seed as u64) };
         self.demo = demo;
         if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
@@ -2224,6 +2237,17 @@ impl EraCity {
         }
         if self.gallery {
             list.extend(gallery_instances());
+        }
+        if self.later_gallery {
+            let rows: [fn(u8, u8, u8) -> Model; 4] = [Model::Works, Model::Block, Model::Retail, Model::House];
+            for (r, f) in rows.iter().enumerate() {
+                for st in 0..era_art::models::LATER_STYLES {
+                    for l in 1..=3u8 {
+                        let x = 13.0 + 4.4 * st as f32 + 1.25 * (l - 1) as f32;
+                        list.push(era_art::Instance::new(f(st, (st + l) % era_art::models::LATER_VARIANTS, l), [x, 0.0, 38.0 + 1.4 * r as f32], 0.0));
+                    }
+                }
+            }
         }
         list.extend(self.traffic.instances());
         era_art::scene::lift(&self.world, &mut list);

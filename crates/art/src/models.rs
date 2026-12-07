@@ -12,6 +12,12 @@ pub enum Model {
     /// A rail-era cottage on a big lot: variant, level.
     Cottage(u8, u8),
     Apartment(u8, u8),
+    /// Later styles of the motor-age kinds: (style 0..4, variant, level).
+    /// Style 0 1940s-50s, 1 1960s-70s, 2 1980s-90s, 3 2000s-10s.
+    House(u8, u8, u8),
+    Block(u8, u8, u8),
+    Retail(u8, u8, u8),
+    Works(u8, u8, u8),
     Mill(u8, u8),
     Factory(u8, u8),
     Shop(u8, u8),
@@ -90,6 +96,10 @@ impl Model {
                 | Model::Factory(..)
                 | Model::Shop(..)
                 | Model::Store(..)
+                | Model::House(..)
+                | Model::Block(..)
+                | Model::Retail(..)
+                | Model::Works(..)
                 | Model::Depot
                 | Model::Police
                 | Model::FireStation
@@ -175,6 +185,13 @@ impl Model {
                 ]);
             }
         }
+        for st in 0..LATER_STYLES {
+            for k in 0..LATER_VARIANTS {
+                for l in 1..=3 {
+                    v.extend([Model::House(st, k, l), Model::Block(st, k, l), Model::Retail(st, k, l), Model::Works(st, k, l)]);
+                }
+            }
+        }
         v.push(Model::Plinth);
         for k in 0..PROPS {
             v.push(Model::Prop(k));
@@ -210,6 +227,10 @@ impl Model {
             Model::Factory(v, l) => factory(&mut m, v, l),
             Model::Shop(v, l) => shop(&mut m, v, l),
             Model::Store(v, l) => store(&mut m, v, l),
+            Model::House(s, v, l) => later_house(&mut m, s, v, l),
+            Model::Block(s, v, l) => later_block(&mut m, s, v, l),
+            Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
+            Model::Works(s, v, l) => later_works(&mut m, s, v, l),
             Model::Depot => depot(&mut m),
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),
@@ -3692,6 +3713,425 @@ mod tests {
         let all = Model::all();
         for (k, m) in all.iter().enumerate() {
             assert_eq!(m.id(), k);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- later styles
+//
+// The motor-age kinds (house, apartments, store, works) rebuilt in the look
+// of later decades. Style 0: 1940s-50s (Cape Cods and ranches, red-brick
+// garden flats, drive-ins with pylon signs, sawtooth plants). Style 1:
+// 1960s-70s (split-levels in brown and harvest gold, concrete slab towers,
+// strip malls with mansard fascias, metal-clad plants). Style 2: 1980s-90s
+// (vinyl-sided houses with big garage doors, stucco garden apartments under
+// gables, beige big boxes, mirrored-glass office parks). Style 3: 2000s-10s
+// (flat-roofed boxes and townhouses, colourful five-over-ones on shopfronts,
+// glass storefronts with planters, white distribution sheds and glass
+// campuses).
+
+/// Variants of each later-style model.
+pub const LATER_VARIANTS: u8 = 3;
+/// Later styles (1940s-50s, 1960s-70s, 1980s-90s, 2000s-10s).
+pub const LATER_STYLES: u8 = 4;
+
+const PASTELS: [Rgba; 4] = [
+    with([0.72, 0.88, 0.80, 1.0], mat::SIDING),
+    with([0.95, 0.80, 0.80, 1.0], mat::SIDING),
+    with([0.96, 0.92, 0.70, 1.0], mat::SIDING),
+    with([0.74, 0.84, 0.94, 1.0], mat::SIDING),
+];
+const SEVENTIES: [Rgba; 4] = [
+    with([0.52, 0.38, 0.24, 1.0], mat::PLANKS),
+    with([0.62, 0.58, 0.32, 1.0], mat::SIDING),
+    with([0.80, 0.62, 0.30, 1.0], mat::SIDING),
+    with([0.70, 0.60, 0.48, 1.0], mat::SIDING),
+];
+const VINYL: [Rgba; 4] = [
+    with([0.88, 0.84, 0.74, 1.0], mat::SIDING),
+    with([0.80, 0.80, 0.78, 1.0], mat::SIDING),
+    with([0.74, 0.80, 0.82, 1.0], mat::SIDING),
+    with([0.86, 0.80, 0.68, 1.0], mat::SIDING),
+];
+const PANELS: [Rgba; 4] = [
+    with([0.92, 0.92, 0.90, 1.0], mat::STUCCO),
+    with([0.24, 0.25, 0.27, 1.0], mat::METAL),
+    with([0.70, 0.50, 0.32, 1.0], mat::PLANKS),
+    with([0.56, 0.64, 0.68, 1.0], mat::METAL),
+];
+const POP: [Rgba; 4] = [
+    [0.86, 0.42, 0.22, 1.0],
+    [0.20, 0.56, 0.62, 1.0],
+    [0.90, 0.74, 0.22, 1.0],
+    [0.50, 0.66, 0.34, 1.0],
+];
+const MIRROR: Rgba = with([0.30, 0.42, 0.50, 1.0], mat::GLASS);
+const LAWN: Rgba = with([0.30, 0.52, 0.26, 1.0], mat::GRASS);
+const LOT: Rgba = with([0.30, 0.30, 0.31, 1.0], mat::ASPHALT);
+
+fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
+    let paint = CAR_PAINT[k as usize % 4];
+    let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
+    m.block(v(x - hx, 0.01, z - hz), v(x + hx, 0.045, z + hz), paint);
+    m.block(v(x - hx * 0.8, 0.045, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), WINDOW);
+}
+
+/// A painted parking lot with cars along the front (z from z0 to 0.5).
+fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
+    m.block(v(x0, 0.0, z0), v(x1, 0.005, 0.49), LOT);
+    let n = 5;
+    for k in 0..n {
+        let x = x0 + (x1 - x0) * (k as f32 + 0.5) / n as f32;
+        m.block(v(x - 0.002 + 0.04, 0.005, z0 + 0.02), v(x + 0.002 + 0.04, 0.007, z0 + 0.14), TRIM);
+        if (k as u8 + seed) % 2 == 0 && (k as u8) < cars {
+            later_car(m, x, z0 + 0.08, true, k as u8 + seed);
+        }
+    }
+}
+
+/// Houses by later style.
+fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    let l = lvl as f32;
+    m.block(v(-0.48, 0.0, 0.2), v(0.48, 0.004, 0.48), LAWN);
+    match s {
+        0 => {
+            let wall = PASTELS[(var + lvl) as usize % 4];
+            let roof = HOUSE_ROOFS[(var as usize + 2) % 4];
+            if var == 0 && lvl < 3 {
+                // Cape Cod: a steep little gable and two dormers.
+                let (x0, x1, z0, z1) = (-0.22, 0.16, -0.12, 0.12);
+                m.cuboid(v(x0, 0.0, z0), v(x1, 0.17, z1), wall, wall);
+                m.windows(v(x0, 0.0, z0), v(x1, 0.17, z1), 1, 3, 2, WINDOW);
+                m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, 0.17, 0.17, false, roof, wall);
+                for x in [-0.12, 0.06] {
+                    m.cuboid(v(x - 0.035, 0.2, 0.0), v(x + 0.035, 0.27, 0.09), wall, wall);
+                    m.gable(x - 0.045, 0.0, x + 0.045, 0.1, 0.27, 0.04, true, roof, wall);
+                }
+                door(m, -0.03, z1, 0.05, 0.12, POP[var as usize % 4]);
+                m.block(v(0.24, 0.0, -0.05), v(0.38, 0.006, 0.48), CONCRETE);
+            } else {
+                // Ranch: long and low, a picture window, a carport.
+                let w = 0.22 + 0.03 * l;
+                let (x0, x1, z0, z1) = (-w, w - 0.1, -0.14, 0.12);
+                m.cuboid(v(x0, 0.0, z0), v(x1, 0.15, z1), wall, wall);
+                m.block(v(x0 + 0.04, 0.05, z1), v(x0 + 0.2, 0.12, z1 + 0.006), WINDOW);
+                m.windows(v(x0 + 0.24, 0.0, z0), v(x1, 0.15, z1), 1, 2, 2, WINDOW);
+                m.hip(x0 - 0.03, z0 - 0.04, x1 + 0.03, z1 + 0.04, 0.15, 0.07, roof);
+                door(m, x0 + 0.23, z1, 0.045, 0.11, POP[(var + 1) as usize % 4]);
+                let cx = x1 + 0.03;
+                if lvl >= 2 {
+                    m.block(v(cx, 0.13, -0.1), v(cx + 0.2, 0.145, 0.16), TRIM);
+                    for (px, pz) in [(cx + 0.18, -0.08), (cx + 0.18, 0.14)] {
+                        m.block(v(px, 0.0, pz), v(px + 0.012, 0.13, pz + 0.012), TRIM);
+                    }
+                }
+                m.block(v(cx, 0.0, -0.1), v(cx + 0.18, 0.006, 0.48), CONCRETE);
+                later_car(m, cx + 0.09, 0.05, true, var + lvl);
+                m.block(v(0.28, 0.0, 0.36), v(0.3, 0.06, 0.37), TRIM); // mailbox
+            }
+            tree(m, var, -0.38, -0.36, 0.7);
+        }
+        1 => {
+            // Split-level: a low wing and a raised wing half a storey up.
+            let wall = SEVENTIES[(var + lvl) as usize % 4];
+            let roof = HOUSE_ROOFS[3];
+            let stone = STONE;
+            let (x0, xm, x1) = (-0.36, -0.06, 0.2 + 0.03 * l);
+            m.cuboid(v(x0, 0.0, -0.14), v(xm, 0.15, 0.14), wall, wall);
+            m.block(v(x0, 0.0, 0.14), v(xm, 0.07, 0.146), stone);
+            m.windows(v(x0, 0.0, -0.14), v(xm, 0.15, 0.14), 1, 2, 2, WINDOW);
+            m.gable(x0 - 0.02, -0.16, xm, 0.16, 0.15, 0.05, false, roof, wall);
+            m.cuboid(v(xm, 0.0, -0.16), v(x1, 0.25, 0.12), wall, wall);
+            m.windows(v(xm, 0.12, -0.16), v(x1, 0.25, 0.12), 1, 2, 2, WINDOW);
+            m.gable(xm, -0.18, x1 + 0.02, 0.14, 0.25, 0.05, false, roof, wall);
+            // Double garage under the raised wing.
+            m.block(v(xm + 0.03, 0.0, 0.12), v(x1 - 0.03, 0.1, 0.126), mix(wall, DARK_WOOD, 0.5));
+            m.block(v(xm + 0.02, 0.0, 0.12), v(x1 - 0.02, 0.006, 0.48), CONCRETE);
+            later_car(m, xm + 0.08, 0.3, true, var + 2);
+            if lvl >= 2 {
+                later_car(m, x1 - 0.08, 0.3, true, var + 3);
+            }
+            door(m, -0.2, 0.14, 0.045, 0.12, POP[2]);
+            if lvl == 3 {
+                m.block(v(x0 - 0.1, 0.0, -0.42), v(x0 + 0.12, 0.01, -0.24), with([0.35, 0.70, 0.85, 1.0], mat::GLASS)); // pool
+            }
+            tree(m, var.wrapping_add(2), 0.38, -0.36, 0.8);
+        }
+        2 => {
+            // Vinyl siding, cross gables, a garage door up front.
+            let wall = VINYL[(var + lvl) as usize % 4];
+            let roof = HOUSE_ROOFS[2];
+            let h = if lvl >= 2 { 0.34 } else { 0.18 };
+            let (x0, x1, z0, z1) = (-0.3, 0.06, -0.18, 0.1);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+            m.windows(v(x0, 0.0, z0), v(x1, h, z1), if lvl >= 2 { 2 } else { 1 }, 3, 2, WINDOW);
+            m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.12, false, roof, wall);
+            // A front gable over the entry, two storeys tall on a big house.
+            m.cuboid(v(-0.16, 0.0, z1), v(-0.04, h, z1 + 0.05), wall, wall);
+            m.gable(-0.17, z1 - 0.02, -0.03, z1 + 0.06, h, 0.1, true, roof, wall);
+            m.block(v(-0.13, h * 0.55, z1 + 0.05), v(-0.07, h * 0.8, z1 + 0.056), WINDOW);
+            door(m, -0.1, z1 + 0.05, 0.045, 0.12, DARK_WOOD);
+            // Garage forward of the house.
+            let gw = if lvl >= 2 { 0.3 } else { 0.2 };
+            m.cuboid(v(x1, 0.0, -0.06), v(x1 + gw, 0.15, 0.2), wall, wall);
+            m.gable(x1, -0.08, x1 + gw + 0.01, 0.22, 0.15, 0.07, true, roof, wall);
+            m.block(v(x1 + 0.03, 0.0, 0.2), v(x1 + gw - 0.03, 0.11, 0.206), TRIM);
+            m.block(v(x1 + 0.02, 0.0, 0.2), v(x1 + gw - 0.02, 0.006, 0.48), CONCRETE);
+            later_car(m, x1 + gw * 0.5, 0.36, true, var + lvl + 1);
+            tree(m, var, -0.4, 0.36, 0.5);
+            tree(m, var.wrapping_add(3), 0.4, -0.38, 0.7);
+        }
+        _ => {
+            // Flat-roofed box in white and wood, or a row of townhouses.
+            if var == 2 || lvl == 3 {
+                let n = 3;
+                for k in 0..n {
+                    let x0 = -0.42 + 0.28 * k as f32;
+                    let wall = PANELS[(k + var as usize) % 4];
+                    let h = 0.3 + 0.04 * ((k + var as usize) % 2) as f32;
+                    m.cuboid(v(x0, 0.0, -0.2), v(x0 + 0.27, h, 0.12), wall, TAR);
+                    m.block(v(x0 + 0.03, 0.13, 0.12), v(x0 + 0.24, h - 0.03, 0.126), WINDOW);
+                    door(m, x0 + 0.08, 0.12, 0.045, 0.11, POP[k % 4]);
+                    m.block(v(x0 + 0.15, 0.0, 0.12), v(x0 + 0.25, 0.06, 0.2), LAWN); // planter
+                }
+                for k in 0..2 {
+                    m.block(v(-0.3 + 0.3 * k as f32, 0.0, 0.38), v(-0.29 + 0.3 * k as f32, 0.06, 0.4), IRON); // bike rack
+                }
+            } else {
+                let white = PANELS[0];
+                let wood = PANELS[2];
+                m.cuboid(v(-0.3, 0.0, -0.16), v(0.08, 0.17, 0.12), white, TAR);
+                m.cuboid(v(-0.14, 0.17, -0.2), v(0.22, 0.32, 0.16), wood, TAR);
+                m.block(v(-0.28, 0.03, 0.12), v(-0.04, 0.15, 0.126), WINDOW);
+                m.block(v(-0.1, 0.2, 0.16), v(0.18, 0.3, 0.166), WINDOW);
+                m.block(v(0.1, 0.0, -0.1), v(0.26, 0.006, 0.48), CONCRETE);
+                later_car(m, 0.18, 0.3, true, var + 1);
+                m.block(v(0.2, 0.32, -0.16), v(0.21, 0.33, 0.12), TRIM);
+                // Solar panels on the roof.
+                m.block(v(-0.12, 0.325, -0.18), v(0.06, 0.335, 0.0), with([0.12, 0.16, 0.28, 1.0], mat::GLASS));
+            }
+            tree(m, var, -0.4, -0.38, 0.6);
+        }
+    }
+}
+
+/// Apartments by later style.
+fn later_block(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    let fh = 0.17;
+    match s {
+        0 => {
+            // Red-brick garden apartments with iron balconies.
+            let floors = 1 + lvl as usize;
+            let h = fh * floors as f32;
+            let wall = BRICKS[var as usize % 4];
+            let (x0, z0, x1, z1) = (-0.42, -0.3, 0.42, 0.18);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, TAR);
+            m.windows(v(x0, 0.0, z0), v(x1, h, z1), floors, 6, 3, WINDOW);
+            for f in 1..floors {
+                for x in [-0.28, 0.0, 0.28] {
+                    m.block(v(x - 0.08, fh * f as f32, z1), v(x + 0.08, fh * f as f32 + 0.012, z1 + 0.06), CONCRETE);
+                    m.block(v(x - 0.08, fh * f as f32 + 0.012, z1 + 0.055), v(x + 0.08, fh * f as f32 + 0.05, z1 + 0.06), IRON);
+                }
+            }
+            m.block(v(-0.06, h, -0.02), v(0.06, h + 0.04, 0.06), wall);
+            door(m, 0.0, z1, 0.08, 0.13, TRIM);
+            m.block(v(-0.48, 0.0, 0.26), v(0.48, 0.004, 0.48), LAWN);
+            tree(m, var, -0.36, 0.38, 0.6);
+            tree(m, var.wrapping_add(1), 0.36, 0.38, 0.6);
+        }
+        1 => {
+            // Concrete slab tower: bands of balconies, a brown spandrel.
+            let floors = 2 + 2 * lvl as usize;
+            let h = fh * floors as f32;
+            let band = SEVENTIES[var as usize % 4];
+            let (x0, z0, x1, z1) = (-0.3, -0.22, 0.3, 0.12);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), CONCRETE, CONCRETE);
+            m.windows(v(x0, fh, z0), v(x1, h, z1), floors - 1, 5, 3, WINDOW);
+            for f in 1..floors {
+                let y = fh * f as f32;
+                m.block(v(x0, y, z1), v(x1, y + 0.03, z1 + 0.05), band);
+            }
+            m.block(v(x0 + 0.08, h, -0.1), v(x0 + 0.2, h + 0.08, 0.0), CONCRETE); // lift housing
+            m.block(v(x0, 0.0, z1), v(x1, fh * 0.9, z1 + 0.006), MIRROR);
+            later_lot(m, -0.48, 0.48, 0.24, 5, var);
+        }
+        2 => {
+            // Stucco garden apartments under a jumble of gables.
+            let floors = 2 + (lvl as usize).min(2);
+            let h = fh * floors as f32;
+            let wall = STUCCO[var as usize % 4];
+            let roof = TERRACOTTA;
+            for (x0, x1, z0, z1) in [(-0.44, -0.02, -0.32, 0.06), (0.02, 0.44, -0.24, 0.12)] {
+                m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+                m.windows(v(x0, 0.0, z0), v(x1, h, z1), floors, 3, 2, WINDOW);
+                m.hip(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.1, roof);
+                m.cuboid(v(0.5 * (x0 + x1) - 0.06, 0.0, z1), v(0.5 * (x0 + x1) + 0.06, h, z1 + 0.04), wall, wall);
+                m.gable(0.5 * (x0 + x1) - 0.07, z1 - 0.03, 0.5 * (x0 + x1) + 0.07, z1 + 0.05, h, 0.08, true, roof, wall);
+            }
+            later_lot(m, -0.48, 0.48, 0.26, 4, var + 1);
+        }
+        _ => {
+            // Five-over-one: shopfronts under timber-frame flats in panels.
+            let floors = 2 + lvl as usize;
+            let h = fh * (floors + 1) as f32;
+            let (x0, z0, x1, z1) = (-0.46, -0.36, 0.46, 0.3);
+            m.cuboid(v(x0, 0.0, z0), v(x1, fh, z1), DARK_WOOD, DARK_WOOD);
+            m.block(v(x0 + 0.02, 0.01, z1), v(x1 - 0.02, fh - 0.03, z1 + 0.006), GLASS);
+            for k in 0..4 {
+                let xa = x0 + 0.23 * k as f32;
+                let wall = PANELS[(k + var as usize) % 4];
+                m.cuboid(v(xa, fh, z0), v(xa + 0.23, h, z1), wall, TAR);
+                m.windows(v(xa, fh, z0), v(xa + 0.23, h, z1), floors, 2, 3, WINDOW);
+            }
+            m.block(v(-0.1, h, -0.1), v(0.2, h + 0.01, 0.1), LAWN); // roof garden
+            for x in [-0.3, 0.0, 0.3] {
+                tree(m, var.wrapping_add(x as u8), x, 0.42, 0.4);
+            }
+        }
+    }
+}
+
+/// Shops by later style.
+fn later_retail(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    match s {
+        0 => {
+            // Drive-in: low and glassy, an angled canopy, a pylon sign.
+            let (x0, z0, x1, z1) = (-0.4, -0.34, 0.2 + 0.06 * lvl as f32, -0.02);
+            let wall = PASTELS[var as usize % 4];
+            m.cuboid(v(x0, 0.0, z0), v(x1, 0.15, z1), wall, TAR);
+            m.block(v(x0 + 0.02, 0.02, z1), v(x1 - 0.02, 0.12, z1 + 0.006), GLASS);
+            m.quad_out(v(x0 - 0.02, 0.15, z1), v(x1 + 0.02, 0.15, z1), v(x1 + 0.02, 0.19, z1 + 0.12), v(x0 - 0.02, 0.19, z1 + 0.12), POP[var as usize % 4], v(0.0, 0.0, z0));
+            m.block(v(0.36, 0.0, 0.0), v(0.38, 0.4, 0.02), TRIM);
+            m.block(v(0.3, 0.3, -0.005), v(0.44, 0.42, 0.025), POP[(var + 1) as usize % 4]);
+            later_lot(m, -0.48, 0.48, 0.12, 4, var);
+        }
+        1 => {
+            // Strip mall: a long brick row under a shingled mansard fascia.
+            let n = 2 + lvl as usize;
+            let (x0, x1, z0, z1) = (-0.46, 0.46, -0.4, -0.12);
+            m.cuboid(v(x0, 0.0, z0), v(x1, 0.14, z1), BRICKS[3], TAR);
+            m.quad_out(v(x0, 0.12, z1 + 0.04), v(x1, 0.12, z1 + 0.04), v(x1, 0.19, z1), v(x0, 0.19, z1), HOUSE_ROOFS[3], v(0.0, 0.0, z0));
+            for k in 0..n {
+                let xa = x0 + (x1 - x0) * k as f32 / n as f32;
+                let xb = xa + (x1 - x0) / n as f32;
+                m.block(v(xa + 0.02, 0.0, z1), v(xb - 0.02, 0.1, z1 + 0.006), GLASS);
+                m.block(v(xa + 0.03, 0.135, z1 + 0.03), v(xb - 0.03, 0.165, z1 + 0.045), SEVENTIES[(k + var as usize) % 4]);
+            }
+            later_lot(m, -0.48, 0.48, 0.0, 5, var + 1);
+        }
+        2 => {
+            // Big box: beige block, a red band, a sea of parking.
+            let h = 0.2 + 0.04 * lvl as f32;
+            let (x0, x1, z0, z1) = (-0.46, 0.46, -0.46, -0.06);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STUCCO[1], TAR);
+            m.block(v(x0, h - 0.05, z1), v(x1, h - 0.02, z1 + 0.006), POP[(var as usize) % 2 * 2]);
+            m.cuboid(v(-0.1, 0.0, z1), v(0.1, h + 0.04, z1 + 0.04), STUCCO[2], TAR);
+            m.block(v(-0.07, 0.0, z1 + 0.04), v(0.07, 0.1, z1 + 0.046), GLASS);
+            m.block(v(-0.25, 0.04, z1 + 0.01), v(-0.15, 0.08, z1 + 0.04), [0.8, 0.8, 0.8, 1.0]); // carts
+            later_lot(m, -0.48, 0.48, 0.04, 5, var);
+        }
+        _ => {
+            // Glass storefronts, timber slats, planters and bikes: no parking.
+            let floors = lvl as usize;
+            let h = 0.17 * (floors + 1) as f32;
+            let (x0, z0, x1, z1) = (-0.44, -0.36, 0.44, 0.2);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), PANELS[(var as usize + 1) % 4], TAR);
+            m.block(v(x0 + 0.02, 0.0, z1), v(x1 - 0.02, 0.15, z1 + 0.006), GLASS);
+            if floors > 0 {
+                m.windows(v(x0, 0.17, z0), v(x1, h, z1), floors, 4, 3, WINDOW);
+            }
+            for k in 0..8 {
+                let x = x0 + 0.05 + 0.11 * k as f32;
+                m.block(v(x, 0.15, z1), v(x + 0.02, 0.2, z1 + 0.01), PANELS[2]);
+            }
+            for x in [-0.32, 0.0, 0.32] {
+                m.block(v(x - 0.05, 0.0, 0.3), v(x + 0.05, 0.05, 0.36), CONCRETE);
+                m.blob(v(x, 0.07, 0.33), [0.05, 0.04, 0.03], LAWN);
+            }
+            m.block(v(-0.2, 0.0, 0.42), v(0.2, 0.004, 0.46), POP[1]); // bike lane paint
+        }
+    }
+}
+
+/// Workplaces by later style.
+fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    let l = lvl as f32;
+    match s {
+        0 => {
+            // Brick plant under a sawtooth roof, a squat stack.
+            let (x0, x1, z0, z1) = (-0.44, 0.44, -0.4, 0.14);
+            let h = 0.18 + 0.03 * l;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), BRICKS[(var as usize + 1) % 4], TAR);
+            m.windows(v(x0, 0.0, z0), v(x1, h, z1), 1, 6, 3, WINDOW);
+            let n = 4;
+            for k in 0..n {
+                let za = z0 + (z1 - z0) * k as f32 / n as f32;
+                let zb = za + (z1 - z0) / n as f32;
+                m.quad_out(v(x0, h, za), v(x1, h, za), v(x1, h + 0.08, zb), v(x0, h + 0.08, zb), TAR, v(0.0, 0.0, 0.0));
+                m.quad_out(v(x0, h, zb), v(x1, h, zb), v(x1, h + 0.08, zb), v(x0, h + 0.08, zb), GLASS, v(0.0, 0.0, -1.0));
+            }
+            m.cylinder(0.34, -0.3, h, h + 0.3 + 0.1 * l, 0.04, 8, BRICKS[1], IRON);
+            later_lot(m, -0.48, 0.1, 0.24, 2, var);
+        }
+        1 => {
+            // Corrugated metal shed with tanks and a gantry.
+            let metal = PANELS[3];
+            let (x0, x1, z0, z1) = (-0.44, 0.24, -0.4, 0.16);
+            let h = 0.2 + 0.04 * l;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), metal, mix(metal, TAR, 0.4));
+            m.gable(x0, z0, x1, z1, h, 0.05, true, mix(metal, TAR, 0.3), metal);
+            m.block(v(x0 + 0.1, 0.0, z1), v(x0 + 0.26, 0.15, z1 + 0.006), DARK_WOOD);
+            for (k, z) in [-0.28, -0.08, 0.12].into_iter().enumerate().take(lvl as usize) {
+                m.cylinder(0.36, z, 0.0, 0.22, 0.07, 10, TRIM, CONCRETE);
+                let _ = k;
+            }
+            m.beam(v(0.24, 0.2, -0.3), v(0.36, 0.22, -0.28), 0.01, POP[2]);
+            later_lot(m, -0.48, 0.2, 0.28, 2, var);
+        }
+        2 => {
+            // Office park: low offices in a band of mirrored glass.
+            let floors = 1 + lvl as usize;
+            let h = 0.17 * floors as f32;
+            let (x0, x1, z0, z1) = (-0.38, 0.38, -0.4, -0.02);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STUCCO[0], TAR);
+            for f in 0..floors {
+                let y = 0.17 * f as f32;
+                m.block(v(x0, y + 0.04, z1), v(x1, y + 0.14, z1 + 0.006), MIRROR);
+                m.block(v(x0 - 0.006, y + 0.04, z0), v(x0, y + 0.14, z1), MIRROR);
+            }
+            m.cuboid(v(-0.08, 0.0, z1), v(0.08, h + 0.03, z1 + 0.05), STUCCO[2], TAR);
+            m.block(v(-0.4, 0.0, 0.02), v(-0.22, 0.004, 0.1), LAWN);
+            later_lot(m, -0.2, 0.48, 0.06, 4, var);
+            tree(m, var, -0.32, 0.1, 0.5);
+        }
+        _ => {
+            if var == 2 {
+                // Tech campus: glass over a green roof, trees, bikes.
+                let floors = 1 + lvl as usize;
+                let h = 0.17 * floors as f32;
+                m.cuboid(v(-0.4, 0.0, -0.36), v(0.1, h, 0.1), GLASS, LAWN);
+                m.cuboid(v(0.1, 0.0, -0.2), v(0.42, h * 0.6, 0.2), PANELS[2], LAWN);
+                m.windows(v(0.1, 0.0, -0.2), v(0.42, h * 0.6, 0.2), floors.max(1), 3, 3, WINDOW);
+                for (x, z) in [(-0.32, 0.3), (0.0, 0.36), (0.3, 0.36)] {
+                    tree(m, var.wrapping_add((x * 10.0) as u8), x, z, 0.5);
+                }
+            } else {
+                // Distribution shed: a vast white box, dock doors, trucks.
+                let h = 0.18 + 0.04 * l;
+                let (x0, x1, z0, z1) = (-0.46, 0.46, -0.44, 0.06);
+                m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), PANELS[0], CONCRETE);
+                for k in 0..6 {
+                    let x = x0 + 0.08 + 0.14 * k as f32;
+                    m.block(v(x, 0.0, z1), v(x + 0.08, 0.1, z1 + 0.006), PANELS[1]);
+                }
+                m.block(v(x0, h - 0.04, z1), v(x1, h - 0.02, z1 + 0.006), POP[var as usize % 4]);
+                m.block(v(-0.48, 0.0, 0.06), v(0.48, 0.005, 0.49), LOT);
+                for k in 0..lvl {
+                    let x = -0.3 + 0.28 * k as f32;
+                    m.block(v(x - 0.035, 0.0, 0.1), v(x + 0.035, 0.1, 0.36), TRIM);
+                    m.block(v(x - 0.03, 0.0, 0.36), v(x + 0.03, 0.08, 0.44), POP[(k + 2) as usize % 4]);
+                }
+            }
         }
     }
 }

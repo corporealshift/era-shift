@@ -77,6 +77,16 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
             };
             Model::Ruin(k)
         }
+        (Some(b), _) if b.style >= 2 && matches!(b.kind, BKind::Detached | BKind::Apartment | BKind::Store | BKind::Factory) => {
+            let (st, l) = ((b.style - 2).min(crate::models::LATER_STYLES - 1), b.level.clamp(1, 3));
+            let k = variant(i) % crate::models::LATER_VARIANTS;
+            match b.kind {
+                BKind::Detached => Model::House(st, k, l),
+                BKind::Apartment => Model::Block(st, k, l),
+                BKind::Store => Model::Retail(st, k, l),
+                _ => Model::Works(st, k, l),
+            }
+        }
         (Some(b), _) => {
             let l = b.level.clamp(1, 3);
             match b.kind {

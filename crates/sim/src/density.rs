@@ -136,6 +136,7 @@ impl World {
             }
             let old = self.tiles[i].building.take().unwrap();
             let mut nb = Building::new(want);
+            nb.style = self.style_now();
             nb.occ = old.occ.min(nb.cap);
             self.housing_demand = (self.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
             self.tiles[i].building = Some(nb);

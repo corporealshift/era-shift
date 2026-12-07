@@ -2484,7 +2484,7 @@ fn car(m: &mut Mesh, var: u8) {
     let paint = CAR_PAINT[var as usize % 4];
     let black = with(rgb(0.08, 0.08, 0.09), mat::PAINT);
     let chrome = with(rgb(0.75, 0.74, 0.70), mat::METAL);
-    let lamp = rgb(1.0, 0.95, 0.75);
+    let lamp = LAMP_GLOW;
     // Chassis, running boards and fenders.
     m.cuboid(v(-0.048, 0.03, -0.11), v(0.048, 0.06, 0.11), paint, paint);
     for sx in [-1.0f32, 1.0] {
@@ -2571,7 +2571,7 @@ fn truck(m: &mut Mesh) {
     m.block(v(-0.04, 0.05, 0.19), v(0.04, 0.115, 0.197), chrome);
     m.block(v(-0.033, 0.058, 0.197), v(0.033, 0.108, 0.199), darken(chrome, 0.4));
     for sx in [-0.05f32, 0.05] {
-        m.cylinder(sx, 0.19, 0.09, 0.105, 0.01, 8, chrome, rgb(1.0, 0.95, 0.75));
+        m.cylinder(sx, 0.19, 0.09, 0.105, 0.01, 8, chrome, LAMP_GLOW);
         m.block(v(sx - 0.012, 0.06, 0.09), v(sx + 0.012, 0.07, 0.19), black); // fenders
     }
     m.cuboid(v(-0.06, 0.055, 0.05), v(0.06, 0.16, 0.12), paint, black); // cab
@@ -2652,7 +2652,7 @@ fn streetcar(m: &mut Mesh) {
         for sx in [-0.068f32, 0.062] {
             m.block(v(sx, 0.085, z0.min(z1)), v(sx + 0.006, 0.17, z0.max(z1)), green);
         }
-        m.cylinder(0.0, z1, 0.06, 0.075, 0.012, 8, with(rgb(0.7, 0.7, 0.66), mat::METAL), rgb(1.0, 0.95, 0.75));
+        m.cylinder(0.0, z1, 0.06, 0.075, 0.012, 8, with(rgb(0.7, 0.7, 0.66), mat::METAL), LAMP_GLOW);
         m.block(v(-0.04, 0.17, z1.min(z1 - e * 0.004)), v(0.04, 0.19, z1.max(z1 - e * 0.004)), rgb(0.1, 0.1, 0.1)); // destination
         m.block(v(-0.07, 0.165, z0.min(z1)), v(0.07, 0.172, z0.max(z1)), grey);
     }
@@ -2690,7 +2690,7 @@ fn locomotive(m: &mut Mesh) {
     m.cylinder(0.0, 0.02, 0.19, 0.22, 0.022, 10, brass, brass); // sand dome
     m.cylinder(0.0, 0.17, 0.2, 0.22, 0.012, 8, brass, brass); // bell
     m.cuboid(v(-0.02, 0.2, 0.25), v(0.02, 0.24, 0.29), black, black); // headlamp
-    m.block(v(-0.015, 0.205, 0.29), v(0.015, 0.235, 0.292), rgb(1.0, 0.95, 0.75));
+    m.block(v(-0.015, 0.205, 0.29), v(0.015, 0.235, 0.292), LAMP_GLOW);
     // Cab.
     m.cuboid(v(-0.075, 0.065, -0.12), v(0.075, 0.25, -0.02), with(rgb(0.45, 0.20, 0.12), mat::PLANKS), red);
     for sx in [-0.0755f32, 0.0755] {
@@ -2949,7 +2949,7 @@ fn fire_engine(m: &mut Mesh) {
     m.block(v(-0.043, 0.055, 0.2), v(0.043, 0.118, 0.207), brass); // radiator
     m.block(v(-0.036, 0.062, 0.207), v(0.036, 0.11, 0.209), darken(brass, 0.4));
     for sx in [-0.052f32, 0.052] {
-        m.cylinder(sx, 0.2, 0.09, 0.108, 0.011, 8, brass, rgb(1.0, 0.95, 0.75));
+        m.cylinder(sx, 0.2, 0.09, 0.108, 0.011, 8, brass, LAMP_GLOW);
         m.block(v(sx - 0.014, 0.065, 0.09), v(sx + 0.014, 0.075, 0.2), black); // fenders
     }
     m.block(v(-0.07, 0.04, 0.215), v(0.07, 0.05, 0.222), chrome); // bumper
@@ -3008,6 +3008,9 @@ fn fire_wagon(m: &mut Mesh) {
     }
 }
 
+/// Lamp glass and headlamps: glow at night.
+pub const LAMP_GLOW: Rgba = with([1.0, 0.95, 0.75, 1.0], mat::LAMP);
+
 /// Props: 0 gas lamp, 1 electric street light (arm toward +Z), 2 telegraph
 /// pole, 3 hydrant, 4 bench, 5 bush, 6 flowers, 7 rock.
 pub const PROPS: u8 = 8;
@@ -3028,7 +3031,7 @@ fn prop(m: &mut Mesh, k: u8) {
             m.cuboid(
                 v(-0.016, 0.19, -0.016),
                 v(0.016, 0.23, 0.016),
-                rgb(1.0, 0.9, 0.6),
+                with(rgb(1.0, 0.86, 0.55), mat::LAMP),
                 RAIL_GREEN,
             );
             m.cone(0.0, 0.0, 0.23, 0.25, 0.022, 6, RAIL_GREEN);
@@ -3040,7 +3043,7 @@ fn prop(m: &mut Mesh, k: u8) {
             m.cuboid(
                 v(-0.012, 0.28, 0.07),
                 v(0.012, 0.295, 0.11),
-                rgb(1.0, 0.95, 0.75),
+                LAMP_GLOW,
                 grey,
             );
         }

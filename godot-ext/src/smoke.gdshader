@@ -4,6 +4,8 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back, diffuse_lambert_wrap, specular_disabled;
 
 varying vec3 wp;
+/// 1 by day, toward 0 at night (smoke only glows in daylight).
+uniform float day = 1.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -30,7 +32,7 @@ void fragment() {
 	vec3 c = pow(mix(COLOR.rgb, COLOR.rgb * 0.85, n), vec3(2.2));
 	ALBEDO = c;
 	// Light scatters through smoke: never let its shaded side go dark.
-	EMISSION = c * 0.45;
+	EMISSION = c * 0.45 * day;
 	ALPHA = COLOR.a * soft;
 	ROUGHNESS = 1.0;
 }

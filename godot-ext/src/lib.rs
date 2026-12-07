@@ -93,6 +93,23 @@ fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
     let verts: PackedVector3Array = m.positions.iter().map(|p| v3(*p)).collect();
     let normals: PackedVector3Array = m.normals.iter().map(|n| v3(*n)).collect();
     let colors: PackedColorArray = m.colors.iter().map(|c| Color::from_rgba(c[0], c[1], c[2], c[3])).collect();
+    // Each run of glass vertices (a window pane) gets its own random seed in
+    // UV.x, so the shader can light windows one by one at night.
+    let mut run = 0u32;
+    let mut prev_glass = false;
+    let uvs: PackedVector2Array = m
+        .colors
+        .iter()
+        .map(|c| {
+            let glass = era_art::mesh::code_of(*c) == era_art::mesh::mat::GLASS;
+            if glass && !prev_glass {
+                run += 1;
+            }
+            prev_glass = glass;
+            let seed = if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 };
+            Vector2::new(seed, 0.0)
+        })
+        .collect();
     let mut idx: Vec<i32> = Vec::with_capacity(m.indices.len());
     for t in m.indices.chunks(3) {
         idx.extend_from_slice(&[t[0] as i32, t[2] as i32, t[1] as i32]);
@@ -103,6 +120,7 @@ fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
     arrays.set(ArrayType::VERTEX.ord() as usize, &verts.to_variant());
     arrays.set(ArrayType::NORMAL.ord() as usize, &normals.to_variant());
     arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
+    arrays.set(ArrayType::TEX_UV.ord() as usize, &uvs.to_variant());
     arrays.set(ArrayType::INDEX.ord() as usize, &indices.to_variant());
     let mut mesh = ArrayMesh::new_gd();
     if !m.indices.is_empty() {
@@ -260,6 +278,14 @@ pub struct EraCity {
     burning_before: usize,
     side: Option<Gd<PanelContainer>>,
     ui_motor: bool,
+    /// Time of day in hours, and whether it runs (K toggles).
+    tod: f32,
+    day_cycle: bool,
+    sun: Option<Gd<DirectionalLight3D>>,
+    env: Option<Gd<Environment>>,
+    sky_mat: Option<Gd<ProceduralSkyMaterial>>,
+    smoke_mat: Option<Gd<godot::classes::ShaderMaterial>>,
+    lamps_on: f32,
 }
 
 #[godot_api]
@@ -317,6 +343,13 @@ impl INode3D for EraCity {
             burning_before: 0,
             side: None,
             ui_motor: false,
+            tod: 11.0,
+            day_cycle: true,
+            sun: None,
+            env: None,
+            sky_mat: None,
+            smoke_mat: None,
+            lamps_on: 0.0,
         }
     }
 
@@ -429,6 +462,18 @@ impl INode3D for EraCity {
             self.world.flood_now(true);
             self.terrain_key = None;
         }
+        // `--hour H`: a fixed time of day (screenshots); `--night`: 22:00.
+        if let Some(h) = arg("--hour").and_then(|s| s.parse::<f32>().ok()) {
+            self.tod = h.rem_euclid(24.0);
+            self.day_cycle = false;
+        } else if args.iter().any(|a| a == "--night") {
+            self.tod = 22.0;
+            self.day_cycle = false;
+        } else if self.shot.is_some() || self.selftest.is_some() || self.gallery || self.variants.is_some() {
+            // Screenshots keep the old midday light unless asked otherwise.
+            self.tod = 12.0;
+            self.day_cycle = false;
+        }
         if args.iter().any(|a| a == "--nohud") {
             if let Some(r) = self.ui_root.as_mut() {
                 r.set_visible(false);
@@ -457,6 +502,7 @@ impl INode3D for EraCity {
             self.traffic.update(&self.world, if self.speed > 0 { dt } else { 0.0 });
         }
         self.update_hover();
+        self.daylight(dt);
         self.render();
         self.update_ui(dt);
         self.update_audio();
@@ -855,9 +901,17 @@ impl EraCity {
         env.set_fog_density(0.0016);
         env.set_fog_aerial_perspective(0.35);
         env.set_fog_sky_affect(0.0);
+        // Lamps and lit windows bloom at night (only emission is that bright).
+        env.set_glow_enabled(true);
+        env.set_glow_intensity(0.9);
+        env.set_glow_bloom(0.0);
+        env.set_glow_hdr_bleed_threshold(1.0);
+        env.set_glow_strength(1.1);
         let mut we = WorldEnvironment::new_alloc();
         we.set_environment(&env);
         self.base_mut().add_child(&we);
+        self.env = Some(env);
+        self.sky_mat = Some(sky_mat);
 
         let mut sun = DirectionalLight3D::new_alloc();
         sun.set_shadow(true);
@@ -866,6 +920,7 @@ impl EraCity {
         sun.set_param(Param::SHADOW_MAX_DISTANCE, 120.0);
         sun.set_rotation(Vector3::new(-0.62, 0.7, 0.0));
         self.base_mut().add_child(&sun);
+        self.sun = Some(sun);
 
         let mut cam = Camera3D::new_alloc();
         cam.set_fov(43.0);
@@ -914,6 +969,7 @@ impl EraCity {
                     let mut sm = godot::classes::ShaderMaterial::new_gd();
                     sm.set_shader(&shader);
                     node.set_material_override(&sm);
+                    self.smoke_mat = Some(sm);
                     node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
                 }
                 Model::Flame => {
@@ -1125,6 +1181,12 @@ impl EraCity {
                 let v = p.is_visible();
                 p.set_visible(!v);
             }
+        } else if key == Key::K {
+            self.day_cycle = !self.day_cycle;
+            if !self.day_cycle {
+                self.tod = 12.0;
+            }
+            self.show_toast(if self.day_cycle { "Day and night: on (K)" } else { "Always day (K)" });
         } else if key == Key::H {
             if let Some(r) = self.ui_root.as_mut() {
                 let v = r.is_visible();
@@ -1320,6 +1382,93 @@ impl EraCity {
 
     // ------------------------------------------------------------ rendering
 
+    /// Advance the time of day and light the scene for it: sun or moon,
+    /// sky, ambient light, lit windows and street lamps.
+    fn daylight(&mut self, dt: f32) {
+        if self.day_cycle && self.speed > 0 && self.world.collapsed.is_none() {
+            // A day takes about four minutes; the night passes quicker.
+            let night = self.tod >= 20.5 || self.tod < 5.0;
+            self.tod = (self.tod + dt * if night { 0.22 } else { 0.1 }).rem_euclid(24.0);
+        }
+        let d = era_art::daylight(self.tod);
+        let c3 = |c: [f32; 3]| Color::from_rgb(c[0], c[1], c[2]);
+        if let Some(sun) = self.sun.as_mut() {
+            sun.set_rotation(Vector3::new(-d.elevation, d.azimuth, 0.0));
+            sun.set_param(Param::ENERGY, d.energy);
+            sun.set_color(c3(d.color));
+        }
+        if let Some(sky) = self.sky_mat.as_mut() {
+            sky.set_sky_top_color(c3(d.sky_top));
+            sky.set_sky_horizon_color(c3(d.sky_horizon));
+            sky.set_ground_horizon_color(c3(d.sky_horizon));
+            let g = 0.25 * (d.ambient / 0.55);
+            sky.set_ground_bottom_color(Color::from_rgb(g, g * 1.2, g));
+        }
+        if let Some(env) = self.env.as_mut() {
+            env.set_ambient_light_energy(d.ambient);
+            env.set_fog_light_color(c3([
+                d.sky_horizon[0] * 0.95,
+                d.sky_horizon[1] * 0.95,
+                d.sky_horizon[2] * 0.98,
+            ]));
+        }
+        // Gas and oil light is warm and dim; electric light whiter.
+        let electric = self.world.era2() || self.world.year() >= 1905;
+        let (win, lamp) = if electric {
+            ([1.0, 0.80, 0.48], [1.0, 0.88, 0.62])
+        } else {
+            ([1.0, 0.60, 0.26], [1.0, 0.72, 0.38])
+        };
+        self.lamps_on = d.lamps;
+        if let Some(m) = self.smoke_mat.as_mut() {
+            m.set_shader_parameter("day", &(d.ambient / 0.55).to_variant());
+        }
+        if let Some(m) = self.material.as_mut() {
+            m.set_shader_parameter("lights", &d.windows.to_variant());
+            m.set_shader_parameter("lamps", &d.lamps.to_variant());
+            m.set_shader_parameter("window_tint", &Vector3::new(win[0], win[1], win[2]).to_variant());
+            m.set_shader_parameter("lamp_tint", &Vector3::new(lamp[0], lamp[1], lamp[2]).to_variant());
+        }
+    }
+
+    /// Street lamps and headlamps nearest the camera light pools of ground
+    /// at night: up to `MAX_POOLS` of them go to the surface shader.
+    fn light_pools(&mut self, list: &[era_art::scene::Instance]) {
+        const MAX_POOLS: usize = 48;
+        let mut pools: Vec<(f32, Vector4)> = Vec::new();
+        if self.lamps_on > 0.0 {
+            let (tx, tz) = (self.target.x, self.target.z);
+            let reach = (self.dist * 1.2).max(6.0);
+            for inst in list {
+                let (s, c) = inst.yaw.sin_cos();
+                let k = inst.scale[0];
+                let at = |x: f32, y: f32, z: f32| [inst.pos[0] + (c * x + s * z) * k, inst.pos[1] + y * k, inst.pos[2] + (-s * x + c * z) * k];
+                // (where the light falls, radius)
+                let (p, r) = match inst.model {
+                    Model::Prop(era_art::models::PROP_GAS_LAMP) => (at(0.0, 0.21, 0.0), 0.32),
+                    Model::Prop(era_art::models::PROP_STREET_LIGHT) => (at(0.0, 0.29, 0.09), 0.45),
+                    Model::Car(_) | Model::Truck | Model::FireEngine => (at(0.0, 0.08, 0.3), 0.16),
+                    Model::Streetcar => (at(0.0, 0.08, 0.42), 0.18),
+                    Model::Locomotive => (at(0.0, 0.2, 0.55), 0.25),
+                    _ => continue,
+                };
+                let d2 = (p[0] - tx).powi(2) + (p[2] - tz).powi(2);
+                if d2 < reach * reach {
+                    pools.push((d2, Vector4::new(p[0], p[1], p[2], r)));
+                }
+            }
+            pools.sort_by(|a, b| a.0.total_cmp(&b.0));
+            pools.truncate(MAX_POOLS);
+        }
+        let n = pools.len() as i32;
+        let mut arr: Vec<Vector4> = pools.into_iter().map(|p| p.1).collect();
+        arr.resize(MAX_POOLS, Vector4::ZERO);
+        if let Some(m) = self.material.as_mut() {
+            m.set_shader_parameter("pool_count", &n.to_variant());
+            m.set_shader_parameter("pools", &PackedVector4Array::from(arr.as_slice()).to_variant());
+        }
+    }
+
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
         let month = (self.world.month % 12) as f32 + self.acc.min(1.0);
@@ -1345,6 +1494,7 @@ impl EraCity {
         }
         list.extend(self.traffic.instances());
         era_art::scene::lift(&self.world, &mut list);
+        self.light_pools(&list);
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         for inst in &list {
             let (s, c) = inst.yaw.sin_cos();
@@ -1408,8 +1558,10 @@ impl EraCity {
         let st = &w.stats;
         let era = w.era_name();
         let mut top = format!(
-            "{}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
+            "{} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
             w.date_string(),
+            self.tod as u32,
+            ((self.tod.fract()) * 60.0) as u32 / 10 * 10,
             era,
             st.pop,
             w.money,

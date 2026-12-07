@@ -8,10 +8,19 @@ render_mode cull_disabled;
 varying vec3 wp;
 varying vec3 wn;
 varying flat float code;
+varying flat float seed;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
 uniform float autumn = 0.0;
+/// Night: fraction of windows lit, street lamps (0..1), and their colours.
+uniform float lights = 0.0;
+uniform float lamps = 0.0;
+uniform vec3 window_tint = vec3(1.0, 0.8, 0.5);
+uniform vec3 lamp_tint = vec3(1.0, 0.9, 0.6);
+/// Pools of lamplight: xyz where the light is, w its radius.
+uniform int pool_count = 0;
+uniform vec4 pools[48];
 
 const float PLAIN = 0.0;
 const float GRASS = 1.0;
@@ -39,11 +48,15 @@ const float TARROOF = 22.0;
 const float FOLIAGE = 23.0;
 const float BARK = 24.0;
 const float FLOOD = 25.0;
+const float LAMP = 26.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+	// Per-pane seed from the mesh, mixed with where this instance stands.
+	vec2 o = MODEL_MATRIX[3].xz;
+	seed = fract(UV.x + fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453));
 }
 
 float hash2(vec2 p) {
@@ -121,6 +134,7 @@ void fragment() {
 	vec3 c = to_linear(COLOR.rgb);
 	float rough = 0.9;
 	float metal = 0.0;
+	vec3 emit = vec3(0.0);
 	float spec = 0.5;
 	vec2 xz = wp.xz;
 	if (code == GRASS) {
@@ -247,6 +261,18 @@ void fragment() {
 		c += vec3(0.08) * glint * detail(0.05);
 		rough = 0.08;
 		spec = 1.0;
+		// At night some rooms have a light on: warm glow, brighter toward
+		// the top of the pane, a curtain edge on some.
+		if (lights > 0.0 && seed < lights) {
+			float y = fract(uv.y / 0.12);
+			float curtain = step(0.5, fract(seed * 7.31)) * smoothstep(0.15, 0.1, abs(fract(uv.x * 6.0) - 0.5) - 0.3);
+			float k = (0.7 + 0.5 * y) * (0.75 + 0.5 * fract(seed * 13.7)) * (1.0 - 0.5 * curtain);
+			emit = window_tint * window_tint * k * 1.6;
+			c = mix(c, window_tint * 0.3, 0.6);
+		}
+	} else if (code == LAMP) {
+		emit = lamp_tint * lamp_tint * lamps * 4.0;
+		rough = 0.3;
 	} else if (code == METAL) {
 		c *= 0.9 + 0.15 * noise2(xz * 20.0 + wp.y * 20.0);
 		rough = 0.38;
@@ -319,4 +345,18 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;
+	// Lamplight falls on whatever faces the lamp, brightest right below it.
+	if (lamps > 0.0 && pool_count > 0) {
+		vec3 lit = vec3(0.0);
+		for (int i = 0; i < pool_count; i++) {
+			vec3 d = pools[i].xyz - wp;
+			float r = pools[i].w;
+			float flat_d2 = dot(d.xz, d.xz);
+			float fall = exp(-flat_d2 / (r * r)) * smoothstep(-0.05, 0.02, d.y);
+			float facing = clamp(dot(wn, normalize(d)) * 0.7 + 0.3, 0.0, 1.0);
+			lit += vec3(fall * facing);
+		}
+		emit += ALBEDO * lamp_tint * min(lit, vec3(1.6)) * lamps * 1.4;
+	}
+	EMISSION = emit;
 }

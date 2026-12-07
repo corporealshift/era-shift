@@ -107,6 +107,17 @@ build with `--variants 1` (or 2, 3) to see every variant at a level. Streets
 get gas lamps (electric after 1915), hydrants and benches, the railway gets
 telegraph poles, and the countryside gets bushes, flowers and rocks.
 
+## Day and night
+
+A day passes in about four minutes of play, independent of the calendar.
+At dusk the gas lamps (electric street lights later) come on and throw pools
+of light on the street, and windows light up room by room through the
+evening; after midnight most go dark again. Gas light is warm and orange,
+electric light whiter. Motor cars, streetcars and locomotives light the road
+ahead. **K** switches between day and night and always day. The clock shows
+in the top bar. For screenshots: `--hour 21.5` or `--night` (22:00); other
+shots stay at midday.
+
 ## Seasons
 
 The year turns: snow settles on roofs, fields and trees from December to

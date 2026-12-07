@@ -150,6 +150,31 @@ expect it. Hydrants on streets with mains help the fire brigade. The **A**
 overlay shows who drinks what. `--water` (screenshots) builds and upgrades a
 waterworks as the town grows.
 
+## How towns grow denser
+
+There's no density zoning: you zone homes, and what gets built there
+follows the land's value (shown in the tile inspector). A young town is
+cottages on big lots strung along the roads, each with a fence, a kitchen
+garden and a privy out back. Land gains value near a working depot (more
+the closer), along streetcar lines, near shops and mills, among built-up
+neighbours, as the town grows, and when people are looking for homes the
+town doesn't have. When mill jobs go begging, builders put up workers'
+housing by the mills.
+
+| Land value | Rail era | Motor age |
+|---|---|---|
+| under 35% | cottage (6) | detached house |
+| 35-65% | rowhouses (16) | detached house |
+| 60%+ (car-ready lot) | | apartment block |
+| 65%+ | tenement (32) | |
+
+Nobody builds denser where desirability is under 35%. Full, well-kept
+homes that have stood at least three years, on land now worth denser
+building, are replaced a few at a time while people need homes (unmet
+demand, or under 5% vacancy). The residents stay. So density spreads
+out from the depot, the main street and the tram lines, and the edges stay
+loose for a long time.
+
 ## Farming
 
 The early town lives on the farms around it. Zone farmland (F) along a

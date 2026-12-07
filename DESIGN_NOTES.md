@@ -115,6 +115,23 @@ with Accept / Decline, and lapses after six months. As built:
   CROP_GRAIN/CROP_ROW materials coloured by the `season` uniform. Wild
   flowers only bloom April-September.
 
+## Done in the organic density round (7 Dec 2026)
+
+- `crates/sim/src/density.rs`: per-lot `land_value` (depot, tram,
+  shops, mills plus labour shortage, built-up neighbours, town size,
+  housing pressure, desirability); `home_for` picks Cottage / Rowhouse /
+  Tenement (Detached / Apartment in the motor age); `densify` replaces
+  full, well-kept homes (age 36+ months) on rising land, at most 4 a
+  month, while demand is unmet or vacancy is under 5%. New BKind::Cottage
+  (cap 6, successor Detached). No density zoning, as Kyle asked.
+- Balance: the demo town is about the same size as with the old
+  dense-by-default rule but spread over about three times as many
+  buildings; the passive full-game test town ends 1930 with $7.4k; the
+  services report ends 1940 at +$11k.
+- Possible follow-ups: a Land value overlay; lot merging (two cottages
+  making way for one apartment block); suburbs at the end of tram lines
+  (streetcar suburbs) as a distinct cottage variant.
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

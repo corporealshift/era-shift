@@ -152,6 +152,68 @@ with eras and maintaining the budget ... the two should be in tension."
   infrastructure that needs spending to hold.
 - Front ends: macroquad shows none of this yet (no inspector text).
 
+## Done in the playtest round (7 Dec 2026)
+
+Kyle's playtest: he ran out of money ("I think I placed too much
+farmland?"), the months went by too fast, taxes were the only lever and
+pushed things around too quickly, and insolvency came with no warning.
+
+Why a real player goes broke while the report's mayors end the rail era
+rich (`examples/cashgap.rs`, demo town, old build):
+- The demo town is laid out for free (`demo_town` sets $1e9, then resets
+  to $21,000) and still loses about $300 a month for its first four years:
+  the whole street grid, tram lines, depot and port cost upkeep from day
+  one while taxpayers trickle in. Doing nothing, it bottoms out at $10.6k in
+  1889. The scripted mayors spend nothing in that trough; their services
+  and paving come later, out of the surplus.
+- A player spends early, when they have the most cash and the most to do.
+  The same eager spree as in `cashgap.rs` (more streets and homes, a tram
+  line, paving, a waterworks, park and police, farms: $11.3k) went
+  insolvent in Feb 1888 on the old build. That's three years, about 18
+  seconds at the old 1x, with no warning before the game ended.
+- Extra homes don't bring extra people. Growth is limited by arrivals, so
+  120 more lots and their streets ($4.7k) left the town $16k poorer by
+  1900 than doing nothing: the same taxpayers, more street to keep.
+- Farmland was not the culprit. 300 tiles plus a lane paid for themselves
+  by 1893 (farm hands pay business tax and cost no municipal upkeep).
+- After 1890 a fixed town on a fixed footprint has nothing left to spend
+  on, so the scripts pile up money.
+
+Changes:
+- Calendar: `World::step()` is the front end's unit (2 a second at 1x); a
+  month is `STEPS_PER_MONTH` = 3 steps. Arrivals and `growth()` run every
+  step; everything else stays monthly (`tick()` still means a whole month,
+  so tests and reports keep their meaning). Towns reach their size in about
+  a third of the calendar time, which shrinks the demo's early trough (the
+  passive demo now bottoms at $17.4k).
+- `finance.rs`: the `Ledger` by line; `trend`, `months_to_broke`;
+  `Alarm` (Falling, InTheRed, Notice); 1%/month overdraft interest; a
+  12-month creditors' notice below `INSOLVENT_AT`, game over only when it
+  runs out (or at `RUIN_AT` = -$15k); bonds (`BOND_SIZE` $5k, 120
+  months, rate by era, credit 30 months of income); service budgets
+  (100/75/50%, scaling upkeep and staffing of the budgeted services);
+  `tax_felt` follows the set rate at 15% of the gap a month.
+- Farmland $1 a tile; `Plan::upkeep` and the tooltip show what a drag adds
+  to the monthly upkeep.
+- With these, the eager spree bottoms at $2.8k; spending all $16.5k dips
+  to -$2.4k (warned in March 1885) and recovers on its own, and with bonds
+  or cuts never goes below zero.
+
+Still loose, for a later round:
+- Taxes are nearly free in a healthy town: housing, not desirability,
+  limits growth, so whoever a high rate drives off is replaced. 16% in
+  1892 costs about 3% of the people over three years, and +3 points for
+  twenty years costs none. The pain comes only as a cliff in a stressed
+  town (lots falling below 0.3 desirability). Possible fixes: high taxes
+  slow arrivals, or mills and shops pick low-tax towns.
+- The rail era is richer than before (passive demo $85-99k by 1915, was
+  $58-70k), since the town fills sooner. The service-building strategies
+  are lower ($27-37k, was $37-48k) because they build more sooner. The
+  "add wear to infrastructure" idea from the last round still stands.
+- `demo_town` is still built for free. If players start there, a smaller
+  starting grid (or charging it against a larger purse) would teach the
+  upkeep lesson more gently.
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

@@ -69,13 +69,15 @@ take a screenshot and quit), which are mainly for testing.
 | (Road over a street) | Paves it: setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. See Keeping up below. |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
-| **F** Farmland | Zone farmland ($5 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
+| **F** Farmland | Zone farmland ($1 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
 | **Tab** / **H** | Hide the side panel / the whole HUD (Godot build). |
-| **F6** / **F7** | Lower / raise the property tax (5-16%, normally 10%). Each point above 10% makes the town less desirable; each point below makes it more so. |
+| **F6** / **F7** | Lower / raise the property tax (5-16%, normally 10%). The revenue changes at once; residents feel the change over about a year. Each point above 10% makes the town less desirable; each point below makes it more so. |
+| **F10** / **F11** | Sell $5,000 of municipal bonds / pay off the largest bond early. See Money below. |
+| **F3** / **F4** | Cut / restore the budgets of the police, fire, schools, hospital, college and parks (100%, 75%, 50%). |
 | **F8** | Sound on/off. All sound is synthesised: wind and birds, horses on the setts, train whistles, the town's bustle, motor hum and horns, fire roar and bell, and effects for building, bulldozing, offers and the new era. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
@@ -185,15 +187,61 @@ age, how much of it is unpaved). In January of 1900, 1915 and every third
 year the log lists what's out of date and what bringing the town up to
 date would cost; the side panel shows the bill all the time.
 
-You can't afford everything. In the headless report across 5 seeds to
+You can't afford everything. In the headless report across seeds 1-5 to
 1940:
-- doing nothing collapses in all 5;
-- keeping everything current collapses in 4 of 5;
+- doing nothing empties the town in all 5 (by 1927-1934);
+- keeping everything current collapses in all 5;
 - modernising the services, paving only the tram lines and busy streets
-  and retrofitting for the motor age survives all 5, with the most people
-  and the fewest fires, on thin margins;
+  and retrofitting for the motor age survives all 5 with 1,290-1,550
+  people, ending $1,800-4,200 in the black;
 - the retrofit alone (letting services and streets fall behind) survives
-  4 of 5, smaller and with more fires.
+  all 5, but with only 540-840 people.
+
+## Money
+
+The top bar shows the money, its trend (the average change over the last
+six months) and where it's heading: "broke in 14 mo" when the trend will
+empty the treasury within five years. The side panel's budget block lists
+last month's income and spending by line (home and business taxes,
+produce, fares; streets, railway, tramways, services, the town hall, bond
+payments, overdraft interest), so you can see what is costing you. The
+tooltip on a drag shows what it will add to the monthly upkeep. Streets
+are the usual culprit: zoning more homes than people are arriving to fill
+spreads the same taxpayers along more streets that all need keeping.
+
+Warnings get louder as things get worse, each said once in the log and as
+a message:
+1. **The treasurer warns** when the trend will run the money out within
+   two years. The money turns amber.
+2. **Overdrawn**: below $0 the bank charges 1% a month on what's owed. The
+   game pauses and the money turns red.
+3. **Creditors' notice**: below -$5,000 the creditors give the town twelve
+   months to get back above -$5,000. The game pauses and the top bar
+   counts the months down. If time runs out, they take over. Owing $15,000
+   or more ends the game at once.
+
+Ways back:
+- **Taxes** (F6/F7): revenue moves at once, but residents feel a new rate
+  gradually, over about a year, so a short rise does less harm than a long
+  one.
+- **Bonds** (F10): $5,000 now, repaid monthly over ten years at the going
+  rate (5% before 1910, 4.5% to 1929, 6.5% in the Depression). The town
+  can owe up to 30 months of its income ($10,000 at least). F11 pays off
+  the largest bond early if you have the cash.
+- **Service cuts** (F3/F4): run the police, fire brigade, schools,
+  hospital, college and parks on 75% or 50% of their budget. You save that
+  share of their upkeep, but coverage weakens (to about 82% and 62%), and
+  with it safety, fire protection and the desirability they bring.
+- **Bulldozing** what costs more than it brings in: an empty street
+  ($0.40-0.80 a month a tile), a tram line nobody rides ($1.50).
+
+## Time
+
+A step of play passes every half second at 1x (three a second at 3x). A
+calendar month is three steps, so a year takes 18 seconds at 1x and the
+seasons turn slowly. Settlers arrive and builders work every step, so the
+town grows at the pace of play. The books, wear, fires, floods, harvests
+and the calendar's events come once a month.
 
 ## How towns grow denser
 
@@ -363,8 +411,8 @@ for screenshots.
   and monthly tick; `traffic.rs` has the multimodal Dijkstra and congestion
   curve; `services.rs` has services, ports, crime and fire; `water.rs`
   waterworks and wells; `farms.rs` farmland and food; `floods.rs` spring
-  floods and levees; `tests.rs` has the
-  headless tests.
+  floods and levees; `finance.rs` the ledger, bonds, service budgets,
+  warnings and the creditors' notice; `tests.rs` has the headless tests.
 - `crates/art/`: engine-agnostic 3D. `models.rs` holds the procedural
   low-poly buildings and vehicles; `terrain.rs` the ground, coast, roads and
   rails; `scene.rs` places buildings (they rise when built, weather with
@@ -374,3 +422,5 @@ for screenshots.
 - `godot/`: Godot project (`project.godot`, `main.tscn`, `.gdextension`)
 - `DESIGN_NOTES.md`: backlog of ideas for later rounds
 - `examples/report.rs`: headless balance report
+- `examples/cashgap.rs`: how early spending plays out in the demo town,
+  with and without the recovery levers

@@ -32,6 +32,18 @@ fn eager(w: &mut World) {
     w.apply(Tool::Zone(Zone::Farm), &r(3, 20, 15, 27));
 }
 
+/// Eager, then keeps laying out new blocks of homes until the money's gone.
+fn spend_it_all(w: &mut World) {
+    eager(w);
+    let mut y = 56;
+    while w.money > 600.0 && y < 63 {
+        w.apply(Tool::Road, &r(18, y, 46, y));
+        w.apply(Tool::Zone(Zone::Res), &r(18, y - 1, 46, y - 1));
+        y += 2;
+    }
+    w.apply(Tool::Zone(Zone::Farm), &r(3, 51, 15, 62));
+}
+
 fn run(name: &str, f: &dyn Fn(&mut World), respond: &dyn Fn(&mut World)) {
     let mut w = World::new(7);
     demo_town(&mut w);
@@ -81,6 +93,28 @@ fn main() {
     run("eager, cut services", &eager, &|w| {
         if w.service_budget > 0.5 {
             w.adjust_service_budget(-1)
+        }
+    });
+    run("spend it all, no response", &spend_it_all, &none);
+    run("spend it all, tax +3", &spend_it_all, &|w| {
+        if w.tax < BASE_TAX_PCT + 3.0 {
+            w.adjust_tax(3.0)
+        }
+    });
+    run("spend it all, bonds", &spend_it_all, &|w| {
+        if w.money < 500.0 && w.bond_refused().is_none() {
+            w.issue_bond();
+        }
+    });
+    run("spend it all, all three", &spend_it_all, &|w| {
+        if w.tax < BASE_TAX_PCT + 2.0 {
+            w.adjust_tax(2.0)
+        }
+        if w.service_budget > 0.75 {
+            w.adjust_service_budget(-1)
+        }
+        if w.money < 500.0 && w.bond_refused().is_none() {
+            w.issue_bond();
         }
     });
     run("eager, all three", &eager, &|w| {

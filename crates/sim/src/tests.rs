@@ -1945,3 +1945,39 @@ fn streetcar_suburbs_grow_out_along_the_lines() {
     assert!((0..N).any(|i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && !b.suburb)));
     assert!(w.log.iter().any(|m| m.contains("streetcar suburb")));
 }
+
+#[test]
+fn raised_rail_lifts_the_line_over_roads_and_water() {
+    let mut w = World::new(1);
+    w.money = 1e6;
+    w.apply(Tool::Road, &rect(20, 20, 20, 32));
+    let x = at(20, 26);
+    assert_eq!(w.tiles[x].kind, Kind::Crossing);
+    w.month = ((SHIFT_YEAR + 5 - START_YEAR) * 12) as u32;
+    w.refresh_network();
+    w.build_net();
+    let level = w.net.car_cost[x];
+    // Raise the main line from x=12 to x=28.
+    let line: Vec<usize> = (12..=28).map(|x| at(x, 26)).collect();
+    let p = w.apply(Tool::ElevatedRail, &line);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    assert!(w.tiles[x].rail_deck.is_some_and(|d| d >= DECK_CLEARANCE - 0.01), "high over the road");
+    assert_eq!(w.tiles[x].kind, Kind::Crossing, "the road still passes");
+    assert!(w.tiles[at(12, 26)].rail_deck.is_none() && w.tiles[at(28, 26)].rail_deck.is_none(), "ramps meet the ground");
+    w.build_net();
+    assert!(w.net.car_cost[x] < level, "no level crossing: {level} -> {}", w.net.car_cost[x]);
+    // The line still runs end to end.
+    let reach = w.rail_reach();
+    assert!(line.iter().all(|&i| reach[i].is_some()));
+    // Bulldozing a viaduct tile takes the viaduct with it.
+    w.apply(Tool::Bulldoze, &[at(16, 26)]);
+    assert!(w.tiles[at(16, 26)].rail_deck.is_none());
+    // Across a river: a railway bridge.
+    let mut r = river_world();
+    let span: Vec<usize> = (44..=56).map(|y| at(30, y)).collect();
+    let p = r.apply(Tool::ElevatedRail, &span);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    let b = &r.tiles[at(30, 50)];
+    assert!(b.kind == Kind::Rail && b.bridge && b.rail_deck.is_some());
+    assert!(r.plan_upkeep(&[Op::RailDeck(at(31, 47), 0.5)]) > 0.0);
+}

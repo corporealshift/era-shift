@@ -294,6 +294,10 @@ pub struct Tile {
     /// An earthen levee on open land: floodwater can't pass it.
     #[serde(default)]
     pub levee: bool,
+    /// On a railway: the height of the track where it runs on a viaduct
+    /// (raised rail); a road beneath crosses with no level crossing.
+    #[serde(default)]
+    pub rail_deck: Option<f32>,
     /// On a street: a sewer runs under it (see `sewers`).
     #[serde(default)]
     pub sewer: bool,
@@ -397,6 +401,7 @@ impl Tile {
             levee: false,
             sewer: false,
             sewered: false,
+            rail_deck: None,
             flooded: 0,
             fouled: 0,
             crop_lost: false,
@@ -468,6 +473,8 @@ pub enum Tool {
     BuyLand,
     /// Lay sewers under streets.
     Sewer,
+    /// Railway raised on a viaduct (Rail tool with Page Up).
+    ElevatedRail,
 }
 
 impl Tool {
@@ -517,6 +524,7 @@ impl Tool {
             Tool::Levee => "Levee",
             Tool::BuyLand => "Buy land",
             Tool::Sewer => "Sewer",
+            Tool::ElevatedRail => "Raised rail",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -524,7 +532,7 @@ impl Tool {
     }
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
-        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee | Tool::Sewer)
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee | Tool::Sewer | Tool::ElevatedRail)
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
@@ -547,6 +555,8 @@ pub enum Op {
     Levee(usize),
     /// Lay a sewer under a street.
     Sewer(usize),
+    /// Raise the railway on a viaduct to this height.
+    RailDeck(usize, f32),
     /// Bring a service up to this year's technology.
     Modernise(usize),
     /// Pave a road to a surface.
@@ -569,6 +579,9 @@ pub const DECK_CLEARANCE: f32 = 0.7;
 pub const DECK_RAMP: f32 = 0.35;
 /// Below this height above the ground a deck is just a road on the ground.
 pub const DECK_MIN: f32 = 0.15;
+/// Rise per tile of a railway ramp, and a viaduct tile's cost before height.
+pub const RAIL_RAMP: f32 = 0.2;
+pub const RAIL_DECK_COST: f64 = 90.0;
 /// Ground steeper than this (height change to a neighbour) can't be built on.
 pub const MAX_BUILD_SLOPE: f32 = 0.9;
 
@@ -1229,6 +1242,48 @@ impl World {
                     }
                 }
             }
+            Tool::ElevatedRail => {
+                let n = cells.len();
+                if n < 2 {
+                    p.note = Some("Drag the raised railway from one end to the other".into());
+                    return p;
+                }
+                let (ha, hb) = (self.ground(cells[0]), self.ground(cells[n - 1]));
+                for (k, &i) in cells.iter().enumerate() {
+                    let t = &self.tiles[i];
+                    let along = k as f32 / (n - 1) as f32;
+                    // Trains climb gently: longer ramps than a road's.
+                    let ramp = (k.min(n - 1 - k) as f32 * RAIL_RAMP).min(DECK_CLEARANCE);
+                    let g = self.ground(i);
+                    let deck = (ha + (hb - ha) * along + ramp).max(g + if k == 0 || k == n - 1 { 0.0 } else { 0.2 });
+                    let raised = deck - g >= DECK_MIN || t.kind == Kind::Water;
+                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
+                        p.note = Some("Something in the way: bulldoze it first".into());
+                        continue;
+                    }
+                    if t.deck.is_some() || (t.bridge && t.kind != Kind::Rail) {
+                        p.note = Some("A raised road is in the way".into());
+                        continue;
+                    }
+                    let ok_kind = matches!(t.kind, Kind::Water | Kind::Road | Kind::Rail | Kind::Crossing) || self.empty_land(i);
+                    if !ok_kind {
+                        continue;
+                    }
+                    if raised {
+                        if t.rail_deck.is_some_and(|d| (d - deck).abs() < 0.05) {
+                            continue;
+                        }
+                        p.ops.push(Op::RailDeck(i, deck.max(if t.kind == Kind::Water { 0.4 } else { 0.0 })));
+                        p.cost += RAIL_DECK_COST + 400.0 * (deck - g).max(0.0) as f64 + if t.kind == Kind::Water { BRIDGE_COST } else { 0.0 };
+                    } else if self.empty_land(i) {
+                        p.ops.push(Op::Set(i, Kind::Rail));
+                        p.cost += 50.0;
+                    } else if t.kind == Kind::Road {
+                        p.ops.push(Op::Set(i, Kind::Crossing));
+                        p.cost += 60.0;
+                    }
+                }
+            }
             Tool::Depot => {
                 if let Some(&i) = cells.first() {
                     if !self.empty_land(i) {
@@ -1460,6 +1515,9 @@ impl World {
                         t.bridge = false;
                         t.deck = None;
                     }
+                    if !k.is_rail() {
+                        t.rail_deck = None;
+                    }
                     t.building = None;
                     t.eff_jobs = 0;
                     t.staff = 0;
@@ -1495,6 +1553,29 @@ impl World {
                     self.tiles[i].wear = 0.0; // a new surface
                 }
                 Op::Sewer(i) => self.tiles[i].sewer = true,
+                Op::RailDeck(i, h) => {
+                    let style = self.deck_style_now();
+                    let month = self.month;
+                    let t = &mut self.tiles[i];
+                    match t.kind {
+                        Kind::Water => {
+                            t.kind = Kind::Rail;
+                            t.bridge = true;
+                        }
+                        Kind::Road => t.kind = Kind::Crossing,
+                        Kind::Rail | Kind::Crossing => {}
+                        _ => {
+                            t.kind = Kind::Rail;
+                            t.building = None;
+                            t.forest = 0.0;
+                        }
+                    }
+                    if t.rail_deck.is_none() || t.deck.is_none() {
+                        t.deck_style = style;
+                        t.deck_built = month;
+                    }
+                    t.rail_deck = Some(h);
+                }
                 Op::Levee(i) => {
                     self.tiles[i].levee = true;
                     self.tiles[i].forest = 0.0;
@@ -1692,7 +1773,7 @@ impl World {
                 (congestion_factor(t.vol, t.capacity() * worn), 1.0)
             };
             let rough = rough * (1.0 + wear::WORN_CAR_COST * t.wear);
-            let level_crossing = t.kind == Kind::Crossing && t.deck.is_none();
+            let level_crossing = t.kind == Kind::Crossing && t.deck.is_none() && t.rail_deck.is_none();
             let crossing = if level_crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
             // Hills slow traffic: a steep street costs up to twice the time.
             let climb = 1.0 + (self.grade(i) * 1.4).min(1.0);

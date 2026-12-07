@@ -1008,6 +1008,8 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
                 p.scale = [1.0, hi - lo, 1.0];
                 plinths.push(p);
             }
+        } else if matches!(inst.model, Model::Locomotive | Model::Boxcar(_)) {
+            inst.pos[1] += crate::terrain::rail_surface_y(w, x, z);
         } else if inst.model != Model::Ship {
             inst.pos[1] += surface_y(w, x, z);
         }

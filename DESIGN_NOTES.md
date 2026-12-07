@@ -365,6 +365,26 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: raised rail (7 Dec 2026)
+
+- `Tile::rail_deck: Option<f32>`: the track's height on a viaduct, separate
+  from a road's `deck`, so a Crossing can have the road at grade and the
+  railway above (no level-crossing delay; `build_net` checks both). Over
+  water a viaduct tile is `Kind::Rail` with `bridge`.
+- `Tool::ElevatedRail` (not in `Tool::ALL`: Page Up with the Rail tool in
+  Godot), planned like the elevated road with gentler ramps (`RAIL_RAMP`
+  0.2 a tile) up to `DECK_CLEARANCE`; refused through buildings, services,
+  depots and road decks. `Op::RailDeck`; viaduct upkeep on the rail line
+  (`DECK_UPKEEP` by style). Setting a tile to anything not rail clears it;
+  floods that wash out a timber span clear it too.
+- Art: `terrain::rail_y` / `rail_surface_y` (as `deck_y`); the track
+  vertices on a viaduct tile are lifted onto it; `rail_viaduct` draws a
+  parapeted deck and a pier per tile. Trains (locomotive and cars) now use
+  `rail_surface_y`, which also stops them riding up onto road overpasses
+  that cross the line, which they did before.
+- Limits: the depot stays at street level beside a raised line; no
+  elevated stations. `--raise-rail x0,x1` raises the demo's main line.
+
 ## Done: streetcar suburbs (7 Dec 2026)
 
 - `Building::suburb`. `density::suburb_site(i)`: rail era from 1888, a

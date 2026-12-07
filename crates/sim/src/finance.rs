@@ -181,6 +181,9 @@ impl World {
             }
             _ => {}
         }
+        if t.rail_deck.is_some() && t.kind.is_rail() {
+            u[1] += floods::DECK_UPKEEP[t.deck_style.min(2) as usize];
+        }
         if t.sewer && t.kind.is_road() {
             u[0] += sewers::SEWER_UPKEEP;
         }
@@ -202,7 +205,7 @@ impl World {
             }
             let i = match *op {
                 Op::Buy(_) => unreachable!(),
-                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::Modernise(i) | Op::Pave(i, _) => i,
+                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::RailDeck(i, _) | Op::Modernise(i) | Op::Pave(i, _) => i,
             };
             let t = changed.entry(i).or_insert_with(|| self.tiles[i].clone());
             match *op {
@@ -229,6 +232,14 @@ impl World {
                 }
                 Op::Levee(_) => t.levee = true,
                 Op::Sewer(_) => t.sewer = true,
+                Op::RailDeck(_, h) => {
+                    t.kind = match t.kind {
+                        Kind::Road => Kind::Crossing,
+                        Kind::Crossing => Kind::Crossing,
+                        _ => Kind::Rail,
+                    };
+                    t.rail_deck = Some(h);
+                }
                 Op::Modernise(_) => {
                     if let Kind::Service(s) = t.kind {
                         t.tech = self.tech_for(s);

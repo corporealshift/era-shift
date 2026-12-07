@@ -246,6 +246,87 @@ pub fn deck_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
     d + (hx - d) * u.abs().min(1.0) + (hz - d) * v.abs().min(1.0)
 }
 
+/// Height of a raised railway's track at (x, z) on tile i, as `deck_y` for
+/// roads: level with the next viaduct tile, down to the ground where the
+/// track comes off it.
+pub fn rail_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
+    let d = w.tiles[i].rail_deck.unwrap_or(0.0);
+    let (cx, cz) = ((i % W) as f32 + 0.5, (i / W) as f32 + 0.5);
+    let edge = |dx: i32, dz: i32| -> f32 {
+        let (nx, nz) = ((i % W) as i32 + dx, (i / W) as i32 + dz);
+        if nx < 0 || nz < 0 || nx >= W as i32 || nz >= H as i32 {
+            return d;
+        }
+        let u = &w.tiles[nz as usize * W + nx as usize];
+        if !u.kind.is_rail() {
+            return d;
+        }
+        match u.rail_deck {
+            Some(dj) => 0.5 * (d + dj),
+            None => ground_y(w, cx + 0.5 * dx as f32, cz + 0.5 * dz as f32),
+        }
+    };
+    let (u, v) = ((x - cx) * 2.0, (z - cz) * 2.0);
+    let hx = if u >= 0.0 { edge(1, 0) } else { edge(-1, 0) };
+    let hz = if v >= 0.0 { edge(0, 1) } else { edge(0, -1) };
+    d + (hx - d) * u.abs().min(1.0) + (hz - d) * v.abs().min(1.0)
+}
+
+/// Height a train runs at: on its viaduct where there is one, else on the
+/// ground (never on a road deck over the line).
+pub fn rail_surface_y(w: &World, x: f32, z: f32) -> f32 {
+    let (tx, tz) = (x.clamp(0.0, W as f32 - 0.001) as usize, z.clamp(0.0, H as f32 - 0.001) as usize);
+    let i = tz * W + tx;
+    if w.tiles[i].rail_deck.is_some() { rail_y(w, i, x, z) } else { ground_y(w, x, z) }
+}
+
+/// A railway viaduct: masonry piers and arches in the rail era, concrete
+/// later, under a ballasted deck with parapets.
+fn rail_viaduct(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba) {
+    let t = &w.tiles[i];
+    let Some(_) = t.rail_deck else { return };
+    let (x0, z0) = ((i % W) as f32, (i / W) as f32);
+    let (cx, cz) = (x0 + 0.5, z0 + 0.5);
+    let base = if t.bridge { SEABED_Y } else { ground_y(w, cx, cz) };
+    let along_x = neighbors(i).filter(|&j| w.tiles[j].kind.is_rail()).any(|j| dir(i, j).1 == 0.0);
+    let at = |s: f32, o: f32, dy: f32| -> V3 {
+        let (x, z) = if along_x { (cx + s, cz + o) } else { (cx + o, cz + s) };
+        [x, rail_y(w, i, x, z) + dy, z]
+    };
+    let stone = tint(match t.deck_style {
+        DeckStyle::TIMBER => [0.60, 0.50, 0.42, 1.0],
+        DeckStyle::IRON => [0.56, 0.52, 0.47, 1.0],
+        _ => [0.72, 0.70, 0.66, 1.0],
+    });
+    let shade = darken(stone, 0.8);
+    // The deck: a slab with parapet walls, in four pieces so it follows a ramp.
+    for k in 0..4 {
+        let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
+        let (a, b, c, d) = (at(s0, -0.22, -0.06), at(s1, -0.22, -0.06), at(s1, 0.22, -0.06), at(s0, 0.22, -0.06));
+        m.quad_out(a, b, c, d, shade, add(scale(add(a, c), 0.5), [0.0, 1.0, 0.0]));
+        for o in [-0.22f32, 0.22] {
+            let (p, q) = (at(s0, o, -0.06), at(s1, o, -0.06));
+            let (pt, qt) = (at(s0, o, 0.07), at(s1, o, 0.07));
+            m.quad_out(p, q, qt, pt, stone, at(0.5 * (s0 + s1), 0.0, 0.0));
+            let (pi, qi) = (at(s0, o * 0.9, 0.0), at(s1, o * 0.9, 0.0));
+            let (pit, qit) = (at(s0, o * 0.9, 0.07), at(s1, o * 0.9, 0.07));
+            m.quad_out(pi, qi, qit, pit, stone, at(0.5 * (s0 + s1), o * 2.0, 0.03));
+        }
+    }
+    // A pier under the middle (arches read as the gaps between piers).
+    let top = at(0.0, 0.0, -0.06)[1];
+    if top > base + 0.04 {
+        let (a, b) = (at(-0.09, -0.2, 0.0), at(0.09, 0.2, 0.0));
+        m.cuboid([a[0].min(b[0]), base, a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], stone, stone);
+        // The springing of the arches: a corbel each way along the line.
+        for s in [-0.18f32, 0.18] {
+            let (a, b) = (at(s - 0.09, -0.2, 0.0), at(s + 0.09, 0.2, 0.0));
+            let y0 = (top - 0.12).max(base);
+            m.cuboid([a[0].min(b[0]), y0, a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], shade, shade);
+        }
+    }
+}
+
 /// Height a vehicle, lamp or person stands at: a raised deck where there is
 /// one, else the ground.
 pub fn surface_y(w: &World, x: f32, z: f32) -> f32 {
@@ -517,6 +598,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
         let v0 = m.positions.len();
         let i0 = m.indices.len();
         let mut road_range: Option<(usize, usize)> = None;
+        let mut rail_range: Option<(usize, usize)> = None;
         if t.deck.is_some() && !t.bridge {
             // Ground under a viaduct or overpass, worn and in its shade.
             m.flat(
@@ -784,7 +866,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
             Kind::Road | Kind::Crossing | Kind::Depot | Kind::Rail => {
                 let road_like = t.kind.is_road() && t.kind != Kind::Depot;
-                if t.bridge && t.deck.is_none() {
+                if t.bridge && t.deck.is_none() && t.kind != Kind::Rail {
                     // Water below, piers, a deck with sides; railings where the deck meets water.
                     let era2 = w.era2();
                     let (struct_col, rail_col) = if era2 {
@@ -834,7 +916,10 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         m.block([rx0, 0.0, rz0], [rx1, 0.07, rz1], tint(rail_col));
                     }
                 }
-                if t.kind == Kind::Rail || t.kind == Kind::Depot {
+                if t.kind == Kind::Rail && t.bridge {
+                    // A railway bridge: water below the viaduct.
+                    m.flat(x0, z0, x1, z1, WATER_Y, tint(WATER));
+                } else if t.kind == Kind::Rail || t.kind == Kind::Depot {
                     m.flat(
                         x0,
                         z0,
@@ -967,7 +1052,9 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         .filter(|&j| w.tiles[j].kind.is_rail())
                         .map(|j| dir(i, j))
                         .collect();
-                    rails(&mut m, cx, cz, &arms, t.kind == Kind::Rail);
+                    let rv = m.positions.len();
+                    rails(&mut m, cx, cz, &arms, t.kind == Kind::Rail || t.rail_deck.is_some());
+                    rail_range = Some((rv, m.positions.len()));
                 }
             }
         }
@@ -1015,14 +1102,19 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
         }
         // Lay this tile's geometry over the hills: roads, rails, lots and
         // pads follow the ground; a raised road rides its deck instead.
-        let draped =
-            !matches!(t.kind, Kind::Water | Kind::Empty) && !(t.bridge && t.deck.is_none());
+        let draped = !matches!(t.kind, Kind::Water | Kind::Empty) && !(t.bridge && t.deck.is_none() && t.rail_deck.is_none());
         if draped {
             for v in v0..m.positions.len() {
                 let p = m.positions[v];
                 let on_deck = t.deck.is_some() && road_range.is_some_and(|(a, b)| v >= a && v < b);
-                m.positions[v][1] += if on_deck {
+                let on_viaduct = t.rail_deck.is_some() && rail_range.is_some_and(|(a, b)| v >= a && v < b);
+                let water_below = t.bridge && t.deck.is_none() && !on_viaduct;
+                m.positions[v][1] += if on_viaduct {
+                    rail_y(w, i, p[0], p[2])
+                } else if on_deck {
                     deck_y(w, i, p[0], p[2])
+                } else if water_below {
+                    0.0
                 } else {
                     ground_y(w, p[0], p[2])
                 };
@@ -1030,6 +1122,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             m.renormal(i0);
         }
         deck_structure(&mut m, w, i, &tint);
+        rail_viaduct(&mut m, w, i, &tint);
         // Floodwater lying over low ground.
         if t.flooded > 0 && t.kind != Kind::Water {
             let fv0 = m.positions.len();

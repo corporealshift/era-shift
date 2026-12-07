@@ -156,6 +156,7 @@ impl World {
             t.kind = if t.kind == Kind::Crossing { Kind::Rail } else { Kind::Empty };
         }
         t.deck = None;
+        t.rail_deck = None;
         t.streetcar = false;
         t.wide = false;
         t.vol = 0.0;

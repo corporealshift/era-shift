@@ -905,6 +905,21 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3] + OX as f32, 0.0, p[4] + OY as f32);
             }
         }
+        // --raise-rail x0,x1: raise the main line (valley row 26) between
+        // two valley columns, and look at it.
+        if let Some(spec) = arg("--raise-rail") {
+            let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if v.len() == 2 {
+                let row = (0..H).find(|&y| self.world.tiles[era_sim::at(v[0], 0) % W + y * W].kind == Kind::Rail && y >= OY).unwrap_or(OY + 26);
+                let line: Vec<usize> = (v[0]..=v[1]).map(|x| idx(x + OX, row)).collect();
+                self.world.money = self.world.money.max(1e5);
+                let p = self.world.apply(Tool::ElevatedRail, &line);
+                godot_print!("[raise-rail] row {row}: {} ops, ${:.0}, note {:?}", p.ops.len(), p.cost, p.note);
+                let mid = idx((v[0] + v[1]) / 2 + OX, row);
+                (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new((mid % W) as f32, 0.0, (mid / W) as f32), 0.7, 0.45, 12.0);
+                self.terrain_key = None;
+            }
+        }
         // --look-suburb: point the camera at the first streetcar-suburb house.
         if args.iter().any(|a| a == "--look-suburb") {
             let w = &self.world;
@@ -1180,7 +1195,11 @@ impl EraCity {
 
     /// The tool to build with: the road tool raised when elevation is on.
     fn build_tool(&self) -> Tool {
-        if self.tool == Tool::Road && self.elevated { Tool::ElevatedRoad } else { self.tool }
+        match self.tool {
+            Tool::Road if self.elevated => Tool::ElevatedRoad,
+            Tool::Rail if self.elevated => Tool::ElevatedRail,
+            t => t,
+        }
     }
 
     #[func]
@@ -1985,12 +2004,18 @@ impl EraCity {
             }
         } else if key == Key::PAGEUP || key == Key::PAGEDOWN {
             self.elevated = key == Key::PAGEUP;
-            self.select_tool(0);
+            // Page Up raises whichever is being built: the railway when the
+            // Rail tool is in hand, otherwise roads.
+            let rail = self.tool == Tool::Rail;
+            if !rail {
+                self.select_tool(0);
+            }
             self.synth.play(sound::Sfx::Click);
-            self.show_toast(if self.elevated {
-                "Road: ELEVATED. Drag from bank to bank or across a valley or the railway; the deck ramps up from both ends. Page Down for ground level."
-            } else {
-                "Road: ground level (Page Up for elevated roads and bridges)."
+            self.show_toast(match (rail, self.elevated) {
+                (true, true) => "Rail: RAISED. Drag along the line or across roads, a valley or water: the track climbs onto a viaduct and the roads pass beneath with no level crossing. Page Down for ground level.",
+                (true, false) => "Rail: ground level (Page Up for a raised railway).",
+                (false, true) => "Road: ELEVATED. Drag from bank to bank or across a valley or the railway; the deck ramps up from both ends. Page Down for ground level.",
+                (false, false) => "Road: ground level (Page Up for elevated roads and bridges).",
             });
         } else if key == Key::F1 {
             self.toggle_reports();
@@ -2577,6 +2602,8 @@ impl EraCity {
             },
             if self.tool == Tool::Road {
                 if self.elevated { "Road, ELEVATED (PgDn: ground)" } else { "Road (PgUp: elevated)" }
+            } else if self.tool == Tool::Rail {
+                if self.elevated { "Rail, RAISED (PgDn: ground)" } else { "Rail (PgUp: raised)" }
             } else {
                 self.tool.name()
             },
@@ -2794,6 +2821,10 @@ fn tile_text(w: &World, i: usize) -> String {
             _ => "badly worn",
         };
         s += &format!("Wear {:.0}%: {state} (repairs ${:.2}/mo at the current budget)\n", t.wear * 100.0, repair);
+    }
+    if let Some(d) = t.rail_deck {
+        let style = ["brick and stone viaduct", "stone viaduct", "concrete viaduct"][t.deck_style.min(2) as usize];
+        s += &format!("Railway raised {:.1} on a {style}{}\n", d - w.ground(i), if t.kind == Kind::Crossing { "; the road passes beneath, no level crossing" } else { "" });
     }
     if let Some(d) = t.deck {
         let style = ["timber trestle", "iron truss", "concrete"][t.deck_style.min(2) as usize];

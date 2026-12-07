@@ -1571,3 +1571,51 @@ fn dollars_read_well() {
     assert_eq!(dollars(1_234_567.0), "$1,234,567");
     assert_eq!(dollars(999.0), "$999");
 }
+
+#[test]
+fn a_new_town_owns_the_middle_and_buys_land_next_to_it() {
+    let mut w = World::generated(3);
+    w.money = 1e6;
+    assert!(w.owns(idx(32, 32)) && !w.owns(idx(2, 2)));
+    // Can't zone land the town doesn't own.
+    let p = w.apply(Tool::Zone(Zone::Farm), &[idx(2, 2)]);
+    assert!(p.ops.is_empty() && p.note.unwrap().contains("buy it first"));
+    // A corner parcel isn't next to the middle; the one west of it is.
+    assert!(w.land_refused(land::parcel_of(idx(2, 2))).is_some());
+    let west = idx(8, 20);
+    let c0 = w.land_cost();
+    let m0 = w.money;
+    let p = w.apply(Tool::BuyLand, &[west]);
+    assert!(!p.ops.is_empty(), "{:?}", p.note);
+    assert!(w.owns(west) && w.money == m0 - c0);
+    assert!(w.land_cost() > c0, "each parcel costs more");
+    // Now the corner above it is next to town land.
+    assert!(w.land_refused(land::parcel_of(idx(2, 2))).is_none());
+}
+
+#[test]
+fn each_era_allows_more_land_and_the_last_has_no_cap() {
+    let mut w = World::generated(3);
+    w.money = 1e7;
+    let mut bought = 0;
+    for p in 0..land::PW * land::PH {
+        let i = land::parcel_tiles(p).next().unwrap();
+        if w.land_refused(p).is_none() && !w.apply(Tool::BuyLand, &[i]).ops.is_empty() {
+            bought += 1;
+        }
+    }
+    assert_eq!(bought, land::purchase_cap(Era::Rail).unwrap());
+    while !w.era2() {
+        w.month += 12;
+    }
+    // In the last era, everything can be bought in the end.
+    for _ in 0..4 {
+        for p in 0..land::PW * land::PH {
+            let i = land::parcel_tiles(p).next().unwrap();
+            if w.land_refused(p).is_none() {
+                w.apply(Tool::BuyLand, &[i]);
+            }
+        }
+    }
+    assert!(w.owned.iter().all(|&o| o));
+}

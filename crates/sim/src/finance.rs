@@ -185,7 +185,11 @@ impl World {
     pub fn plan_upkeep(&self, ops: &[Op]) -> f64 {
         let mut changed: std::collections::BTreeMap<usize, Tile> = Default::default();
         for op in ops {
+            if matches!(op, Op::Buy(_)) {
+                continue;
+            }
             let i = match *op {
+                Op::Buy(_) => unreachable!(),
                 Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Modernise(i) | Op::Pave(i, _) => i,
             };
             let t = changed.entry(i).or_insert_with(|| self.tiles[i].clone());
@@ -214,6 +218,7 @@ impl World {
                 Op::Levee(_) => t.levee = true,
                 Op::Modernise(_) => t.tech = self.tech_now(),
                 Op::Pave(_, to) => t.paved = to,
+                Op::Buy(_) => {}
             }
         }
         changed

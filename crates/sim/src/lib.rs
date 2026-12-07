@@ -15,6 +15,7 @@ pub mod farms;
 pub mod density;
 pub mod modern;
 pub mod finance;
+pub mod land;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -404,10 +405,12 @@ pub enum Tool {
     ElevatedRoad,
     /// Earthen levees along a river: spring floods can't pass them.
     Levee,
+    /// Buy an adjoining parcel of land.
+    BuyLand,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 21] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -429,6 +432,7 @@ impl Tool {
         Tool::Levee,
         Tool::Service(SKind::Waterworks),
         Tool::Zone(Zone::Farm),
+        Tool::BuyLand,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -447,6 +451,7 @@ impl Tool {
             Tool::Service(s) => s.name(),
             Tool::ElevatedRoad => "Elevated road",
             Tool::Levee => "Levee",
+            Tool::BuyLand => "Buy land",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -458,7 +463,7 @@ impl Tool {
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
-        matches!(self, Tool::Depot | Tool::Service(_))
+        matches!(self, Tool::Depot | Tool::Service(_) | Tool::BuyLand)
     }
 }
 
@@ -479,6 +484,8 @@ pub enum Op {
     Modernise(usize),
     /// Pave a road to a surface.
     Pave(usize, u8),
+    /// Buy a parcel of land.
+    Buy(usize),
 }
 
 /// Bridge and viaduct construction, by era: timber trestles in the early
@@ -606,6 +613,12 @@ pub struct World {
     pub floods_total: u32,
     #[serde(default)]
     pub flood_damage_total: u32,
+    /// Parcels of land the town owns (see `land`); it builds only there.
+    #[serde(default = "land::all_owned")]
+    pub owned: Vec<bool>,
+    /// Parcels bought so far.
+    #[serde(default)]
+    pub land_bought: u32,
     /// Last month's accounts, line by line.
     #[serde(default)]
     pub ledger: finance::Ledger,
@@ -716,6 +729,8 @@ impl World {
             floods_total: 0,
             flood_damage_total: 0,
             ledger: finance::Ledger::default(),
+            owned: land::all_owned(),
+            land_bought: 0,
             tax_felt: BASE_TAX_PCT,
             bonds: Vec::new(),
             service_budget: 1.0,
@@ -741,6 +756,7 @@ impl World {
     pub fn generated(seed: u64) -> Self {
         let mut w = World::new(seed);
         let m = mapgen::generate(&mut w, seed);
+        w.own_middle();
         w.log.clear();
         let coast = if m.coast_north { "north" } else { "south" };
         let river = if m.river { ", a river winding through it" } else { "" };
@@ -933,6 +949,34 @@ impl World {
 
     fn plan_ops(&self, tool: Tool, cells: &[usize]) -> Plan {
         let mut p = Plan::default();
+        if tool == Tool::BuyLand {
+            if let Some(&i) = cells.first() {
+                let parcel = land::parcel_of(i);
+                match self.land_refused(parcel) {
+                    Some(why) => p.note = Some(why),
+                    None => {
+                        p.ops.push(Op::Buy(parcel));
+                        p.cost = self.land_cost();
+                        p.note = Some(match self.land_left() {
+                            Some(n) => format!("{n} purchase(s) left before {SHIFT_YEAR}"),
+                            None => "No limit but the price".into(),
+                        });
+                    }
+                }
+            }
+            return p;
+        }
+        // Only on the town's own land.
+        let mine: Vec<usize> = cells.iter().copied().filter(|&i| self.owns(i)).collect();
+        if mine.len() < cells.len() {
+            let mut p = if mine.is_empty() { Plan::default() } else { self.plan_ops(tool, &mine) };
+            if p.ops.is_empty() {
+                p.note = Some("The town doesn't own this land: buy it first (J)".into());
+            } else if p.note.is_none() {
+                p.note = Some("Skips land the town doesn't own (J buys it)".into());
+            }
+            return p;
+        }
         if let Some(why) = self.tool_locked(tool) {
             p.note = Some(why);
             return p;
@@ -947,6 +991,7 @@ impl World {
             p.jobs_lost += j;
         };
         match tool {
+            Tool::BuyLand => {} // planned above
             Tool::Road | Tool::Rail => {
                 for &i in &cells {
                     let k = self.tiles[i].kind;
@@ -1242,6 +1287,18 @@ impl World {
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
                 Op::Modernise(i) => {
                     self.tiles[i].tech = self.tech_now();
+                }
+                Op::Buy(parcel) => {
+                    self.owned[parcel] = true;
+                    self.land_bought += 1;
+                    let (px, py) = (parcel % land::PW, parcel / land::PW);
+                    self.say(&format!(
+                        "The town buys the land around ({},{}) for ${:.0}. The next parcel will cost ${:.0}.",
+                        px * land::PARCEL + land::PARCEL / 2,
+                        py * land::PARCEL + land::PARCEL / 2,
+                        p.cost,
+                        self.land_cost()
+                    ));
                 }
                 Op::Pave(i, to) => self.tiles[i].paved = to,
                 Op::Levee(i) => {
@@ -2616,6 +2673,7 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Zone(Zone::Farm), &cells(9, 28, 11, 30));
     w.apply(Tool::Zone(Zone::Farm), &cells(5, 38, 7, 40));
     w.apply(Tool::Zone(Zone::Farm), &cells(9, 38, 11, 40));
+    w.own_built();
     w.money = START_MONEY + 6000.0; // a going concern has some savings
 }
 

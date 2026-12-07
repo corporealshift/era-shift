@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 21] = [
+const TOOL_KEYS: [KeyCode; 22] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -66,11 +66,12 @@ const TOOL_KEYS: [KeyCode; 21] = [
     KeyCode::L,
     KeyCode::G,
     KeyCode::F,
+    KeyCode::J,
 ];
-const TOOL_KEY_LABELS: [&str; 18] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M"];
-const TOOL_SHORT: [&str; 18] = [
+const TOOL_KEY_LABELS: [&str; 22] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J"];
+const TOOL_SHORT: [&str; 22] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College", "Port", "Park", "Hospital",
+    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -199,6 +200,7 @@ fn tool_color(t: Tool) -> Color {
         Tool::Bulldoze => Color::new(0.70, 0.25, 0.20, 1.0),
         Tool::Parking => Color::new(0.70, 0.70, 0.68, 1.0),
         Tool::Service(s) => service_color(s),
+        Tool::BuyLand => Color::new(0.85, 0.75, 0.30, 1.0),
     }
 }
 

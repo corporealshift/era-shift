@@ -57,7 +57,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 21] = [
+const TOOL_KEYS: [Key; 22] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -79,10 +79,11 @@ const TOOL_KEYS: [Key; 21] = [
     Key::L,
     Key::G,
     Key::F,
+    Key::J,
 ];
-const TOOL_LABELS: [&str; 21] = [
+const TOOL_LABELS: [&str; 22] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land",
 ];
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
@@ -120,8 +121,10 @@ fn minimap_pixels(w: &World) -> Vec<u8> {
                 }
             };
             let o = (j * MINIMAP_PX + i) * 4;
+            // Land the town doesn't own is shown dimmer.
+            let dim = if w.owns(idx(x, y)) { 1.0 } else { 0.55 };
             for k in 0..3 {
-                px[o + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+                px[o + k] = (c[k].clamp(0.0, 1.0) * dim * 255.0) as u8;
             }
             px[o + 3] = 255;
         }
@@ -144,7 +147,7 @@ fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
 
 /// The toolbar's groups, by index into `Tool::ALL`.
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
-    ("Build", &[0, 1, 2, 3, 8, 9, 18]),
+    ("Build", &[0, 1, 2, 3, 8, 9, 18, 21]),
     ("Zone", &[4, 5, 6, 20]),
     ("Services", &[11, 12, 13, 14, 17, 16, 15, 19]),
     ("Clear", &[7, 10]),
@@ -570,6 +573,9 @@ pub struct EraCity {
     /// The minimap's land and town, before the view outline (RGBA8).
     minimap_base: Vec<u8>,
     minimap_key: Option<(u32, usize)>,
+    /// Land the town doesn't own, shaded; and the ownership it was built for.
+    unowned_node: Option<Gd<MeshInstance3D>>,
+    owned_key: Option<Vec<bool>>,
     /// Time of day in hours, and whether it runs (K toggles).
     tod: f32,
     day_cycle: bool,
@@ -652,6 +658,8 @@ impl INode3D for EraCity {
             minimap_tex: None,
             minimap_base: Vec::new(),
             minimap_key: None,
+            unowned_node: None,
+            owned_key: None,
             tod: 11.0,
             day_cycle: true,
             sun: None,
@@ -1383,6 +1391,16 @@ impl EraCity {
         hl_mat.set_flag(Flags::DISABLE_DEPTH_TEST, true);
         hl_mat.set_cull_mode(godot::classes::base_material_3d::CullMode::DISABLED);
         hl_mat.set_render_priority(10);
+        let mut shade_mat = StandardMaterial3D::new_gd();
+        shade_mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
+        shade_mat.set_transparency(Transparency::ALPHA);
+        shade_mat.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+        shade_mat.set_cull_mode(godot::classes::base_material_3d::CullMode::DISABLED);
+        let mut shade = MeshInstance3D::new_alloc();
+        shade.set_material_override(&shade_mat);
+        shade.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+        self.base_mut().add_child(&shade);
+        self.unowned_node = Some(shade);
         let mut hl = MeshInstance3D::new_alloc();
         hl.set_material_override(&hl_mat);
         self.base_mut().add_child(&hl);
@@ -1625,7 +1643,10 @@ impl EraCity {
 
     /// Redraw the minimap: the town when it changes, the view outline always.
     fn update_minimap(&mut self) {
-        let key = (self.world.month * STEPS_PER_MONTH + self.world.substep, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.building.is_some()).count());
+        let key = (
+            self.world.month * STEPS_PER_MONTH + self.world.substep,
+            self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.building.is_some()).count() + 10_000 * self.world.land_bought as usize,
+        );
         if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
             self.minimap_key = Some(key);
             self.minimap_base = minimap_pixels(&self.world);
@@ -2184,12 +2205,34 @@ impl EraCity {
             }
         }
         // Tool preview highlight
-        let cells: Vec<usize> = match (self.drag, self.hover) {
+        let mut cells: Vec<usize> = match (self.drag, self.hover) {
             (Some(a), Some(b)) => drag_cells(self.tool, a, b),
             (Some(a), None) => drag_cells(self.tool, a, a),
             (None, Some(b)) => vec![idx(b.0, b.1)],
             _ => Vec::new(),
         };
+        if self.tool == Tool::BuyLand
+            && let Some(&i) = cells.first()
+        {
+            cells = era_sim::land::parcel_tiles(era_sim::land::parcel_of(i)).collect();
+        }
+        // Shade the land the town doesn't own (rebuilt when that changes).
+        if self.owned_key.as_deref() != Some(&self.world.owned[..]) {
+            self.owned_key = Some(self.world.owned.clone());
+            let mut sm = ArtMesh::new();
+            for i in 0..N {
+                if self.world.owns(i) {
+                    continue;
+                }
+                let (x, z) = ((i % W) as f32, (i / W) as f32);
+                let y = |px: f32, pz: f32| terrain::surface_y(&self.world, px, pz) + 0.06;
+                let c = [x + 0.5, y(x + 0.5, z + 0.5) - 1.0, z + 0.5];
+                sm.quad_out([x, y(x, z), z], [x + 1.0, y(x + 1.0, z), z], [x + 1.0, y(x + 1.0, z + 1.0), z + 1.0], [x, y(x, z + 1.0), z + 1.0], [0.08, 0.06, 0.05, 0.32], c);
+            }
+            if let Some(n) = self.unowned_node.as_mut() {
+                n.set_mesh(&to_array_mesh(&sm));
+            }
+        }
         // Drape the highlight over hills and decks (a 4x4 grid per tile), and
         // draw it without depth testing so slopes and buildings can't hide it.
         let mut hm = ArtMesh::new();

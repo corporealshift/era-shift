@@ -68,6 +68,7 @@ take a screenshot and quit), which are mainly for testing.
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
 | **Tab** / **H** | Hide the side panel / the whole HUD (Godot build). |
+| **F6** / **F7** | Lower / raise the property tax (5-16%, normally 10%). Each point above 10% makes the town less desirable; each point below makes it more so. |
 | **F8** | Sound on/off. All sound is synthesised: wind and birds, horses on the setts, train whistles, the town's bustle, motor hum and horns, fire roar and bell, and effects for building, bulldozing, offers and the new era. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |

@@ -16,15 +16,32 @@ fn main() {
     let t0 = Instant::now();
     let mut worst_ms = 0.0f64;
     let (mut fires, mut burned) = (0u32, 0u32);
-    println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp crime fires burned");
-    while w.year() < 1931 && w.collapsed.is_none() {
+    println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp crime fires burned tax");
+    while w.year() < 1941 && w.collapsed.is_none() {
         let t = Instant::now();
         w.tick();
+        // The scripted mayor takes only federal relief.
+        if let Some(o) = &w.offer {
+            if with_services && o.kind == era_shift::sim::events::OfferKind::PublicWorks {
+                w.accept_offer();
+            } else {
+                w.decline_offer();
+            }
+        }
         if retrofit && w.month == 12 * 31 {
             retrofit_town(&mut w);
         }
         if with_services {
             add_services(&mut w);
+            // A sensible council sets taxes once a year to balance the books.
+            if w.month % 12 == 6 {
+                let net = w.stats.income - w.stats.expenses;
+                if net < -20.0 && w.money < 40000.0 {
+                    w.adjust_tax(1.0);
+                } else if net > 60.0 && w.money > 30000.0 {
+                    w.adjust_tax(-1.0);
+                }
+            }
         }
         fires += w.stats.fires;
         burned += w.stats.burned;
@@ -36,9 +53,9 @@ fn main() {
             let s = &w.stats;
             let jam = w.tiles.iter().filter(|t| t.kind.is_road()).map(|t| t.congestion_factor()).fold(1.0, f32::max);
             println!(
-                "{} {:5} {:5} {:5} {:5.1} {:6.1} {:8.0} {:6.0}  {:4}/{:4}/{:4}  {:6.1} {:5} x{:.1} {:5.0} {:5.0} {:5.2} {:5} {:5}",
+                "{} {:5} {:5} {:5} {:5.1} {:6.1} {:8.0} {:6.0}  {:4}/{:4}/{:4}  {:6.1} {:5} x{:.1} {:5.0} {:5.0} {:5.2} {:5} {:5} {:4.0}",
                 w.year(), s.pop, s.housing, s.jobs, s.vacancy * 100.0, s.unemployment * 100.0, w.money,
-                s.income - s.expenses, s.walk_trips, s.transit_trips, s.car_trips, s.avg_commute, s.abandoned, jam, s.income, s.expenses, s.crime, fires, burned
+                s.income - s.expenses, s.walk_trips, s.transit_trips, s.car_trips, s.avg_commute, s.abandoned, jam, s.income, s.expenses, s.crime, fires, burned, w.tax_pct()
             );
         }
     }

@@ -481,6 +481,18 @@ impl EraCity {
     }
 
     #[func]
+    pub fn tax_down(&mut self) {
+        self.world.adjust_tax(-1.0);
+        self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
+    pub fn tax_up(&mut self) {
+        self.world.adjust_tax(1.0);
+        self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
     pub fn save_game(&mut self) {
         let msg = self.world.save();
         self.show_toast(&msg);
@@ -806,7 +818,7 @@ impl EraCity {
         col.add_child(&speeds);
         col.add_child(&label("Tab hides this panel, H the whole HUD", 11));
         let mut files = HBoxContainer::new_alloc();
-        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game")] {
+        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")] {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.add_theme_font_size_override("font_size", 13);
@@ -827,9 +839,13 @@ impl EraCity {
             let _ = k;
         }
         col.add_child(&grid);
-        let info = label("", 14);
+        let mut info = label("", 14);
+        info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        info.set_custom_minimum_size(Vector2::new(280.0, 0.0));
         col.add_child(&info);
-        let hover_info = label("", 14);
+        let mut hover_info = label("", 14);
+        hover_info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        hover_info.set_custom_minimum_size(Vector2::new(280.0, 0.0));
         col.add_child(&hover_info);
         let mut log = label("", 12);
         log.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
@@ -961,6 +977,10 @@ impl EraCity {
                 let v = r.is_visible();
                 r.set_visible(!v);
             }
+        } else if key == Key::F6 {
+            self.tax_down();
+        } else if key == Key::F7 {
+            self.tax_up();
         } else if key == Key::F8 {
             self.muted = !self.muted;
             let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
@@ -1097,7 +1117,12 @@ impl EraCity {
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;
                 self.set_speed(0);
-                let msg = format!("1930 reached with {} residents (peak {}).", self.world.stats.pop, self.world.peak_pop);
+                let msg = format!("1930 reached with {} residents (peak {}). The Depression has begun: play on to 1940.", self.world.stats.pop, self.world.peak_pop);
+                self.show_toast(&msg);
+            }
+            if self.world.month == (1940 - 1885) * 12 {
+                self.set_speed(0);
+                let msg = format!("1940: you saw the town through rails, cars and the Depression. {} residents (peak {}), ${:.0} in the bank.", self.world.stats.pop, self.world.peak_pop, self.world.money);
                 self.show_toast(&msg);
             }
         }
@@ -1181,14 +1206,15 @@ impl EraCity {
         }
         let w = &self.world;
         let st = &w.stats;
-        let era = if w.era2() { "MOTOR AGE" } else { "RAIL ERA" };
+        let era = w.era_name();
         let mut top = format!(
-            "{}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
+            "{}  {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Vacant {:.0}%    Jobless {:.0}%    Jobs {}",
             w.date_string(),
             era,
             st.pop,
             w.money,
             st.income - st.expenses,
+            w.tax_pct(),
             st.vacancy * 100.0,
             st.unemployment * 100.0,
             st.jobs
@@ -1221,7 +1247,7 @@ impl EraCity {
             if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
         );
         let hover = self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default();
-        let log: Vec<&str> = w.log.iter().rev().take(7).map(|s| s.as_str()).collect();
+        let log: Vec<&str> = w.log.iter().rev().take(5).map(|s| s.as_str()).collect();
         let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
         // Tooltip: cost and displacement of the current drag
         let tip = match (self.drag, self.hover) {

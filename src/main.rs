@@ -312,6 +312,12 @@ impl Game {
                 return;
             }
         }
+        if is_key_pressed(KeyCode::F6) {
+            self.world.adjust_tax(-1.0);
+        }
+        if is_key_pressed(KeyCode::F7) {
+            self.world.adjust_tax(1.0);
+        }
         if is_key_pressed(KeyCode::F5) {
             let msg = self.world.save();
             self.toast(msg);
@@ -482,8 +488,15 @@ impl Game {
                 self.reached_1930 = true;
                 self.speed = 0;
                 self.toast(format!(
-                    "1930 reached with {} residents (peak {}). Keep going if you like.",
+                    "1930 reached with {} residents (peak {}). The Depression has begun: play on to 1940.",
                     self.world.stats.pop, self.world.peak_pop
+                ));
+            }
+            if self.world.month == (1940 - 1885) * 12 {
+                self.speed = 0;
+                self.toast(format!(
+                    "1940: you saw the town through rails, cars and the Depression. {} residents (peak {}), ${:.0} in the bank.",
+                    self.world.stats.pop, self.world.peak_pop, self.world.money
                 ));
             }
         }
@@ -788,7 +801,7 @@ impl Game {
         let sh = screen_height();
         // Top bar
         draw_rectangle(0.0, 0.0, sw, TOP, Color::new(0.08, 0.08, 0.09, 1.0));
-        let era = if w.era2() { "MOTOR AGE" } else { "RAIL ERA" };
+        let era = w.era_name();
         let net = st.income - st.expenses;
         let money_col = if w.money < 0.0 { Color::new(1.0, 0.4, 0.4, 1.0) } else { WHITE };
         let mut x = 10.0;
@@ -796,6 +809,7 @@ impl Game {
             (format!("{}  {}", w.date_string(), era), Color::new(0.95, 0.85, 0.55, 1.0)),
             (format!("Pop {}", st.pop), WHITE),
             (format!("${:.0} ({:+.0}/mo)", w.money, net), money_col),
+            (format!("Tax {:.0}%", w.tax_pct()), WHITE),
             (format!("Vacant {:.0}%", st.vacancy * 100.0), heat(1.0 - st.vacancy * 3.0)),
             (format!("Jobless {:.0}%", st.unemployment * 100.0), heat(1.0 - st.unemployment * 4.0)),
             (format!("Jobs {}", st.jobs), WHITE),

@@ -13,6 +13,7 @@ pub enum OfferKind {
     WorldsFair,
     Asylum,
     Highway,
+    PublicWorks,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -32,13 +33,14 @@ pub const FAIR_MONTHS: u32 = 18;
 pub const FAIR_CLEANUP: f64 = 4000.0;
 
 impl OfferKind {
-    pub const ALL: [OfferKind; 6] = [
+    pub const ALL: [OfferKind; 7] = [
         OfferKind::RailYard,
         OfferKind::StreetcarFranchise,
         OfferKind::SteelWorks,
         OfferKind::Asylum,
         OfferKind::WorldsFair,
         OfferKind::Highway,
+        OfferKind::PublicWorks,
     ];
 
     pub fn title(self) -> &'static str {
@@ -49,6 +51,7 @@ impl OfferKind {
             OfferKind::WorldsFair => "The town could host a world's fair",
             OfferKind::Asylum => "The state is looking for an asylum site",
             OfferKind::Highway => "The state will build a highway through town",
+            OfferKind::PublicWorks => "Washington offers public-works relief",
         }
     }
 
@@ -78,6 +81,10 @@ impl OfferKind {
             OfferKind::Highway => (
                 "A federal highway across the whole map: a wide, fast road, paid for by the state.",
                 "It goes straight through: every building in its path is demolished and its people displaced.",
+            ),
+            OfferKind::PublicWorks => (
+                "For three years federal money employs up to 150 of the town's jobless and pays the town $150 a month.",
+                "The town must put up $1,500 now, and when the programme ends the jobs go with it.",
             ),
         }
     }
@@ -164,12 +171,25 @@ impl World {
                     })
                     .map(|r| idx(0, r))
             }
+            OfferKind::PublicWorks if y >= 1933 && self.stats.unemployment >= 0.12 => Some(centre),
             _ => None,
         }
     }
 
     /// Make a new offer if one is due. Called monthly.
     pub(crate) fn offers(&mut self) {
+        // Black Tuesday.
+        if self.month == ((CRASH_YEAR - 1885.0) * 12.0).round() as u32 {
+            self.say("October 1929: the stock market has crashed. Orders dry up, mills cut shifts and fewer families move to town. The Depression has begun.");
+        }
+        if self.month == (1933 - 1885) * 12 {
+            self.say("1933: the bottom of the Depression. Recovery will be slow; keep costs down and people employed.");
+        }
+        if let Some(end) = self.relief_until
+            && self.month == end
+        {
+            self.say("The federal relief programme has ended; its jobs are gone.");
+        }
         if let Some(o) = &self.offer {
             if self.month >= o.month + events::OFFER_MONTHS {
                 let t = o.kind.title();
@@ -235,6 +255,10 @@ impl World {
                 let n = self.lay_franchise(o.site, 40);
                 self.franchise = true;
                 self.say(&format!("The streetcar company laid {n} tiles of track."));
+            }
+            OfferKind::PublicWorks => {
+                self.money -= 1500.0;
+                self.relief_until = Some(self.month + RELIEF_MONTHS);
             }
             OfferKind::Highway => {
                 let row = o.site / W;

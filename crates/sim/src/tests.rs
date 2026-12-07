@@ -815,3 +815,58 @@ fn buildings_burn_in_place_and_leave_shells() {
     assert!(multi_month > 10, "fires last more than a month: {multi_month}");
 }
 
+
+#[test]
+fn the_depression_cuts_jobs_and_relief_helps() {
+    let mut w = World::new(9);
+    demo_town(&mut w);
+    w.money = 1e7;
+    while w.year_f() < 1929.5 && w.collapsed.is_none() {
+        w.tick();
+        if w.offer.is_some() {
+            w.decline_offer();
+        }
+    }
+    let jobs = |w: &World| w.tiles.iter().filter(|t| t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Ind)).map(|t| t.eff_jobs as u32).sum::<u32>();
+    let before = jobs(&w);
+    assert_eq!(w.era_name(), "MOTOR AGE");
+    while w.year() < 1933 && w.collapsed.is_none() {
+        w.tick();
+        if w.offer.is_some() {
+            w.decline_offer();
+        }
+    }
+    assert_eq!(w.era_name(), "DEPRESSION");
+    assert!(w.log.iter().any(|l| l.contains("stock market has crashed")));
+    let after = jobs(&w);
+    assert!((after as f32) < before as f32 * 0.85, "industrial jobs {before} -> {after}");
+    // Relief employs the jobless.
+    let mut a = World::from_json(&w.to_json()).unwrap();
+    let mut b = World::from_json(&w.to_json()).unwrap();
+    a.relief_until = Some(a.month + RELIEF_MONTHS);
+    a.tick();
+    b.tick();
+    assert!(a.stats.unemployment < b.stats.unemployment, "{} vs {}", a.stats.unemployment, b.stats.unemployment);
+    // And the economy recovers toward 1940.
+    let mut c = World::from_json(&w.to_json()).unwrap();
+    c.month = (1939 - 1885) * 12;
+    assert!(c.economy() > w.economy());
+}
+
+#[test]
+fn taxes_raise_money_but_drive_people_off() {
+    let mut lo = World::new(5);
+    demo_town(&mut lo);
+    let mut hi = World::from_json(&lo.to_json()).unwrap();
+    lo.adjust_tax(-5.0);
+    hi.adjust_tax(6.0);
+    assert_eq!(lo.tax_pct(), MIN_TAX_PCT);
+    assert_eq!(hi.tax_pct(), MAX_TAX_PCT);
+    for _ in 0..24 {
+        lo.tick();
+        hi.tick();
+    }
+    assert!(hi.stats.income > lo.stats.income, "{} vs {}", hi.stats.income, lo.stats.income);
+    let d = |w: &World| w.tiles.iter().filter(|t| t.building.is_some()).map(|t| t.desir).sum::<f32>();
+    assert!(d(&hi) < d(&lo));
+}

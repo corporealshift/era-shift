@@ -15,6 +15,19 @@ pub const N: usize = W * H;
 
 pub const START_YEAR: i32 = 1885;
 pub const WARN_YEAR: i32 = 1911;
+/// The stock market crash (October 1929) starts the Depression.
+pub const CRASH_YEAR: f32 = 1929.75;
+/// Residents federal relief can employ, and for how long (months).
+pub const RELIEF_JOBS: u16 = 150;
+pub const RELIEF_MONTHS: u32 = 36;
+/// Federal money paid to the town each month while relief runs.
+pub const RELIEF_GRANT: f64 = 150.0;
+/// Property tax: the normal rate and the range the council can set (%).
+pub const BASE_TAX_PCT: f32 = 10.0;
+pub const MIN_TAX_PCT: f32 = 5.0;
+pub const MAX_TAX_PCT: f32 = 16.0;
+/// Desirability lost per tax point above normal (gained below).
+pub const TAX_DESIRABILITY: f32 = 0.03;
 /// Cost of a road bridge, per water tile.
 pub const BRIDGE_COST: f64 = 350.0;
 pub const SHIFT_YEAR: i32 = 1915;
@@ -432,6 +445,12 @@ pub struct World {
     /// Month the world's fair closes, while it's open.
     #[serde(default)]
     pub fair_until: Option<u32>,
+    /// Property tax rate in percent (see `BASE_TAX_PCT`).
+    #[serde(default = "default_tax")]
+    pub tax: f32,
+    /// Month federal relief jobs end, if the town took them.
+    #[serde(default)]
+    pub relief_until: Option<u32>,
     /// Buildings rebuilt in a newer era's style.
     pub renewed_total: u32,
     rng: u64,
@@ -512,6 +531,8 @@ impl World {
             offers_taken: Vec::new(),
             franchise: false,
             fair_until: None,
+            relief_until: None,
+            tax: BASE_TAX_PCT,
             renewed_total: 0,
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
@@ -534,6 +555,39 @@ impl World {
     pub fn year(&self) -> i32 {
         START_YEAR + (self.month / 12) as i32
     }
+    pub fn tax_pct(&self) -> f32 {
+        self.tax.clamp(MIN_TAX_PCT, MAX_TAX_PCT)
+    }
+
+    /// Raise or lower the tax rate by one point.
+    pub fn adjust_tax(&mut self, delta: f32) {
+        self.tax = (self.tax_pct() + delta).clamp(MIN_TAX_PCT, MAX_TAX_PCT);
+    }
+
+    /// How hard the economy is running: 1 normally; after the 1929 crash it
+    /// falls to 0.62 by 1933 and recovers to 0.92 by 1940.
+    pub fn economy(&self) -> f32 {
+        let y = self.year_f();
+        if y < CRASH_YEAR {
+            1.0
+        } else if y < 1933.0 {
+            1.0 - 0.38 * (y - CRASH_YEAR) / (1933.0 - CRASH_YEAR)
+        } else {
+            (0.62 + 0.3 * (y - 1933.0) / 7.0).min(0.92)
+        }
+    }
+
+    /// Name of the era for the HUD.
+    pub fn era_name(&self) -> &'static str {
+        if self.year_f() >= CRASH_YEAR {
+            "DEPRESSION"
+        } else if self.era2() {
+            "MOTOR AGE"
+        } else {
+            "RAIL ERA"
+        }
+    }
+
     pub fn era2(&self) -> bool {
         self.year() >= SHIFT_YEAR
     }
@@ -1056,6 +1110,7 @@ impl World {
 
     /// Effective jobs at each workplace: mills need freight, shops need customers.
     fn update_workplaces(&mut self) {
+        let econ = self.economy();
         let ts = self.truck_share();
         let rail = self.rail_reach();
         let depots: Vec<usize> =
@@ -1099,7 +1154,7 @@ impl World {
                         .max(if port_ok { 1.0 - 0.2 * ts } else { 0.0 })
                         .max(if road_ok { ts } else { 0.0 });
                     let b = self.tiles[i].building.as_ref().unwrap();
-                    let jobs = b.cap as f32 * f * (0.5 + 0.5 * b.condition);
+                    let jobs = b.cap as f32 * f * (0.5 + 0.5 * b.condition) * econ;
                     self.tiles[i].freight = f;
                     self.tiles[i].eff_jobs = jobs.round() as u16;
                 }
@@ -1118,7 +1173,7 @@ impl World {
                         people += 150.0; // sailors, travellers and trade
                     }
                     let b = self.tiles[i].building.as_ref().unwrap();
-                    let demand = (people / (shops * 5.0).max(1.0)).min(1.0);
+                    let demand = (people / (shops * 5.0).max(1.0)).min(1.0) * econ;
                     let appeal = (0.4 + self.tiles[i].desir).clamp(0.0, 1.0);
                     let jobs = if self.tiles[i].connected { b.cap as f32 * demand * appeal } else { 0.0 };
                     self.tiles[i].eff_jobs = jobs.round() as u16;
@@ -1233,6 +1288,20 @@ impl World {
                 t.staff = t.eff_jobs - open[i];
             }
         }
+        // Federal relief: public-works jobs for the unemployed.
+        if self.relief_until.is_some_and(|m| self.month < m) {
+            let mut left = RELIEF_JOBS;
+            for &h in &homes {
+                if left == 0 {
+                    break;
+                }
+                let t = &mut self.tiles[h];
+                let occ = t.building.as_ref().map(|b| b.occ).unwrap_or(0);
+                let k = occ.saturating_sub(t.employed).min(left);
+                t.employed += k;
+                left -= k;
+            }
+        }
         // Landmark employers pay better: they hire away from ordinary mills
         // and shops nearby until they're staffed.
         for l in 0..N {
@@ -1332,6 +1401,7 @@ impl World {
 
     /// Access, pollution, congestion, crime and desirability for every lot.
     fn lot_numbers(&mut self) {
+        let tax_pts = self.tax_pct();
         let era2 = self.era2();
         let cs = self.car_share();
         // Access field: time from any home to the nearest workplace and back.
@@ -1443,6 +1513,7 @@ impl World {
             let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
             d += 0.05 * t.police + 0.03 * t.fire_cov + 0.08 * t.college;
             d += 0.12 * t.park + t.landmark + 0.03 * t.health;
+            d -= TAX_DESIRABILITY * (tax_pts - BASE_TAX_PCT); // high taxes drive people off
             if t.sick > 0 {
                 d -= 0.15;
             }
@@ -1532,7 +1603,7 @@ impl World {
             .iter()
             .filter(|t| t.kind == Kind::Service(SKind::College) && t.staff > 0)
             .count() as f32;
-        let base = if self.year() < 1895 { 8.0 } else { 3.0 } + 3.0 * colleges;
+        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + 3.0 * colleges) * self.economy();
         let mut arrivals = self.sround(base + pull);
         st.arrivals = arrivals;
         for (j, _) in vac {
@@ -1884,13 +1955,15 @@ impl World {
     }
 
     fn budget(&mut self, st: &mut Stats) {
-        const MUNICIPAL_PER_RESIDENT: f64 = 0.09;
+        const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
+        let wages = 0.4 + 0.6 * self.economy() as f64;
+        let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
         let (mut inc, mut exp) = (0.0f64, 0.0f64);
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
-                    Zone::Res => inc += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64),
-                    _ => inc += b.occ as f64 * 0.15 * (0.9 + 0.1 * b.level as f64),
+                    Zone::Res => inc += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64) * wages * rate,
+                    _ => inc += b.occ as f64 * 0.15 * (0.9 + 0.1 * b.level as f64) * rate,
                 }
             }
             if !self.franchise {
@@ -1920,6 +1993,10 @@ impl World {
             if t.streetcar && !self.franchise {
                 exp += 1.5;
             }
+        }
+        // Federal relief money while the programme runs.
+        if self.relief_until.is_some_and(|m| self.month < m) {
+            inc += RELIEF_GRANT;
         }
         // Running the town: lighting, sanitation, the town hall.
         exp += MUNICIPAL_PER_RESIDENT * self.population() as f64;
@@ -2010,6 +2087,10 @@ pub fn drag_cells(tool: Tool, a: (usize, usize), b: (usize, usize)) -> Vec<usize
 }
 
 /// A ready-made rail-era town, used by tests and the `--demo` start.
+fn default_tax() -> f32 {
+    BASE_TAX_PCT
+}
+
 pub fn demo_town(w: &mut World) {
     let cells = |x0: usize, y0: usize, x1: usize, y1: usize| -> Vec<usize> {
         let mut v = Vec::new();
@@ -2057,7 +2138,7 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Road, &cells(50, 49, 58, 49));
     w.apply(Tool::Road, &cells(58, 40, 58, 48));
     w.apply(Tool::Zone(Zone::Res), &cells(59, 40, 60, 48));
-    w.money = START_MONEY;
+    w.money = START_MONEY + 6000.0; // a going concern has some savings
 }
 
 #[cfg(test)]

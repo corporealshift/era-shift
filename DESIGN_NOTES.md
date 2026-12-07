@@ -46,15 +46,26 @@ with Accept / Decline, and lapses after six months. As built:
 - Not yet: water and sewer mains, a library or settlement house, traffic
   police and signals (1915+), garbage or street cleaning.
 
+## Done in the polish round
+
+- Fires burn the building itself over months, spread, are fought by crews,
+  and leave scorched buildings or burned-out shells.
+- Street surfaces by era: dirt and boardwalks, brick setts on main streets,
+  macadam paving 1915-1922, asphalt on widened roads.
+- Procedural sound (Godot build).
+- Traffic queues; floating, hideable HUD panel.
+- Ports need dockworkers; steamers call at staffed ports.
+- Smoothed coastline; road bridges.
+- Municipal running costs and a property tax lever (5-16%).
+- The Depression (Oct 1929 to 1940) with a federal relief offer; the game
+  runs to 1940.
+
 ## Still rough
 
-- Budget: taxes were cut 20%; the rail era is no longer a money pile, but a
-  well-run town still banks $70k by 1930.
-- Fires are frequent in a town with no fire stations (about 25 by 1928 in the
-  demo); intended, but harsh.
-- Ports work without dockworkers' housing nearby; port traffic is not
-  simulated as ships.
-- No bridges; coastline is straight.
-- No sound yet.
-- The timeline stops at 1930. Next era idea: the Depression (1930s), with the
-  highway and suburbs as the next shift.
+- No third building style yet: the Depression is an economic era, not a new
+  look. Next: streamline-moderne buildings and the post-war suburb (1945+).
+- Motor-age buildings rarely reach level 3 in a shrinking town (they need
+  full occupancy and the jobs aren't there).
+- Renewal into the new style needs car-ready lots; the scripted retrofit
+  rarely creates them, so rail-era buildings mostly decay in place.
+- Sound is only in the Godot build.

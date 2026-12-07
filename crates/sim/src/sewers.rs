@@ -310,6 +310,17 @@ pub fn sewer_showcase(w: &mut World) -> Option<usize> {
             let mut sewer: Vec<usize> = (x0 - 10..x0 + 4).map(|x| idx(x, street)).collect();
             sewer.extend(&lane);
             w.apply(Tool::Sewer, &sewer);
+            // From 1915, a sewage works by the outfall treats it.
+            if w.year() >= SEWAGE_WORKS_YEAR {
+                for x in [x0 - 8, x0 - 5] {
+                    let p = w.apply(Tool::Service(SKind::SewageWorks), &[row(x, 1)]);
+                    if p.note.is_none() && !p.ops.is_empty() {
+                        let a = w.anchor(row(x, 1));
+                        w.tiles[a].staff = SKind::SewageWorks.staff();
+                        break;
+                    }
+                }
+            }
             w.refresh_network();
             if let Kind::Service(_) = w.tiles[works].kind {
                 w.tiles[works].eff_jobs = SKind::Waterworks.staff();

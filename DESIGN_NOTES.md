@@ -87,22 +87,34 @@ with Accept / Decline, and lapses after six months. As built:
 - Seasons: snow and autumn colour, winter fire risk, `--month`.
 - New gameplay video and screenshots 55–71.
 
+## Done in the day-and-night and water round (7 Dec 2026)
+
+- Day and night on a real-time clock (`art::daylight`, K toggles, `--hour`,
+  `--night`): lit windows per pane (seed in UV.x from `to_array_mesh`),
+  LAMP material, pools of lamplight from the 48 nearest lamps and
+  headlamps (`light_pools`), glow.
+- Water (`crates/sim/src/water.rs`): wells and hand pumps, waterworks in
+  three generations (1885 reservoir, 1900 filters and tower, 1915
+  treatment plant) with mains along the roads, reach, head and capacity;
+  upgrades with G; waterborne share of epidemics; floods foul wells and
+  open reservoirs; desirability, hydrants, Water overlay (A), `--water`.
+
 ## Where I stopped, and what's next
 
-All work above is committed; tests pass (55 sim tests) and both front ends
-build. Ideas in rough priority order:
+All of the above is committed; 57 sim tests pass, both front ends build,
+selftest runs at 138 fps. Ideas in rough priority order:
 
-1. Day and night: the 0.5 s-per-day clock is too fast for a light cycle,
-   but a dusk pass (lit windows, street lamps, headlights) in the evening of
-   each month could work. Windows already carry the GLASS code, so the
-   shader can make them emissive.
-2. Snow on the macroquad build (it has no shader; tint the terrain colours).
-3. Water treatment and disease: a waterworks service, with typhoid near
-   flooded or crowded wards. Pairs with floods.
+1. Sewers: the other half of sanitation. Sewage into the river poisons the
+   intakes of towns (and waterworks) downstream; treatment works from the
+   1920s. Pairs with the waterworks' intake, which today ignores where it
+   draws from.
+2. A second waterworks site rule: intakes by a river or lake (today any
+   clear land works).
+3. Snow and night in the macroquad build (it has no shader; tint the
+   vertex colours).
 4. Raising rail (viaducts for trains) and per-segment height control.
 5. A third building style for 1940+ (see below).
-6. The bridges showcase runs at a loss (it is a camera set, not a town);
-   give it a budget that pays for its decks if it becomes a scenario.
+6. The bridges showcase runs at a loss (it is a camera set, not a town).
 
 ## Still rough
 

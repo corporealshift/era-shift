@@ -170,7 +170,7 @@ fn scratch_town(w: &mut World) {
 
 /// Police and a college early, a fire station once allowed, schools from 1900.
 fn add_services(w: &mut World) {
-    let mut try_build = |w: &mut World, s: SKind, at: (usize, usize)| {
+    let try_build = |w: &mut World, s: SKind, at: (usize, usize)| {
         if w.tiles[idx(at.0, at.1)].kind != Kind::Service(s) && w.tool_locked(Tool::Service(s)).is_none() {
             let p = w.apply(Tool::Service(s), &[idx(at.0, at.1)]);
             if !p.ops.is_empty() {

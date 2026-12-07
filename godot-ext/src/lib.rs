@@ -2541,6 +2541,15 @@ fn tile_text(w: &World, i: usize) -> String {
         }
         s += "\n";
     }
+    if (t.kind.is_road() && t.kind != Kind::Depot) || matches!(t.kind, Kind::Service(_)) {
+        let (_, _, repair) = w.tile_wear(t);
+        let state = match t.wear {
+            x if x < 0.1 => "in good repair",
+            x if x < 0.5 => "showing wear",
+            _ => "badly worn",
+        };
+        s += &format!("Wear {:.0}%: {state} (repairs ${:.2}/mo at the current budget)\n", t.wear * 100.0, repair);
+    }
     if let Some(d) = t.deck {
         let style = ["timber trestle", "iron truss", "concrete"][t.deck_style.min(2) as usize];
         s += &format!("Raised {:.1} above ground, {style}, {:.0} years old\n", d - w.ground(i), w.bridge_age_years(i));

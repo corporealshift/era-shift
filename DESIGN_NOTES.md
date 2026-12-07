@@ -200,12 +200,8 @@ Changes:
   or cuts never goes below zero.
 
 Still loose, for a later round:
-- Taxes are nearly free in a healthy town: housing, not desirability,
-  limits growth, so whoever a high rate drives off is replaced. 16% in
-  1892 costs about 3% of the people over three years, and +3 points for
-  twenty years costs none. The pain comes only as a cliff in a stressed
-  town (lots falling below 0.3 desirability). Possible fixes: high taxes
-  slow arrivals, or mills and shops pick low-tax towns.
+- (Done, see "wear and taxes that bite".) Taxes were nearly free in a
+  healthy town: whoever a high rate drove off was replaced.
 - The rail era is richer than before (passive demo $85-99k by 1915, was
   $58-70k), since the town fills sooner. The service-building strategies
   are lower ($27-37k, was $37-48k) because they build more sooner. The
@@ -251,6 +247,30 @@ real player would annex and build. Worth playtesting before tuning:
 - whether the rail and tram lines' $166 a month of upkeep with almost no
   fares should prompt the player, or fade on its own;
 - no building style yet for 1945+ (still motor-age models).
+
+## Done: wear and taxes that bite (7 Dec 2026)
+
+Kyle's calls on the two open questions: "infra can wear out, and taxes
+should drive people away + reduce growth rate".
+
+- `wear.rs`: `Tile.wear` on streets and services. Life by surface (dirt
+  120 months, setts 300, asphalt 360; services 360), up to 2x for traffic.
+  Crews repair 1.25x the month's wear at full budget, scaled by the
+  department budget (F3/F4 now cut repairs too); the cost is the ledger's
+  Repairs line. Effects: road capacity -35%, car time +50%, frontage
+  desirability -8%, service coverage -50% at full wear. Building, paving
+  and modernising reset wear.
+- Taxes: `tax_leave` (0.25%/month per felt point over 10%) in departures;
+  `tax_draw` (5% per point, 0.5-1.25) on arrivals.
+- A first pass charged by traffic up to 3x with dear asphalt repairs; it
+  sank every motor-age strategy. Making dirt the short-lived surface puts
+  the cost on the rail era, as intended, and gives paving a payoff.
+
+5 seeds to 1941 after the change: passive demo $65-79k by 1915 (was
+$85-99k), still collapses by population 1927-1934. Selective + retrofit
+survives 1/5 without levers, 5/5 with the prudent mayor ($0.7-4.0k).
+Modern + retrofit: 0/5, 1/5 with levers (a second ends $8.6k in debt).
+Retrofit with 16% taxes: 0/5, by emigration.
 
 ## Where I stopped, and what's next
 

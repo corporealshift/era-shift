@@ -1647,3 +1647,55 @@ fn each_new_era_puts_services_a_generation_behind() {
     assert!(w.car_share() > 0.85);
     assert!(modern::tech_name(SKind::Police, w.tiles[fire].tech).len() > 0);
 }
+
+#[test]
+fn streets_wear_unless_the_repair_crews_are_paid() {
+    let mut full = World::new(1);
+    demo_town(&mut full);
+    let mut cut = World::from_json(&full.to_json()).unwrap();
+    cut.adjust_service_budget(-1);
+    cut.adjust_service_budget(-1);
+    assert_eq!(cut.service_budget, 0.5);
+    for _ in 0..60 {
+        full.tick();
+        cut.tick();
+    }
+    assert!(full.ledger().repairs > 0.0, "repairs are paid for");
+    assert!(cut.ledger().repairs < full.ledger().repairs);
+    assert!(full.worn_share() < 0.01, "full budget holds the streets: {}", full.worn_share());
+    let avg = |w: &World| {
+        let r: Vec<f32> = w.tiles.iter().filter(|t| t.kind == Kind::Road).map(|t| t.wear).collect();
+        r.iter().sum::<f32>() / r.len() as f32
+    };
+    assert!(avg(&cut) > 0.1 && avg(&cut) > 5.0 * avg(&full), "cut {} full {}", avg(&cut), avg(&full));
+    // Repaving puts a street back as new.
+    let i = (0..N).find(|&i| cut.tiles[i].kind == Kind::Road && cut.tiles[i].wear > 0.1 && cut.tiles[i].paved == 0).unwrap();
+    cut.money = 1e6;
+    cut.apply(Tool::Road, &[i]);
+    assert_eq!(cut.tiles[i].wear, 0.0);
+}
+
+#[test]
+fn high_taxes_drive_people_off_even_in_a_healthy_town() {
+    let mut base = World::new(1);
+    demo_town(&mut base);
+    for _ in 0..84 {
+        base.tick();
+    }
+    let mut high = World::from_json(&base.to_json()).unwrap();
+    for _ in 0..6 {
+        high.adjust_tax(1.0);
+    }
+    let mut low = World::from_json(&base.to_json()).unwrap();
+    for _ in 0..3 {
+        low.adjust_tax(-1.0);
+    }
+    for _ in 0..36 {
+        base.tick();
+        high.tick();
+        low.tick();
+    }
+    let (b, h, l) = (base.population(), high.population(), low.population());
+    assert!((h as f32) < b as f32 * 0.93, "16% should cost people: {h} vs {b}");
+    assert!(l >= b, "8% draws people: {l} vs {b}");
+}

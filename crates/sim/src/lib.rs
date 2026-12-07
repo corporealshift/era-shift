@@ -16,6 +16,7 @@ pub mod density;
 pub mod modern;
 pub mod finance;
 pub mod land;
+pub mod wear;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -286,6 +287,9 @@ pub struct Tile {
     /// On a road: its surface (`modern::DIRT`, `SETTS`, `ASPHALT`).
     #[serde(default)]
     pub paved: u8,
+    /// On a road or service: wear not yet repaired (0 new .. 1 worn out).
+    #[serde(default)]
+    pub wear: f32,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -357,6 +361,7 @@ impl Tile {
             water_q: 0.0,
             tech: 0,
             paved: 0,
+            wear: 0.0,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -1295,6 +1300,7 @@ impl World {
                     let tech = if let Kind::Service(s) = k { self.tech_for(s) } else { 0 };
                     let t = &mut self.tiles[i];
                     t.tech = tech;
+                    t.wear = 0.0;
                     if k.is_road() && !t.kind.is_road() {
                         t.paved = modern::DIRT;
                     }
@@ -1318,6 +1324,7 @@ impl World {
                 Op::Modernise(i) => {
                     if let Kind::Service(s) = self.tiles[i].kind {
                         self.tiles[i].tech = self.tech_for(s);
+                        self.tiles[i].wear = 0.0; // refitted as new
                     }
                 }
                 Op::Buy(parcel) => {
@@ -1332,7 +1339,10 @@ impl World {
                         self.land_cost()
                     ));
                 }
-                Op::Pave(i, to) => self.tiles[i].paved = to,
+                Op::Pave(i, to) => {
+                    self.tiles[i].paved = to;
+                    self.tiles[i].wear = 0.0; // a new surface
+                }
                 Op::Levee(i) => {
                     self.tiles[i].levee = true;
                     self.tiles[i].forest = 0.0;
@@ -1511,11 +1521,13 @@ impl World {
             self.net.road[i] = t.kind.is_road() && t.connected;
             self.net.tram[i] = self.net.road[i] && t.streetcar;
             let surf = if t.wide || t.deck.is_some() { modern::ASPHALT } else { t.paved } as usize;
+            let worn = 1.0 - wear::WORN_CAPACITY * t.wear;
             let (f, rough) = if era2 && t.kind.is_road() {
-                (congestion_factor(t.vol, t.capacity() * modern::SURFACE_CAPACITY[surf]), modern::SURFACE_CAR_COST[surf])
+                (congestion_factor(t.vol, t.capacity() * modern::SURFACE_CAPACITY[surf] * worn), modern::SURFACE_CAR_COST[surf])
             } else {
-                (t.congestion_factor(), 1.0)
+                (congestion_factor(t.vol, t.capacity() * worn), 1.0)
             };
+            let rough = rough * (1.0 + wear::WORN_CAR_COST * t.wear);
             let level_crossing = t.kind == Kind::Crossing && t.deck.is_none();
             let crossing = if level_crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
             // Hills slow traffic: a steep street costs up to twice the time.
@@ -1607,6 +1619,7 @@ impl World {
         self.water_month();
         self.modern_month();
         self.bridges_age();
+        self.wear_month();
         self.epidemics(&mut st);
         self.budget(&mut st);
         self.finance_month();
@@ -2066,6 +2079,8 @@ impl World {
             }
             // The street out front: paved streets are cleaner in the horse
             // age; in the motor age dirt and setts are a nuisance.
+            // Potholes and ruts out front.
+            d -= wear::WORN_DESIR * self.frontage_wear(i);
             if let Some(surf) = self.frontage_surface(i) {
                 if era2 {
                     d -= modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);
@@ -2121,7 +2136,8 @@ impl World {
 
     /// People leave, move within town, and arrive.
     fn migration(&mut self, st: &mut Stats) {
-        // Departures: unemployment and undesirable homes.
+        // Departures: unemployment, undesirable homes, high taxes.
+        let tax_leave = self.tax_leave();
         for i in 0..N {
             let t = &self.tiles[i];
             let Some(b) = &t.building else { continue };
@@ -2130,7 +2146,7 @@ impl World {
             }
             let unemployed = (b.occ - t.employed.min(b.occ)) as f32;
             let leave_rate = if t.desir < 0.3 { (0.3 - t.desir) * 0.5 } else { 0.0 };
-            let x = unemployed * 0.06 + b.occ as f32 * leave_rate;
+            let x = unemployed * 0.06 + b.occ as f32 * (leave_rate + tax_leave);
             let occ = b.occ;
             let k = self.sround(x).min(occ as u32) as u16;
             self.tiles[i].building.as_mut().unwrap().occ -= k;
@@ -2181,7 +2197,7 @@ impl World {
             .filter(|t| t.kind == Kind::Service(SKind::College) && t.staff > 0)
             .count() as f32;
         let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + self.baby_boom() + 3.0 * colleges) * self.economy();
-        let mut arrivals = self.sround(base + pull);
+        let mut arrivals = self.sround((base + pull) * self.tax_draw());
         st.arrivals += arrivals;
         for (j, _) in vac {
             if arrivals == 0 {

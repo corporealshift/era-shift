@@ -202,15 +202,27 @@ age, how much of it is unpaved). In January of 1900, 1915 and every third
 year the log lists what's out of date and what bringing the town up to
 date would cost; the side panel shows the bill all the time.
 
+**Wear.** Streets and public buildings wear out. A dirt street ruts in
+about ten years, setts and asphalt last 25-30 (busy streets wear up to
+twice as fast), a station or school in 30. Repair crews put it right each
+month and their bill is the Repairs line of the budget. They follow the
+department budgets (F3/F4): cut them and the wear builds up. A worn
+street carries a third less traffic, slows cars and costs the lots along
+it up to 8% desirability; a worn station or school covers up to half
+less. Repaving a street or modernising a service makes it new again.
+
 You can't afford everything. In the headless report across seeds 1-5 to
 1940:
 - doing nothing empties the town in all 5 (by 1927-1934);
-- keeping everything current collapses in all 5;
+- keeping everything current goes insolvent in all 5, and in 3 of 5 even
+  with taxes, cuts and bonds;
 - modernising the services, paving only the tram lines and busy streets
-  and retrofitting for the motor age survives all 5 with 1,290-1,550
-  people, ending $1,800-4,200 in the black;
-- the retrofit alone (letting services and streets fall behind) survives
-  all 5, but with only 540-840 people.
+  and retrofitting for the motor age survives all 5 *if* the mayor also
+  uses the levers (`prudent`: taxes, cuts and bonds when the outlook
+  turns), with 1,180-1,550 people and $700-4,000 in the black. Without
+  the levers it survives 1 in 5;
+- the retrofit alone, with taxes pushed to 16% to pay for it, empties the
+  town in all 5: high taxes drive people off.
 
 ## Money
 
@@ -239,6 +251,9 @@ Ways back:
 - **Taxes** (F6/F7): revenue moves at once, but residents feel a new rate
   gradually, over about a year, so a short rise does less harm than a long
   one.
+- **Taxes cost people.** Each point of felt tax above 10% sends 0.25% of
+  residents away each month and cuts newcomers by 5%; each point below
+  draws 5% more (up to 25%).
 - **Bonds** (F10): $5,000 now, repaid monthly over ten years at the going
   rate (5% before 1910, 4.5% to 1929, 6.5% in the Depression). The town
   can owe up to 30 months of its income ($10,000 at least). F11 pays off
@@ -426,7 +441,8 @@ for screenshots.
   and monthly tick; `traffic.rs` has the multimodal Dijkstra and congestion
   curve; `services.rs` has services, ports, crime and fire; `water.rs`
   waterworks and wells; `farms.rs` farmland and food; `floods.rs` spring
-  floods and levees; `finance.rs` the ledger, bonds, service budgets,
+  floods and levees; `wear.rs` wear and repairs; `finance.rs` the
+  ledger, bonds, service budgets,
   warnings and the creditors' notice; `land.rs` parcels and annexation;
   `modern.rs` technology generations and paving; `tests.rs` has the
   headless tests.

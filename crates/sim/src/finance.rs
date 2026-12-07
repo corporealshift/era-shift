@@ -37,6 +37,9 @@ pub struct Ledger {
     /// Interest the bank charges on an overdraft.
     #[serde(default)]
     pub overdraft: f64,
+    /// Repair crews for streets and public buildings (see `wear`).
+    #[serde(default)]
+    pub repairs: f64,
 }
 
 impl Ledger {
@@ -44,7 +47,7 @@ impl Ledger {
         self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants
     }
     pub fn expenses(&self) -> f64 {
-        self.streets + self.railway + self.tramways + self.services + self.municipal + self.bonds + self.overdraft
+        self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft
     }
     /// The lines with a name each, income positive and spending negative,
     /// leaving out the empty ones.
@@ -60,6 +63,7 @@ impl Ledger {
             ("Railway", -self.railway),
             ("Tramways", -self.tramways),
             ("Services", -self.services),
+            ("Repairs", -self.repairs),
             ("Town hall", -self.municipal),
             ("Bond payments", -self.bonds),
             ("Overdraft interest", -self.overdraft),
@@ -119,6 +123,11 @@ pub const SERVICE_BUDGETS: [f32; 3] = [0.5, 0.75, 1.0];
 /// Share of the gap between the tax rate set and the rate felt that closes
 /// each month: most of a change is felt within a year.
 pub const TAX_FELT_RATE: f32 = 0.15;
+/// Share of residents who move away each month for each point of felt tax
+/// above the usual rate, and the share of newcomers lost (or won, below
+/// it) per point.
+pub const TAX_LEAVE_PER_PT: f32 = 0.0025;
+pub const TAX_ARRIVALS_PER_PT: f32 = 0.05;
 
 /// Yearly bond interest, by date: railway-age credit, cheaper money in the
 /// 1910s and 1920s, dear money once the banks fail.
@@ -249,6 +258,7 @@ impl World {
             if let Kind::Service(sk) = t.kind {
                 l.enterprise += sk.income(t.staff, self.fair_until.is_some());
             }
+            l.repairs += self.tile_wear(t).2;
             let [streets, railway, tram, services] = self.tile_upkeep(t);
             l.streets += streets;
             l.railway += railway;
@@ -279,7 +289,7 @@ impl World {
             self.service_budget = SERVICE_BUDGETS[k];
             let msg = if self.service_budget < 1.0 {
                 format!(
-                    "Council cuts the police, fire, school and hospital budgets to {:.0}%: fewer patrols, shorter hours, bigger classes.",
+                    "Council cuts the police, fire, school, hospital and street repair budgets to {:.0}%: fewer patrols, shorter hours, bigger classes, and potholes left for later.",
                     self.service_budget * 100.0
                 )
             } else {
@@ -287,6 +297,16 @@ impl World {
             };
             self.say(&msg);
         }
+    }
+
+    /// Share of residents who leave each month over the tax rate.
+    pub fn tax_leave(&self) -> f32 {
+        (self.tax_felt() - BASE_TAX_PCT).max(0.0) * TAX_LEAVE_PER_PT
+    }
+
+    /// Newcomers relative to a town at the usual rate (less above it, more below).
+    pub fn tax_draw(&self) -> f32 {
+        (1.0 - (self.tax_felt() - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT).clamp(0.5, 1.25)
     }
 
     /// The tax rate residents feel: it follows the rate set over about a year.

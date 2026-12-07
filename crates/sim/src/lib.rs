@@ -24,14 +24,14 @@ pub const CROSSING_DELAY: f32 = 1.5;
 pub const START_MONEY: f64 = 15_000.0;
 pub const INSOLVENT_AT: f64 = -5_000.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Zone {
     Res,
     Ind,
     Com,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum BKind {
     Rowhouse,
     Tenement,
@@ -100,7 +100,7 @@ impl BKind {
 }
 
 /// Architectural era. Each building keeps the era it was built in.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Era {
     Rail,
     Motor,
@@ -126,7 +126,7 @@ pub fn level_capacity(kind: BKind, level: u8) -> u16 {
     (kind.capacity() as f32 * m).round() as u16
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Building {
     pub kind: BKind,
     /// 1..=MAX_LEVEL. Levels rise within an era; see `World::levels`.
@@ -150,7 +150,7 @@ impl Building {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Empty,
     Road,
@@ -175,7 +175,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Tile {
     pub kind: Kind,
     pub wide: bool,
@@ -253,7 +253,7 @@ impl Tile {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Road,
     Rail,
@@ -315,7 +315,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Op {
     Demolish(usize),
     Set(usize, Kind),
@@ -323,7 +323,7 @@ pub enum Op {
     Widen(usize),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
     pub ops: Vec<Op>,
     pub cost: f64,
@@ -334,7 +334,7 @@ pub struct Plan {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub month: u32,
     pub pop: u32,
@@ -359,6 +359,7 @@ pub struct Stats {
     pub departures: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct World {
     pub tiles: Vec<Tile>,
     /// Months since January 1885.
@@ -384,7 +385,9 @@ pub struct World {
     /// Buildings rebuilt in a newer era's style.
     pub renewed_total: u32,
     rng: u64,
+    #[serde(skip, default = "Search::new")]
     search: Search,
+    #[serde(skip, default = "Net::new")]
     net: Net,
 }
 
@@ -1556,6 +1559,46 @@ impl World {
     pub fn car_ready(&self, i: usize) -> bool {
         self.frontage(i).any(|j| self.tiles[j].wide)
             || within(i, 3).any(|(j, _)| self.tiles[j].kind == Kind::Parking)
+    }
+
+    /// Where both front ends keep the saved town:
+    /// `$XDG_DATA_HOME/era-shift/town.json` (or `~/.local/share/...`).
+    pub fn save_path() -> std::path::PathBuf {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        base.join("era-shift").join("town.json")
+    }
+
+    /// Save to `save_path()`. Returns a message for the player.
+    pub fn save(&self) -> String {
+        let p = Self::save_path();
+        let r = p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&p, self.to_json()));
+        match r {
+            Ok(()) => format!("Saved {} to {}", self.date_string(), p.display()),
+            Err(e) => format!("Could not save: {e}"),
+        }
+    }
+
+    /// Load from `save_path()`.
+    pub fn load() -> Result<World, String> {
+        let p = Self::save_path();
+        let s = std::fs::read_to_string(&p).map_err(|e| format!("No saved town at {}: {e}", p.display()))?;
+        Self::from_json(&s)
+    }
+
+    /// Save the whole town as JSON.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("world serialises")
+    }
+
+    /// Load a town saved with `to_json`.
+    pub fn from_json(s: &str) -> Result<World, String> {
+        let mut w: World = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        w.refresh_network();
+        w.build_net();
+        Ok(w)
     }
 
     /// One line on a building's era and level, and what it's waiting for.

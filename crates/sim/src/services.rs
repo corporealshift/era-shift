@@ -11,7 +11,7 @@ use std::collections::BinaryHeap;
 use super::traffic::neighbors;
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SKind {
     Police,
     Fire,

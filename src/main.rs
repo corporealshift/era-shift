@@ -288,6 +288,22 @@ impl Game {
             self.fit_view();
             self.v3d.reset();
         }
+        if is_key_pressed(KeyCode::F5) {
+            let msg = self.world.save();
+            self.toast(msg);
+        }
+        if is_key_pressed(KeyCode::F9) {
+            match World::load() {
+                Ok(w) => {
+                    self.world = w;
+                    self.speed = 0;
+                    self.v3d.reset();
+                    let msg = format!("Loaded {}. Paused.", self.world.date_string());
+                    self.toast(msg);
+                }
+                Err(e) => self.toast(e),
+            }
+        }
         if is_key_pressed(KeyCode::G) {
             self.three_d = !self.three_d;
         }

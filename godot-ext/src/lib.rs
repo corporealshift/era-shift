@@ -417,7 +417,30 @@ impl EraCity {
         self.traffic = Traffic::new(seed as u64 ^ 0x5eed);
         self.terrain_key = None;
         self.reached_1930 = false;
-        self.speed = 0;
+        self.set_speed(0);
+    }
+
+    #[func]
+    pub fn save_game(&mut self) {
+        let msg = self.world.save();
+        self.show_toast(&msg);
+    }
+
+    #[func]
+    pub fn load_game(&mut self) {
+        match World::load() {
+            Ok(w) => {
+                self.world = w;
+                self.scene = SceneState::new();
+                self.traffic = Traffic::new(self.world.month as u64 ^ 0x5eed);
+                self.terrain_key = None;
+                self.reached_1930 = self.world.year() >= 1930;
+                self.set_speed(0);
+                let msg = format!("Loaded {}. Paused.", self.world.date_string());
+                self.show_toast(&msg);
+            }
+            Err(e) => self.show_toast(&e),
+        }
     }
 
     #[func]
@@ -531,6 +554,12 @@ impl EraCity {
             70 => self.report("after clicking 3x"),
             72 => self.push_key(Key::T),
             76 => self.report("after T"),
+            200 => self.push_key(Key::F5),
+            205 => self.report("after F5 save"),
+            206 => self.new_game(42, false),
+            207 => self.report("after starting a fresh game"),
+            210 => self.push_key(Key::F9),
+            215 => self.report("after F9 load"),
             250 => {
                 self.report("end");
                 godot_print!("[selftest] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
@@ -664,6 +693,16 @@ impl EraCity {
             self.speed_buttons.push(b);
         }
         col.add_child(&speeds);
+        let mut files = HBoxContainer::new_alloc();
+        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game")] {
+            let mut b = Button::new_alloc();
+            b.set_text(text);
+            b.add_theme_font_size_override("font_size", 13);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            files.add_child(&b);
+        }
+        col.add_child(&files);
         col.add_child(&label("Overlays", 15));
         let mut grid = GridContainer::new_alloc();
         grid.set_columns(2);
@@ -768,6 +807,10 @@ impl EraCity {
             self.set_speed(1);
         } else if key == Key::BRACKETRIGHT {
             self.set_speed(3);
+        } else if key == Key::F5 {
+            self.save_game();
+        } else if key == Key::F9 {
+            self.load_game();
         } else if key == Key::ESCAPE {
             self.drag = None;
         } else if key == Key::HOME {

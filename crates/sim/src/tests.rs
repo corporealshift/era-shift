@@ -600,3 +600,23 @@ fn new_styles_arrive_gradually() {
     let motor = kinds.iter().filter(|k| k.era() == Era::Motor).count();
     assert!(rail > 0 && motor > 0, "mixed town in 1920: rail {rail}, motor {motor}");
 }
+
+#[test]
+fn save_and_load_round_trip_is_exact() {
+    let mut a = World::new(11);
+    demo_town(&mut a);
+    for _ in 0..12 * 32 {
+        a.tick();
+    }
+    let json = a.to_json();
+    let mut b = World::from_json(&json).expect("loads");
+    assert_eq!(b.to_json(), json);
+    for _ in 0..24 {
+        a.tick();
+        b.tick();
+    }
+    assert_eq!(a.month, b.month);
+    assert_eq!(a.money, b.money);
+    assert_eq!(a.population(), b.population());
+    assert_eq!(a.to_json(), b.to_json(), "same future after loading");
+}

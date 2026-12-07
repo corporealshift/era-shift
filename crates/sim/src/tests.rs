@@ -1827,3 +1827,25 @@ fn an_old_64x64_save_loads_into_the_middle_of_the_bigger_map() {
     assert_eq!(w.tiles[idx(OX + 10, H - 1)].kind, Kind::Water);
     assert!(w.owns(at(0, 0)) && !w.owns(idx(0, 0)));
 }
+
+#[test]
+fn reports_keep_a_record_every_month_and_sum_the_years_books() {
+    let mut w = World::new(42);
+    demo_town(&mut w);
+    let start = w.month;
+    while w.month < start + 30 {
+        w.tick();
+    }
+    let r = &w.records;
+    assert_eq!(r.len(), 30, "a record a month");
+    assert!(r.windows(2).all(|p| p[1].month == p[0].month + 1));
+    // A whole year's books are twelve months of ledgers.
+    let y = (START_YEAR + (start / 12) as i32 + 1 - START_YEAR) as usize;
+    let year: f32 = r.iter().filter(|x| x.month / 12 == y as u32).map(|x| x.income).sum();
+    assert!((w.books[y].income() as f32 - year).abs() < 1.0, "{} vs {year}", w.books[y].income());
+    assert!(!w.report_card().is_empty());
+    // They survive a save.
+    let b = World::from_json(&w.to_json()).expect("loads");
+    assert_eq!(b.records.len(), 30);
+    assert_eq!(b.books.len(), w.books.len());
+}

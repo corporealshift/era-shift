@@ -11,6 +11,7 @@ use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, SceneState, Traffic, terrain};
 use era_sim::*;
 mod icons;
+mod reports;
 mod sound;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
@@ -468,6 +469,7 @@ fn era_theme(k: usize) -> Gd<godot::classes::Theme> {
     theme.set_color("icon_hover_pressed_color", "Button", ink);
     theme.set_color("icon_disabled_color", "Button", text.lerp(panel, 0.55));
     theme.set_color("font_color", "Label", text);
+    theme.set_color("default_color", "RichTextLabel", text);
     theme.set_color("font_shadow_color", "Label", shadow);
     theme.set_constant("shadow_offset_x", "Label", 1);
     theme.set_constant("shadow_offset_y", "Label", 1);
@@ -580,6 +582,13 @@ pub struct EraCity {
     elevated: bool,
     ui_root: Option<Gd<Control>>,
     offer_panel: Option<Gd<PanelContainer>>,
+    /// The reports window (F1) and its parts.
+    reports: Option<Gd<PanelContainer>>,
+    report_tabs: Option<Gd<godot::classes::TabContainer>>,
+    report_title: Option<Gd<Label>>,
+    report_pages: Vec<Gd<VBoxContainer>>,
+    report_range: Vec<Gd<Button>>,
+    report_key: Option<(u32, bool, usize)>,
     offer_labels: Vec<Gd<Label>>,
     synth: sound::Synth,
     audio: Option<Gd<AudioStreamGeneratorPlayback>>,
@@ -675,6 +684,12 @@ impl INode3D for EraCity {
             elevated: false,
             ui_root: None,
             offer_panel: None,
+            reports: None,
+            report_tabs: None,
+            report_title: None,
+            report_pages: Vec::new(),
+            report_range: Vec::new(),
+            report_key: None,
             offer_labels: Vec::new(),
             synth: sound::Synth::new(),
             audio: None,
@@ -851,6 +866,11 @@ impl INode3D for EraCity {
                     }
                 }
             }
+        }
+        // --reports N: open the reports window on page N (0 overview .. 3 services).
+        if let Some(k) = arg("--reports").and_then(|s| s.parse::<i32>().ok()) {
+            self.show_reports(true);
+            self.show_report_page(k);
         }
         if let Some(o) = arg("--overlay").and_then(|s| s.parse::<i32>().ok()) {
             self.set_overlay(o);
@@ -1192,6 +1212,12 @@ impl EraCity {
     pub fn services_up(&mut self) {
         self.world.adjust_service_budget(1);
         self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
+    pub fn toggle_reports(&mut self) {
+        let on = !self.reports_open();
+        self.show_reports(on);
     }
 
     #[func]
@@ -1563,7 +1589,7 @@ impl EraCity {
         col.add_child(&speeds);
         col.add_child(&label("Tab hides this panel, H the whole HUD", 11));
         let mut files = HBoxContainer::new_alloc();
-        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")] {
+        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up"), ("Reports  F1", "toggle_reports")] {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.add_theme_font_size_override("font_size", 13);
@@ -1742,6 +1768,7 @@ impl EraCity {
         card.set_visible(false);
         root.add_child(&card);
         self.era_card = Some(card);
+        self.build_reports(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -1938,6 +1965,8 @@ impl EraCity {
             } else {
                 "Road: ground level (Page Up for elevated roads and bridges)."
             });
+        } else if key == Key::F1 {
+            self.toggle_reports();
         } else if key == Key::F6 {
             self.tax_down();
         } else if key == Key::F7 {
@@ -1960,6 +1989,7 @@ impl EraCity {
             self.load_game();
         } else if key == Key::ESCAPE {
             self.drag = None;
+            self.show_reports(false);
         } else if key == Key::HOME {
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(OX as f32 + 32.0, 0.0, OY as f32 + 34.0), 0.6, 0.85, 40.0);
         } else if key == Key::ENTER && self.world.collapsed.is_some() {
@@ -2641,6 +2671,7 @@ impl EraCity {
             m.set_offset(godot::builtin::Side::TOP, -(bar + 6.0 + MINIMAP_PX as f32 + 16.0));
         }
         self.update_minimap();
+        self.update_reports();
         self.era_card_step(dt);
     }
 }

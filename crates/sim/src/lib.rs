@@ -19,6 +19,7 @@ pub mod land;
 pub mod malls;
 pub mod wear;
 pub mod footprint;
+pub mod reports;
 use traffic::*;
 
 pub const W: usize = 128;
@@ -686,6 +687,12 @@ pub struct World {
     /// The change in money each recent month (up to a year).
     #[serde(default)]
     pub net_history: Vec<f64>,
+    /// Every month's numbers since the game began (see `reports`).
+    #[serde(default)]
+    pub records: Vec<reports::Record>,
+    /// Each year's accounts, summed, from 1885.
+    #[serde(default)]
+    pub books: Vec<finance::Ledger>,
     /// While the creditors' notice runs: the month they take over.
     #[serde(default)]
     pub notice_until: Option<u32>,
@@ -795,6 +802,8 @@ impl World {
             bonds: Vec::new(),
             service_budget: 1.0,
             net_history: Vec::new(),
+            records: Vec::new(),
+            books: Vec::new(),
             notice_until: None,
             alarm_said: finance::Alarm::Fine,
             rng: {
@@ -1722,6 +1731,7 @@ impl World {
         self.finance_month();
         self.offers();
         self.finish_stats(&mut st);
+        self.record_month();
         self.check_collapse();
     }
 

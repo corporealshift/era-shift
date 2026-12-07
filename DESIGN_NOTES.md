@@ -365,6 +365,26 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: reporting screens (7 Dec 2026)
+
+- Sim (`reports.rs`): `World::records` gets a `Record` every month
+  (people, homes, jobs, money, income, spending, jobless, vacancy, crime,
+  commute and its modes, worn streets, repair backlog, modernising bill,
+  bonds owed); `World::books` sums each year's ledger. Both are saved (about
+  170 bytes a month). A record older than the last one (a loaded or rewound
+  game) starts them afresh. `report_card()` grades money, population trend,
+  jobs, vacancy, crime, commute, service reach, wear, modernising and staff.
+  `coverage_shares()` gives reach (cover > 0.02) and strength where reached:
+  a 0.5 cut-off said 0% police for the demo town, whose one station is
+  overloaded to 25% strength but reaches 74% of residents.
+- Godot (`godot-ext/src/reports.rs`): F1 window with Overview, Budget,
+  People and Services tabs, rebuilt once a month while open. Charts are
+  drawn into image textures (decade lines, a zero line when money goes
+  negative); jobless, commute and travel modes are six-month averages
+  because they swing month to month. `--reports N` opens page N.
+- Cost: a headless run takes 3.0 s (was 2.6 s), for the monthly wear and
+  modernising tallies. The macroquad build has no reports screen.
+
 ## Done: overlays for land value, coverage and wear (7 Dec 2026)
 
 `era_art::overlay`: Land value (S), Wear (D, roads and public buildings,

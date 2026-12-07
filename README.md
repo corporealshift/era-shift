@@ -84,6 +84,7 @@ take a screenshot and quit), which are mainly for testing.
 | **F6** / **F7** | Lower / raise the property tax (5-16%, normally 10%). The revenue changes at once; residents feel the change over about a year. Each point above 10% makes the town less desirable; each point below makes it more so. |
 | **F10** / **F11** | Sell $5,000 of municipal bonds / pay off the largest bond early. See Money below. |
 | **F3** / **F4** | Cut / restore the budgets of the police, fire, schools, hospital, college and parks (100%, 75%, 50%). |
+| **F1** | Town reports (Godot build; also a button in the side panel). Overview: a report card of what's going well and what needs seeing to, with charts of people, money, trouble and wear. Budget: income and spending each month, the money in hand and bonds owed, and last year's books against this year's so far. People: homes and jobs, how people get to work, commute time, jobless, vacancy and crime. Services: the share of residents each service reaches and how strong the cover is there, every public building with its technology, wear and staff, and the repairs and modernising waiting. Charts show the last ten years or everything since 1885; Esc closes. |
 | **F8** | Sound on/off. All sound is synthesised: wind and birds, horses on the setts, train whistles, the town's bustle, motor hum and horns, fire roar and bell, and effects for building, bulldozing, offers and the new era. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |

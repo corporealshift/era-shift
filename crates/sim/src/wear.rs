@@ -30,6 +30,20 @@ pub const WORN_DESIR: f32 = 0.08;
 pub const WORN_SERVICE: f32 = 0.5;
 
 impl World {
+    /// What putting a fully worn tile right costs.
+    pub fn repair_cost(&self, t: &Tile) -> f64 {
+        match t.kind {
+            Kind::Depot => 0.0,
+            k if k.is_road() => {
+                let surf = if t.wide || t.deck.is_some() { modern::ASPHALT } else { t.paved } as usize;
+                let size = if t.wide { 1.5 } else { 1.0 } * if t.deck.is_some() { 2.0 } else { 1.0 };
+                ROAD_REPAIR_COST[surf] * size
+            }
+            Kind::Service(s) if !s.landmark() => s.build_cost() * SERVICE_REPAIR_SHARE,
+            _ => 0.0,
+        }
+    }
+
     /// This month's wear on a tile, what the crews undo, and what that costs.
     pub fn tile_wear(&self, t: &Tile) -> (f32, f32, f64) {
         let (dw, cost) = match t.kind {

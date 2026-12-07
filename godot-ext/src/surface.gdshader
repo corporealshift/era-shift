@@ -133,10 +133,15 @@ void fragment() {
 		g *= mix(1.0, 0.75 + 0.5 * fine, detail(0.04));
 		g *= mix(1.0, 0.8 + 0.6 * blade, detail(0.008));
 		// Bare rock on steep ground and toward the hilltops.
+		// Bare rock breaks through on steep ground and the highest tops, in
+		// scattered outcrops rather than a solid cap.
 		float slope = 1.0 - wn.y;
-		float r = smoothstep(0.22, 0.42, slope + (mid - 0.5) * 0.25) + smoothstep(1.7, 2.6, wp.y + mid * 0.5) * 0.6;
-		vec3 rock = vec3(0.21, 0.20, 0.17) * (0.7 + 0.6 * fbm2(xz * 2.0 + wp.y));
-		c = mix(g, rock, clamp(r, 0.0, 0.85));
+		float crop = fbm2(xz * 0.9 + 3.3);
+		float r = smoothstep(0.25, 0.45, slope + (crop - 0.5) * 0.3);
+		r += smoothstep(2.4, 3.4, wp.y + (crop - 0.5) * 1.2) * smoothstep(0.45, 0.65, crop);
+		vec3 rock = vec3(0.30, 0.27, 0.22) * (0.65 + 0.7 * fbm2(xz * 3.0 + wp.y));
+		rock *= 1.0 - 0.3 * smoothstep(0.03, 0.0, abs(noise2(xz * 7.0) - 0.5)) * detail(0.05);
+		c = mix(g, rock, clamp(r, 0.0, 0.8));
 	} else if (code == DIRT) {
 		float n = fbm2(xz * 2.5);
 		c *= 0.82 + 0.34 * n;

@@ -422,6 +422,13 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--tour") {
             self.tour = Some(0.0);
         }
+        if args.iter().any(|a| a == "--nohud") {
+            if let Some(r) = self.ui_root.as_mut() {
+                r.set_visible(false);
+            }
+        }
+        // Look at the ground (or deck) under the view target, not below the hills.
+        self.target.y = terrain::surface_y(&self.world, self.target.x, self.target.z);
         if args.iter().any(|a| a == "--selftest") {
             self.selftest = Some(0);
             self.new_game(42, args.iter().any(|a| a == "--demo"));
@@ -519,7 +526,7 @@ impl EraCity {
     #[func]
     pub fn new_game(&mut self, seed: i64, demo: bool) {
         // The selftest's scripted clicks are laid out for the classic map.
-        let classic = demo || self.selftest.is_some();
+        let classic = demo || self.selftest.is_some() || self.gallery || self.variants.is_some();
         self.world = if classic { World::new(seed as u64) } else { World::generated(seed as u64) };
         self.demo = demo;
         if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {

@@ -1505,6 +1505,7 @@ impl EraCity {
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("snow", &era_art::snow_cover(month).to_variant());
             m.set_shader_parameter("autumn", &era_art::autumn(month).to_variant());
+            m.set_shader_parameter("bare", &era_art::bare_trees(month).to_variant());
         }
         let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.levee).count());
         if self.terrain_key != Some(key) {

@@ -9,10 +9,13 @@ varying vec3 wp;
 varying vec3 wn;
 varying flat float code;
 varying flat float seed;
+varying flat float seed_tree;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
 uniform float autumn = 0.0;
+/// Broadleaf trees bare (0 in leaf, 1 all bare).
+uniform float bare = 0.0;
 /// Night: fraction of windows lit, street lamps (0..1), and their colours.
 uniform float lights = 0.0;
 uniform float lamps = 0.0;
@@ -50,6 +53,7 @@ const float BARK = 24.0;
 const float FLOOD = 25.0;
 const float LAMP = 26.0;
 const float WATER = 27.0;
+const float LEAVES = 28.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -57,7 +61,9 @@ void vertex() {
 	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
 	// Per-pane seed from the mesh, mixed with where this instance stands.
 	vec2 o = MODEL_MATRIX[3].xz;
-	seed = fract(UV.x + fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453));
+	float inst = fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
+	seed = fract(UV.x + inst);
+	seed_tree = 0.02 + 0.96 * inst;
 }
 
 float hash2(vec2 p) {
@@ -132,6 +138,11 @@ vec3 to_linear(vec3 c) {
 }
 
 void fragment() {
+	// Bare in winter: each tree (its instance position) drops its leaves at
+	// its own time; the limbs stay.
+	if (code == LEAVES && bare > 0.0 && bare >= seed_tree) {
+		discard;
+	}
 	vec3 c = to_linear(COLOR.rgb);
 	float rough = 0.9;
 	float metal = 0.0;
@@ -308,7 +319,7 @@ void fragment() {
 	} else if (code == TARROOF) {
 		c *= 0.9 + 0.2 * fbm2(xz * 6.0);
 		c *= mix(1.0, 0.85 + 0.3 * noise2(xz * 80.0), detail(0.012));
-	} else if (code == FOLIAGE) {
+	} else if (code == FOLIAGE || code == LEAVES) {
 		// Leaf clumps: lighter crowns, darker hollows.
 		float n = noise3(wp * 22.0);
 		float m = noise3(wp * 7.0);
@@ -331,10 +342,14 @@ void fragment() {
 		c *= 0.8 + 0.35 * noise2(vec2(dot(xz, t) * 120.0, wp.y * 12.0));
 	}
 	// Autumn: broadleaf crowns (lighter greens than the pines) turn.
-	if (autumn > 0.0 && code == FOLIAGE && COLOR.g > 0.38) {
-		float k = autumn * smoothstep(0.2, 0.7, noise2(floor(xz * 3.0) + 0.5) + 0.2);
-		vec3 fall = mix(vec3(0.55, 0.22, 0.04), vec3(0.75, 0.55, 0.08), noise2(xz * 2.0));
-		c = mix(c, fall * (0.6 + 0.6 * noise3(wp * 20.0)), k * 0.85);
+	if (autumn > 0.0 && code == LEAVES) {
+		// Each tree turns at its own pace and to its own colour: maples red,
+		// some orange, elms and birches yellow; a little patchy within.
+		float t = seed_tree;
+		float k = clamp(autumn * (0.55 + 0.9 * fract(t * 7.13)), 0.0, 1.0);
+		vec3 fall = t < 0.3 ? vec3(0.62, 0.13, 0.05) : (t < 0.62 ? vec3(0.82, 0.38, 0.06) : vec3(0.86, 0.66, 0.12));
+		fall *= 0.8 + 0.4 * noise3(wp * 18.0);
+		c = mix(c, fall, k * (0.75 + 0.25 * noise3(wp * 9.0)));
 	}
 	// Snow on everything facing the sky; roads and paving are cleared to
 	// slush, water and glass stay clear.
@@ -347,7 +362,7 @@ void fragment() {
 		// Patchy at the edges of the season, wind-drifted, thin on steep rock.
 		float drift = fbm2(xz * 1.7 + 11.0);
 		cover *= smoothstep(0.0, 0.35, snow + drift * 0.6 - 0.3);
-		if (code == FOLIAGE) {
+		if (code == FOLIAGE || code == LEAVES) {
 			cover *= 0.75 * smoothstep(0.3, 0.7, noise3(wp * 25.0));
 		}
 		vec3 white = vec3(0.86, 0.89, 0.93) * (0.92 + 0.08 * noise2(xz * 40.0));

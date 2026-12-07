@@ -105,6 +105,8 @@ pub mod mat {
     pub const LAMP: u8 = 26;
     /// Open clear water in basins and reservoirs.
     pub const WATER: u8 = 27;
+    /// Broadleaf crowns: turn in autumn, fall bare in winter.
+    pub const LEAVES: u8 = 28;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0
@@ -467,6 +469,68 @@ impl Mesh {
                     self.quad_out(a, b, e, d, color, c);
                 }
             }
+        }
+    }
+
+    /// A rounded, irregular low-poly lump (tree crowns, bushes): a sphere of
+    /// 7 x 4 facets with each vertex pushed in or out a little by `seed`,
+    /// lit from above (the underside darker).
+    pub fn lump(&mut self, c: V3, r: [f32; 3], seed: u32, color: Rgba) {
+        const LON: usize = 9;
+        const LAT: usize = 5;
+        let jit = |k: u32| {
+            let mut h = seed.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 13;
+            h = h.wrapping_mul(0xC2B2_AE35);
+            h ^= h >> 16;
+            0.9 + 0.2 * (h % 1000) as f32 / 1000.0
+        };
+        let top = [c[0], c[1] + r[1] * jit(999), c[2]];
+        let bot = [c[0], c[1] - r[1] * 0.8, c[2]];
+        let mut rings = Vec::new();
+        for j in 1..LAT {
+            let th = std::f32::consts::PI * j as f32 / LAT as f32;
+            let (st, ct) = th.sin_cos();
+            let twist = j as f32 * 0.45;
+            let ring: Vec<V3> = (0..LON)
+                .map(|k| {
+                    let ph = std::f32::consts::TAU * k as f32 / LON as f32 + twist;
+                    let f = jit((j * LON + k) as u32);
+                    [c[0] + r[0] * st * ph.cos() * f, c[1] + r[1] * ct * f, c[2] + r[2] * st * ph.sin() * f]
+                })
+                .collect();
+            rings.push(ring);
+        }
+        // Rounded normals (from the centre, ellipsoid-corrected) so the mass
+        // shades softly; the underside a little darker.
+        let shade = |p: V3| {
+            let t = ((p[1] - c[1]) / r[1]).clamp(-1.0, 1.0);
+            darken(color, 0.84 + 0.16 * t)
+        };
+        let normal = |p: V3| normalize([(p[0] - c[0]) / (r[0] * r[0]), (p[1] - c[1]) / (r[1] * r[1]), (p[2] - c[2]) / (r[2] * r[2])]);
+        let tri = |m: &mut Mesh, a: V3, b: V3, d: V3| {
+            let n = cross(sub(b, a), sub(d, a));
+            let centre = scale(add(add(a, b), d), 1.0 / 3.0);
+            let (b, d) = if dot(n, sub(centre, c)) < 0.0 { (d, b) } else { (b, d) };
+            let base = m.positions.len() as u32;
+            for p in [a, b, d] {
+                m.positions.push(p);
+                m.normals.push(normal(p));
+                m.colors.push(shade(p));
+            }
+            m.indices.extend([base, base + 1, base + 2]);
+        };
+        for k in 0..LON {
+            let k1 = (k + 1) % LON;
+            let (a, b) = (rings[0][k], rings[0][k1]);
+            tri(self, a, b, top);
+            for j in 0..rings.len() - 1 {
+                let (p0, p1, q0, q1) = (rings[j][k], rings[j][k1], rings[j + 1][k], rings[j + 1][k1]);
+                tri(self, p0, p1, q1);
+                tri(self, p0, q1, q0);
+            }
+            let l = rings.len() - 1;
+            tri(self, rings[l][k], rings[l][k1], bot);
         }
     }
 

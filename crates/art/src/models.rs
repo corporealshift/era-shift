@@ -2347,8 +2347,15 @@ fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
     // Leaves get the foliage texture, trunks bark.
     let from = m.colors.len();
     tree_shape(m, var, x, z, s);
+    let conifer = var == 4 || (var < 4 && var % 4 == 3);
     for c in &mut m.colors[from..] {
-        let code = if c[1] > c[0] * 1.1 { mat::FOLIAGE } else { mat::BARK };
+        let code = if c[1] <= c[0] * 1.1 {
+            mat::BARK
+        } else if conifer {
+            mat::FOLIAGE
+        } else {
+            mat::LEAVES
+        };
         c[3] = mat::alpha(code);
     }
 }
@@ -2371,43 +2378,62 @@ fn tree_shape(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
         m.cone(x, z, 0.3 * s, 0.5 * s, 0.055 * s, 7, darken(g, 0.85));
         return;
     }
+    // Broadleaf trees: a trunk that forks into two or three limbs, and a
+    // crown of overlapping irregular lumps, lighter on top and toward the
+    // sun, the lumps varied in tone.
+    let seed = (var as u32 + 1) * 7919 + (x * 1000.0) as i32 as u32 * 31 + (z * 1000.0) as i32 as u32;
+    // Trunk to `h`, then `n` limbs up and out into the crown, each forking
+    // into twigs that reach its edge: the shape a bare tree keeps in winter.
+    // The crown is centred at height `cy` with radius `cr`.
+    let limbs = |m: &mut Mesh, h: f32, r: f32, cy: f32, cr: f32, n: usize, bark: Rgba| {
+        m.cylinder(x, z, 0.0, h * s, r * s, 6, bark, bark);
+        let base = v(x, h * 0.92 * s, z);
+        for k in 0..n {
+            let a = k as f32 * std::f32::consts::TAU / n as f32 + var as f32 * 0.9;
+            let fork = v(x + a.cos() * cr * 0.45 * s, (cy - cr * 0.1) * s, z + a.sin() * cr * 0.45 * s);
+            m.beam(base, fork, r * 0.5 * s, bark);
+            // Twigs stay inside the crown so none poke through the leaves.
+            for (da, up, out) in [(-0.6f32, 0.1f32, 0.7f32), (0.5, 0.3, 0.62), (0.0, 0.45, 0.45)] {
+                let b = a + da;
+                let tip = v(x + b.cos() * cr * out * s, (cy + cr * up) * s, z + b.sin() * cr * out * s);
+                m.beam(fork, tip, r * 0.22 * s, bark);
+            }
+        }
+        // A leader up the middle.
+        m.beam(base, v(x, (cy + cr * 0.5) * s, z), r * 0.35 * s, bark);
+    };
+    let crown = |m: &mut Mesh, lobes: &[(f32, f32, f32, f32)], squash: f32, g: Rgba| {
+        for (k, &(dx, dy, dz, r)) in lobes.iter().enumerate() {
+            let tone = 0.9 + 0.2 * ((seed.wrapping_add(k as u32 * 37) % 100) as f32 / 100.0);
+            let sunny = mix(g, rgb(0.55, 0.68, 0.32), (0.15 + 0.6 * dy / 0.3 + 0.3 * dx).clamp(0.0, 0.5));
+            m.lump(v(x + dx * s, dy * s, z + dz * s), [r * s, r * squash * s, r * s], seed + k as u32, darken(sunny, tone));
+        }
+    };
     if var == 5 {
-        // Birch: pale trunk, light airy crown.
+        // Birch: slim white trunk, small light crown in loose clumps.
         let bark = rgb(0.88, 0.86, 0.80);
-        m.cylinder(x, z, 0.0, 0.2 * s, 0.012 * s, 5, bark, bark);
-        let g = rgb(0.48, 0.64, 0.30);
-        m.blob(v(x, 0.22 * s, z), [0.055 * s, 0.09 * s, 0.055 * s], g);
-        m.blob(
-            v(x + 0.03 * s, 0.17 * s, z + 0.02 * s),
-            [0.045 * s, 0.06 * s, 0.045 * s],
-            darken(g, 0.92),
-        );
+        limbs(m, 0.15, 0.011, 0.23, 0.06, 3, bark);
+        for y in [0.07, 0.12] {
+            m.block(v(x - 0.0115 * s, y * s, z - 0.0115 * s), v(x + 0.0115 * s, (y + 0.008) * s, z + 0.0115 * s), rgb(0.2, 0.2, 0.2));
+        }
+        crown(m, &[(0.0, 0.25, 0.0, 0.065), (0.035, 0.2, 0.02, 0.05), (-0.03, 0.19, -0.02, 0.05), (0.01, 0.3, -0.01, 0.04)], 1.25, rgb(0.46, 0.62, 0.28));
         return;
     }
     if var == 6 {
-        // Broad oak: thick trunk, wide clustered crown.
-        m.cylinder(x, z, 0.0, 0.11 * s, 0.03 * s, 6, trunk, trunk);
-        let g = rgb(0.25, 0.44, 0.20);
-        for (dx, dy, dz, r) in [
-            (0.0, 0.2, 0.0, 0.12),
-            (0.08, 0.17, 0.03, 0.08),
-            (-0.07, 0.18, -0.03, 0.08),
-            (0.02, 0.26, -0.05, 0.08),
-            (-0.03, 0.15, 0.07, 0.07),
-        ] {
-            m.blob(
-                v(x + dx * s, dy * s, z + dz * s),
-                [r * s, r * 0.85 * s, r * s],
-                mix(g, rgb(0.4, 0.58, 0.26), dx.abs() * 2.0),
-            );
-        }
+        // Broad oak: thick short trunk, wide spreading crown.
+        limbs(m, 0.1, 0.03, 0.21, 0.15, 4, trunk);
+        crown(
+            m,
+            &[(0.0, 0.22, 0.0, 0.12), (0.09, 0.19, 0.03, 0.085), (-0.08, 0.19, -0.04, 0.09), (0.02, 0.28, -0.05, 0.08), (-0.03, 0.17, 0.08, 0.08), (0.05, 0.25, 0.06, 0.07)],
+            0.78,
+            rgb(0.24, 0.43, 0.19),
+        );
         return;
     }
     if var == 7 {
-        // Lombardy poplar: tall and narrow.
-        m.cylinder(x, z, 0.0, 0.06 * s, 0.015 * s, 5, trunk, trunk);
-        let g = rgb(0.30, 0.48, 0.22);
-        m.blob(v(x, 0.24 * s, z), [0.045 * s, 0.2 * s, 0.045 * s], g);
+        // Lombardy poplar: tall and narrow, a stack of slim lumps.
+        m.cylinder(x, z, 0.0, 0.08 * s, 0.015 * s, 5, trunk, trunk);
+        crown(m, &[(0.0, 0.14, 0.0, 0.05), (0.005, 0.24, 0.0, 0.05), (-0.004, 0.34, 0.003, 0.04)], 1.9, rgb(0.30, 0.48, 0.22));
         return;
     }
     if var % 4 == 3 {
@@ -2415,13 +2441,18 @@ fn tree_shape(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
         m.cone(x, z, 0.05 * s, 0.25 * s, 0.1 * s, 6, g);
         m.cone(x, z, 0.14 * s, 0.34 * s, 0.075 * s, 6, darken(g, 0.9));
     } else {
-        m.cylinder(x, z, 0.0, 0.1 * s, 0.018 * s, 5, trunk, trunk);
-        m.blob(v(x, 0.17 * s, z), [0.09 * s, 0.09 * s, 0.09 * s], g);
-        m.blob(
-            v(x + 0.04 * s, 0.22 * s, z - 0.02 * s),
-            [0.06 * s, 0.07 * s, 0.06 * s],
-            mix(g, rgb(0.5, 0.65, 0.3), 0.2),
-        );
+        // Round-headed maple, elm or lime: a dome of a big central mass
+        // with smaller masses around and above it.
+        limbs(m, 0.1, 0.02, 0.21, 0.12, 3 + var as usize % 2, trunk);
+        let mut lobes = vec![(0.0, 0.2, 0.0, 0.1)];
+        let n = 4 + var as usize % 2;
+        for k in 0..n {
+            let a = k as f32 * std::f32::consts::TAU / n as f32 + var as f32 * 0.7;
+            let r = 0.065 + 0.012 * ((k + var as usize) % 3) as f32;
+            lobes.push((a.cos() * 0.065, 0.18 + 0.03 * ((k * 2 + var as usize) % 3) as f32, a.sin() * 0.065, r));
+        }
+        lobes.push((0.01, 0.27, -0.01, 0.07));
+        crown(m, &lobes, 0.85, g);
     }
 }
 
@@ -3085,12 +3116,9 @@ fn prop(m: &mut Mesh, k: u8) {
         }
         PROP_BUSH => {
             let g = with(rgb(0.26, 0.45, 0.22), mat::FOLIAGE);
-            m.blob(v(0.0, 0.025, 0.0), [0.05, 0.035, 0.05], g);
-            m.blob(
-                v(0.03, 0.03, 0.02),
-                [0.03, 0.03, 0.03],
-                mix(g, rgb(0.4, 0.58, 0.3), 0.4),
-            );
+            m.lump(v(0.0, 0.028, 0.0), [0.05, 0.035, 0.05], 11, g);
+            m.lump(v(0.03, 0.032, 0.02), [0.032, 0.03, 0.032], 12, mix(g, rgb(0.4, 0.58, 0.3), 0.4));
+            m.lump(v(-0.03, 0.022, 0.025), [0.028, 0.022, 0.028], 13, darken(g, 0.9));
         }
         PROP_FLOWERS => {
             for (k, (x, z)) in [

@@ -127,3 +127,18 @@ mod daylight_tests {
         assert!(dusk.lamps > 0.5 && dusk.sky_horizon[0] > dusk.sky_horizon[2]);
     }
 }
+
+/// How bare the broadleaf trees are (0 in full leaf, 1 all bare): leaves
+/// fall through November and come back in late April.
+pub fn bare_trees(month: f32) -> f32 {
+    let m = month.rem_euclid(12.0);
+    if (10.0..11.0).contains(&m) {
+        m - 10.0
+    } else if m >= 11.0 || m < 3.3 {
+        1.0
+    } else if m < 4.3 {
+        1.0 - (m - 3.3)
+    } else {
+        0.0
+    }
+}

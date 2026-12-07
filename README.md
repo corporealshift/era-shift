@@ -18,8 +18,10 @@ and the same procedural low-poly models:
 ## Run
 
 ```sh
-cargo run --release              # new game, 1885, empty valley
-cargo run --release -- --demo    # start with a ready-made rail-era town
+cargo run --release              # new game, 1885, a freshly generated valley
+cargo run --release -- --seed 7  # the same valley every time
+cargo run --release -- --demo    # the classic map with a ready-made rail-era town
+cargo run --release --example mapgen -- 1 2 3   # print generated maps as text
 cargo test --release             # headless sim tests
 cargo run --release --example report            # headless 1885-1930 run of the demo town
 cargo run --release --example report retrofit   # same, with a scripted 1916 retrofit
@@ -80,6 +82,25 @@ take a screenshot and quit), which are mainly for testing.
 | **Enter** | Restart after a collapse |
 
 Hover over any tile to see its numbers in the side panel.
+
+## Maps
+
+Every new game generates a new valley from its seed (`crates/sim/src/mapgen.rs`):
+the railway crosses at a random row with a road in from the west edge, the
+sea lies along the north or south edge behind a ragged shore, most maps have
+a meandering river, some have lakes, and noise lays out hills and forests.
+Hills only rise on open land; zoning or building on a tile levels it and
+clears its trees. A map is rerolled unless there is plenty of flat, dry land
+near the road. The demo (`--demo`) keeps the original hand-made map, which
+its scripted town and the balance reports are built for.
+
+## Buildings and detail
+
+Each residential and commercial type has eight shape variants and mills and
+factories four, chosen per lot, so a street rarely repeats. Run the Godot
+build with `--variants 1` (or 2, 3) to see every variant at a level. Streets
+get gas lamps (electric after 1915), hydrants and benches, the railway gets
+telegraph poles, and the countryside gets bushes, flowers and rocks.
 
 ## How it works
 

@@ -389,6 +389,7 @@ impl INode3D for EraCity {
         }
         if args.iter().any(|a| a == "--selftest") {
             self.selftest = Some(0);
+            self.new_game(42, args.iter().any(|a| a == "--demo"));
         }
         if let Some(path) = arg("--shot") {
             self.shot = Some((if self.selftest.is_some() { 260 } else { 30 }, path));
@@ -481,7 +482,9 @@ impl EraCity {
     /// Start a new game (or the demo town).
     #[func]
     pub fn new_game(&mut self, seed: i64, demo: bool) {
-        self.world = if demo { World::new(seed as u64) } else { World::generated(seed as u64) };
+        // The selftest's scripted clicks are laid out for the classic map.
+        let classic = demo || self.selftest.is_some();
+        self.world = if classic { World::new(seed as u64) } else { World::generated(seed as u64) };
         self.demo = demo;
         if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
             n.set_mesh(&to_array_mesh(&terrain::surroundings(&self.world)));

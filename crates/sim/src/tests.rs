@@ -931,6 +931,10 @@ fn generated_maps_differ_and_are_playable() {
         assert!(w.tiles.iter().any(|t| t.kind == Kind::Water), "seed {seed}");
         assert!(w.tiles.iter().any(|t| t.forest > 0.5), "seed {seed}");
         assert!(w.log[0].contains("new valley"));
+        if seed < 3 {
+            let back = World::from_json(&w.to_json()).unwrap();
+            assert!(back.tiles.iter().zip(&w.tiles).all(|(a, b)| a.elev == b.elev && a.forest == b.forest && a.kind == b.kind));
+        }
     }
     assert!(shapes.len() >= 38, "only {} distinct maps", shapes.len());
 }

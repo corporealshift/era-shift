@@ -140,11 +140,17 @@ pub struct Building {
     pub condition: f32,
     pub age_months: u32,
     pub abandoned: bool,
+    /// Months this building has been on fire (0 = not burning).
+    #[serde(default)]
+    pub fire: u8,
+    /// Burned out: a roofless shell, cleared after a while or by bulldozing.
+    #[serde(default)]
+    pub ruin: bool,
 }
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -1317,7 +1323,7 @@ impl World {
                 }
             }
             if t.kind == Kind::Service(SKind::SteelWorks) && t.staff > 0 {
-                let s = 1.1 * t.staff as f32 / SKind::SteelWorks.staff() as f32;
+                let s = 1.1 * (0.4 + 0.6 * t.staff as f32 / SKind::SteelWorks.staff() as f32); // furnaces run regardless
                 for (j, d) in within(i, 7) {
                     poll[j] += s * (1.0 - d as f32 / 8.0);
                 }
@@ -1767,6 +1773,9 @@ impl World {
     pub fn renewal_blocker(&self, i: usize) -> Option<&'static str> {
         let t = &self.tiles[i];
         let b = t.building.as_ref()?;
+        if b.fire > 0 || b.ruin {
+            return Some("fire damage");
+        }
         if b.kind.era() >= self.era() || b.kind.successor().is_none() {
             return Some("current style");
         }

@@ -143,16 +143,17 @@ pub const COLLEGE_RADIUS: i32 = 7;
 
 fn ignition_base(k: BKind) -> f32 {
     match k {
-        BKind::Mill => 0.0012,
-        BKind::Factory => 0.0008,
-        BKind::Tenement => 0.0005,
-        BKind::Shop => 0.0003,
-        BKind::Rowhouse => 0.00025,
-        BKind::Store => 0.0002,
-        BKind::Detached => 0.0001,
-        BKind::Apartment => 0.00015, // fireproof concrete and steel
+        BKind::Mill => 0.0007,
+        BKind::Factory => 0.0005,
+        BKind::Tenement => 0.0003,
+        BKind::Shop => 0.0002,
+        BKind::Rowhouse => 0.00015,
+        BKind::Store => 0.00012,
+        BKind::Detached => 0.00006,
+        BKind::Apartment => 0.00008, // fireproof concrete and steel
     }
 }
+
 
 fn combustible(k: BKind) -> f32 {
     match k {
@@ -390,6 +391,9 @@ impl World {
     fn ignition(&self, i: usize) -> f32 {
         let t = &self.tiles[i];
         let Some(b) = &t.building else { return 0.0 };
+        if b.fire > 0 || b.ruin {
+            return 0.0;
+        }
         if b.abandoned {
             return 0.001 + 0.003 * t.crime_level; // vagrants and arson
         }
@@ -409,7 +413,11 @@ impl World {
         ignition_base(b.kind) * (1.4 - b.condition) * (1.0 + industry / 120.0) + 0.001 * t.crime_level
     }
 
-    /// Roll for fires. Returns (fires, buildings destroyed).
+    /// Fires, month by month. A fire starts in one building; each month it
+    /// burns, the people inside flee, it may spread to neighbours (old and
+    /// wooden ones catch more readily) and the crews may put it out. A
+    /// building that burns down is left as a roofless shell until it is
+    /// cleared (two years, or bulldoze it).
     pub(crate) fn fires(&mut self, st: &mut Stats) {
         let ind_jobs: u32 = self
             .tiles
@@ -421,58 +429,107 @@ impl World {
             self.fire_unlocked = true;
             self.say("Industry brings fire risk: mills and crowded tenements burn. Fire stations are now available (X).");
         }
-        for t in self.tiles.iter_mut() {
+        // Old ruins are cleared away.
+        for i in 0..N {
+            let t = &mut self.tiles[i];
+            if t.burn == 1 && t.building.as_ref().is_some_and(|b| b.ruin) {
+                t.building = None;
+            }
             t.burn = t.burn.saturating_sub(1);
         }
+        let report = self.fire_month();
+        st.burned += report.ruined;
+        self.burned_total += report.ruined;
+        for (i, saved) in report.ended {
+            let (x, y) = (i % W, i / W);
+            if saved {
+                self.say(&format!("Fire at ({x},{y}) is out; the building is damaged but standing."));
+            } else {
+                self.say(&format!("Building at ({x},{y}) burned out."));
+            }
+        }
+        if report.displaced > 0 {
+            self.housing_demand += report.displaced as f32;
+        }
+        if !self.fire_unlocked && report.ruined >= 3 {
+            self.fire_unlocked = true;
+            self.say("After the blaze the council can fund fire stations (X).");
+        }
+        // New outbreaks.
         for i in 0..N {
             let p = self.ignition(i);
-            if p > 0.0 && self.rand() < p {
-                let (lost, displaced) = self.ignite(i);
-                st.fires += 1;
-                st.burned += lost;
-                self.fires_total += 1;
-                self.burned_total += lost;
-                let (x, y) = (i % W, i / W);
-                if lost == 0 {
-                    self.say(&format!("Fire at ({x},{y}) put out in time."));
-                } else {
-                    let people = if displaced > 0 { format!("; {displaced} residents burned out") } else { String::new() };
-                    self.say(&format!("Fire at ({x},{y}) destroyed {lost} building(s){people}."));
-                    if !self.fire_unlocked && lost >= 3 {
-                        self.fire_unlocked = true;
-                        self.say("After the blaze the council can fund fire stations (X).");
-                    }
-                }
+            if p <= 0.0 || self.rand() >= p {
+                continue;
             }
+            st.fires += 1;
+            self.fires_total += 1;
+            let (x, y) = (i % W, i / W);
+            // Spotted early: a bucket brigade or the station puts it out.
+            let contain = 0.3 + 0.6 * self.tiles[i].fire_cov;
+            if self.rand() < contain {
+                if let Some(b) = self.tiles[i].building.as_mut() {
+                    b.condition = (b.condition - 0.1).max(0.0);
+                }
+                self.tiles[i].burn = self.tiles[i].burn.max(4);
+                self.say(&format!("Fire at ({x},{y}) put out in time."));
+                continue;
+            }
+            let name = self.tiles[i].building.as_ref().map(|b| b.kind.name()).unwrap_or("building");
+            self.say(&format!("FIRE! A {} at ({x},{y}) is burning.", name.to_lowercase()));
+            self.set_alight(i);
         }
     }
 
-    /// A fire starts on `i`. Returns (buildings destroyed, residents displaced).
-    pub fn ignite(&mut self, i: usize) -> (u32, u32) {
-        // Volunteers and bucket brigades put out some fires anyway.
-        let contain = 0.25 + 0.7 * self.tiles[i].fire_cov;
-        if self.rand() < contain {
-            if let Some(b) = self.tiles[i].building.as_mut() {
-                b.condition = (b.condition - 0.1).max(0.0);
-            }
-            return (0, 0);
+    /// Set the building on `i` alight (for scenarios and screenshots).
+    pub fn start_fire(&mut self, i: usize) {
+        self.set_alight(i);
+    }
+
+    fn set_alight(&mut self, i: usize) {
+        if let Some(b) = self.tiles[i].building.as_mut()
+            && b.fire == 0
+            && !b.ruin
+        {
+            b.fire = 1;
         }
-        let mut queue = vec![i];
-        let mut seen = std::collections::HashSet::from([i]);
-        let (mut lost, mut displaced) = (0u32, 0u32);
-        while let Some(c) = queue.pop() {
-            let Some(b) = &self.tiles[c].building else { continue };
+    }
+
+    /// Buildings on fire right now.
+    pub fn burning(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..N).filter(|&i| self.tiles[i].building.as_ref().is_some_and(|b| b.fire > 0))
+    }
+
+    /// One month of every fire in town.
+    fn fire_month(&mut self) -> FireReport {
+        let mut r = FireReport::default();
+        let burning: Vec<usize> = self.burning().collect();
+        let mut catch = Vec::new();
+        for c in burning {
+            let cov = self.tiles[c].fire_cov;
+            let b = self.tiles[c].building.as_mut().unwrap();
             let kind = b.kind;
-            if b.kind.zone() == Zone::Res && !b.abandoned {
-                displaced += b.occ as u32;
+            // Everyone gets out.
+            if kind.zone() == Zone::Res && !b.abandoned {
+                r.displaced += b.occ as u32;
             }
-            self.demolish(c);
-            self.tiles[c].burn = 18;
-            lost += 1;
-            if lost >= 60 {
-                break;
+            b.occ = 0;
+            b.abandoned = true;
+            // The fire does its damage; crews slow it.
+            b.condition -= (0.18 + 0.14 * combustible(kind)) * (1.0 - 0.5 * cov);
+            b.fire += 1;
+            if b.condition <= 0.02 {
+                b.condition = 0.0;
+                b.fire = 0;
+                b.ruin = true;
+                b.level = 1;
+                b.cap = kind.capacity();
+                self.tiles[c].burn = 24;
+                self.tiles[c].employed = 0;
+                self.tiles[c].eff_jobs = 0;
+                r.ruined += 1;
+                r.ended.push((c, false));
             }
-            // Spread to touching buildings, and occasionally across a narrow street.
+            // Sparks and heat reach the neighbours, and sometimes cross a narrow street.
             let (x, y) = ((c % W) as i32, (c / W) as i32);
             for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
                 let (nx, ny) = (x + dx, y + dy);
@@ -480,29 +537,64 @@ impl World {
                     continue;
                 }
                 let j = ny as usize * W + nx as usize;
-                if seen.contains(&j) {
+                let Some(bj) = &self.tiles[j].building else { continue };
+                if bj.fire > 0 || bj.ruin {
                     continue;
                 }
-                let Some(bj) = &self.tiles[j].building else { continue };
-                let mut p = 0.4 * combustible(kind).max(0.5) * combustible(bj.kind);
+                let mut p = 0.2 * combustible(kind).max(0.5) * combustible(bj.kind) * (1.4 - bj.condition);
                 if dx.abs() == 2 || dy.abs() == 2 {
-                    // Jumping a street: only a narrow one, never a wide road or rail.
                     let mid = ((y + dy / 2) as usize) * W + (x + dx / 2) as usize;
                     let m = &self.tiles[mid];
                     if m.kind != Kind::Road || m.wide {
-                        continue;
+                        continue; // wide roads and railways are firebreaks
                     }
                     p *= 0.25;
                 }
                 p *= 1.0 - 0.85 * self.tiles[j].fire_cov;
-                seen.insert(j);
                 if self.rand() < p {
-                    queue.push(j);
+                    catch.push(j);
                 }
             }
+            // Crews: volunteers at first, a station's engines when one covers it.
+            let roll = self.rand();
+            let b = self.tiles[c].building.as_mut().unwrap();
+            if !b.ruin && roll < 0.22 + 0.7 * cov {
+                b.fire = 0;
+                b.abandoned = b.condition < 0.08;
+                self.tiles[c].burn = 12;
+                r.ended.push((c, true));
+            }
+        }
+        for j in catch {
+            self.set_alight(j);
+        }
+        r
+    }
+
+    /// Start a fire on `i` and let it run its course without the early
+    /// catch. Returns (buildings burned out, residents displaced).
+    pub fn ignite(&mut self, i: usize) -> (u32, u32) {
+        self.set_alight(i);
+        let (mut lost, mut displaced) = (0, 0);
+        for _ in 0..60 {
+            if self.burning().next().is_none() {
+                break;
+            }
+            let r = self.fire_month();
+            lost += r.ruined;
+            displaced += r.displaced;
         }
         (lost, displaced)
     }
+
+}
+
+#[derive(Default)]
+struct FireReport {
+    ruined: u32,
+    displaced: u32,
+    /// (tile, saved?) for fires that ended this month.
+    ended: Vec<(usize, bool)>,
 }
 
 impl World {

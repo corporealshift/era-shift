@@ -216,8 +216,15 @@ impl World {
             w.refresh_network();
         };
         match o.kind {
-            OfferKind::SteelWorks => place(self, SKind::SteelWorks),
-            OfferKind::RailYard => place(self, SKind::RailYard),
+            // The company brings its own workforce to town.
+            OfferKind::SteelWorks => {
+                place(self, SKind::SteelWorks);
+                self.housing_demand += SKind::SteelWorks.staff() as f32;
+            }
+            OfferKind::RailYard => {
+                place(self, SKind::RailYard);
+                self.housing_demand += SKind::RailYard.staff() as f32;
+            }
             OfferKind::Asylum => place(self, SKind::Asylum),
             OfferKind::WorldsFair => {
                 place(self, SKind::Fairground);

@@ -361,7 +361,7 @@ fn wide_roads_are_firebreaks() {
                 }
             }
             w.ignite(idx(6, 33));
-            total += (2..=10).filter(|&x| w.tiles[idx(x, 35)].building.is_none()).count() as u32;
+            total += (2..=10).filter(|&x| w.tiles[idx(x, 35)].building.as_ref().is_none_or(|b| b.ruin)).count() as u32;
         }
         total
     };
@@ -742,4 +742,47 @@ fn hospitals_cut_epidemic_risk_and_parks_lift_desirability() {
         assert!(w.tiles[home].park > 0.0);
         assert!(w.tiles[home].desir > d0 - 0.05, "{d0} -> {}", w.tiles[home].desir);
     }
+}
+
+#[test]
+fn buildings_burn_in_place_and_leave_shells() {
+    let mut ruins_seen = 0;
+    let mut saved_seen = 0;
+    let mut multi_month = 0;
+    for seed in 0..60 {
+        let mut w = World::new(seed + 1);
+        blocks(&mut w);
+        let i = idx(6, 33);
+        w.start_fire(i);
+        let mut months = 0;
+        while w.burning().next().is_some() && months < 40 {
+            // While it burns the building is still there, on fire, and empty.
+            for j in w.burning().collect::<Vec<_>>() {
+                let b = w.tiles[j].building.as_ref().unwrap();
+                assert!(b.fire > 0 && !b.ruin);
+            }
+            w.tick();
+            months += 1;
+            if let Some(b) = &w.tiles[i].building {
+                assert_eq!(b.occ, 0, "people flee a burning building");
+            }
+        }
+        if months >= 2 {
+            multi_month += 1;
+        }
+        let b = w.tiles[i].building.as_ref().expect("still standing or a shell");
+        if b.ruin {
+            ruins_seen += 1;
+            assert!(w.tiles[i].burn > 0);
+            for _ in 0..25 {
+                w.tick();
+            }
+            assert!(w.tiles[i].building.as_ref().is_none_or(|b| !b.ruin), "shell cleared after two years");
+        } else {
+            saved_seen += 1;
+            assert!(b.condition < 1.0, "saved but damaged");
+        }
+    }
+    assert!(ruins_seen > 0 && saved_seen > 0, "ruins {ruins_seen}, saved {saved_seen}");
+    assert!(multi_month > 10, "fires last more than a month: {multi_month}");
 }

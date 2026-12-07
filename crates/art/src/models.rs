@@ -20,6 +20,9 @@ pub enum Model {
     School,
     College,
     Port,
+    /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
+    Ruin(u8),
+    FireEngine,
     Park,
     Hospital,
     SteelWorks,
@@ -62,6 +65,10 @@ impl Model {
             Model::Locomotive,
             Model::Flame,
             Model::Smoke,
+            Model::Ruin(0),
+            Model::Ruin(1),
+            Model::Ruin(2),
+            Model::FireEngine,
         ];
         for l in 1..=3 {
             v.extend([Model::Mill(l), Model::Factory(l)]);
@@ -123,6 +130,8 @@ impl Model {
             Model::Locomotive => locomotive(&mut m),
             Model::Boxcar(v) => boxcar(&mut m, v),
             Model::Flame => flame(&mut m),
+            Model::Ruin(k) => ruin(&mut m, k),
+            Model::FireEngine => fire_engine(&mut m),
             Model::Smoke => {
                 let c = rgb(0.9, 0.9, 0.9);
                 m.sphere([0.0, 0.0, 0.0], [0.08, 0.07, 0.08], c, 7, 4);
@@ -912,6 +921,81 @@ fn boxcar(m: &mut Mesh, var: u8) {
         door(m, 0.0, 0.18, 0.08, 0.12, darken(c, 0.7));
     }
     wheels(m, 0.08, &[-0.12, 0.12], 0.025);
+}
+
+/// Roofless, smoke-blackened walls with gaping windows, charred beams and
+/// rubble inside.
+fn ruin(m: &mut Mesh, k: u8) {
+    let (hx, hz, h) = match k {
+        0 => (0.3, 0.26, 0.34),
+        1 => (0.34, 0.3, 0.62),
+        _ => (0.44, 0.34, 0.42),
+    };
+    let brick = rgb(0.36, 0.22, 0.18);
+    let soot = rgb(0.10, 0.09, 0.09);
+    let t = 0.035;
+    m.block(v(-hx, 0.0, -hz), v(hx, 0.02, hz), rgb(0.16, 0.14, 0.13)); // ash floor
+    // Four walls, each broken off at a ragged height, in short segments.
+    let segs = 6;
+    for side in 0..4 {
+        for s in 0..segs {
+            let f0 = -1.0 + 2.0 * s as f32 / segs as f32;
+            let f1 = -1.0 + 2.0 * (s + 1) as f32 / segs as f32;
+            let jag = [1.0, 0.75, 0.9, 0.55, 0.8, 0.95, 0.6, 0.85][(s + side * 3 + k as usize) % 8];
+            let top = h * jag;
+            let col = if s % 2 == 0 { brick } else { darken(brick, 0.8) };
+            let (lo, hi) = match side {
+                0 => (v(hx * f0, 0.0, hz - t), v(hx * f1, top, hz)),
+                1 => (v(hx * f0, 0.0, -hz), v(hx * f1, top, -hz + t)),
+                2 => (v(hx - t, 0.0, hz * f0), v(hx, top, hz * f1)),
+                _ => (v(-hx, 0.0, hz * f0), v(-hx + t, top, hz * f1)),
+            };
+            m.cuboid(lo, hi, col, soot);
+            // Empty window holes: dark recesses on both faces.
+            let mut y = 0.09;
+            while y + 0.08 < top {
+                if s % 2 == 1 || k == 2 {
+                    let (wlo, whi) = match side {
+                        0 => (v(hx * f0 + 0.02, y, hz - t - 0.003), v(hx * f1 - 0.02, y + 0.06, hz + 0.003)),
+                        1 => (v(hx * f0 + 0.02, y, -hz - 0.003), v(hx * f1 - 0.02, y + 0.06, -hz + t + 0.003)),
+                        2 => (v(hx - t - 0.003, y, hz * f0 + 0.02), v(hx + 0.003, y + 0.06, hz * f1 - 0.02)),
+                        _ => (v(-hx - 0.003, y, hz * f0 + 0.02), v(-hx + t + 0.003, y + 0.06, hz * f1 - 0.02)),
+                    };
+                    m.block(wlo, whi, soot);
+                }
+                y += 0.14;
+            }
+        }
+    }
+    // Fallen roof beams and rubble
+    for (x, z, a) in [(-0.1, -0.05, 0.4f32), (0.08, 0.08, -0.3), (0.0, -0.12, 1.2)] {
+        let (c, s) = (a.cos() * 0.2, a.sin() * 0.2);
+        m.quad_out(v(x - c, 0.03, z - s), v(x + c, 0.03, z + s), v(x + c, 0.06, z + s), v(x - c, 0.12, z - s), soot, v(x, 1.0, z));
+    }
+    m.cone(0.05, -0.05, 0.0, 0.07, 0.12, 6, darken(brick, 0.6));
+    m.cone(-0.12, 0.1, 0.0, 0.05, 0.09, 6, rgb(0.25, 0.22, 0.2));
+    if k == 2 {
+        m.cylinder(-0.3, -0.2, 0.0, 0.8, 0.045, 8, brick, soot); // the stack survives
+    }
+}
+
+/// Horse-drawn steam pumper red, with a ladder and brass boiler.
+fn fire_engine(m: &mut Mesh) {
+    let red = rgb(0.78, 0.12, 0.10);
+    let brass = rgb(0.85, 0.68, 0.30);
+    m.cuboid(v(-0.065, 0.03, -0.2), v(0.065, 0.12, 0.12), red, red);
+    m.cuboid(v(-0.065, 0.03, 0.12), v(0.065, 0.16, 0.2), red, IRON);
+    m.block(v(-0.055, 0.1, 0.2), v(0.055, 0.15, 0.205), GLASS);
+    m.cylinder(0.0, -0.12, 0.12, 0.22, 0.035, 8, brass, brass);
+    for x in [-0.05, 0.05] {
+        m.block(v(x - 0.006, 0.125, -0.2), v(x + 0.006, 0.135, 0.1), rgb(0.7, 0.6, 0.45)); // ladder rails
+    }
+    for k in 0..6 {
+        let z = -0.18 + 0.05 * k as f32;
+        m.block(v(-0.05, 0.126, z), v(0.05, 0.134, z + 0.008), rgb(0.7, 0.6, 0.45));
+    }
+    m.block(v(-0.02, 0.16, 0.14), v(0.02, 0.18, 0.17), rgb(1.0, 0.85, 0.3)); // lamp
+    wheels(m, 0.075, &[-0.13, 0.12], 0.03);
 }
 
 fn flame(m: &mut Mesh) {

@@ -27,6 +27,43 @@ const GRASS: Rgba = [0.42, 0.58, 0.30, 1.0];
 const SAND: Rgba = [0.80, 0.74, 0.55, 1.0];
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
 const COBBLE: Rgba = [0.50, 0.47, 0.43, 1.0];
+const SETTS: Rgba = [0.52, 0.36, 0.30, 1.0];
+const DIRT: Rgba = [0.56, 0.47, 0.34, 1.0];
+const RUT: Rgba = [0.44, 0.36, 0.26, 1.0];
+const MACADAM: Rgba = [0.38, 0.37, 0.36, 1.0];
+const BOARDWALK: Rgba = [0.52, 0.42, 0.32, 1.0];
+const CLEARED: Rgba = [0.60, 0.56, 0.40, 1.0];
+
+/// What a street is surfaced with. Rail-era side streets are dirt; main
+/// streets (trams, shops, the depot) are laid with brick setts; the motor
+/// age paves side streets with macadam over 1915-1922, block by block;
+/// widened roads are asphalt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Surface {
+    Dirt,
+    Setts,
+    Macadam,
+    Asphalt,
+}
+
+pub fn surface(w: &World, i: usize) -> Surface {
+    let t = &w.tiles[i];
+    if t.wide {
+        return Surface::Asphalt;
+    }
+    let main = t.streetcar
+        || neighbors(i).any(|j| {
+            let u = &w.tiles[j];
+            matches!(u.kind, Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_)) || u.streetcar && u.kind.is_road()
+        });
+    if main {
+        return Surface::Setts;
+    }
+    // Paving spreads street by street: rows pave together.
+    let paved = ((w.year_f() - SHIFT_YEAR as f32) / 7.0).clamp(0.0, 1.0);
+    let street = (i / W) as u32 * 31 + (i % W) as u32 / 6;
+    if paved > 0.0 && hash01(street as usize, 77) < paved { Surface::Macadam } else { Surface::Dirt }
+}
 const ASPHALT: Rgba = [0.26, 0.26, 0.28, 1.0];
 const SIDEWALK: Rgba = [0.70, 0.68, 0.64, 1.0];
 const BALLAST: Rgba = [0.46, 0.42, 0.38, 1.0];
@@ -134,7 +171,8 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             Kind::Lot(z) => {
                 let pad = match (z, &t.building) {
                     (_, None) if t.burn > 0 => [0.12, 0.10, 0.09, 1.0],
-                    (Zone::Res, _) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
+                    (Zone::Res, Some(_)) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
+                    (Zone::Res, None) => mix(base, CLEARED, 0.55),
                     (Zone::Ind, Some(_)) => [0.52, 0.48, 0.42, 1.0],
                     (Zone::Com, Some(_)) => [0.66, 0.64, 0.60, 1.0],
                     (Zone::Ind, None) => mix(base, [0.75, 0.65, 0.35, 1.0], 0.35),
@@ -161,15 +199,47 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     m.flat(x0, z0, x1, z1, 0.0, tint(if t.kind == Kind::Depot { [0.62, 0.60, 0.56, 1.0] } else { base }));
                 }
                 if road_like {
-                    let surface = if t.wide { ASPHALT } else { COBBLE };
-                    let surface = if ov == Overlay::Traffic {
-                        overlay::heat(overlay::value(w, i, ov).unwrap_or(1.0))
-                    } else {
-                        tint(surface)
+                    let kind = surface(w, i);
+                    let col = match kind {
+                        Surface::Dirt => mix(DIRT, [0.50, 0.44, 0.30, 1.0], hash01(i, 5) * 0.6),
+                        Surface::Setts => SETTS,
+                        Surface::Macadam => mix(MACADAM, COBBLE, hash01(i, 5) * 0.3),
+                        Surface::Asphalt => ASPHALT,
                     };
-                    m.flat(x0, z0, x1, z1, 0.004, surface);
-                    // Sidewalks along edges that don't continue as road
+                    let traffic = ov == Overlay::Traffic;
+                    let col = if traffic { overlay::heat(overlay::value(w, i, ov).unwrap_or(1.0)) } else { tint(col) };
+                    m.flat(x0, z0, x1, z1, 0.004, col);
+                    // Along the street: wheel ruts in the dirt, courses of setts.
+                    let horizontal = {
+                        let mut h = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).map(|j| dir(i, j).1 == 0.0);
+                        let first = h.next();
+                        first.unwrap_or(true)
+                    };
+                    let straight = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).count() <= 2;
+                    if !traffic && straight && kind == Surface::Dirt {
+                        for g in [-0.12, 0.12] {
+                            if horizontal {
+                                m.flat(x0, cz + g - 0.025, x1, cz + g + 0.025, 0.0055, tint(RUT));
+                            } else {
+                                m.flat(cx + g - 0.025, z0, cx + g + 0.025, z1, 0.0055, tint(RUT));
+                            }
+                        }
+                    }
+                    if !traffic && kind == Surface::Setts {
+                        for k in 0..6 {
+                            let s = 0.08 + 0.17 * k as f32;
+                            let c2 = tint(darken(SETTS, 0.82));
+                            if horizontal {
+                                m.flat(x0 + s, z0 + 0.1, x0 + s + 0.012, z1 - 0.1, 0.0055, c2);
+                            } else {
+                                m.flat(x0 + 0.1, z0 + s, x1 - 0.1, z0 + s + 0.012, 0.0055, c2);
+                            }
+                        }
+                    }
+                    // Sidewalks along edges that don't continue as road:
+                    // plank boardwalks on dirt streets, stone kerbs elsewhere.
                     let sw = if t.wide { 0.06 } else { 0.1 };
+                    let walk = if kind == Surface::Dirt { BOARDWALK } else { SIDEWALK };
                     for j in neighbors(i) {
                         if w.tiles[j].kind.is_road() || w.tiles[j].kind == Kind::Verge {
                             continue;
@@ -182,7 +252,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             (_, 1) => (x0 + a0, z1 - sw, x0 + a1, z1),
                             _ => (x0 + a0, z0, x0 + a1, z0 + sw),
                         };
-                        m.block([sx0, 0.0, sz0], [sx1, 0.016, sz1], tint(SIDEWALK));
+                        m.block([sx0, 0.0, sz0], [sx1, if kind == Surface::Dirt { 0.01 } else { 0.016 }, sz1], tint(walk));
                     }
                     if t.wide {
                         // Dashed centre line along the street

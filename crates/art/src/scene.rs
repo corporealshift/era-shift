@@ -63,6 +63,14 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     };
     let road = |t: &Tile| t.kind.is_road();
     let model = match (&t.building, t.kind) {
+        (Some(b), _) if b.ruin => {
+            let k = match b.kind {
+                BKind::Tenement | BKind::Apartment => 1,
+                BKind::Mill | BKind::Factory => 2,
+                _ => 0,
+            };
+            Model::Ruin(k)
+        }
         (Some(b), _) => {
             let l = b.level.clamp(1, 3);
             match b.kind {
@@ -105,6 +113,19 @@ pub fn weathered(condition: f32, abandoned: bool, empty: bool) -> Rgba {
     }
     let c = mix([1.0; 4], [0.62, 0.58, 0.50, 1.0], (1.0 - condition) * 0.8);
     if empty { darken(c, 0.88) } else { c }
+}
+
+/// Rough roof height of a building model, for placing flames.
+pub fn building_height(k: BKind, level: u8) -> f32 {
+    let l = level as f32;
+    match k {
+        BKind::Rowhouse => 0.3 + 0.1 * l,
+        BKind::Tenement => 0.45 + 0.15 * l,
+        BKind::Detached => 0.25 + 0.08 * l,
+        BKind::Apartment => 0.45 + 0.2 * l,
+        BKind::Mill | BKind::Factory => 0.35 + 0.1 * l,
+        BKind::Shop | BKind::Store => 0.25 + 0.1 * l,
+    }
 }
 
 fn smoothstep(x: f32) -> f32 {
@@ -153,9 +174,17 @@ impl SceneState {
                 let mut inst = Instance::new(model, c, yaw);
                 inst.scale = [1.0, grow, 1.0];
                 if let Some(b) = &t.building {
-                    inst.tint = weathered(b.condition, b.abandoned, b.occ == 0);
-                    if b.abandoned {
+                    inst.tint = weathered(b.condition, b.abandoned && b.fire == 0, b.occ == 0);
+                    if b.abandoned && !b.ruin && b.fire == 0 {
                         inst.scale[1] *= 0.92;
+                    }
+                    if b.fire > 0 {
+                        // Glowing and blackening as it burns.
+                        let flick = 0.5 + 0.5 * (time * 7.0 + i as f32).sin();
+                        let char = (b.fire as f32 * 0.25).min(0.7);
+                        inst.tint = mix(darken(inst.tint, 1.0 - char), [1.0, 0.45, 0.15, 1.0], 0.25 + 0.15 * flick);
+                    } else if !b.ruin && t.burn > 0 {
+                        inst.tint = darken(inst.tint, 1.0 - 0.04 * t.burn as f32); // scorched
                     }
                 }
                 if let (Overlay::None | Overlay::Traffic, _) = (ov, ()) {
@@ -199,6 +228,55 @@ impl SceneState {
                         p.tint = [grey, grey, grey, 0.85 * (1.0 - ph)];
                         out.push(p);
                     }
+                }
+            }
+            // A building on fire: flames from the roof and windows, a column of black smoke.
+            if let Some(b) = &t.building
+                && b.fire > 0
+            {
+                let h = building_height(b.kind, b.level);
+                let n = 3 + b.fire.min(3) as usize;
+                for k in 0..n {
+                    let a = k as f32 * 2.399 + i as f32;
+                    let r = 0.12 + 0.12 * hash01(i, 200 + k as u32);
+                    let y = h * (0.45 + 0.55 * ((k % 3) as f32 / 2.0));
+                    let f = 0.8 + 0.3 * (time * (8.0 + k as f32) + a).sin();
+                    let mut fl = Instance::new(Model::Flame, [c[0] + r * a.cos(), y, c[2] + r * a.sin()], time * 0.9 + a);
+                    let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32);
+                    fl.scale = [sz, sz * 1.3, sz];
+                    out.push(fl);
+                }
+                for k in 0..6 {
+                    let ph = (time * 0.35 + k as f32 / 6.0 + hash01(i, 7)).fract();
+                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
+                    let sz = 1.2 + ph * 3.5;
+                    p.scale = [sz, sz, sz];
+                    let g = 0.12 + 0.2 * ph;
+                    p.tint = [g, g, g, 0.95 * (1.0 - ph)];
+                    out.push(p);
+                }
+                // An engine at the kerb when a station's crew is on it.
+                if t.fire_cov > 0.0
+                    && let Some(j) = neighbors(i).find(|&j| w.tiles[j].kind.is_road())
+                {
+                    let yaw = yaw_toward(j, i) + std::f32::consts::FRAC_PI_2;
+                    let pc = add(tile_centre(j), scale(sub(c, tile_centre(j)), 0.25));
+                    out.push(Instance::new(Model::FireEngine, pc, yaw));
+                }
+            }
+            // A smouldering shell for a few months after it burns out.
+            if let Some(b) = &t.building
+                && b.ruin
+                && t.burn > 18
+            {
+                for k in 0..3 {
+                    let ph = (time * 0.25 + k as f32 / 3.0 + hash01(i, 9)).fract();
+                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.3, 0.2 + ph * 1.2, c[2]], 0.0);
+                    let sz = 0.6 + ph * 1.6;
+                    p.scale = [sz, sz, sz];
+                    let g = 0.35 + 0.25 * ph;
+                    p.tint = [g, g, g, 0.7 * (1.0 - ph)];
+                    out.push(p);
                 }
             }
             // Flames on freshly burned lots

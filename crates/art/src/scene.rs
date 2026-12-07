@@ -91,8 +91,10 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Store => 1,
                 BKind::Mill => 2,
                 BKind::Factory => 3,
-                BKind::Tenement => 4,
-                _ => 5,
+                BKind::Rowhouse | BKind::Tenement => 4,
+                BKind::Apartment => 5,
+                BKind::Cottage => 6,
+                _ => 7,
             };
             return Some((Model::Wide(k, variant(i) % 2, b.level.clamp(1, 3)), wide_yaw(w, i)));
         }

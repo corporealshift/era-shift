@@ -765,6 +765,12 @@ impl INode3D for EraCity {
                 self.traffic.update(&self.world, 1.0 / 30.0);
             }
             self.clock = 10.0;
+            // Where the merged buildings are (valley coordinates), for shots.
+            for i in 0..N {
+                if let Some(b) = self.world.tiles[i].building.as_ref().filter(|b| b.wide > 0) {
+                    godot_print!("[merged] {} at {},{}", b.name(), (i % W) as i64 - OX as i64, (i / W) as i64 - OY as i64);
+                }
+            }
         }
         // Jump the calendar without simulating (to look at a later era): --set-year Y.
         if let Some(y) = arg("--set-year").and_then(|s| s.parse::<i32>().ok()) {

@@ -399,12 +399,30 @@ tax (clerks and their families), and are never replaced by rowhouses (deed
 restrictions). Running a line out into open country and zoning along it
 grows a suburb; in the motor age the detached house takes over.
 
-**Lot merging.** Where two busy neighbours stand side by side on dear land,
-fronting the same street (two full shops, two mills, two tenements), a
-builder buys them both out and puts up one building across both lots: an
-emporium or department store, a mill complex or factory works, a mansion
-block or apartment court. It holds a quarter more than the two did.
-Bulldozing either half takes down the whole building.
+**On foot.** Until the streetcar and the car, people walk: a job more
+than about 20 tiles (40 minutes) from home on foot can't be taken without
+a streetcar line or, later, a car, and the town's walkers fill the
+sidewalks in numbers that follow how many walk to work along each street.
+
+**Lot merging.** Every kind of building can grow onto the lot next door
+(the two must stand side by side on the same street, both full and well
+kept):
+
+- *Shops and works* on dear land become an emporium or department store, a
+  mill complex or factory works, holding a quarter more than the two did.
+- *Homes grow by density*: where people are short of homes and land is
+  worth something, two rowhouses, tenements or apartment buildings become
+  one block (tenement block, mansion block, apartment court).
+- *Homes grow by wealth*: on the town's most desirable streets two
+  cottages, suburb houses or detached houses become a villa (an estate
+  house in the motor age). It is a bigger house for fewer people, and its
+  residents pay twice the usual tax. The households it displaces go
+  looking for homes elsewhere.
+
+Dense housing (rowhouses a little, tenements and apartments a lot) lowers
+the land value of lots near it; shops and works don't. The rich keep their
+distance, so villas and tenement blocks end up in different parts of
+town. Bulldozing either half of a merged building takes it all down.
 
 ## Farming
 

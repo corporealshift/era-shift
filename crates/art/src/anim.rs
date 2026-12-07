@@ -1,5 +1,8 @@
-//! Visual-only traffic: wagons, motorcars, trucks, streetcars and trains that
-//! wander the network in numbers that follow the sim's traffic. They don't
+//! Visual-only traffic: people on foot, wagons, motorcars, trucks, streetcars
+//! and trains that wander the network in numbers that follow the sim's
+//! traffic. Walkers keep to the sidewalks, in numbers that follow how many
+//! people the sim has walking to work (most of the town before the
+//! streetcar and the car), along the streets they walk. They don't
 //! feed back into the sim; the sim's aggregate model is the truth.
 
 use crate::mesh::*;
@@ -15,6 +18,8 @@ pub enum VKind {
     Truck,
     Streetcar,
     Train,
+    /// Someone on foot: their look (see `Model::Pedestrian`).
+    Walker(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +34,8 @@ pub struct Vehicle {
     /// Recent tiles for trains (cars trail behind the engine).
     trail: Vec<usize>,
     cars: u8,
+    /// Which sidewalk a walker keeps to (+1 right, -1 left).
+    side: f32,
 }
 
 pub struct Traffic {
@@ -88,13 +95,15 @@ impl Traffic {
         last
     }
 
-    /// Next tile from `cur` coming from `prev`, preferring busy links.
+    /// Next tile from `cur` coming from `prev`, preferring busy links (for
+    /// walkers, the streets people walk).
     fn choose_next(
         &mut self,
         w: &World,
         prev: usize,
         cur: usize,
         ok: &dyn Fn(usize) -> bool,
+        walk: bool,
     ) -> usize {
         let opts: Vec<usize> = neighbors(cur).filter(|&j| ok(j) && j != prev).collect();
         if opts.is_empty() {
@@ -102,7 +111,7 @@ impl Traffic {
         }
         let weights: Vec<f32> = opts
             .iter()
-            .map(|&j| 0.4 + w.tiles[j].vol.min(60.0) / 10.0)
+            .map(|&j| if walk { 0.4 + w.tiles[j].walkers.min(200.0) / 30.0 } else { 0.4 + w.tiles[j].vol.min(60.0) / 10.0 })
             .collect();
         let total: f32 = weights.iter().sum();
         let mut r = self.rand() * total;
@@ -116,7 +125,7 @@ impl Traffic {
     }
 
     /// How many of each kind should be on the map now.
-    pub fn targets(w: &World) -> [(VKind, usize); 5] {
+    pub fn targets(w: &World) -> [(VKind, usize); 6] {
         let road_vol: f32 = (0..N)
             .filter(|&i| on_road(w, i))
             .map(|i| w.tiles[i].vol)
@@ -144,7 +153,15 @@ impl Traffic {
         } else {
             0
         };
+        // People on foot: the walk to work along each street, and the town
+        // out on errands (as many as walk, of those going anywhere).
+        let st = &w.stats;
+        let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+        let walk_share = st.walk_trips as f32 / trips;
+        let flow: f32 = (0..N).filter(|&i| on_road(w, i)).map(|i| w.tiles[i].walkers).sum();
+        let n_walk = ((flow / 40.0) + st.pop as f32 * (0.2 + walk_share) / 60.0).min(220.0) as usize;
         [
+            (VKind::Walker(0), n_walk),
             (VKind::Car(0), n_car),
             (VKind::Truck, n_truck),
             (VKind::Wagon, n_wagon),
@@ -193,6 +210,7 @@ impl Traffic {
         let lane_of = |k: VKind| match k {
             VKind::Train => 2u8,
             VKind::Streetcar => 1,
+            VKind::Walker(_) => 3,
             _ => 0,
         };
         let mut lanes: std::collections::HashMap<(u8, usize, usize), Vec<f32>> =
@@ -234,15 +252,17 @@ impl Traffic {
                 VKind::Truck => 0.9,
                 VKind::Streetcar => 0.8,
                 VKind::Train => 1.6,
+                VKind::Walker(_) => 0.14,
             };
-            let slow = if matches!(v.kind, VKind::Train) {
+            let slow = if matches!(v.kind, VKind::Train | VKind::Walker(_)) {
                 1.0
             } else {
                 tile.congestion_factor().min(6.0)
             };
             let mut nv = v.clone();
             let mut step = dt * base / slow;
-            if !matches!(v.kind, VKind::Train) {
+            // (People on the sidewalk step round each other.)
+            if !matches!(v.kind, VKind::Train | VKind::Walker(_)) {
                 let spacing = match v.kind {
                     VKind::Streetcar => 0.75,
                     VKind::Truck => 0.42,
@@ -260,7 +280,7 @@ impl Traffic {
                     VKind::Train => Box::new(|i| on_rail(w, i)),
                     _ => Box::new(|i| on_road(w, i)),
                 };
-                let nn = self.choose_next(w, nv.cur, nv.next, &*ok);
+                let nn = self.choose_next(w, nv.cur, nv.next, &*ok, matches!(v.kind, VKind::Walker(_)));
                 nv.trail.push(nv.cur);
                 if nv.trail.len() > 8 {
                     nv.trail.remove(0);
@@ -282,6 +302,8 @@ impl Traffic {
         let start = match kind {
             // Trains enter from the map edge.
             VKind::Train => self.pick(|i| if ok(i) && on_edge(i) { 1.0 } else { 0.0 }),
+            // People set out from where they live and walk.
+            VKind::Walker(_) => self.pick(|i| if ok(i) { 0.2 + w.tiles[i].walkers.min(200.0) / 20.0 } else { 0.0 }),
             _ => self.pick(|i| {
                 if ok(i) {
                     0.3 + w.tiles[i].vol.min(60.0)
@@ -292,17 +314,25 @@ impl Traffic {
         };
         let Some(cur) = start else { return };
         let prev = cur;
-        let next = self.choose_next(w, prev, cur, &*ok);
-        let kind = if let VKind::Car(_) = kind {
-            VKind::Car((self.rand() * 4.0) as u8 % 4)
-        } else {
-            kind
+        let walk = matches!(kind, VKind::Walker(_));
+        let next = self.choose_next(w, prev, cur, &*ok, walk);
+        let kind = match kind {
+            VKind::Car(_) => VKind::Car((self.rand() * 4.0) as u8 % 4),
+            // Clothes follow the years: the motor-age look comes in from
+            // 1915 over a decade.
+            VKind::Walker(_) => {
+                let modern = self.rand() < ((w.year_f() - 1915.0) / 10.0).clamp(0.0, 1.0);
+                VKind::Walker((self.rand() * 4.0) as u8 % 4 + if modern { 4 } else { 0 })
+            }
+            k => k,
         };
         let life = match kind {
             VKind::Train => 60.0,
             VKind::Streetcar => 40.0,
+            VKind::Walker(_) => 12.0 + self.rand() * 20.0,
             _ => 6.0 + self.rand() * 14.0,
         };
+        let side = if self.rand() < 0.5 { 1.0 } else { -1.0 };
         let cars = if kind == VKind::Train {
             3 + (self.rand() * 5.0) as u8
         } else {
@@ -318,6 +348,7 @@ impl Traffic {
             life,
             trail: Vec::new(),
             cars,
+            side,
         });
     }
 
@@ -350,11 +381,18 @@ impl Traffic {
         for v in &self.vehicles {
             let lane = match v.kind {
                 VKind::Streetcar | VKind::Train => 0.0,
+                VKind::Walker(_) => 0.4 * v.side,
                 _ => 0.14,
             };
             let (p, yaw) = Self::pose(v.prev, v.cur, v.next, v.t, lane);
-            let y = if v.kind == VKind::Train { 0.03 } else { 0.006 };
+            let y = match v.kind {
+                VKind::Train => 0.03,
+                VKind::Walker(_) => 0.012,
+                _ => 0.006,
+            };
             let model = match v.kind {
+                // Two strides, about four steps a tile.
+                VKind::Walker(look) => Model::Pedestrian(look * 2 + ((v.t * 8.0) as u8 + v.cur as u8) % 2),
                 VKind::Wagon => Model::Wagon,
                 VKind::Car(c) => Model::Car(c),
                 VKind::Truck => Model::Truck,
@@ -445,6 +483,7 @@ mod tests {
             .iter()
             .filter(|v| matches!(v.kind, VKind::Car(_) | VKind::Truck | VKind::Wagon))
             .collect();
+        assert!(tr.vehicles.iter().any(|v| matches!(v.kind, VKind::Walker(_))), "people walking");
         assert!(road.len() > 10, "some traffic: {}", road.len());
         let mut close = 0;
         for (a, va) in road.iter().enumerate() {
@@ -470,8 +509,9 @@ mod tests {
             w.tick();
         }
         let t = Traffic::targets(&w);
-        assert_eq!(t[0].1, 0);
+        assert!(t[0].1 > 0, "people on foot");
         assert_eq!(t[1].1, 0);
-        assert!(t[2].1 > 0, "horse wagons instead");
+        assert_eq!(t[2].1, 0);
+        assert!(t[3].1 > 0, "horse wagons instead");
     }
 }

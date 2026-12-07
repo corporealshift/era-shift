@@ -240,7 +240,9 @@ impl Building {
     /// Capacity at its level (a suburb house is roomier than a cottage).
     pub fn level_cap(&self) -> u16 {
         let c = level_capacity(self.kind, self.level);
-        if self.suburb {
+        if self.wide > 0 && merge::wealthy(self.kind) {
+            (c as f32 * merge::VILLA_CAP).round() as u16
+        } else if self.suburb {
             (c as f32 * density::SUBURB_CAP as f32 / self.kind.capacity() as f32).round() as u16
         } else if self.wide > 0 {
             (c as f32 * 2.0 * merge::MERGE_BONUS).round() as u16
@@ -400,6 +402,10 @@ pub struct Tile {
     /// Smoothed car-equivalent volume (roads) or freight tonnage (rail).
     pub vol: f32,
     pub riders: f32,
+    /// People walking along this street to work each month (and to and
+    /// from the streetcar).
+    #[serde(default)]
+    pub walkers: f32,
 }
 
 impl Tile {
@@ -455,6 +461,7 @@ impl Tile {
             forest: 0.0,
             vol: 0.0,
             riders: 0.0,
+            walkers: 0.0,
         }
     }
     pub fn capacity(&self) -> f32 {
@@ -2039,6 +2046,7 @@ impl World {
         self.shuffle(&mut homes);
         let mut new_vol = vec![0.0f32; N];
         let mut riders = vec![0.0f32; N];
+        let mut walkers = vec![0.0f32; N];
         let mut commute_total = 0.0f32;
 
         for &h in &homes {
@@ -2095,7 +2103,10 @@ impl World {
                         riders[tile] += k as f32;
                         rode = true;
                     }
-                    _ => new_vol[tile] += k as f32 * 0.02,
+                    _ => {
+                        new_vol[tile] += k as f32 * 0.02;
+                        walkers[tile] += k as f32;
+                    }
                 });
                 if car {
                     cars += k;
@@ -2196,9 +2207,11 @@ impl World {
             if t.kind.is_road() {
                 t.vol = 0.5 * t.vol + 0.5 * new_vol[i];
                 t.riders = riders[i];
+                t.walkers = walkers[i];
             } else if t.kind != Kind::Rail {
                 t.vol = 0.0;
                 t.riders = 0.0;
+                t.walkers = 0.0;
             }
         }
         let emp: u32 = homes.iter().map(|&h| self.tiles[h].employed as u32).sum();

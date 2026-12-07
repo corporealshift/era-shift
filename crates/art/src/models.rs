@@ -34,7 +34,8 @@ pub enum Model {
     Store(u8, u8),
     /// A building merged across two lots (see `era_sim::merge`): kind (0
     /// emporium, 1 department store, 2 mill complex, 3 factory works, 4
-    /// mansion block, 5 apartment court), variant (0..2), level. Two tiles
+    /// mansion block, 5 apartment court, 6 villa, 7 estate house), variant
+    /// (0..2), level. Two tiles
     /// wide, centred between them, front toward +Z.
     Wide(u8, u8, u8),
     Depot,
@@ -85,6 +86,9 @@ pub enum Model {
     Car(u8),
     Truck,
     Wagon,
+    /// Someone walking: look (0..4 rail era, 4..8 motor age) * 2 + stride
+    /// frame (0 or 1).
+    Pedestrian(u8),
     Streetcar,
     Locomotive,
     Boxcar(u8),
@@ -215,7 +219,7 @@ impl Model {
                     Model::Store(k, l),
                 ]);
             }
-            for k in 0..6 {
+            for k in 0..8 {
                 for var in 0..2 {
                     v.push(Model::Wide(k, var, l));
                 }
@@ -231,6 +235,7 @@ impl Model {
             }
         }
         v.push(Model::Plinth);
+        v.extend((0..16).map(Model::Pedestrian));
         for k in 0..PROPS {
             v.push(Model::Prop(k));
         }
@@ -326,6 +331,7 @@ impl Model {
             Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck => truck(&mut m),
             Model::Wagon => wagon(&mut m),
+            Model::Pedestrian(k) => pedestrian(&mut m, k / 2, k % 2),
             Model::Streetcar => streetcar(&mut m),
             Model::Locomotive => locomotive(&mut m),
             Model::Boxcar(v) => boxcar(&mut m, v),
@@ -4649,6 +4655,104 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
                 chimney(m, x, -0.3, h, h + 0.12, brick);
             }
         }
+        // Villa: a Queen Anne house on a double lot: a corner tower with a
+        // candle-snuffer roof, a porch round the front, a carriage house at
+        // the back, lawn and an iron fence.
+        6 => {
+            let wall = if var == 0 { CLAPBOARD[2] } else { BRICKS[1] };
+            let trim = TRIM;
+            let roof = SLATE;
+            let h = 0.36 + 0.06 * l as f32;
+            m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+            m.cuboid(v(-0.42, 0.0, -0.3), v(0.32, h, 0.12), wall, wall);
+            m.windows(v(-0.42, 0.0, -0.3), v(0.32, h, 0.12), 2, 4, 3, WINDOW);
+            m.gable(-0.45, -0.33, 0.35, 0.15, h, 0.2, false, roof, wall);
+            // A front gable over a bay.
+            m.cuboid(v(-0.32, 0.0, 0.12), v(-0.08, h, 0.2), wall, wall);
+            m.gable(-0.34, 0.1, -0.06, 0.22, h, 0.14, true, roof, wall);
+            m.block(v(-0.28, h * 0.55, 0.2), v(-0.12, h * 0.8, 0.206), WINDOW);
+            // The tower.
+            m.cylinder(0.3, 0.1, 0.0, h + 0.14, 0.11, 12, wall, wall);
+            m.cone(0.3, 0.1, h + 0.14, h + 0.36, 0.13, 12, roof);
+            for y in [0.12f32, h * 0.6, h + 0.04] {
+                m.block(v(0.26, y, 0.205), v(0.34, y + 0.07, 0.215), WINDOW);
+            }
+            // The porch, round the front and the tower.
+            m.block(v(-0.06, 0.0, 0.12), v(0.44, 0.04, 0.32), WOOD);
+            m.block(v(-0.08, 0.16, 0.12), v(0.46, 0.18, 0.34), darken(roof, 1.2));
+            for x in [-0.04f32, 0.12, 0.28, 0.42] {
+                m.block(v(x - 0.01, 0.04, 0.31), v(x + 0.01, 0.16, 0.33), trim);
+            }
+            door(m, 0.04, 0.12 + 0.008, 0.07, 0.13, DARK_WOOD);
+            chimney(m, -0.3, -0.2, h + 0.05, h + 0.26, BRICKS[0]);
+            // Carriage house behind, and a drive to it.
+            m.cuboid(v(-0.9, 0.0, -0.42), v(-0.6, 0.2, -0.14), wall, wall);
+            m.gable(-0.92, -0.44, -0.58, -0.12, 0.2, 0.1, true, roof, wall);
+            m.block(v(-0.82, 0.0, -0.139), v(-0.68, 0.14, -0.134), DARK_WOOD);
+            m.block(v(-0.8, 0.0, -0.14), v(-0.7, 0.008, 0.42), rgb(0.62, 0.58, 0.5));
+            // Iron railings along the street, gate at the path.
+            let iron = with(rgb(0.12, 0.12, 0.13), mat::METAL);
+            for (a, b) in [(-0.96f32, -0.82f32), (-0.68, -0.02), (0.1, 0.96)] {
+                m.block(v(a, 0.05, 0.4), v(b, 0.06, 0.41), iron);
+                let n = ((b - a) / 0.06) as usize;
+                for k in 0..=n {
+                    let x = a + (b - a) * k as f32 / n.max(1) as f32;
+                    m.block(v(x - 0.004, 0.0, 0.4), v(x + 0.004, 0.08, 0.41), iron);
+                }
+            }
+            m.block(v(-0.02, 0.0, 0.2), v(0.1, 0.008, 0.42), STONE); // front path
+            // Shade trees on the lawn.
+            for (x, z) in [(0.7f32, -0.2f32), (0.78, 0.22), (-0.55, 0.22)] {
+                m.cylinder(x, z, 0.0, 0.12, 0.02, 6, DARK_WOOD, DARK_WOOD);
+                m.sphere([x, 0.24, z], [0.13, 0.12, 0.13], with(rgb(0.24, 0.46, 0.22), mat::LEAVES), 8, 5);
+            }
+        }
+        // Estate house: a colonial-revival brick house with a columned
+        // portico, two wings, a garage and a circular drive.
+        7 => {
+            let brick = if var == 0 { BRICKS[0] } else { with(rgb(0.9, 0.88, 0.82), mat::PLANKS) };
+            let roof = SLATE;
+            let h = 0.34 + 0.05 * l as f32;
+            m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+            m.cuboid(v(-0.36, 0.0, -0.3), v(0.36, h, 0.06), brick, brick);
+            m.windows(v(-0.36, 0.0, -0.3), v(0.36, h, 0.06), 2, 5, 2, WINDOW);
+            m.hip(-0.39, -0.33, 0.39, 0.09, h, 0.16, roof);
+            for (a, b) in [(-0.7f32, -0.36f32), (0.36, 0.7)] {
+                m.cuboid(v(a, 0.0, -0.24), v(b, h * 0.6, 0.02), brick, brick);
+                m.windows(v(a, 0.0, -0.24), v(b, h * 0.6, 0.02), 1, 2, 1, WINDOW);
+                m.hip(a - 0.02, -0.26, b + 0.02, 0.04, h * 0.6, 0.08, roof);
+            }
+            // Portico: four columns and a pediment.
+            m.block(v(-0.16, 0.0, 0.06), v(0.16, 0.03, 0.2), STONE);
+            for x in [-0.13f32, -0.05, 0.05, 0.13] {
+                m.cylinder(x, 0.17, 0.03, h - 0.02, 0.014, 8, TRIM, TRIM);
+            }
+            m.block(v(-0.17, h - 0.03, 0.04), v(0.17, h, 0.21), TRIM);
+            m.gable(-0.17, 0.04, 0.17, 0.21, h, 0.08, true, TRIM, TRIM);
+            door(m, 0.0, 0.06 + 0.008, 0.07, 0.14, DARK_WOOD);
+            for x in [-0.24f32, 0.24] {
+                chimney(m, x, -0.12, h + 0.04, h + 0.2, BRICKS[0]);
+            }
+            // Garage wing and the circular drive.
+            m.cuboid(v(0.72, 0.0, -0.3), v(0.95, 0.17, 0.02), brick, brick);
+            m.hip(0.7, -0.32, 0.97, 0.04, 0.17, 0.07, roof);
+            m.block(v(0.76, 0.0, 0.021), v(0.91, 0.13, 0.026), rgb(0.42, 0.42, 0.44));
+            let gravel = rgb(0.66, 0.62, 0.54);
+            m.block(v(-0.45, 0.0, 0.24), v(0.45, 0.008, 0.32), gravel);
+            for x in [-0.45f32, 0.37] {
+                m.block(v(x, 0.0, 0.24), v(x + 0.08, 0.008, 0.42), gravel);
+            }
+            m.block(v(0.78, 0.0, 0.02), v(0.9, 0.008, 0.42), gravel);
+            // Clipped hedges and a pair of trees.
+            let hedge = with(rgb(0.2, 0.4, 0.18), mat::LEAVES);
+            m.block(v(-0.96, 0.0, 0.38), v(-0.47, 0.06, 0.42), hedge);
+            m.block(v(-0.35, 0.0, 0.38), v(0.35, 0.06, 0.42), hedge);
+            m.block(v(0.47, 0.0, 0.38), v(0.76, 0.06, 0.42), hedge);
+            for (x, z) in [(-0.82f32, -0.05f32), (-0.85, -0.35)] {
+                m.cylinder(x, z, 0.0, 0.12, 0.02, 6, DARK_WOOD, DARK_WOOD);
+                m.sphere([x, 0.25, z], [0.13, 0.12, 0.13], with(rgb(0.24, 0.46, 0.22), mat::LEAVES), 8, 5);
+            }
+        }
         // Apartment court: two wings out to the street round a garden
         // court, the back range joining them.
         _ => {
@@ -4672,6 +4776,59 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             m.block(v(-0.14, 0.17, -0.1), v(0.14, 0.2, -0.02), accent); // canopy
             door(m, 0.0, -0.1 + e, 0.1, 0.15, rgb(0.25, 0.25, 0.27));
             m.block(v(-0.5, 0.0, z1 - 0.02), v(0.5, 0.06, z1), wall); // low garden wall
+        }
+    }
+}
+
+/// Someone on foot, facing +Z, about a storey's height tall (0.1). Looks
+/// 0..4 are the rail era (dark coats and bowlers, long skirts and big
+/// hats, a workman in his cap, a girl in a pinafore); 4..8 the motor age
+/// (suits and fedoras, knee-length dresses and cloches, shirtsleeves, a
+/// boy). `frame` is one of two strides.
+fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
+    let skin = rgb(0.85, 0.68, 0.55);
+    let (coat, legs, hat, skirt, small) = match look {
+        0 => (rgb(0.18, 0.17, 0.2), rgb(0.15, 0.14, 0.16), Some((rgb(0.1, 0.1, 0.1), true)), false, false),
+        1 => (rgb(0.36, 0.2, 0.26), rgb(0.3, 0.18, 0.22), Some((rgb(0.55, 0.45, 0.35), false)), true, false),
+        2 => (rgb(0.32, 0.3, 0.26), rgb(0.25, 0.24, 0.3), Some((rgb(0.25, 0.22, 0.2), true)), false, false),
+        3 => (rgb(0.75, 0.72, 0.66), rgb(0.3, 0.28, 0.3), None, true, true),
+        4 => (rgb(0.3, 0.32, 0.38), rgb(0.22, 0.22, 0.26), Some((rgb(0.4, 0.34, 0.28), true)), false, false),
+        5 => (rgb(0.55, 0.3, 0.32), rgb(0.85, 0.72, 0.62), Some((rgb(0.3, 0.3, 0.45), false)), true, false),
+        6 => (rgb(0.86, 0.84, 0.78), rgb(0.35, 0.32, 0.26), None, false, false),
+        _ => (rgb(0.3, 0.45, 0.6), rgb(0.35, 0.3, 0.25), None, false, true),
+    };
+    let s = if small { 0.72 } else { 1.0 };
+    let swing = if frame == 0 { 0.012 } else { -0.012 } * s;
+    let hip = 0.048 * s;
+    // Legs mid-stride (or a skirt over them).
+    if skirt {
+        m.cuboid(v(-0.012 * s, 0.006, -0.011 * s), v(0.012 * s, hip + 0.004, 0.011 * s), coat, coat);
+        m.cone(0.0, 0.0, 0.0, hip + 0.016 * s, 0.02 * s, 8, coat);
+        for (x, dz) in [(-0.005f32, swing), (0.005, -swing)] {
+            m.block(v(x * s - 0.003, 0.0, dz - 0.004), v(x * s + 0.003, 0.008, dz + 0.006), rgb(0.1, 0.09, 0.09));
+        }
+    } else {
+        for (x, dz) in [(-0.0055f32, swing), (0.0055, -swing)] {
+            let x = x * s;
+            m.beam(v(x, hip, 0.0), v(x, 0.004, dz), 0.0045 * s, legs);
+            m.block(v(x - 0.004, 0.0, dz - 0.004), v(x + 0.004, 0.006, dz + 0.007), rgb(0.1, 0.09, 0.09));
+        }
+    }
+    // Body, arms swinging against the legs, head and hat.
+    let top = hip + 0.036 * s;
+    m.block(v(-0.011 * s, hip, -0.007 * s), v(0.011 * s, top, 0.008 * s), coat);
+    for (x, dz) in [(-0.014f32, -swing), (0.014, swing)] {
+        m.beam(v(x * s, top - 0.003, 0.0), v(x * s, hip + 0.004, dz * 0.8), 0.0035 * s, coat);
+    }
+    m.blob(v(0.0, top + 0.009 * s, 0.0), [0.0075 * s, 0.0085 * s, 0.0075 * s], skin);
+    if let Some((hc, man)) = hat {
+        let y = top + 0.014 * s;
+        if man {
+            m.cylinder(0.0, 0.0, y, y + 0.002, 0.012 * s, 8, hc, hc); // brim
+            m.cylinder(0.0, 0.0, y, y + 0.009 * s, 0.007 * s, 8, hc, hc);
+        } else {
+            m.cylinder(0.0, 0.0, y - 0.002, y + 0.003, 0.015 * s, 8, hc, hc);
+            m.blob(v(0.0, y + 0.004, 0.0), [0.008 * s, 0.005 * s, 0.008 * s], hc);
         }
     }
 }

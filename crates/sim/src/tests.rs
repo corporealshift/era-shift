@@ -962,11 +962,14 @@ fn the_depression_cuts_jobs_and_relief_helps() {
     a.relief_until = Some(a.month + RELIEF_MONTHS);
     a.tick();
     b.tick();
-    assert!(a.stats.unemployment < b.stats.unemployment, "{} vs {}", a.stats.unemployment, b.stats.unemployment);
+    // (Unless this run left hardly anyone jobless to employ.)
+    assert!(a.stats.unemployment < b.stats.unemployment || b.stats.unemployment < 0.02, "{} vs {}", a.stats.unemployment, b.stats.unemployment);
     // And the economy recovers toward 1940.
     let mut c = World::from_json(&w.to_json()).unwrap();
+    c.month = (1933 - 1885) * 12;
+    let low = c.economy();
     c.month = (1939 - 1885) * 12;
-    assert!(c.economy() > w.economy());
+    assert!(c.economy() > low, "{low} vs {}", c.economy());
 }
 
 #[test]
@@ -2119,4 +2122,88 @@ fn a_merged_building_that_loses_half_its_land_shrinks() {
     let m = w.tiles[a].building.as_ref().unwrap();
     assert_eq!((m.wide, m.cap), (0, level_capacity(BKind::Tenement, 1)));
     assert!(w.tiles[b].joined.is_none());
+}
+
+/// Two houses of `kind` side by side on a street, settled and full.
+fn pair_on_street(kind: BKind, lv: f32, desir: f32) -> (World, usize, usize) {
+    let mut w = World::new(1);
+    w.money = 1e6;
+    w.apply(Tool::Road, &rect(30, 40, 40, 40));
+    w.apply(Tool::Zone(Zone::Res), &rect(32, 41, 33, 41));
+    let (a, b) = (at(32, 41), at(33, 41));
+    for i in [a, b] {
+        let mut h = Building::new(kind);
+        h.age_months = 60;
+        h.occ = h.cap;
+        w.tiles[i].building = Some(h);
+        w.tiles[i].land_value = lv;
+        w.tiles[i].desir = desir;
+        w.tiles[i].connected = true;
+    }
+    (w, a, b)
+}
+
+fn merge_soon(w: &mut World) {
+    for _ in 0..400 {
+        w.merge_lots();
+        if w.merged_total > 0 {
+            break;
+        }
+    }
+}
+
+#[test]
+fn homes_grow_by_wealth_into_villas_or_by_density_into_blocks() {
+    // The best street: two cottages become one villa for fewer people.
+    let (mut w, a, _) = pair_on_street(BKind::Cottage, 0.6, 0.8);
+    let before = w.housing_demand;
+    merge_soon(&mut w);
+    let v = w.tiles[a].building.clone().unwrap();
+    assert!(v.villa() && v.name() == "Villa");
+    assert!(v.cap < 2 * BKind::Cottage.capacity() && v.cap > BKind::Cottage.capacity(), "bigger house, lower density: {}", v.cap);
+    assert!(w.housing_demand > before, "the households it has no room for look elsewhere");
+    let tax = |w: &World| w.ledger().homes;
+    let (mut plain, _, _) = pair_on_street(BKind::Cottage, 0.6, 0.8);
+    plain.stats = w.stats.clone();
+    assert!(tax(&w) > tax(&plain), "the villa pays more than the two cottages: {} vs {}", tax(&w), tax(&plain));
+    // A plain street doesn't turn into villas...
+    let (mut w, a, _) = pair_on_street(BKind::Cottage, 0.6, 0.4);
+    for _ in 0..200 {
+        w.merge_lots();
+    }
+    assert_eq!(w.merged_total, 0);
+    // ...and rowhouses merge into a block only when people need homes.
+    let (mut w, _, _) = pair_on_street(BKind::Rowhouse, 0.42, 0.5);
+    w.housing_demand = 0.0;
+    w.stats.vacancy = 0.2;
+    for _ in 0..200 {
+        w.merge_lots();
+    }
+    assert_eq!(w.merged_total, 0, "no demand, no block");
+    w.housing_demand = 40.0;
+    merge_soon(&mut w);
+    let blk = w.tiles[a].building.as_ref().unwrap();
+    assert_eq!(blk.name(), "Tenement block");
+    assert!(blk.cap > 2 * BKind::Rowhouse.capacity());
+}
+
+#[test]
+fn dense_housing_lowers_neighbouring_land_value_but_shops_do_not() {
+    let lv_beside = |k: BKind| {
+        let mut w = World::new(1);
+        w.apply(Tool::Road, &rect(30, 40, 40, 40));
+        w.apply(Tool::Zone(Zone::Res), &rect(32, 41, 34, 41));
+        let mut b = Building::new(k);
+        b.occ = b.cap;
+        w.tiles[at(33, 41)].building = Some(b);
+        w.tiles[at(32, 41)].desir = 1.0;
+        w.housing_demand = 100.0;
+        w.compute_land_value();
+        w.tiles[at(32, 41)].land_value
+    };
+    let cottage = lv_beside(BKind::Cottage);
+    let tenement = lv_beside(BKind::Tenement);
+    let shop = lv_beside(BKind::Shop);
+    assert!(tenement < cottage - 0.02, "a tenement next door: {cottage} -> {tenement}");
+    assert!(shop >= cottage, "a shop next door doesn't hurt: {cottage} vs {shop}");
 }

@@ -1,8 +1,18 @@
-//! Lot merging: as a street grows valuable, the owners of two busy lots side
-//! by side sell to one builder, who puts up one bigger building across both:
-//! a department store where two shops stood, a mill complex, a mansion
-//! block of flats. It holds more than the two did (one stair, one boiler,
-//! one loading dock) and pays its taxes like the two it replaced.
+//! Lot merging: every kind of building can grow onto the lot next door.
+//!
+//! - Shops and works: where two busy ones stand side by side on dear land,
+//!   one builder buys both out and puts up a department store or a mill
+//!   complex. It holds more than the two did (one stair, one boiler, one
+//!   loading dock).
+//! - Homes grow one of two ways. By density: where people are short of
+//!   homes and land is worth something, two rowhouses or tenements become
+//!   one big block of flats. By wealth: on the town's most desirable
+//!   streets two houses become one villa (an estate house in the motor
+//!   age): a bigger house for fewer people, who pay well in taxes.
+//!
+//! Dense housing lowers what land near it is worth (see
+//! `density::compute_land_value`), so the rich keep their distance and
+//! villas and tenements end up in different parts of town.
 //!
 //! The building stands on its anchor lot (the west or north one), whose
 //! `Building::wide` says where the other lot is; that lot's `Tile::joined`
@@ -15,16 +25,30 @@ use crate::*;
 /// Chance a month that a qualifying pair merges, and the most per month.
 pub const MERGE_P: f32 = 0.04;
 pub const MERGE_MAX: u32 = 2;
-/// Land value the pair must stand on.
+/// Land value shops and works must stand on.
 pub const MERGE_LV: f32 = 0.5;
+/// Land value dense homes must stand on (with people short of homes).
+pub const DENSE_LV: f32 = 0.4;
+/// A villa: desirability and land value its street must have.
+pub const WEALTH_DESIR: f32 = 0.6;
+pub const WEALTH_LV: f32 = 0.45;
 /// A merged building holds this much more than the two lots did.
 pub const MERGE_BONUS: f32 = 1.25;
+/// A villa holds this many times one house's people (fewer than the two).
+pub const VILLA_CAP: f32 = 1.3;
+/// Tax a villa's residents pay against ordinary householders.
+pub const WEALTH_TAX: f64 = 2.0;
 /// Months both buildings must have stood.
 pub const MERGE_AGE: u32 = 48;
 
 /// Kinds that merge: the town's dense, busy buildings.
 pub fn mergeable(k: BKind) -> bool {
-    matches!(k, BKind::Shop | BKind::Store | BKind::Mill | BKind::Factory | BKind::Tenement | BKind::Apartment)
+    k != BKind::Farm
+}
+
+/// Houses that grow by wealth into villas rather than by density.
+pub fn wealthy(k: BKind) -> bool {
+    matches!(k, BKind::Cottage | BKind::Detached)
 }
 
 /// What a merged building of this kind is called.
@@ -34,9 +58,12 @@ pub fn wide_name(k: BKind) -> &'static str {
         BKind::Store => "Department store",
         BKind::Mill => "Mill complex",
         BKind::Factory => "Factory works",
+        BKind::Rowhouse => "Tenement block",
         BKind::Tenement => "Mansion block",
         BKind::Apartment => "Apartment court",
-        _ => k.name(),
+        BKind::Cottage => "Villa",
+        BKind::Detached => "Estate house",
+        BKind::Farm => k.name(),
     }
 }
 
@@ -48,6 +75,25 @@ impl Building {
             2 if i + W < N => Some(i + W),
             _ => None,
         }
+    }
+
+    /// A villa or estate house: a merged house.
+    pub fn villa(&self) -> bool {
+        self.wide > 0 && wealthy(self.kind)
+    }
+
+    /// How much this building crowds its neighbourhood (dense housing
+    /// lowers land values near it; villas, shops and works don't).
+    pub fn crowding(&self) -> f32 {
+        if self.abandoned || self.ruin {
+            return 0.0;
+        }
+        let k = match self.kind {
+            BKind::Tenement | BKind::Apartment => 1.0,
+            BKind::Rowhouse => 0.4,
+            _ => 0.0,
+        };
+        if self.wide > 0 { k * 1.6 } else { k }
     }
 
     /// Its name, merged or not.
@@ -124,17 +170,26 @@ impl World {
     fn ready_to_merge(&self, i: usize) -> Option<BKind> {
         let t = &self.tiles[i];
         let b = t.building.as_ref()?;
-        let ok = mergeable(b.kind)
+        let sound = mergeable(b.kind)
             && b.wide == 0
             && t.joined.is_none()
             && !b.abandoned
             && b.fire == 0
             && !b.ruin
             && b.age_months >= MERGE_AGE
-            && b.occupancy() >= 0.9
             && b.condition >= 0.6
-            && t.land_value >= MERGE_LV
             && t.connected;
+        if !sound {
+            return None;
+        }
+        let ok = if wealthy(b.kind) {
+            // The well-to-do buy out the neighbours on the best streets.
+            t.desir >= WEALTH_DESIR && t.land_value >= WEALTH_LV && b.occupancy() >= 0.5
+        } else if b.kind.zone() == Zone::Res {
+            t.land_value >= DENSE_LV && b.occupancy() >= 0.9
+        } else {
+            t.land_value >= MERGE_LV && b.occupancy() >= 0.9
+        };
         ok.then_some(b.kind)
     }
 
@@ -146,9 +201,9 @@ impl World {
                 break;
             }
             let Some(kind) = self.ready_to_merge(a) else { continue };
-            // Homes merge while people want homes; shops and works while
-            // they are full (the readiness test).
-            if kind.zone() == Zone::Res && self.housing_demand < 5.0 && self.stats.vacancy > 0.05 {
+            // Flats go up while people are short of homes; villas, shops
+            // and works when they're ready (the readiness test).
+            if kind.zone() == Zone::Res && !wealthy(kind) && self.housing_demand < 10.0 && self.stats.vacancy > 0.03 {
                 continue;
             }
             let mut pick = None;
@@ -175,9 +230,14 @@ impl World {
             nb.style = self.style_now();
             nb.wide = wide;
             nb.cap = nb.level_cap();
-            nb.occ = (old_a.occ + old_b.occ).min(nb.cap);
+            nb.suburb = old_a.suburb && old_b.suburb;
+            nb.cap = nb.level_cap();
+            let all = old_a.occ + old_b.occ;
+            nb.occ = all.min(nb.cap);
             if kind.zone() == Zone::Res {
-                self.housing_demand = (self.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
+                // A villa's buyers send the households it hasn't room for
+                // looking for homes elsewhere.
+                self.housing_demand = (self.housing_demand - (nb.cap - nb.occ) as f32 + all.saturating_sub(nb.occ) as f32).max(0.0);
             }
             self.tiles[a].building = Some(nb);
             let tb = &mut self.tiles[b];
@@ -192,9 +252,11 @@ impl World {
         }
         self.merged_total += done.len() as u32;
         let names: Vec<String> = done.iter().map(|&k| format!("a{} {}", if wide_name(k).starts_with(['A', 'E']) { "n" } else { "" }, wide_name(k).to_lowercase())).collect();
-        self.say(&format!(
-            "Two lots become one: builders have bought out neighbours and put up {} across both lots. One building holds more than the two did.",
-            names.join(" and ")
-        ));
+        let why = if done.iter().all(|&k| wealthy(k)) {
+            "Money is moving onto the best streets: one house where two stood, for fewer people paying more in taxes."
+        } else {
+            "One building holds more than the two did."
+        };
+        self.say(&format!("Two lots become one: neighbours have been bought out for {} across both lots. {why}", names.join(" and ")));
     }
 }

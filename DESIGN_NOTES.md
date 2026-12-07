@@ -365,6 +365,48 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: pedestrians (7 Dec 2026)
+
+- The sim already had walking as a travel mode: the commute search walks
+  at `WALK_MIN` 2 minutes a tile within `COMMUTE_BUDGET` 40 minutes, so
+  without a streetcar or a car people can only take jobs within about 20
+  tiles on foot (those beyond go unfilled, and their workers jobless).
+  The walk share is in the reports. New: `Tile::walkers`, the people
+  walking along each street a month (commutes on foot and walks to the
+  streetcar), filled in by the same trace as `riders`.
+- Art: `VKind::Walker(look)` in `anim.rs`. Walkers keep to a sidewalk
+  (lane +-0.4) at 0.14 tiles a second, don't queue with vehicles, start
+  and turn by `walkers` flow, and live 12-32 s. Their number is
+  `flow / 40 + pop * (0.2 + walk share) / 60`, capped at 220, so the
+  rail-era town is full of people on foot and the motor-age one thins
+  out. `Model::Pedestrian(look * 2 + stride)`: rail-era coats and
+  bowlers, long skirts and big hats, a workman, a girl; motor-age suits
+  and fedoras, cloches, shirtsleeves, a boy. The motor-age look phases in
+  from 1915 to 1925. Two stride frames, about four steps a tile.
+- Not done: walking to shops and errands isn't in the sim (only
+  commutes); the "errands" share of walkers is visual.
+
+## Done: every property can expand; wealth and density (7 Dec 2026)
+
+- `merge::mergeable` is now every kind but farms. Three paths in
+  `ready_to_merge`:
+  - Shops and works: land value 0.5+, 90% full.
+  - Dense homes (rowhouse, tenement, apartment): land value 0.4+, 90%
+    full, and the town short of homes (demand 10+ or vacancy under 3%).
+    Rowhouses merge into a "tenement block" (mansion-block model).
+  - Wealth (cottage, detached, suburb house): desirability 0.6+ and land
+    value 0.45+, at least half full. The result is a villa (`Model::Wide`
+    6, Queen Anne with a tower, carriage house and railings) or an estate
+    house (7, colonial revival with a portico, wings and a garage).
+    Capacity is 1.3x one house (`VILLA_CAP`), against 2.0x for the two
+    houses, so the extra households go to `housing_demand`. Residents pay
+    `WEALTH_TAX` 2.0x.
+- `Building::crowding()`: tenement or apartment 1.0, rowhouse 0.4, x1.6
+  when merged. `compute_land_value` takes 0.04 per unit within one lot
+  (0.6 of that at two), up to 0.2. Commerce and industry are untouched.
+- 5-seed check: selective + retrofit 4/5 (was 2/5); see the commit.
+- `--skip-to` logs `[merged] <name> at x,y` (valley coordinates) for shots.
+
 ## Done: lot merging (7 Dec 2026)
 
 - `merge.rs`: two side-by-side lots in one zone, both holding full,

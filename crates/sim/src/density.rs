@@ -28,6 +28,11 @@ pub const SUBURB_CAP: u16 = 8;
 pub const SUBURB_FROM_DEPOT: usize = 10;
 pub const SUBURB_TAX: f64 = 1.35;
 
+/// Land value lost for each dense home next door (half as much two lots
+/// away), and the most it can lose.
+pub const CROWD_LV: f32 = 0.04;
+pub const CROWD_LV_MAX: f32 = 0.2;
+
 /// Chance a month that a qualifying home is replaced, and the most per month.
 pub const INFILL_P: f32 = 0.06;
 pub const INFILL_MAX: u32 = 4;
@@ -71,7 +76,7 @@ impl World {
             } else if within(i, 2).any(|(j, _)| self.tiles[j].streetcar) {
                 v += 0.12;
             }
-            let (mut shops, mut mills, mut built) = (0.0f32, false, 0.0f32);
+            let (mut shops, mut mills, mut built, mut crowd) = (0.0f32, false, 0.0f32, 0.0f32);
             for (j, d) in within(i, 3) {
                 if j == i {
                     continue;
@@ -85,6 +90,11 @@ impl World {
                         Zone::Res if d <= 2 => built += 1.0,
                         _ => {}
                     }
+                    // Dense housing next door brings land values down
+                    // (shops and works don't, beyond their own effects).
+                    if d <= 2 {
+                        crowd += b.crowding() * if d <= 1 { 1.0 } else { 0.6 };
+                    }
                 }
             }
             v += (0.05 * shops).min(0.2);
@@ -92,6 +102,7 @@ impl World {
                 v += 0.1 + 0.3 * shortage; // workers want to live near the mill gate
             }
             v += (0.025 * built).min(0.3); // a built-up street draws more building
+            v -= (CROWD_LV * crowd).min(CROWD_LV_MAX);
             *out = v.max(0.0);
         }
         for (t, v) in self.tiles.iter_mut().zip(lv) {

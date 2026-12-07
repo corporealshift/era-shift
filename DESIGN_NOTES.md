@@ -132,6 +132,26 @@ with Accept / Decline, and lapses after six months. As built:
   making way for one apartment block); suburbs at the end of tram lines
   (streetcar suburbs) as a distinct cottage variant.
 
+## Done in the keeping-up round (7 Dec 2026)
+
+Design goal (Kyle): "the main challenge of the game will be keeping up
+with eras and maintaining the budget ... the two should be in tension."
+
+- `crates/sim/src/modern.rs`: service technology (`Tile::tech`, which
+  replaces `water_tech`, with a serde alias), `behind`, coverage by
+  `BEHIND_EFF`, horses for unmotorised stations, `modernise_cost`
+  (`Op::Modernise`, which replaces `UpgradeWater`), `TECH_UPKEEP`; road
+  surfaces (`Tile::paved`, `Op::Pave`, `road_surface`), paving costs and
+  upkeep, motor-age capacity, car cost and desirability by surface;
+  `backwardness` and `BACKWARD_DESIR`; `modernise_bill`; January news.
+- Report modes `modern` and `selective` (see README for the 5-seed
+  results). Tuned so selective keeping-up plus retrofit is best but tight.
+- Still loose: the rail era piles up about $40k by 1915 whatever you do;
+  the tension there is mild (the 1900 refits are cheap). If that's wanted
+  tighter: raise rail-era service costs or add wear (condition) to
+  infrastructure that needs spending to hold.
+- Front ends: macroquad shows none of this yet (no inspector text).
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

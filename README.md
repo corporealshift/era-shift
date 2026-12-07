@@ -66,6 +66,7 @@ take a screenshot and quit), which are mainly for testing.
 | **5** Homes, **6** Industry, **7** Shops | Zone empty land |
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
+| (Road over a street) | Paves it: setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. See Keeping up below. |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
 | **F** Farmland | Zone farmland ($5 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
@@ -149,6 +150,50 @@ Piped water also makes homes more desirable, and by the motor age people
 expect it. Hydrants on streets with mains help the fire brigade. The **A**
 overlay shows who drinks what. `--water` (screenshots) builds and upgrades a
 waterworks as the town grows.
+
+## Keeping up with the times
+
+The main challenge is keeping the town current without going broke. The
+two pull against each other.
+
+**Services** (police, fire, school, hospital, port, waterworks) are built to
+the technology of their day and fall behind as the years pass:
+
+| From | Fire | Police | School |
+|---|---|---|---|
+| 1885 | horse-drawn steam pumper | foot patrols | one-room schoolhouse |
+| 1900 | fire alarm telegraph, ladder wagon | telephone call boxes | graded school |
+| 1915 | motor fire engines | motor patrol cars | high school with laboratories |
+
+An outdated service covers less: 60% of its coverage one era behind, 30%
+two behind. A fire or police station that hasn't been motorised still
+turns out with horses in the motor age. Use the service's tool on it to
+modernise: its build cost for each era it catches up. Modern equipment
+also costs more to run (10% more at the 1900 standard, 25% at 1915).
+
+**Streets** start as dirt. Drag the Road tool over a street to pave it:
+setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. Widening a
+road surfaces it with asphalt. Paved streets cost more to keep ($0.40,
+$0.70 and $0.80 a tile a month). In the horse age setts are a small plus
+for the lots along them. In the motor age dirt streets cut capacity by 30%,
+slow cars by 40% and cost the lots along them up to 10% desirability;
+setts are a smaller drag.
+
+**Reputation.** A town that has fallen behind loses up to 10% desirability
+for every home and shop, by how far its services lag (and, in the motor
+age, how much of it is unpaved). In January of 1900, 1915 and every third
+year the log lists what's out of date and what bringing the town up to
+date would cost; the side panel shows the bill all the time.
+
+You can't afford everything. In the headless report across 5 seeds to
+1940:
+- doing nothing collapses in all 5;
+- keeping everything current collapses in 4 of 5;
+- modernising the services, paving only the tram lines and busy streets
+  and retrofitting for the motor age survives all 5, with the most people
+  and the fewest fires, on thin margins;
+- the retrofit alone (letting services and streets fall behind) survives
+  4 of 5, smaller and with more fires.
 
 ## How towns grow denser
 

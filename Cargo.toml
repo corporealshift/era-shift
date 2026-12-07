@@ -1,7 +1,23 @@
+[workspace]
+members = [".", "crates/sim", "crates/art", "godot-ext"]
+resolver = "3"
+
 [package]
 name = "era-shift"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["desktop"]
+# The macroquad desktop front end. The sim library itself has no dependencies.
+desktop = ["dep:macroquad", "dep:era-art"]
+
 [dependencies]
-macroquad = "0.4"
+era-sim = { path = "crates/sim" }
+macroquad = { version = "0.4", optional = true }
+era-art = { path = "crates/art", optional = true }
+
+[[bin]]
+name = "era-shift"
+path = "src/main.rs"
+required-features = ["desktop"]

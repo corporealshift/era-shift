@@ -1,0 +1,13 @@
+[package]
+name = "era-shift-godot"
+version = "0.1.0"
+edition = "2024"
+description = "Godot 4 GDExtension wrapping the Era Shift sim and art"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+era-sim = { path = "../crates/sim" }
+era-art = { path = "../crates/art" }
+godot = "0.5"

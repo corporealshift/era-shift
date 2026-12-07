@@ -182,6 +182,7 @@ pub struct EraCity {
     shot: Option<(u32, String)>,
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
+    gallery: bool,
 }
 
 #[godot_api]
@@ -226,6 +227,7 @@ impl INode3D for EraCity {
             speed_buttons: Vec::new(),
             shot: None,
             selftest: None,
+            gallery: false,
         }
     }
 
@@ -249,6 +251,11 @@ impl INode3D for EraCity {
         }
         if let Some(o) = arg("--overlay").and_then(|s| s.parse::<i32>().ok()) {
             self.set_overlay(o);
+        }
+        if args.iter().any(|a| a == "--gallery") {
+            // Every building at every level, on open land south of the railway.
+            self.gallery = true;
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(23.0, 0.0, 44.0), 0.35, 0.55, 15.0);
         }
         if let Some(v) = arg("--view") {
             let p: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
@@ -842,6 +849,9 @@ impl EraCity {
             self.terrain_key = Some(key);
         }
         let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
+        if self.gallery {
+            list.extend(gallery_instances());
+        }
         list.extend(self.traffic.instances());
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         for inst in &list {
@@ -991,6 +1001,24 @@ impl EraCity {
     }
 }
 
+/// Rows of building models at levels 1, 2, 3: rail era on the left,
+/// motor age on the right.
+fn gallery_instances() -> Vec<era_art::Instance> {
+    // Tallest at the back (low z) so nothing hides the small houses.
+    let rail: [fn(u8) -> Model; 4] = [|l| Model::Tenement(1, l), Model::Mill, |l| Model::Shop(2, l), |l| Model::Rowhouse(0, l)];
+    let motor: [fn(u8) -> Model; 4] = [|l| Model::Apartment(1, l), Model::Factory, |l| Model::Store(2, l), |l| Model::Detached(0, l)];
+    let mut out = Vec::new();
+    for (side, list) in [(0.0, rail), (6.0, motor)] {
+        for (row, f) in list.iter().enumerate() {
+            for l in 1..=3u8 {
+                let pos = [15.5 + side + 1.6 * (l - 1) as f32, 0.0, 38.5 + 1.8 * row as f32];
+                out.push(era_art::Instance::new(f(l), pos, 0.0));
+            }
+        }
+    }
+    out
+}
+
 /// Multi-line description of a tile for the side panel.
 fn tile_text(w: &World, i: usize) -> String {
     let t = &w.tiles[i];
@@ -1013,6 +1041,8 @@ fn tile_text(w: &World, i: usize) -> String {
     if let Some(b) = &t.building {
         let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };
         s += &format!("{} / {} {what}   condition {:.0}%\n", b.occ, b.cap, b.condition * 100.0);
+        s += &w.level_line(i).unwrap_or_default();
+        s += "\n";
     }
     if t.zone().is_some() {
         s += &format!(

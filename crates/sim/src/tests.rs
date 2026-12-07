@@ -509,3 +509,94 @@ fn port_freight_outlasts_rail_freight() {
     // Rail-only mills fall to ~57% freight by 1930; the port keeps ~83%.
     assert!(w.tiles[idx(47, 44)].freight > 0.8);
 }
+
+/// A building on tile i with tile numbers set so it meets every requirement.
+fn ideal(w: &mut World, i: usize, kind: BKind) {
+    let t = &mut w.tiles[i];
+    t.kind = Kind::Lot(kind.zone());
+    let mut b = Building::new(kind);
+    b.occ = b.cap;
+    t.building = Some(b);
+    (t.desir, t.access, t.police, t.school, t.fire_cov, t.crime_level, t.pollution) = (0.9, 0.9, 0.9, 0.9, 0.9, 0.0, 0.0);
+}
+
+#[test]
+fn buildings_level_up_within_their_era() {
+    let mut w = World::new(3);
+    let i = idx(20, 30);
+    ideal(&mut w, i, BKind::Rowhouse);
+    for m in 0..LEVEL_MONTHS[0] {
+        assert_eq!(w.tiles[i].building.as_ref().unwrap().level, 1, "month {m}");
+        w.levels();
+        let b = w.tiles[i].building.as_mut().unwrap();
+        b.occ = b.cap;
+    }
+    let b = w.tiles[i].building.as_ref().unwrap();
+    assert_eq!(b.level, 2);
+    assert_eq!(b.cap, level_capacity(BKind::Rowhouse, 2));
+    assert!(b.cap > BKind::Rowhouse.capacity());
+    // Requirements stop being met: the streak resets.
+    w.tiles[i].police = 0.0;
+    w.levels();
+    assert_eq!(w.tiles[i].building.as_ref().unwrap().streak, 0);
+    assert_eq!(w.level_blocker(i), Some("needs police coverage"));
+}
+
+#[test]
+fn old_style_buildings_stop_levelling_in_the_new_era() {
+    let mut w = World::new(3);
+    w.month = ((SHIFT_YEAR - 1885) * 12 + 6) as u32;
+    let (old, new) = (idx(20, 30), idx(22, 30));
+    ideal(&mut w, old, BKind::Rowhouse);
+    ideal(&mut w, new, BKind::Detached);
+    assert!(w.level_blocker(old).unwrap().contains("old style"));
+    assert_eq!(w.level_blocker(new), None);
+}
+
+#[test]
+fn run_down_buildings_lose_a_level() {
+    let mut w = World::new(3);
+    let i = idx(20, 30);
+    ideal(&mut w, i, BKind::Tenement);
+    let b = w.tiles[i].building.as_mut().unwrap();
+    (b.level, b.cap, b.occ, b.condition) = (3, level_capacity(BKind::Tenement, 3), level_capacity(BKind::Tenement, 3), 0.2);
+    w.levels();
+    let b = w.tiles[i].building.as_ref().unwrap();
+    assert_eq!(b.level, 2);
+    assert_eq!(b.occ, b.cap);
+}
+
+#[test]
+fn rail_era_buildings_are_rebuilt_only_on_car_ready_lots() {
+    let mut w = World::new(5);
+    w.month = ((SHIFT_YEAR + 3 - 1885) * 12) as u32;
+    // Two worn rowhouses fronting the country road (row 34).
+    let (a, b) = (idx(4, 33), idx(8, 33));
+    for i in [a, b] {
+        ideal(&mut w, i, BKind::Rowhouse);
+        w.tiles[i].building.as_mut().unwrap().condition = 0.4;
+    }
+    assert!(w.renewal_blocker(a).unwrap().contains("suit cars"));
+    // Give one a parking lot nearby.
+    w.tiles[idx(8, 31)].kind = Kind::Parking;
+    assert_eq!(w.renewal_blocker(b), None);
+    for _ in 0..200 {
+        w.renewal();
+    }
+    assert_eq!(w.tiles[a].building.as_ref().unwrap().kind, BKind::Rowhouse, "narrow-street lot stays");
+    assert_eq!(w.tiles[b].building.as_ref().unwrap().kind, BKind::Detached, "car-ready lot renews");
+    assert_eq!(w.renewed_total, 1);
+}
+
+#[test]
+fn new_styles_arrive_gradually() {
+    let mut w = World::new(9);
+    demo_town(&mut w);
+    while w.year() < 1920 {
+        w.tick();
+    }
+    let kinds: Vec<BKind> = w.tiles.iter().filter_map(|t| t.building.as_ref()).filter(|b| !b.abandoned).map(|b| b.kind).collect();
+    let rail = kinds.iter().filter(|k| k.era() == Era::Rail).count();
+    let motor = kinds.iter().filter(|k| k.era() == Era::Motor).count();
+    assert!(rail > 0 && motor > 0, "mixed town in 1920: rail {rail}, motor {motor}");
+}

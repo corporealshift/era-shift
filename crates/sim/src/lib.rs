@@ -36,6 +36,8 @@ pub enum BKind {
     Rowhouse,
     Tenement,
     Detached,
+    /// Motor-age apartment block: the dense housing that replaces tenements.
+    Apartment,
     Mill,
     Factory,
     Shop,
@@ -45,7 +47,7 @@ pub enum BKind {
 impl BKind {
     pub fn zone(self) -> Zone {
         match self {
-            BKind::Rowhouse | BKind::Tenement | BKind::Detached => Zone::Res,
+            BKind::Rowhouse | BKind::Tenement | BKind::Detached | BKind::Apartment => Zone::Res,
             BKind::Mill | BKind::Factory => Zone::Ind,
             BKind::Shop | BKind::Store => Zone::Com,
         }
@@ -55,10 +57,28 @@ impl BKind {
             BKind::Rowhouse => 16,
             BKind::Tenement => 32,
             BKind::Detached => 6,
+            BKind::Apartment => 28,
             BKind::Mill => 40,
             BKind::Factory => 50,
             BKind::Shop => 10,
             BKind::Store => 16,
+        }
+    }
+    /// The era whose style this building is built in.
+    pub fn era(self) -> Era {
+        match self {
+            BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop => Era::Rail,
+            BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store => Era::Motor,
+        }
+    }
+    /// What this building becomes when its lot is redeveloped in the next era.
+    pub fn successor(self) -> Option<BKind> {
+        match self {
+            BKind::Rowhouse => Some(BKind::Detached),
+            BKind::Tenement => Some(BKind::Apartment),
+            BKind::Mill => Some(BKind::Factory),
+            BKind::Shop => Some(BKind::Store),
+            _ => None,
         }
     }
     /// Rail-era building that suffers once people own cars and want parking.
@@ -70,6 +90,7 @@ impl BKind {
             BKind::Rowhouse => "Rowhouse",
             BKind::Tenement => "Tenement",
             BKind::Detached => "Detached house",
+            BKind::Apartment => "Apartment block",
             BKind::Mill => "Mill",
             BKind::Factory => "Factory",
             BKind::Shop => "Shop",
@@ -78,9 +99,40 @@ impl BKind {
     }
 }
 
+/// Architectural era. Each building keeps the era it was built in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub enum Era {
+    Rail,
+    Motor,
+}
+
+impl Era {
+    pub fn name(self) -> &'static str {
+        match self {
+            Era::Rail => "rail era",
+            Era::Motor => "motor age",
+        }
+    }
+}
+
+/// Highest building level.
+pub const MAX_LEVEL: u8 = 3;
+/// Months of meeting the requirements needed to reach level 2 and level 3.
+pub const LEVEL_MONTHS: [u32; 2] = [8, 14];
+
+/// Capacity of a building of this kind at this level.
+pub fn level_capacity(kind: BKind, level: u8) -> u16 {
+    let m = [1.0, 1.3, 1.6][(level.clamp(1, MAX_LEVEL) - 1) as usize];
+    (kind.capacity() as f32 * m).round() as u16
+}
+
 #[derive(Clone, Debug)]
 pub struct Building {
     pub kind: BKind,
+    /// 1..=MAX_LEVEL. Levels rise within an era; see `World::levels`.
+    pub level: u8,
+    /// Consecutive months the next level's requirements were met.
+    pub streak: u32,
     pub cap: u16,
     /// Residents (housing) or filled jobs (workplaces).
     pub occ: u16,
@@ -91,7 +143,7 @@ pub struct Building {
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -328,6 +380,9 @@ pub struct World {
     /// Fires since 1885 and buildings lost to them.
     pub fires_total: u32,
     pub burned_total: u32,
+    pub levelups_total: u32,
+    /// Buildings rebuilt in a newer era's style.
+    pub renewed_total: u32,
     rng: u64,
     search: Search,
     net: Net,
@@ -397,6 +452,8 @@ impl World {
             college_streak: 0,
             fires_total: 0,
             burned_total: 0,
+            levelups_total: 0,
+            renewed_total: 0,
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
                 let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -894,6 +951,8 @@ impl World {
         self.migration(&mut st);
         self.growth();
         self.aging();
+        self.levels();
+        self.renewal();
         self.fires(&mut st);
         self.budget(&mut st);
         self.finish_stats(&mut st);
@@ -1373,7 +1432,8 @@ impl World {
 
     /// Empty zoned lots sprout buildings when reachable and in demand.
     fn growth(&mut self) {
-        let era2 = self.era2();
+        // New buildings take up the motor-age style gradually after 1913.
+        let motor_p = ((self.year_f() - 1913.0) / 7.0).clamp(0.0, 1.0);
         let mut lots: Vec<usize> = (0..N)
             .filter(|&i| {
                 let t = &self.tiles[i];
@@ -1417,18 +1477,20 @@ impl World {
             if self.rand() > 0.35 {
                 continue;
             }
+            let era2 = self.rand() < motor_p;
             let kind = match zone {
                 Zone::Res if res_n > 0 => {
                     res_n -= 1;
-                    if era2 {
-                        BKind::Detached
-                    } else {
-                        let dense = self.frontage(i).any(|j| self.tiles[j].streetcar)
-                            || depots.iter().any(|&d| manhattan(d, i) <= 5)
-                            || within(i, 4).any(|(j, _)| {
-                                self.tiles[j].building.as_ref().is_some_and(|b| b.kind == BKind::Mill)
-                            });
-                        if dense { BKind::Tenement } else { BKind::Rowhouse }
+                    let dense = self.frontage(i).any(|j| self.tiles[j].streetcar)
+                        || depots.iter().any(|&d| manhattan(d, i) <= 5)
+                        || within(i, 4).any(|(j, _)| {
+                            self.tiles[j].building.as_ref().is_some_and(|b| matches!(b.kind, BKind::Mill | BKind::Factory))
+                        });
+                    match (era2, dense) {
+                        (true, true) if self.car_ready(i) => BKind::Apartment,
+                        (true, _) => BKind::Detached,
+                        (false, true) => BKind::Tenement,
+                        (false, false) => BKind::Rowhouse,
                     }
                 }
                 Zone::Ind if ind_n > 0 => {
@@ -1455,6 +1517,7 @@ impl World {
     /// Condition: age wears buildings down, rents pay for upkeep, empty
     /// buildings rot.
     fn aging(&mut self) {
+        let era2 = self.era2();
         let mut abandoned = 0;
         for t in self.tiles.iter_mut() {
             let desir = t.desir;
@@ -1466,6 +1529,9 @@ impl World {
             b.age_months += 1;
             let occ = b.occupancy();
             let mut dc = -0.0012 + 0.0016 * occ * (0.4 + desir) - 0.003 * crime; // vandalism
+            if era2 && b.kind.era() == Era::Rail {
+                dc -= 0.0006; // old fabric: costlier to keep up, and fewer want to
+            }
             if b.occ == 0 && b.age_months > 6 {
                 dc -= 0.006;
             }
@@ -1480,13 +1546,187 @@ impl World {
         }
     }
 
+    /// The world's current era: the motor age from 1915.
+    pub fn era(&self) -> Era {
+        if self.era2() { Era::Motor } else { Era::Rail }
+    }
+
+    /// A lot that works in the motor age: it fronts a wide road or has a
+    /// parking lot within three tiles.
+    pub fn car_ready(&self, i: usize) -> bool {
+        self.frontage(i).any(|j| self.tiles[j].wide)
+            || within(i, 3).any(|(j, _)| self.tiles[j].kind == Kind::Parking)
+    }
+
+    /// One line on a building's era and level, and what it's waiting for.
+    pub fn level_line(&self, i: usize) -> Option<String> {
+        let b = self.tiles[i].building.as_ref()?;
+        let stars = "*".repeat(b.level as usize);
+        let mut s = format!("Level {} {stars} ({} style)", b.level, b.kind.era().name());
+        if let Some(why) = self.level_blocker(i) {
+            if why != "top level" && why != "abandoned" && b.kind.era() >= self.era() {
+                s += &format!("\nNext level: {why}");
+            }
+        } else if b.level < MAX_LEVEL {
+            s += &format!("\nImproving: {}/{} months", b.streak, LEVEL_MONTHS[(b.level - 1) as usize]);
+        }
+        if b.kind.era() < self.era() {
+            match self.renewal_blocker(i) {
+                None => s += "\nDue to be rebuilt in the new style",
+                Some(why) => s += &format!("\nOld style. Not rebuilt: {why}"),
+            }
+        }
+        Some(s)
+    }
+
+    /// Why building i can't reach its next level, or None if it can.
+    pub fn level_blocker(&self, i: usize) -> Option<&'static str> {
+        let t = &self.tiles[i];
+        let b = t.building.as_ref()?;
+        if b.abandoned {
+            return Some("abandoned");
+        }
+        if b.level >= MAX_LEVEL {
+            return Some("top level");
+        }
+        if b.kind.era() < self.era() {
+            return Some("old style: can't improve until it's rebuilt for the new era");
+        }
+        let occ = b.occupancy();
+        let next = b.level + 1;
+        let zone = b.kind.zone();
+        if occ < if next == 2 { 0.8 } else { 0.9 } {
+            return Some(if zone == Zone::Res { "needs more residents" } else { "needs more workers" });
+        }
+        if b.condition < if next == 2 { 0.6 } else { 0.75 } {
+            return Some("needs better upkeep (condition)");
+        }
+        if t.crime_level > if next == 2 { 0.12 } else { 0.07 } {
+            return Some("too much crime");
+        }
+        if t.police < 0.2 {
+            return Some("needs police coverage");
+        }
+        match (zone, next) {
+            (Zone::Res, 2) if t.desir < 0.45 => Some("needs higher desirability"),
+            (Zone::Com, 2) if t.desir < 0.4 => Some("needs higher desirability"),
+            (Zone::Ind, 2) if t.access < 0.5 => Some("needs better access"),
+            (Zone::Res, 3) if t.desir < 0.6 => Some("needs higher desirability"),
+            (Zone::Res, 3) if t.school < 0.3 => Some("needs a school nearby"),
+            (Zone::Res, 3) if t.pollution > 0.35 => Some("too polluted"),
+            (Zone::Com, 3) if t.desir < 0.55 || t.access < 0.6 => Some("needs more desirability and access"),
+            (Zone::Ind, 3) if t.school < 0.25 => Some("needs schooled workers (school coverage)"),
+            (_, 3) if self.fire_unlocked && t.fire_cov < 0.3 => Some("needs fire coverage"),
+            _ => None,
+        }
+    }
+
+    /// Buildings improve within their era when they keep meeting the next
+    /// level's requirements, and slip back a level when they run down.
+    pub(crate) fn levels(&mut self) {
+        let mut ups = 0;
+        for i in 0..N {
+            let ok = self.level_blocker(i).is_none();
+            let t = &mut self.tiles[i];
+            let Some(b) = t.building.as_mut() else { continue };
+            if b.abandoned {
+                continue;
+            }
+            if b.level > 1 && b.condition < 0.3 {
+                b.level -= 1;
+                b.streak = 0;
+                b.cap = level_capacity(b.kind, b.level);
+                let lost = b.occ.saturating_sub(b.cap);
+                b.occ = b.occ.min(b.cap);
+                if b.kind.zone() == Zone::Res {
+                    self.housing_demand += lost as f32 * 0.5;
+                }
+                continue;
+            }
+            if !ok {
+                b.streak = 0;
+                continue;
+            }
+            b.streak += 1;
+            if b.streak >= LEVEL_MONTHS[(b.level - 1) as usize] {
+                b.level += 1;
+                b.streak = 0;
+                b.cap = level_capacity(b.kind, b.level);
+                b.condition = (b.condition + 0.1).min(1.0);
+                ups += 1;
+            }
+        }
+        self.levelups_total += ups;
+        if ups >= 3 {
+            self.say(&format!("{ups} buildings improved to a higher level"));
+        }
+    }
+
+    /// Why an older-era building isn't being rebuilt in the new style, or None.
+    pub fn renewal_blocker(&self, i: usize) -> Option<&'static str> {
+        let t = &self.tiles[i];
+        let b = t.building.as_ref()?;
+        if b.kind.era() >= self.era() || b.kind.successor().is_none() {
+            return Some("current style");
+        }
+        if self.year_f() < SHIFT_YEAR as f32 + 2.0 {
+            return Some("builders are still learning the new style");
+        }
+        let suits = match b.kind.zone() {
+            Zone::Ind => {
+                within(i, 2).any(|(j, _)| self.tiles[j].wide)
+                    || within(i, 6).any(|(j, _)| self.tiles[j].kind == Kind::Service(SKind::Port))
+            }
+            _ => self.car_ready(i),
+        };
+        if !suits {
+            return Some(match b.kind.zone() {
+                Zone::Ind => "lot doesn't suit trucks: needs a wide road within 2 tiles (or a port)",
+                _ => "lot doesn't suit cars: needs a wide road in front or parking within 3 tiles",
+            });
+        }
+        if !b.abandoned && b.condition >= 0.55 && b.occupancy() >= 0.6 {
+            return Some("still in good use");
+        }
+        if t.desir < 0.35 {
+            return Some("land isn't valuable enough to rebuild");
+        }
+        None
+    }
+
+    /// Older-era buildings on lots that suit the new era get torn down and
+    /// rebuilt in the new style, a few at a time, once they're worn or empty.
+    pub(crate) fn renewal(&mut self) {
+        let mut n = 0;
+        let cands: Vec<usize> = (0..N).filter(|&i| self.tiles[i].building.is_some() && self.renewal_blocker(i).is_none()).collect();
+        for i in cands {
+            if self.rand() > 0.06 {
+                continue;
+            }
+            let t = &mut self.tiles[i];
+            let old = t.building.take().unwrap();
+            let kind = old.kind.successor().unwrap();
+            let mut nb = Building::new(kind);
+            nb.occ = old.occ.min(nb.cap);
+            if kind.zone() == Zone::Res {
+                self.housing_demand += old.occ.saturating_sub(nb.occ) as f32;
+            }
+            t.building = Some(nb);
+            n += 1;
+        }
+        self.renewed_total += n;
+        if n > 0 {
+            self.say(&format!("{n} old building(s) rebuilt in the motor-age style"));
+        }
+    }
+
     fn budget(&mut self, st: &mut Stats) {
         let (mut inc, mut exp) = (0.0f64, 0.0f64);
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
-                    Zone::Res => inc += b.occ as f64 * 0.3 * (0.5 + t.desir as f64),
-                    _ => inc += b.occ as f64 * 0.18,
+                    Zone::Res => inc += b.occ as f64 * 0.3 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64),
+                    _ => inc += b.occ as f64 * 0.18 * (0.9 + 0.1 * b.level as f64),
                 }
             }
             inc += t.riders as f64 * 0.01; // fares (per rider per tile)

@@ -52,6 +52,30 @@ fn main() {
     if let Some(c) = &w.collapsed {
         println!("COLLAPSED: {c}");
     }
+    let mut lv = [[0u32; 3]; 2];
+    for t in &w.tiles {
+        if let Some(b) = &t.building
+            && !b.abandoned
+        {
+            lv[b.kind.era() as usize][(b.level - 1) as usize] += 1;
+        }
+    }
+    let mut why: std::collections::BTreeMap<&str, u32> = Default::default();
+    let mut lwhy: std::collections::BTreeMap<&str, u32> = Default::default();
+    for i in 0..N {
+        if let Some(b) = &w.tiles[i].building {
+            if b.kind.era() == Era::Rail {
+                *why.entry(w.renewal_blocker(i).unwrap_or("READY")).or_default() += 1;
+            }
+            *lwhy.entry(w.level_blocker(i).unwrap_or("LEVELLING")).or_default() += 1;
+        }
+    }
+    println!("renewal blockers (rail-era buildings): {why:?}");
+    println!("level blockers: {lwhy:?}");
+    println!(
+        "buildings by era/level: rail L1-3 {:?}, motor L1-3 {:?}; level-ups {}, rebuilt in new style {}",
+        lv[0], lv[1], w.levelups_total, w.renewed_total
+    );
     println!("{} months in {:.2}s, worst tick {:.1} ms", w.month, t0.elapsed().as_secs_f64(), worst_ms);
     for l in w.log.iter().rev().take(8).rev() {
         println!("  {l}");

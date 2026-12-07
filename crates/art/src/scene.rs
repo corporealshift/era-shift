@@ -63,15 +63,19 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     };
     let road = |t: &Tile| t.kind.is_road();
     let model = match (&t.building, t.kind) {
-        (Some(b), _) => match b.kind {
-            BKind::Rowhouse => Model::Rowhouse(variant(i)),
-            BKind::Tenement => Model::Tenement(variant(i)),
-            BKind::Detached => Model::Detached(variant(i)),
-            BKind::Mill => Model::Mill,
-            BKind::Factory => Model::Factory,
-            BKind::Shop => Model::Shop(variant(i)),
-            BKind::Store => Model::Store(variant(i)),
-        },
+        (Some(b), _) => {
+            let l = b.level.clamp(1, 3);
+            match b.kind {
+                BKind::Rowhouse => Model::Rowhouse(variant(i), l),
+                BKind::Tenement => Model::Tenement(variant(i), l),
+                BKind::Detached => Model::Detached(variant(i), l),
+                BKind::Apartment => Model::Apartment(variant(i), l),
+                BKind::Mill => Model::Mill(l),
+                BKind::Factory => Model::Factory(l),
+                BKind::Shop => Model::Shop(variant(i), l),
+                BKind::Store => Model::Store(variant(i), l),
+            }
+        }
         (None, Kind::Depot) => return Some((Model::Depot, face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing))),
         (None, Kind::Service(s)) => {
             let m = match s {
@@ -161,7 +165,7 @@ impl SceneState {
                     && matches!(b.kind, BKind::Mill | BKind::Factory)
                     && grow > 0.99
                 {
-                    let (stack, top) = if b.kind == BKind::Mill { ([0.32, 0.0, -0.34], 1.22) } else { ([-0.35, 0.0, -0.33], 0.82) };
+                    let (stack, top) = crate::models::stack_top(b.kind == BKind::Mill, b.level);
                     let base = add(c, rot_y(stack, yaw));
                     for k in 0..4 {
                         let ph = (time * 0.25 + k as f32 / 4.0 + hash01(i, 3)).fract();

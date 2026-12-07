@@ -148,6 +148,7 @@ fn building_color(k: BKind) -> Color {
         BKind::Rowhouse => Color::new(0.72, 0.36, 0.30, 1.0),
         BKind::Tenement => Color::new(0.56, 0.25, 0.22, 1.0),
         BKind::Detached => Color::new(0.93, 0.87, 0.72, 1.0),
+        BKind::Apartment => Color::new(0.86, 0.80, 0.66, 1.0),
         BKind::Mill => Color::new(0.42, 0.38, 0.34, 1.0),
         BKind::Factory => Color::new(0.58, 0.54, 0.48, 1.0),
         BKind::Shop => Color::new(0.33, 0.43, 0.70, 1.0),
@@ -885,6 +886,9 @@ impl Game {
                     let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };
                     line(&mut y, &format!("{} / {} {what}", b.occ, b.cap), WHITE);
                     line(&mut y, &format!("Condition {:.0}%  age {} yrs", b.condition * 100.0, b.age_months / 12), WHITE);
+                    for l in self.world.level_line(i).unwrap_or_default().lines() {
+                        line(&mut y, l, Color::new(0.95, 0.85, 0.55, 1.0));
+                    }
                     if b.kind.zone() == Zone::Res {
                         line(
                             &mut y,

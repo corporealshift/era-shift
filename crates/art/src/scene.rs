@@ -436,7 +436,7 @@ impl SceneState {
                     let jx = hash01(i, 20 + k as u32) * 0.84 - 0.42;
                     let jz = hash01(i, 30 + k as u32) * 0.84 - 0.42;
                     let (px, pz) = (c[0] + jx, c[2] + jz);
-                    let y = crate::terrain::ground_y(w, px, pz);
+                    let y = 0.0; // set on the ground by `lift`
                     let variety = if t.forest > 0.3 && (t.elev > 0.6 || hash01(i, 80 + k as u32) < 0.4) {
                         crate::models::CONIFERS[(hash(i, 90 + k as u32) % 2) as usize] as u32
                     } else if t.kind == Kind::Verge && hash01(i, 85) < 0.6 {
@@ -560,8 +560,7 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
             };
             if r < p {
                 let (px, pz) = (c[0] + hash01(i, 340 + k) * 0.9 - 0.45, c[2] + hash01(i, 350 + k) * 0.9 - 0.45);
-                let y = crate::terrain::ground_y(w, px, pz);
-                let mut inst = Instance::new(Model::Prop(kind), [px, y, pz], hash01(i, 360 + k) * 6.0);
+                let mut inst = Instance::new(Model::Prop(kind), [px, 0.0, pz], hash01(i, 360 + k) * 6.0);
                 let s = 0.8 + 0.8 * hash01(i, 370 + k);
                 inst.scale = [s, s, s];
                 out.push(inst);
@@ -591,4 +590,36 @@ mod prop_tests {
         assert!(poles > 20, "poles {poles}");
         assert!(country > 100, "country props {country}");
     }
+}
+
+/// Set everything on the land: buildings (and their smoke and flames) on a
+/// level pad at their lot's highest corner with a stone plinth showing on
+/// the downhill side; vehicles, people's things and trees on the ground or
+/// on a raised road's deck. Call once on the full list each frame.
+pub fn lift(w: &World, list: &mut Vec<Instance>) {
+    use crate::terrain::{surface_y, tile_corners};
+    let mut plinths = Vec::new();
+    for inst in list.iter_mut() {
+        let (x, z) = (inst.pos[0], inst.pos[2]);
+        if x < 0.0 || z < 0.0 || x >= W as f32 || z >= H as f32 {
+            continue;
+        }
+        let i = (z as usize) * W + x as usize;
+        let t = &w.tiles[i];
+        let on_lot = t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Depot);
+        let pad_model = inst.model.is_structure() || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
+        if pad_model && !t.kind.is_road() {
+            let (hi, lo) = tile_corners(w, i);
+            inst.pos[1] += hi;
+            if inst.model.is_structure() && hi - lo > 0.02 {
+                let c = tile_centre(i);
+                let mut p = Instance::new(Model::Plinth, [c[0], lo, c[2]], 0.0);
+                p.scale = [1.0, hi - lo, 1.0];
+                plinths.push(p);
+            }
+        } else if inst.model != Model::Ship {
+            inst.pos[1] += surface_y(w, x, z);
+        }
+    }
+    list.extend(plinths);
 }

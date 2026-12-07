@@ -106,6 +106,26 @@ impl Mesh {
     }
 
     /// Horizontal quad facing up.
+    /// Recompute flat normals for the triangles from index `from` on (after
+    /// their vertices were moved), keeping each face's outward side.
+    pub fn renormal(&mut self, from: usize) {
+        for tri in self.indices[from..].chunks(3).map(|c| [c[0] as usize, c[1] as usize, c[2] as usize]).collect::<Vec<_>>() {
+            let [a, b, c] = tri;
+            let mut n = cross(sub(self.positions[b], self.positions[a]), sub(self.positions[c], self.positions[a]));
+            if dot(n, n) < 1e-14 {
+                continue;
+            }
+            n = normalize(n);
+            // Keep the original facing.
+            if dot(n, self.normals[a]) < 0.0 {
+                n = scale(n, -1.0);
+            }
+            for v in tri {
+                self.normals[v] = n;
+            }
+        }
+    }
+
     pub fn flat(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
         self.quad_out([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], color, [0.5 * (x0 + x1), y - 1.0, 0.5 * (z0 + z1)]);
     }

@@ -156,16 +156,191 @@ const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
 /// meet there, so developed land, roads and water stay flat and hills only
 /// rise on open country.
 pub fn corner_h(w: &World, x: usize, z: usize) -> f32 {
-    let mut h = f32::MAX;
+    // The average of the tiles meeting there; flat at the water's edge and
+    // the map's edge.
+    let (mut sum, mut n) = (0.0, 0.0);
     for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         let (tx, tz) = (x as i32 - dx, z as i32 - dz);
         if tx < 0 || tz < 0 || tx >= W as i32 || tz >= H as i32 {
             return 0.0;
         }
         let t = &w.tiles[tz as usize * W + tx as usize];
-        h = h.min(if t.kind == Kind::Empty { t.elev } else { 0.0 });
+        if t.kind == Kind::Water || t.bridge {
+            return 0.0;
+        }
+        sum += t.elev;
+        n += 1.0;
     }
-    h
+    sum / n
+}
+
+/// Highest and lowest corner of a tile (building pads and foundations).
+pub fn tile_corners(w: &World, i: usize) -> (f32, f32) {
+    let (x, z) = (i % W, i / W);
+    let hs = [corner_h(w, x, z), corner_h(w, x + 1, z), corner_h(w, x, z + 1), corner_h(w, x + 1, z + 1)];
+    (hs.iter().copied().fold(f32::MIN, f32::max), hs.iter().copied().fold(f32::MAX, f32::min))
+}
+
+/// Height of a raised road's surface at (x, z) on deck tile i: level with
+/// its neighbours' decks at shared edges, meeting the ground where a ramp
+/// lands, flat toward sides with no road.
+pub fn deck_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
+    let d = w.tiles[i].deck.unwrap_or(0.0);
+    let (cx, cz) = ((i % W) as f32 + 0.5, (i / W) as f32 + 0.5);
+    let edge = |dx: i32, dz: i32| -> f32 {
+        let (nx, nz) = ((i % W) as i32 + dx, (i / W) as i32 + dz);
+        if nx < 0 || nz < 0 || nx >= W as i32 || nz >= H as i32 {
+            return d;
+        }
+        let j = nz as usize * W + nx as usize;
+        let u = &w.tiles[j];
+        if !u.kind.is_road() {
+            return d;
+        }
+        match u.deck {
+            Some(dj) => 0.5 * (d + dj),
+            None => ground_y(w, cx + 0.5 * dx as f32, cz + 0.5 * dz as f32),
+        }
+    };
+    let (u, v) = ((x - cx) * 2.0, (z - cz) * 2.0);
+    let hx = if u >= 0.0 { edge(1, 0) } else { edge(-1, 0) };
+    let hz = if v >= 0.0 { edge(0, 1) } else { edge(0, -1) };
+    d + (hx - d) * u.abs().min(1.0) + (hz - d) * v.abs().min(1.0)
+}
+
+/// Height a vehicle, lamp or person stands at: a raised deck where there is
+/// one, else the ground.
+pub fn surface_y(w: &World, x: f32, z: f32) -> f32 {
+    let (tx, tz) = (x.clamp(0.0, W as f32 - 0.001) as usize, z.clamp(0.0, H as f32 - 0.001) as usize);
+    let i = tz * W + tx;
+    if w.tiles[i].deck.is_some() && w.tiles[i].kind.is_road() { deck_y(w, i, x, z) } else { ground_y(w, x, z) }
+}
+
+/// A square-section beam from a to b (for trusses and bracing).
+fn beam(m: &mut Mesh, a: V3, b: V3, r: f32, color: Rgba) {
+    let d = normalize(sub(b, a));
+    let up = if d[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let s1 = scale(normalize(cross(d, up)), r);
+    let s2 = scale(normalize(cross(d, s1)), r);
+    let c = scale(add(a, b), 0.5);
+    let corners = [add(s1, s2), sub(s1, s2), scale(add(s1, s2), -1.0), sub(s2, s1)];
+    for k in 0..4 {
+        let (p, q) = (corners[k], corners[(k + 1) % 4]);
+        m.quad_out(add(a, p), add(a, q), add(b, q), add(b, p), color, c);
+    }
+}
+
+/// Piers, bents, trusses, slab and railings under and beside a raised deck.
+fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba) {
+    let t = &w.tiles[i];
+    let Some(_) = t.deck else { return };
+    let (x0, z0) = ((i % W) as f32, (i / W) as f32);
+    let (cx, cz) = (x0 + 0.5, z0 + 0.5);
+    let over_water = t.bridge;
+    let base = if over_water { SEABED_Y } else { ground_y(w, cx, cz) };
+    let along_x = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).any(|j| dir(i, j).1 == 0.0);
+    // Point on the deck centreline at offset s along the road, o across it.
+    let at = |s: f32, o: f32, dy: f32| -> V3 {
+        let (x, z) = if along_x { (cx + s, cz + o) } else { (cx + o, cz + s) };
+        [x, deck_y(w, i, x, z) + dy, z]
+    };
+    let hc = deck_y(w, i, cx, cz);
+    let (timber, iron, concrete) = (tint([0.40, 0.29, 0.19, 1.0]), tint([0.30, 0.20, 0.17, 1.0]), tint([0.72, 0.70, 0.66, 1.0]));
+    // Slab: the underside of the deck, and its edges.
+    let slab = match t.deck_style {
+        DeckStyle::TIMBER => darken(timber, 0.85),
+        DeckStyle::IRON => darken(iron, 0.9),
+        _ => concrete,
+    };
+    for k in 0..4 {
+        let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
+        let (a, b, c, d) = (at(s0, -0.46, -0.07), at(s1, -0.46, -0.07), at(s1, 0.46, -0.07), at(s0, 0.46, -0.07));
+        m.quad_out(a, b, c, d, slab, add(scale(add(a, c), 0.5), [0.0, 1.0, 0.0]));
+        for o in [-0.46f32, 0.46] {
+            let (p, q) = (at(s0, o, -0.07), at(s1, o, -0.07));
+            let (pt, qt) = (at(s0, o, 0.0), at(s1, o, 0.0));
+            m.quad_out(p, q, qt, pt, slab, at(0.5 * (s0 + s1), 0.0, -0.03));
+        }
+    }
+    if over_water {
+        m.flat(x0, z0, x0 + 1.0, z0 + 1.0, WATER_Y, tint(WATER));
+    }
+    match t.deck_style {
+        DeckStyle::TIMBER => {
+            // Trestle bents: posts, a cap, X-bracing every so often.
+            for s in [-0.25f32, 0.25] {
+                let top = at(s, 0.0, -0.07)[1];
+                if top - base < 0.05 {
+                    continue;
+                }
+                for o in [-0.32f32, -0.1, 0.1, 0.32] {
+                    let p = at(s, o, 0.0);
+                    let spread = if o.abs() > 0.3 { o.signum() * 0.06 * (top - base) } else { 0.0 };
+                    beam(m, [p[0] + if along_x { 0.0 } else { spread }, base, p[2] + if along_x { spread } else { 0.0 }], [p[0], top, p[2]], 0.018, timber);
+                }
+                let (l, r) = (at(s, -0.38, -0.07), at(s, 0.38, -0.07));
+                beam(m, l, r, 0.02, timber);
+                let mut y = base;
+                while y + 0.2 < top {
+                    let (a, b) = (at(s, -0.32, 0.0), at(s, 0.32, 0.0));
+                    beam(m, [a[0], y, a[2]], [b[0], (y + 0.3).min(top), b[2]], 0.01, timber);
+                    beam(m, [b[0], y, b[2]], [a[0], (y + 0.3).min(top), a[2]], 0.01, timber);
+                    y += 0.3;
+                }
+            }
+            // Plain timber guard rails.
+            for o in [-0.45f32, 0.45] {
+                beam(m, at(-0.5, o, 0.08), at(0.5, o, 0.08), 0.01, timber);
+                for s in [-0.4f32, 0.0, 0.4] {
+                    beam(m, at(s, o, 0.0), at(s, o, 0.08), 0.008, timber);
+                }
+            }
+        }
+        DeckStyle::IRON => {
+            // A masonry pier under the middle, a Pratt truss along each side.
+            let top = hc - 0.07;
+            if top > base + 0.02 {
+                let stone = tint([0.62, 0.58, 0.52, 1.0]);
+                let (a, b) = (at(-0.07, -0.4, 0.0), at(0.07, 0.4, 0.0));
+                m.cuboid([a[0].min(b[0]), base, a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], stone, stone);
+            }
+            for o in [-0.45f32, 0.45] {
+                let h = 0.24;
+                beam(m, at(-0.5, o, 0.0), at(0.5, o, 0.0), 0.012, iron);
+                beam(m, at(-0.5, o, h), at(0.5, o, h), 0.014, iron);
+                for k in 0..=4 {
+                    let s = -0.5 + 0.25 * k as f32;
+                    beam(m, at(s, o, 0.0), at(s, o, h), 0.009, iron);
+                    if k < 4 {
+                        let s2 = s + 0.25;
+                        let (lo, hi) = if s < 0.0 { (at(s2, o, 0.0), at(s, o, h)) } else { (at(s, o, 0.0), at(s2, o, h)) };
+                        beam(m, lo, hi, 0.007, iron);
+                    }
+                }
+            }
+            // Portal braces overhead.
+            beam(m, at(0.0, -0.45, 0.24), at(0.0, 0.45, 0.24), 0.01, iron);
+        }
+        _ => {
+            // Reinforced concrete: a round column with a hammerhead cap, and
+            // solid parapets with lamp standards.
+            let top = hc - 0.07;
+            if top > base + 0.02 {
+                m.cylinder(cx, cz, base, top - 0.05, 0.09, 12, concrete, concrete);
+                let (a, b) = (at(-0.1, -0.42, -0.12), at(0.1, 0.42, -0.07));
+                m.cuboid([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], concrete, concrete);
+            }
+            for o in [-0.46f32, 0.46] {
+                for k in 0..4 {
+                    let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
+                    let (p, q) = (at(s0, o, 0.0), at(s1, o, 0.0));
+                    let (pt, qt) = (at(s0, o, 0.07), at(s1, o, 0.07));
+                    m.quad_out(p, q, qt, pt, concrete, at(0.5 * (s0 + s1), 0.0, 0.03));
+                    m.quad_out(pt, qt, at(s1, o * 0.95, 0.07), at(s0, o * 0.95, 0.07), concrete, at(0.5 * (s0 + s1), o, -0.5));
+                }
+            }
+        }
+    }
 }
 
 /// Ground height under any point (bilinear across its tile).
@@ -204,6 +379,13 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
         };
         let base = if near_water(i) { mix(grass_color(i), SAND, 0.75) } else { grass_color(i) };
+        let v0 = m.positions.len();
+        let i0 = m.indices.len();
+        let mut road_range: Option<(usize, usize)> = None;
+        if t.deck.is_some() && !t.bridge {
+            // Ground under a viaduct or overpass, worn and in its shade.
+            m.flat(x0, z0, x1, z1, 0.0, tint(darken(mix(base, [0.45, 0.42, 0.34, 1.0], 0.3), 0.85)));
+        }
         match t.kind {
             Kind::Water => {
                 let shade = 0.92 + 0.08 * hash01(i, 2);
@@ -212,7 +394,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                 // the land's corner is cut back).
                 let bank = [0.55, 0.48, 0.36, 1.0];
                 for j in neighbors(i) {
-                    if w.tiles[j].kind == Kind::Water {
+                    if w.tiles[j].kind == Kind::Water || w.tiles[j].bridge {
                         continue;
                     }
                     let (dx, dz) = dir(i, j);
@@ -334,7 +516,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
             Kind::Road | Kind::Crossing | Kind::Depot | Kind::Rail => {
                 let road_like = t.kind.is_road() && t.kind != Kind::Depot;
-                if t.bridge {
+                if t.bridge && t.deck.is_none() {
                     // Water below, piers, a deck with sides; railings where the deck meets water.
                     let era2 = w.era2();
                     let (struct_col, rail_col) = if era2 { ([0.62, 0.60, 0.56, 1.0], [0.70, 0.68, 0.64, 1.0]) } else { ([0.36, 0.26, 0.18, 1.0], [0.30, 0.22, 0.15, 1.0]) };
@@ -363,6 +545,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                 if t.kind == Kind::Rail || t.kind == Kind::Depot {
                     m.flat(x0, z0, x1, z1, 0.0, tint(if t.kind == Kind::Depot { [0.62, 0.60, 0.56, 1.0] } else { base }));
                 }
+                let rv0 = m.positions.len();
                 if road_like {
                     let kind = surface(w, i);
                     let col = match kind {
@@ -437,12 +620,25 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         streetcar_rails(&mut m, cx, cz, &arms);
                     }
                 }
+                road_range = Some((rv0, m.positions.len()));
                 if t.kind.is_rail() {
                     let arms: Vec<(f32, f32)> = neighbors(i).filter(|&j| w.tiles[j].kind.is_rail()).map(|j| dir(i, j)).collect();
                     rails(&mut m, cx, cz, &arms, t.kind == Kind::Rail);
                 }
             }
         }
+        // Lay this tile's geometry over the hills: roads, rails, lots and
+        // pads follow the ground; a raised road rides its deck instead.
+        let draped = !matches!(t.kind, Kind::Water | Kind::Empty) && !(t.bridge && t.deck.is_none());
+        if draped {
+            for v in v0..m.positions.len() {
+                let p = m.positions[v];
+                let on_deck = t.deck.is_some() && road_range.is_some_and(|(a, b)| v >= a && v < b);
+                m.positions[v][1] += if on_deck { deck_y(w, i, p[0], p[2]) } else { ground_y(w, p[0], p[2]) };
+            }
+            m.renormal(i0);
+        }
+        deck_structure(&mut m, w, i, &tint);
     }
     // Seabed under the water so the coast has depth
     m.flat(0.0, 0.0, W as f32, H as f32, SEABED_Y, [0.18, 0.25, 0.28, 1.0]);

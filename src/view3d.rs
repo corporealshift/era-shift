@@ -220,6 +220,7 @@ impl View3D {
         }
         let mut list = self.scene.instances(w, ov, self.clock);
         list.extend(self.traffic.instances());
+        era_art::scene::lift(w, &mut list);
         self.draw_instances(&list);
         // Highlights
         for &i in cells {

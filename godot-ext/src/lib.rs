@@ -239,6 +239,8 @@ pub struct EraCity {
     variants: Option<u8>,
     /// `--tour`: seconds into a scripted camera flight (for recording video).
     tour: Option<f32>,
+    /// Road tool draws raised roads (Page Up / Page Down).
+    elevated: bool,
     ui_root: Option<Gd<Control>>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
@@ -295,6 +297,7 @@ impl INode3D for EraCity {
             gallery: false,
             variants: None,
             tour: None,
+            elevated: false,
             ui_root: None,
             offer_panel: None,
             offer_labels: Vec::new(),
@@ -390,6 +393,23 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3], 0.0, p[4]);
             }
         }
+        if args.iter().any(|a| a == "--bridges") {
+            let built = era_sim::mapgen::bridge_showcase(&mut self.world);
+            godot_print!("[bridges] crossings {:?}", built);
+            for (x, _) in &built {
+                let ys: Vec<usize> = (0..H).filter(|&y| self.world.tiles[idx(*x, y)].deck.is_some()).collect();
+                let top = ys.iter().map(|&y| self.world.tiles[idx(*x, y)].deck.unwrap()).fold(0.0f32, f32::max);
+                godot_print!("[bridges] column {x}: deck rows {:?}..{:?}, top {top:.2}", ys.first(), ys.last());
+            }
+            let months = arg("--grow").and_then(|s| s.parse::<u32>().ok()).unwrap_or(48);
+            for _ in 0..months {
+                self.world.tick();
+                if self.world.offer.is_some() {
+                    self.world.decline_offer();
+                }
+            }
+            self.terrain_key = None;
+        }
         if args.iter().any(|a| a == "--tour") {
             self.tour = Some(0.0);
         }
@@ -449,7 +469,7 @@ impl INode3D for EraCity {
                     } else if let Some(a) = self.drag.take() {
                         let b = self.pick(mb.get_position()).unwrap_or(a);
                         let cells = drag_cells(self.tool, a, b);
-                        let p = self.world.apply(self.tool, &cells);
+                        let p = self.world.apply(self.build_tool(), &cells);
                         self.synth.play(match (self.tool, p.ops.is_empty()) {
                             (_, true) => sound::Sfx::Denied,
                             (Tool::Bulldoze, _) => sound::Sfx::Bulldoze,
@@ -569,6 +589,11 @@ impl EraCity {
         if let Some(side) = self.side.as_mut() {
             side.set_visible(false);
         }
+    }
+
+    /// The tool to build with: the road tool raised when elevation is on.
+    fn build_tool(&self) -> Tool {
+        if self.tool == Tool::Road && self.elevated { Tool::ElevatedRoad } else { self.tool }
     }
 
     #[func]
@@ -1069,6 +1094,15 @@ impl EraCity {
                 let v = r.is_visible();
                 r.set_visible(!v);
             }
+        } else if key == Key::PAGEUP || key == Key::PAGEDOWN {
+            self.elevated = key == Key::PAGEUP;
+            self.select_tool(0);
+            self.synth.play(sound::Sfx::Click);
+            self.show_toast(if self.elevated {
+                "Road: ELEVATED. Drag from bank to bank or across a valley or the railway; the deck ramps up from both ends. Page Down for ground level."
+            } else {
+                "Road: ground level (Page Up for elevated roads and bridges)."
+            });
         } else if key == Key::F6 {
             self.tax_down();
         } else if key == Key::F7 {
@@ -1155,11 +1189,32 @@ impl EraCity {
         if d.y.abs() < 1e-6 {
             return None;
         }
-        let t = -o.y / d.y;
-        if t < 0.0 {
+        if d.y >= 0.0 {
             return None;
         }
-        let p = o + d * t;
+        // March down the ray from above the highest hill until it passes
+        // under the ground (or a deck), then refine.
+        let above = |p: Vector3| -> bool {
+            let inside = p.x >= 0.0 && p.z >= 0.0 && p.x < W as f32 && p.z < H as f32;
+            !inside || p.y > terrain::surface_y(&self.world, p.x, p.z)
+        };
+        let t0 = ((o.y - 5.0) / -d.y).max(0.0);
+        let t1 = o.y / -d.y + 0.5;
+        let (mut lo, mut hi) = (t0, t1);
+        let mut t = t0;
+        while t < t1 {
+            if !above(o + d * t) {
+                hi = t;
+                break;
+            }
+            lo = t;
+            t += 0.25;
+        }
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            if above(o + d * mid) { lo = mid } else { hi = mid }
+        }
+        let p = o + d * hi;
         (p.x >= 0.0 && p.z >= 0.0 && (p.x as usize) < W && (p.z as usize) < H).then(|| (p.x as usize, p.z as usize))
     }
 
@@ -1245,6 +1300,7 @@ impl EraCity {
             list.extend(gallery_instances());
         }
         list.extend(self.traffic.instances());
+        era_art::scene::lift(&self.world, &mut list);
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         for inst in &list {
             let (s, c) = inst.yaw.sin_cos();
@@ -1343,7 +1399,11 @@ impl EraCity {
             w.burned_total,
             st.service_upkeep,
             w.peak_pop,
-            self.tool.name(),
+            if self.tool == Tool::Road {
+                if self.elevated { "Road, ELEVATED (PgDn: ground)" } else { "Road (PgUp: elevated)" }
+            } else {
+                self.tool.name()
+            },
             if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
         );
         let hover = self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default();
@@ -1352,7 +1412,7 @@ impl EraCity {
         // Tooltip: cost and displacement of the current drag
         let tip = match (self.drag, self.hover) {
             (Some(a), Some(b)) => {
-                let p = w.plan(self.tool, &drag_cells(self.tool, a, b));
+                let p = w.plan(self.build_tool(), &drag_cells(self.tool, a, b));
                 let mut s = format!("{}  ${:.0}", self.tool.name(), p.cost);
                 if p.displaced > 0 {
                     s += &format!("\nDisplaces {} residents", p.displaced);
@@ -1474,6 +1534,12 @@ fn tile_text(w: &World, i: usize) -> String {
     let mut s = format!("({x},{y}) {head}\n");
     if t.kind.is_road() {
         s += &format!("Traffic {:.0}/{:.0}  x{:.1} travel time\n", t.vol, t.capacity(), t.congestion_factor());
+    }
+    if let Some(d) = t.deck {
+        let style = ["timber trestle", "iron truss", "concrete"][t.deck_style.min(2) as usize];
+        s += &format!("Raised {:.1} above ground, {style}\n", d - w.ground(i));
+    } else if w.ground(i) > 0.05 {
+        s += &format!("Height {:.1}, slope {:.1}\n", w.ground(i), w.slope(i));
     }
     if let Kind::Service(sk) = t.kind {
         s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());

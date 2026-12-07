@@ -36,6 +36,8 @@ pub enum Model {
     Tree(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
+    /// Stone foundation under a building on sloping ground: unit height.
+    Plinth,
     Car(u8),
     Truck,
     Wagon,
@@ -56,6 +58,34 @@ pub const BUILDING_VARIANTS: u8 = 8;
 pub const WORKS_VARIANTS: u8 = 4;
 
 impl Model {
+    /// Buildings and other structures that stand on a level pad.
+    pub fn is_structure(self) -> bool {
+        matches!(
+            self,
+            Model::Rowhouse(..)
+                | Model::Tenement(..)
+                | Model::Detached(..)
+                | Model::Apartment(..)
+                | Model::Mill(..)
+                | Model::Factory(..)
+                | Model::Shop(..)
+                | Model::Store(..)
+                | Model::Depot
+                | Model::Police
+                | Model::FireStation
+                | Model::School
+                | Model::College
+                | Model::Port
+                | Model::Ruin(_)
+                | Model::Park
+                | Model::Hospital
+                | Model::SteelWorks
+                | Model::RailYard
+                | Model::Fairground
+                | Model::Asylum
+        )
+    }
+
     pub fn all() -> Vec<Model> {
         let mut v = vec![
             Model::Depot,
@@ -98,6 +128,7 @@ impl Model {
                 ]);
             }
         }
+        v.push(Model::Plinth);
         for k in 0..PROPS {
             v.push(Model::Prop(k));
         }
@@ -145,6 +176,10 @@ impl Model {
             Model::Asylum => asylum(&mut m),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Prop(k) => prop(&mut m, k),
+            Model::Plinth => {
+                let stone = rgb(0.58, 0.54, 0.48);
+                m.cuboid(v(-0.47, 0.0, -0.47), v(0.47, 1.0, 0.47), stone, darken(stone, 0.8));
+            }
             Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck => truck(&mut m),
             Model::Wagon => wagon(&mut m),

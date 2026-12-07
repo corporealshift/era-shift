@@ -940,7 +940,7 @@ fn generated_maps_differ_and_are_playable() {
 }
 
 #[test]
-fn a_town_grows_on_a_generated_map_and_building_levels_hills() {
+fn a_town_grows_on_a_generated_map_and_building_clears_woods() {
     for seed in [3u64, 11, 29] {
         let mut w = World::generated(seed);
         let rail_y = (0..H).find(|&y| w.tiles[idx(5, y)].kind == Kind::Rail).unwrap() as i32;
@@ -956,7 +956,6 @@ fn a_town_grows_on_a_generated_map_and_building_levels_hills() {
         w.apply(Tool::Zone(Zone::Res), &row(3, 15, 30));
         for i in row(3, 15, 30) {
             if matches!(w.tiles[i].kind, Kind::Lot(_)) {
-                assert_eq!(w.tiles[i].elev, 0.0);
                 assert_eq!(w.tiles[i].forest, 0.0);
             }
         }
@@ -965,4 +964,75 @@ fn a_town_grows_on_a_generated_map_and_building_levels_hills() {
         }
         assert!(w.stats.pop > 30, "seed {seed}: pop {}", w.stats.pop);
     }
+}
+
+#[test]
+fn elevated_roads_climb_cross_over_and_ramp_down() {
+    let mut w = World::new(5);
+    w.money = 1e6;
+    // An overpass from (20,22) south over the railway (row 26) to (20,30).
+    let line: Vec<usize> = (22..=30).map(|y| idx(20, y)).collect();
+    let p = w.apply(Tool::ElevatedRoad, &line);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    let rail = idx(20, 26);
+    assert_eq!(w.tiles[rail].kind, Kind::Crossing);
+    let top = w.tiles[rail].deck.expect("the crossing is raised");
+    assert!(top >= DECK_CLEARANCE - 0.01, "deck {top}");
+    // Ramps: the ends stay on the ground, heights rise toward the middle.
+    assert!(w.tiles[idx(20, 22)].deck.is_none());
+    assert!(w.tiles[idx(20, 30)].deck.is_none());
+    let h = |y: usize| w.surface(idx(20, y));
+    assert!(h(23) < h(24) && h(24) <= h(26));
+    // Lots don't front the raised part; a raised crossing has no delay.
+    assert!(w.raised(rail));
+    w.tiles[idx(21, 26)].kind = Kind::Lot(Zone::Res);
+    assert!(w.frontage(idx(21, 26)).all(|j| j != rail));
+    // Bulldozing the deck over the rail leaves the railway.
+    let b = w.apply(Tool::Bulldoze, &[rail]);
+    assert!(b.note.is_none() || w.tiles[rail].kind.is_rail(), "{:?}", b.note);
+}
+
+#[test]
+fn viaducts_span_valleys_and_take_the_era_style() {
+    let mut w = World::new(6);
+    w.money = 1e6;
+    // A valley: high ground at both ends, a dip with a stream between.
+    for x in 10..=20 {
+        let d = (x as f32 - 15.0).abs();
+        w.tiles[idx(x, 40)].elev = (d * 0.3).min(1.5);
+    }
+    w.tiles[idx(15, 40)].kind = Kind::Water;
+    let line: Vec<usize> = (10..=20).map(|x| idx(x, 40)).collect();
+    w.apply(Tool::ElevatedRoad, &line);
+    let mid = idx(15, 40);
+    assert!(w.tiles[mid].bridge);
+    let deck = w.tiles[mid].deck.unwrap();
+    assert!(deck > 1.4, "the deck stays high across the valley: {deck}");
+    assert_eq!(w.tiles[mid].deck_style, DeckStyle::TIMBER);
+    // Later bridges are iron, then concrete.
+    w.month = (1905 - START_YEAR) as u32 * 12;
+    assert_eq!(w.deck_style_now(), DeckStyle::IRON);
+    w.month = (1920 - START_YEAR) as u32 * 12;
+    assert_eq!(w.deck_style_now(), DeckStyle::CONCRETE);
+    // Steep ground can't be zoned.
+    w.tiles[idx(30, 50)].elev = 2.0;
+    let z = w.apply(Tool::Zone(Zone::Res), &[idx(30, 50)]);
+    assert_eq!(z.note.as_deref(), Some("Too steep to build on"));
+}
+
+#[test]
+fn bridge_showcase_builds_raised_roads_on_generated_maps() {
+    let mut any = 0;
+    for seed in [1u64, 2, 5, 8] {
+        let mut w = World::generated(seed);
+        let built = mapgen::bridge_showcase(&mut w);
+        let decks = w.tiles.iter().filter(|t| t.deck.is_some()).count();
+        assert!(decks >= 3, "seed {seed}: {decks} decks");
+        any += built.len();
+        for _ in 0..24 {
+            w.tick();
+        }
+        assert!(w.collapsed.is_none());
+    }
+    assert!(any >= 3, "river crossings built: {any}");
 }

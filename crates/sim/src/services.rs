@@ -224,7 +224,8 @@ impl World {
     /// Road tiles reachable from a service within `limit` minutes.
     fn response(&self, src: usize, limit: f32) -> Vec<(usize, f32)> {
         let m = self.motor_share();
-        let cost = |i: usize| (HORSE_MIN * (1.0 - m) + self.net.car_cost[i] * m).min(3.0);
+        // Horses labour up hills far more than engines do.
+        let cost = |i: usize| (HORSE_MIN * (1.0 + 2.0 * self.grade(i).min(1.0)) * (1.0 - m) + self.net.car_cost[i] * m).min(3.0);
         let mut dist = vec![f32::INFINITY; N];
         let mut heap = BinaryHeap::new();
         for j in neighbors(src) {

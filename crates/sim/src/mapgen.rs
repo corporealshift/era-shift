@@ -186,6 +186,16 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
             w.tiles[i].forest *= 0.3;
         }
     }
+    // Flood specks of land left standing in the water.
+    for _ in 0..2 {
+        for i in 0..N {
+            if w.tiles[i].kind == Kind::Empty && traffic::neighbors(i).filter(|&j| w.tiles[j].kind == Kind::Water).count() >= 3 {
+                w.tiles[i].kind = Kind::Water;
+                w.tiles[i].elev = 0.0;
+                w.tiles[i].forest = 0.0;
+            }
+        }
+    }
     // Taper toward the map edges, then limit slopes so no hillside is a cliff.
     for i in 0..N {
         let (x, y) = (i % W, i / W);
@@ -219,4 +229,57 @@ fn playable(w: &World) -> bool {
     }
     let water = w.tiles.iter().filter(|t| t.kind == Kind::Water).count();
     good >= 220 && water < N / 3
+}
+
+/// A showcase for raised roads on a generated map: a road along the valley,
+/// three river crossings built in different eras (timber trestle, iron
+/// truss, concrete), an overpass over the railway, and homes on the hills.
+/// Returns the crossings built as (column, deck style).
+pub fn bridge_showcase(w: &mut World) -> Vec<(usize, u8)> {
+    let rail_y = (0..H).find(|&y| w.tiles[idx(5, y)].kind == Kind::Rail).unwrap_or(26);
+    let road_y = (0..H).find(|&y| w.tiles[idx(0, y)].kind == Kind::Road).unwrap_or(rail_y + 3);
+    let sea_north = w.tiles[idx(0, 0)].kind == Kind::Water;
+    let line = |x0: usize, y0: usize, x1: usize, y1: usize| drag_cells(Tool::Road, (x0, y0), (x1, y1));
+    w.money = 1e6;
+    let start = w.month;
+    // The country road runs the length of the valley.
+    w.apply(Tool::Road, &line(0, road_y, W - 1, road_y));
+    let mut built = Vec::new();
+    for (k, &x) in [14usize, 30, 46].iter().enumerate() {
+        // The river crossing this column, away from the sea.
+        let water: Vec<usize> = (2..H - 2)
+            .filter(|&y| w.tiles[idx(x, y)].kind == Kind::Water)
+            .filter(|&y| if sea_north { y > rail_y } else { y < rail_y })
+            .collect();
+        let (Some(&a), Some(&b)) = (water.first(), water.last()) else { continue };
+        if b - a > 8 {
+            continue; // a lake, not a river
+        }
+        let (from, to) = if a < road_y { (a.saturating_sub(4), b + 4) } else { (a - 4, (b + 4).min(H - 3)) };
+        w.month = [0, (1905 - START_YEAR) as u32 * 12, (1920 - START_YEAR) as u32 * 12][k];
+        w.apply(Tool::ElevatedRoad, &line(x, from, x, to));
+        // Join it to the valley road on the ground.
+        let near = if (from as i32 - road_y as i32).abs() < (to as i32 - road_y as i32).abs() { from } else { to };
+        w.apply(Tool::Road, &line(x, near, x, road_y));
+        built.push((x, w.deck_style_now()));
+        // Homes along the hillside road beyond the bridge.
+        let far = if near == from { to } else { from };
+        let (y0, y1) = if far < road_y { (far.saturating_sub(4), far) } else { (far, (far + 4).min(H - 2)) };
+        w.apply(Tool::Road, &line(x, y0, x, y1));
+        w.apply(Tool::Zone(Zone::Res), &line(x + 1, y0, x + 1, y1));
+        w.apply(Tool::Zone(Zone::Res), &line(x - 1, y0, x - 1, y1));
+    }
+    // An overpass over the railway, and a depot with mills by the line.
+    w.month = (1920 - START_YEAR) as u32 * 12;
+    let ox = 22;
+    w.apply(Tool::ElevatedRoad, &line(ox, rail_y - 4, ox, rail_y + 4));
+    w.month = start;
+    let side = if road_y > rail_y { 1i32 } else { -1 };
+    let dy = (rail_y as i32 + side) as usize;
+    w.apply(Tool::Depot, &[idx(36, dy)]);
+    w.apply(Tool::Road, &line(36, dy, 36, road_y));
+    w.apply(Tool::Zone(Zone::Ind), &line(37, dy, 44, dy));
+    w.apply(Tool::Zone(Zone::Res), &line(30, (road_y as i32 + side) as usize, 44, (road_y as i32 + side) as usize));
+    w.money = 20_000.0;
+    built
 }

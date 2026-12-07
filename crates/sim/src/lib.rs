@@ -210,6 +210,13 @@ pub struct Tile {
     /// A road carried over water; bulldozing it leaves water again.
     #[serde(default)]
     pub bridge: bool,
+    /// Height of a raised road deck (viaduct, overpass or high bridge),
+    /// in world units; None for roads on the ground.
+    #[serde(default)]
+    pub deck: Option<f32>,
+    /// How a raised deck was built (by the era it went up in): see `DeckStyle`.
+    #[serde(default)]
+    pub deck_style: u8,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -268,6 +275,8 @@ impl Tile {
             wide: false,
             streetcar: false,
             bridge: false,
+            deck: None,
+            deck_style: 0,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -320,6 +329,9 @@ pub enum Tool {
     Parking,
     RemoveRail,
     Service(SKind),
+    /// A road raised on a deck from one end of the drag to the other: a
+    /// viaduct across a valley, an overpass over the railway, a high bridge.
+    ElevatedRoad,
 }
 
 impl Tool {
@@ -357,6 +369,7 @@ impl Tool {
             Tool::Parking => "Parking lot",
             Tool::RemoveRail => "Remove rail",
             Tool::Service(s) => s.name(),
+            Tool::ElevatedRoad => "Elevated road",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -364,7 +377,7 @@ impl Tool {
     }
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
-        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail)
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad)
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
@@ -380,7 +393,27 @@ pub enum Op {
     Widen(usize),
     /// Carry a road over a water tile.
     Bridge(usize),
+    /// Raise a road on a deck at this height (making the tile a road, a
+    /// bridge over water, or an overpass over rail).
+    Deck(usize, f32),
 }
+
+/// Bridge and viaduct construction, by era: timber trestles in the early
+/// rail era, iron trusses from 1900, reinforced concrete in the motor age.
+pub struct DeckStyle;
+impl DeckStyle {
+    pub const TIMBER: u8 = 0;
+    pub const IRON: u8 = 1;
+    pub const CONCRETE: u8 = 2;
+}
+
+/// Clearance a raised road climbs to, and how fast its ramps climb per tile.
+pub const DECK_CLEARANCE: f32 = 0.7;
+pub const DECK_RAMP: f32 = 0.35;
+/// Below this height above the ground a deck is just a road on the ground.
+pub const DECK_MIN: f32 = 0.15;
+/// Ground steeper than this (height change to a neighbour) can't be built on.
+pub const MAX_BUILD_SLOPE: f32 = 0.9;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
@@ -675,7 +708,7 @@ impl World {
 
     /// Road tiles adjacent to a lot, which give it access.
     pub fn frontage(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        neighbors(i).filter(move |&j| self.tiles[j].kind.is_road())
+        neighbors(i).filter(move |&j| self.tiles[j].kind.is_road() && !self.raised(j))
     }
 
     fn has_parking_near(&self, i: usize) -> bool {
@@ -693,6 +726,44 @@ impl World {
             Some(b) if b.kind.zone() == Zone::Res => (60.0 + 25.0 * b.occ as f64, b.occ as u32, 0),
             Some(b) => (60.0 + 8.0 * b.occ as f64, 0, b.occ as u32),
             None => (10.0, 0, 0),
+        }
+    }
+
+    /// Ground height of a tile (water is at 0).
+    pub fn ground(&self, i: usize) -> f32 {
+        if self.tiles[i].kind == Kind::Water { 0.0 } else { self.tiles[i].elev }
+    }
+
+    /// Height a traveller is at on tile i: its deck if raised, else the ground.
+    pub fn surface(&self, i: usize) -> f32 {
+        self.tiles[i].deck.unwrap_or_else(|| self.ground(i))
+    }
+
+    /// Steepest climb to a road neighbour, for travel costs.
+    pub fn grade(&self, i: usize) -> f32 {
+        let h = self.surface(i);
+        neighbors(i).filter(|&j| self.tiles[j].kind.is_road()).map(|j| (self.surface(j) - h).abs()).fold(0.0, f32::max)
+    }
+
+    /// Steepest ground slope to any land neighbour (for building).
+    pub fn slope(&self, i: usize) -> f32 {
+        let h = self.ground(i);
+        neighbors(i).filter(|&j| self.tiles[j].kind != Kind::Water).map(|j| (self.ground(j) - h).abs()).fold(0.0, f32::max)
+    }
+
+    /// Whether a road tile is raised well above the ground (no lots front it).
+    pub fn raised(&self, i: usize) -> bool {
+        self.tiles[i].deck.is_some_and(|d| d - self.ground(i) > 0.3)
+    }
+
+    /// The deck style a bridge built now would get.
+    pub fn deck_style_now(&self) -> u8 {
+        if self.era2() {
+            DeckStyle::CONCRETE
+        } else if self.year() >= 1900 {
+            DeckStyle::IRON
+        } else {
+            DeckStyle::TIMBER
         }
     }
 
@@ -749,6 +820,40 @@ impl World {
                     }
                 }
             }
+            Tool::ElevatedRoad => {
+                let n = cells.len();
+                if n < 2 {
+                    p.note = Some("Drag an elevated road from one end to the other".into());
+                    return p;
+                }
+                let (ha, hb) = (self.surface(cells[0]), self.surface(cells[n - 1]));
+                for (k, &i) in cells.iter().enumerate() {
+                    let t = &self.tiles[i];
+                    let along = k as f32 / (n - 1) as f32;
+                    let ramp = (k.min(n - 1 - k) as f32 * DECK_RAMP).min(DECK_CLEARANCE);
+                    let g = self.ground(i);
+                    let deck = (ha + (hb - ha) * along + ramp).max(g + if k == 0 || k == n - 1 { 0.0 } else { 0.2 });
+                    let raised = deck - g >= DECK_MIN || t.kind == Kind::Water;
+                    let ok_kind = matches!(t.kind, Kind::Water | Kind::Road | Kind::Rail | Kind::Crossing) || self.empty_land(i);
+                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Depot | Kind::Parking) {
+                        p.note = Some("Something in the way: bulldoze it first".into());
+                        continue;
+                    }
+                    if !ok_kind {
+                        continue;
+                    }
+                    if raised {
+                        p.ops.push(Op::Deck(i, deck.max(if t.kind == Kind::Water { 0.3 } else { 0.0 })));
+                        p.cost += 40.0 + 300.0 * (deck - g).max(0.0) as f64 + if t.kind == Kind::Water { BRIDGE_COST } else { 0.0 };
+                    } else if self.empty_land(i) {
+                        p.ops.push(Op::Set(i, Kind::Road));
+                        p.cost += 40.0;
+                    } else if t.kind == Kind::Rail {
+                        p.ops.push(Op::Set(i, Kind::Crossing));
+                        p.cost += 60.0;
+                    }
+                }
+            }
             Tool::Depot => {
                 if let Some(&i) = cells.first() {
                     if !self.empty_land(i) {
@@ -765,6 +870,8 @@ impl World {
                 if let Some(&i) = cells.first() {
                     if !self.empty_land(i) {
                         p.note = Some(format!("{} needs clear land", s.name()));
+                    } else if self.slope(i) > MAX_BUILD_SLOPE {
+                        p.note = Some("Too steep to build on".into());
                     } else if !neighbors(i).any(|j| self.tiles[j].kind.is_road()) {
                         p.note = Some(format!("{} must face a road", s.name()));
                     } else if s == SKind::Port && !neighbors(i).any(|j| self.tiles[j].kind == Kind::Water) {
@@ -792,6 +899,10 @@ impl World {
                     let t = &self.tiles[i];
                     let ok = t.kind == Kind::Empty
                         || (matches!(t.kind, Kind::Lot(zz) if zz != z) && t.building.is_none());
+                    if ok && self.slope(i) > MAX_BUILD_SLOPE {
+                        p.note = Some("Too steep to build on".into());
+                        continue;
+                    }
                     if ok {
                         p.ops.push(Op::Set(i, Kind::Lot(z)));
                         p.cost += 5.0;
@@ -935,6 +1046,7 @@ impl World {
                     t.kind = k;
                     if !k.is_road() {
                         t.bridge = false;
+                        t.deck = None;
                     }
                     t.building = None;
                     t.eff_jobs = 0;
@@ -951,6 +1063,24 @@ impl World {
                     let t = &mut self.tiles[i];
                     t.kind = Kind::Road;
                     t.bridge = true;
+                }
+                Op::Deck(i, h) => {
+                    let style = self.deck_style_now();
+                    let t = &mut self.tiles[i];
+                    match t.kind {
+                        Kind::Water => {
+                            t.kind = Kind::Road;
+                            t.bridge = true;
+                        }
+                        Kind::Rail => t.kind = Kind::Crossing,
+                        Kind::Road | Kind::Crossing => {}
+                        _ => {
+                            t.kind = Kind::Road;
+                            t.building = None;
+                        }
+                    }
+                    t.deck = Some(h);
+                    t.deck_style = style;
                 }
             }
         }
@@ -1017,10 +1147,9 @@ impl World {
 
     /// Recompute which tiles are connected to the outside world.
     pub fn refresh_network(&mut self) {
-        // Building on land levels the hills and clears the woods for good.
+        // Building on land clears the woods for good (the hills stay).
         for t in self.tiles.iter_mut() {
             if t.kind != Kind::Empty {
-                t.elev = 0.0;
                 t.forest = 0.0;
             }
         }
@@ -1088,8 +1217,11 @@ impl World {
             self.net.road[i] = t.kind.is_road() && t.connected;
             self.net.tram[i] = self.net.road[i] && t.streetcar;
             let f = t.congestion_factor();
-            let crossing = if t.kind == Kind::Crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
-            self.net.car_cost[i] = CAR_MIN * f + crossing;
+            let level_crossing = t.kind == Kind::Crossing && t.deck.is_none();
+            let crossing = if level_crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
+            // Hills slow traffic: a steep street costs up to twice the time.
+            let climb = 1.0 + (self.grade(i) * 1.4).min(1.0);
+            self.net.car_cost[i] = CAR_MIN * f * climb + crossing;
             // Streetcars share the lane with cars; they jam with the traffic.
             self.net.ride_cost[i] = RIDE_MIN * f.min(4.0);
         }
@@ -2112,10 +2244,26 @@ pub fn drag_cells(tool: Tool, a: (usize, usize), b: (usize, usize)) -> Vec<usize
     if tool.is_single() {
         span(b, b);
     } else if tool.is_line() {
+        // In order from the start of the drag to its end (elevated roads
+        // ramp from the two ends).
         let (dx, dy) = (b.0 as i32 - a.0 as i32, b.1 as i32 - a.1 as i32);
         let corner = if dx.abs() >= dy.abs() { (b.0, a.1) } else { (a.0, b.1) };
-        span(a, corner);
-        span(corner, b);
+        let mut walk = |p: (usize, usize), q: (usize, usize)| {
+            let (mut x, mut y) = (p.0 as i32, p.1 as i32);
+            loop {
+                let i = idx(x as usize, y as usize);
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+                if (x, y) == (q.0 as i32, q.1 as i32) {
+                    break;
+                }
+                x += (q.0 as i32 - x).signum();
+                y += (q.1 as i32 - y).signum();
+            }
+        };
+        walk(a, corner);
+        walk(corner, b);
     } else {
         span(a, b);
     }

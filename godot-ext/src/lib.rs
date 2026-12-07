@@ -570,6 +570,8 @@ pub struct EraCity {
     speed_buttons: Vec<Gd<Button>>,
     // screenshots: (frames left, path)
     shot: Option<(u32, String)>,
+    /// `--orbit x,z,dist`: the tour slowly circles this valley point instead.
+    orbit: Option<(f32, f32, f32)>,
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
     gallery: bool,
@@ -679,6 +681,7 @@ impl INode3D for EraCity {
             speed_buttons: Vec::new(),
             shot: None,
             selftest: None,
+            orbit: None,
             gallery: false,
             later_gallery: false,
             tour_speed: 1,
@@ -989,6 +992,13 @@ impl INode3D for EraCity {
             }
             self.terrain_key = None;
         }
+        if let Some(spec) = arg("--orbit") {
+            let v: Vec<f32> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if v.len() == 3 {
+                self.orbit = Some((v[0] + OX as f32, v[1] + OY as f32, v[2]));
+                self.tour = Some(0.0);
+            }
+        }
         if args.iter().any(|a| a == "--tour") {
             self.tour = Some(0.0);
             self.tour_speed = arg("--tour-speed").and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -1155,6 +1165,17 @@ impl EraCity {
         let Some(t) = self.tour.as_mut() else { return };
         *t += dt;
         let t = *t;
+        if let Some((x, z, d)) = self.orbit {
+            self.target = Vector3::new(x, 0.0, z);
+            self.yaw = 0.4 + 0.1 * t;
+            self.pitch = 0.42 + 0.06 * (t * 0.2).sin();
+            self.dist = d;
+            // Time runs at 1x so people and traffic move.
+            if self.speed != 1 {
+                self.set_speed(1);
+            }
+            return;
+        }
         if self.later_gallery {
             // A slow orbit round the later-decade buildings.
             self.target = Vector3::new(20.0, 0.0, 41.0);

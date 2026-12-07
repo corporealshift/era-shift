@@ -113,7 +113,7 @@ impl World {
         if self.housing_demand < 5.0 && self.stats.vacancy > 0.05 {
             return;
         }
-        let motor = self.era() == Era::Motor;
+        let motor = self.era() != Era::Rail;
         let mut done: Vec<(BKind, BKind)> = Vec::new();
         for i in 0..N {
             if done.len() as u32 >= INFILL_MAX {

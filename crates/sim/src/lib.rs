@@ -40,6 +40,11 @@ pub const TAX_DESIRABILITY: f32 = 0.03;
 /// Cost of a road bridge, per water tile.
 pub const BRIDGE_COST: f64 = 350.0;
 pub const SHIFT_YEAR: i32 = 1915;
+/// The postwar boom and the modern city: new eras after the Depression.
+pub const POSTWAR_YEAR: i32 = 1945;
+pub const MODERN_YEAR: i32 = 1970;
+/// The game runs to the end of this year.
+pub const END_YEAR: i32 = 1979;
 /// Maximum one-way commute, minutes.
 pub const COMMUTE_BUDGET: f32 = 40.0;
 /// Extra minutes for a car commuter whose job has no parking nearby (era 2).
@@ -146,6 +151,8 @@ impl BKind {
 pub enum Era {
     Rail,
     Motor,
+    Postwar,
+    Modern,
 }
 
 impl Era {
@@ -153,6 +160,8 @@ impl Era {
         match self {
             Era::Rail => "rail era",
             Era::Motor => "motor age",
+            Era::Postwar => "postwar boom",
+            Era::Modern => "modern city",
         }
     }
 }
@@ -792,14 +801,33 @@ impl World {
             1.0
         } else if y < 1933.0 {
             1.0 - 0.38 * (y - CRASH_YEAR) / (1933.0 - CRASH_YEAR)
-        } else {
+        } else if y < POSTWAR_YEAR as f32 {
             (0.62 + 0.3 * (y - 1933.0) / 7.0).min(0.92)
+        } else if y < MODERN_YEAR as f32 {
+            // The postwar boom.
+            (0.92 + 0.2 * (y - POSTWAR_YEAR as f32) / 3.0).min(1.12)
+        } else {
+            // Stagflation: the boom cools.
+            (1.12 - 0.15 * (y - MODERN_YEAR as f32) / 5.0).max(0.97)
         }
+    }
+
+    /// Extra families arriving each step in the postwar baby boom: 5 from
+    /// 1946, fading out by 1965.
+    pub fn baby_boom(&self) -> f32 {
+        let y = self.year_f() - (POSTWAR_YEAR + 1) as f32;
+        if y < 0.0 { 0.0 } else { 5.0 * (1.0 - y / 19.0).max(0.0) }
     }
 
     /// Name of the era for the HUD.
     pub fn era_name(&self) -> &'static str {
-        if self.year_f() >= CRASH_YEAR {
+        if self.year() >= MODERN_YEAR {
+            "MODERN CITY"
+        } else if self.year() >= POSTWAR_YEAR {
+            "POSTWAR BOOM"
+        } else if self.year() >= 1940 {
+            "WAR YEARS"
+        } else if self.year_f() >= CRASH_YEAR {
             "DEPRESSION"
         } else if self.era2() {
             "MOTOR AGE"
@@ -813,7 +841,9 @@ impl World {
     }
     /// Share of households that own a car.
     pub fn car_share(&self) -> f32 {
-        ((self.year_f() - SHIFT_YEAR as f32) / 15.0).clamp(0.0, 1.0) * 0.7
+        let early = ((self.year_f() - SHIFT_YEAR as f32) / 15.0).clamp(0.0, 1.0) * 0.7;
+        // After the war nearly every household gets a car.
+        early + ((self.year_f() - POSTWAR_YEAR as f32) / 15.0).clamp(0.0, 1.0) * 0.22
     }
     /// Share of freight that moves by truck rather than rail.
     pub fn truck_share(&self) -> f32 {
@@ -958,7 +988,7 @@ impl World {
                         p.ops.push(Op::Buy(parcel));
                         p.cost = self.land_cost();
                         p.note = Some(match self.land_left() {
-                            Some(n) => format!("{n} purchase(s) left before {SHIFT_YEAR}"),
+                            Some(n) => format!("{n} purchase(s) left this era"),
                             None => "No limit but the price".into(),
                         });
                     }
@@ -1262,9 +1292,9 @@ impl World {
             match op {
                 Op::Demolish(i) => left += self.demolish(i),
                 Op::Set(i, k) => {
-                    let tech = self.tech_now();
+                    let tech = if let Kind::Service(s) = k { self.tech_for(s) } else { 0 };
                     let t = &mut self.tiles[i];
-                    t.tech = if matches!(k, Kind::Service(_)) { tech } else { 0 };
+                    t.tech = tech;
                     if k.is_road() && !t.kind.is_road() {
                         t.paved = modern::DIRT;
                     }
@@ -1286,7 +1316,9 @@ impl World {
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
                 Op::Modernise(i) => {
-                    self.tiles[i].tech = self.tech_now();
+                    if let Kind::Service(s) = self.tiles[i].kind {
+                        self.tiles[i].tech = self.tech_for(s);
+                    }
                 }
                 Op::Buy(parcel) => {
                     self.owned[parcel] = true;
@@ -1590,6 +1622,12 @@ impl World {
         }
         if m == 0 && y == SHIFT_YEAR - 1 {
             self.say("One year until the motor age. Think about which streets can be widened.");
+        }
+        if m == 0 && y == POSTWAR_YEAR {
+            self.say("1945: the postwar boom. Families want houses, cars and wide roads; radio dispatch, school buses and antibiotics make every service of 1915 look old. More land can be annexed.");
+        }
+        if m == 0 && y == MODERN_YEAR {
+            self.say("1970: the modern city. Computer dispatch, paramedics and container cranes; whatever the town hasn't kept up is a generation further behind. No limit on annexing land but the price.");
         }
         if m == 0 && y == SHIFT_YEAR {
             self.say("1915: the motor age. Car ownership climbs; trucks replace rail freight. New tools: Widen road, Parking lot, Remove rail.");
@@ -2142,7 +2180,7 @@ impl World {
             .iter()
             .filter(|t| t.kind == Kind::Service(SKind::College) && t.staff > 0)
             .count() as f32;
-        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + 3.0 * colleges) * self.economy();
+        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + self.baby_boom() + 3.0 * colleges) * self.economy();
         let mut arrivals = self.sround(base + pull);
         st.arrivals += arrivals;
         for (j, _) in vac {
@@ -2281,7 +2319,12 @@ impl World {
 
     /// The world's current era: the motor age from 1915.
     pub fn era(&self) -> Era {
-        if self.era2() { Era::Motor } else { Era::Rail }
+        match self.year() {
+            y if y >= MODERN_YEAR => Era::Modern,
+            y if y >= POSTWAR_YEAR => Era::Postwar,
+            y if y >= SHIFT_YEAR => Era::Motor,
+            _ => Era::Rail,
+        }
     }
 
     /// A lot that works in the motor age: it fronts a wide road or has a

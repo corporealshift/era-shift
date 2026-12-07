@@ -3,7 +3,8 @@
 //! The town's services and streets are built to the standard of their day,
 //! and the day moves on. Each service (police, fire, school, hospital,
 //! port) carries the technology it was built or last modernised to: 1885,
-//! 1900 or 1915 (the waterworks has its own table in `water`). Falling
+//! 1900, 1915, 1945 or 1970 (the waterworks has its own table in `water`
+//! and tops out at 1915's treatment plant). Falling
 //! behind costs coverage, and an unmodernised fire or police station still
 //! turns out with horses in the motor age. Modernising costs money twice:
 //! the refit, and higher running costs for modern equipment.
@@ -18,11 +19,14 @@
 use crate::*;
 
 /// Technology levels and the years they arrive.
-pub const TECH_YEARS: [i32; 3] = [START_YEAR, 1900, 1915];
+pub const TECH_YEARS: [i32; 5] = [START_YEAR, 1900, 1915, POSTWAR_YEAR, MODERN_YEAR];
+/// The highest technology level.
+pub const TOP_TECH: u8 = 4;
 /// Share of its normal coverage an outdated service gives, by eras behind.
-pub const BEHIND_EFF: [f32; 3] = [1.0, 0.6, 0.3];
-/// Upkeep multiplier by the technology a service runs.
-pub const TECH_UPKEEP: [f64; 3] = [1.0, 1.1, 1.25];
+pub const BEHIND_EFF: [f32; 5] = [1.0, 0.6, 0.3, 0.2, 0.15];
+/// Upkeep multiplier by the technology a service runs: each generation
+/// costs more to run.
+pub const TECH_UPKEEP: [f64; 5] = [1.0, 1.1, 1.25, 1.45, 1.7];
 /// Refit cost per era caught up, as a share of the build cost.
 pub const MODERNISE_SHARE: f64 = 1.0;
 
@@ -52,14 +56,14 @@ pub fn modernises(s: SKind) -> bool {
 
 /// What a service runs at each technology level.
 pub fn tech_name(s: SKind, tech: u8) -> &'static str {
-    let t = tech.min(2) as usize;
+    let t = tech.min(TOP_TECH) as usize;
     match s {
-        SKind::Fire => ["horse-drawn steam pumper", "fire alarm telegraph and ladder wagon", "motor fire engines"][t],
-        SKind::Police => ["foot patrols", "telephone call boxes", "motor patrol cars"][t],
-        SKind::School => ["one-room schoolhouse", "graded school", "high school with laboratories"][t],
-        SKind::Hospital => ["infirmary", "general hospital", "X-ray rooms and modern wards"][t],
-        SKind::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes"][t],
-        SKind::Waterworks => water::WATER_TECH_NAMES[t],
+        SKind::Fire => ["horse-drawn steam pumper", "fire alarm telegraph and ladder wagon", "motor fire engines", "radio-dispatched engines and ladder trucks", "computer dispatch and paramedics"][t],
+        SKind::Police => ["foot patrols", "telephone call boxes", "motor patrol cars", "two-way radio cars", "computer dispatch and 911"][t],
+        SKind::School => ["one-room schoolhouse", "graded school", "high school with laboratories", "consolidated school with buses", "comprehensive school with a gym and library"][t],
+        SKind::Hospital => ["infirmary", "general hospital", "X-ray rooms and modern wards", "antibiotics and surgical wings", "intensive care and scanners"][t],
+        SKind::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes"][t],
+        SKind::Waterworks => water::WATER_TECH_NAMES[t.min(2)],
         _ => "",
     }
 }
@@ -70,6 +74,12 @@ impl World {
         TECH_YEARS.iter().rposition(|&y| self.year() >= y).unwrap_or(0) as u8
     }
 
+    /// The best technology a service can have this year (the waterworks
+    /// stops at the 1915 treatment plant).
+    pub fn tech_for(&self, s: SKind) -> u8 {
+        if s == SKind::Waterworks { self.tech_now().min(2) } else { self.tech_now() }
+    }
+
     /// The best road surface available: setts any time, asphalt from 1915.
     pub fn surface_now(&self) -> u8 {
         if self.tech_now() >= 2 { ASPHALT } else { SETTS }
@@ -78,7 +88,7 @@ impl World {
     /// Eras a service is behind (0 when up to date or not a modernising service).
     pub fn behind(&self, i: usize) -> u8 {
         match self.tiles[i].kind {
-            Kind::Service(s) if modernises(s) || s == SKind::Waterworks => self.tech_now().saturating_sub(self.tiles[i].tech),
+            Kind::Service(s) if modernises(s) || s == SKind::Waterworks => self.tech_for(s).saturating_sub(self.tiles[i].tech),
             _ => 0,
         }
     }
@@ -86,7 +96,7 @@ impl World {
     /// Cost of bringing service `i` up to date (0 if it is).
     pub fn modernise_cost(&self, i: usize) -> f64 {
         let Kind::Service(s) = self.tiles[i].kind else { return 0.0 };
-        let now = self.tech_now();
+        let now = self.tech_for(s);
         let tech = self.tiles[i].tech;
         if tech >= now {
             return 0.0;
@@ -127,7 +137,7 @@ impl World {
             match t.kind {
                 Kind::Service(s) if modernises(s) || s == SKind::Waterworks => {
                     svc += 1.0;
-                    behind += self.behind(i) as f32 / 2.0;
+                    behind += (self.behind(i) as f32 / 2.0).min(1.0);
                 }
                 k if k.is_road() && k != Kind::Depot && t.connected => {
                     roads += 1.0;

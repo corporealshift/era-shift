@@ -168,7 +168,7 @@ fn water_policy(w: &mut World) {
         }
     }
     for i in existing {
-        if w.tiles[i].tech < w.tech_now() && w.money > 3000.0 {
+        if w.tiles[i].tech < w.tech_for(SKind::Waterworks) && w.money > 3000.0 {
             w.apply(Tool::Service(SKind::Waterworks), &[i]);
             godot_print!("[water] upgraded to tech {} in {}", w.tiles[i].tech, w.year());
         }
@@ -706,6 +706,10 @@ impl INode3D for EraCity {
                 self.traffic.update(&self.world, 1.0 / 30.0);
             }
             self.clock = 10.0;
+        }
+        // Jump the calendar without simulating (to look at a later era): --set-year Y.
+        if let Some(y) = arg("--set-year").and_then(|s| s.parse::<i32>().ok()) {
+            self.world.month = ((y - START_YEAR).max(0) * 12) as u32;
         }
         // Show a tool drag for screenshots: --preview x0,z0,x1,z1 (with the current tool).
         if let Some(v) = arg("--preview") {
@@ -1989,6 +1993,7 @@ impl EraCity {
             self.acc -= 1.0;
             n += 1;
             let era2_before = self.world.era2();
+            let era_before = self.world.era();
             let fire_before = self.world.fire_unlocked;
             let college_before = self.world.college_unlocked;
             let had_offer = self.world.offer.is_some();
@@ -2012,6 +2017,12 @@ impl EraCity {
                 self.synth.play(sound::Sfx::EraChime);
                 self.set_speed(0);
                 self.show_toast("1915: the motor age has arrived. Paused. New tools: 9 Widen, 0 Parking, - Unrail.");
+            } else if era_before != self.world.era() {
+                self.synth.play(sound::Sfx::EraChime);
+                self.set_speed(0);
+                let (title, line) = palette(ui_era(&self.world)).card;
+                let msg = format!("{}: {title}. {line}. Paused. Services are a generation behind: see the side panel.", self.world.year());
+                self.show_toast(&msg);
             }
             if !fire_before && self.world.fire_unlocked {
                 self.show_toast("Industry brings fire risk. Fire stations unlocked (X).");
@@ -2054,12 +2065,12 @@ impl EraCity {
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;
                 self.set_speed(0);
-                let msg = format!("1930 reached with {} residents (peak {}). The Depression has begun: play on to 1940.", self.world.stats.pop, self.world.peak_pop);
+                let msg = format!("1930 reached with {} residents (peak {}). The Depression has begun: play on to 1980.", self.world.stats.pop, self.world.peak_pop);
                 self.show_toast(&msg);
             }
-            if self.world.month == (1940 - 1885) * 12 {
+            if self.world.month == (END_YEAR + 1 - START_YEAR) as u32 * 12 {
                 self.set_speed(0);
-                let msg = format!("1940: you saw the town through rails, cars and the Depression. {} residents (peak {}), ${:.0} in the bank.", self.world.stats.pop, self.world.peak_pop, self.world.money);
+                let msg = format!("1980: you saw the town through rails, cars, the Depression, the boom and the modern city. {} residents (peak {}), ${:.0} in the bank.", self.world.stats.pop, self.world.peak_pop, self.world.money);
                 self.show_toast(&msg);
             }
         }
@@ -2547,13 +2558,13 @@ fn tile_text(w: &World, i: usize) -> String {
     if let Kind::Service(sk) = t.kind {
         s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());
         if era_sim::modern::modernises(sk) {
-            let tech = t.tech.min(2);
+            let tech = t.tech.min(era_sim::modern::TOP_TECH);
             s += &format!("Runs {} ({} standard)\n", era_sim::modern::tech_name(sk, tech), era_sim::modern::TECH_YEARS[tech as usize]);
             let behind = w.behind(i);
             if behind > 0 {
                 s += &format!(
                     "OUT OF DATE: coverage {:.0}%. Modernise to {} for ${:.0} ({} again)\n",
-                    era_sim::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0,
+                    era_sim::modern::BEHIND_EFF[behind.min(era_sim::modern::TOP_TECH) as usize] * 100.0,
                     era_sim::modern::tech_name(sk, w.tech_now()),
                     w.modernise_cost(i),
                     tool_key_label(Tool::Service(sk))
@@ -2565,7 +2576,7 @@ fn tile_text(w: &World, i: usize) -> String {
             let tech = t.tech.min(2) as usize;
             s += &format!("{} (built to {} standards)\n", WATER_TECH_NAMES[tech], WATER_TECH_YEARS[tech]);
             s += &format!("Mains reach {} tiles; pushes water {:.1} up\n", WATER_REACH[tech], WATER_HEAD[tech]);
-            let now = w.tech_now() as usize;
+            let now = w.tech_for(SKind::Waterworks) as usize;
             if now > tech {
                 s += &format!("Upgrade available: {} (${:.0}, G)\n", WATER_TECH_NAMES[now], WATER_UPGRADE_COST[now]);
             }
@@ -2621,7 +2632,7 @@ fn tile_text(w: &World, i: usize) -> String {
     if matches!(t.kind, Kind::Lot(Zone::Res)) {
         use era_sim::density::*;
         let lv = t.land_value;
-        let suits = w.home_for(i, w.era() == era_sim::Era::Motor);
+        let suits = w.home_for(i, w.era() != era_sim::Era::Rail);
         s += &format!("Land value {:.0}%: suits {}", lv * 100.0, suits.name().to_lowercase());
         if let Some(b) = &t.building
             && suits.capacity() > b.kind.capacity()

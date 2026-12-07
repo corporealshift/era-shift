@@ -1596,26 +1596,54 @@ fn a_new_town_owns_the_middle_and_buys_land_next_to_it() {
 #[test]
 fn each_era_allows_more_land_and_the_last_has_no_cap() {
     let mut w = World::generated(3);
-    w.money = 1e7;
-    let mut bought = 0;
-    for p in 0..land::PW * land::PH {
-        let i = land::parcel_tiles(p).next().unwrap();
-        if w.land_refused(p).is_none() && !w.apply(Tool::BuyLand, &[i]).ops.is_empty() {
-            bought += 1;
-        }
-    }
-    assert_eq!(bought, land::purchase_cap(Era::Rail).unwrap());
-    while !w.era2() {
-        w.month += 12;
-    }
-    // In the last era, everything can be bought in the end.
-    for _ in 0..4 {
-        for p in 0..land::PW * land::PH {
-            let i = land::parcel_tiles(p).next().unwrap();
-            if w.land_refused(p).is_none() {
-                w.apply(Tool::BuyLand, &[i]);
+    w.money = 1e8;
+    let buy_all = |w: &mut World| {
+        for _ in 0..4 {
+            for p in 0..land::PW * land::PH {
+                let i = land::parcel_tiles(p).next().unwrap();
+                if w.land_refused(p).is_none() {
+                    w.apply(Tool::BuyLand, &[i]);
+                }
             }
         }
+    };
+    for era in [Era::Rail, Era::Motor, Era::Postwar] {
+        while w.era() != era {
+            w.month += 12;
+        }
+        buy_all(&mut w);
+        assert_eq!(w.land_bought, land::purchase_cap(era).unwrap(), "{era:?}");
     }
+    while w.era() != Era::Modern {
+        w.month += 12;
+    }
+    assert!(land::purchase_cap(Era::Modern).is_none());
+    buy_all(&mut w);
     assert!(w.owned.iter().all(|&o| o));
+}
+
+#[test]
+fn each_new_era_puts_services_a_generation_behind() {
+    let mut w = World::new(1);
+    w.money = 1e6;
+    w.apply(Tool::Road, &rect(4, 34, 12, 34));
+    w.month = ((1944 - START_YEAR) * 12) as u32;
+    w.fire_unlocked = true;
+    w.apply(Tool::Service(SKind::Fire), &[idx(6, 35)]);
+    assert_eq!(w.tiles[idx(6, 35)].kind, Kind::Service(SKind::Fire));
+    w.apply(Tool::Service(SKind::Waterworks), &[idx(9, 35)]);
+    let fire = idx(6, 35);
+    let water = idx(9, 35);
+    assert_eq!(w.behind(fire), 0);
+    w.month = ((POSTWAR_YEAR - START_YEAR) * 12) as u32;
+    assert_eq!(w.era(), Era::Postwar);
+    assert_eq!(w.behind(fire), 1, "radio dispatch makes 1915 engines old");
+    assert_eq!(w.behind(water), 0, "the treatment plant is still the best there is");
+    assert!(w.modernise_cost(fire) > 0.0);
+    w.month = ((MODERN_YEAR - START_YEAR) * 12) as u32;
+    assert_eq!(w.behind(fire), 2);
+    w.apply(Tool::Service(SKind::Fire), &[fire]);
+    assert_eq!(w.behind(fire), 0);
+    assert!(w.car_share() > 0.85);
+    assert!(modern::tech_name(SKind::Police, w.tiles[fire].tech).len() > 0);
 }

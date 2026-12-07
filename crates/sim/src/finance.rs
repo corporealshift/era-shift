@@ -164,7 +164,7 @@ impl World {
             Kind::Empty | Kind::Verge if t.levee => u[0] += floods::LEVEE_UPKEEP,
             Kind::Service(s) => {
                 // Modern equipment costs more to run.
-                let full = if modern::modernises(s) { s.upkeep() * modern::TECH_UPKEEP[t.tech.min(2) as usize] } else { s.upkeep() };
+                let full = if modern::modernises(s) { s.upkeep() * modern::TECH_UPKEEP[t.tech.min(modern::TOP_TECH) as usize] } else { s.upkeep() };
                 u[3] += if budgeted(s) { full * self.service_budget as f64 } else { full };
                 if s == SKind::Waterworks {
                     u[3] += water::WATER_UPKEEP_EXTRA[t.tech.min(2) as usize];
@@ -200,7 +200,7 @@ impl World {
                     if !k.is_road() {
                         (t.wide, t.streetcar, t.paved, t.deck) = (false, false, 0, None);
                     }
-                    t.tech = self.tech_now();
+                    t.tech = if let Kind::Service(s) = k { self.tech_for(s) } else { 0 };
                 }
                 Op::Streetcar(_) => t.streetcar = true,
                 Op::Widen(_) => {
@@ -216,7 +216,11 @@ impl World {
                     t.deck_style = self.deck_style_now();
                 }
                 Op::Levee(_) => t.levee = true,
-                Op::Modernise(_) => t.tech = self.tech_now(),
+                Op::Modernise(_) => {
+                    if let Kind::Service(s) = t.kind {
+                        t.tech = self.tech_for(s);
+                    }
+                }
                 Op::Pave(_, to) => t.paved = to,
                 Op::Buy(_) => {}
             }

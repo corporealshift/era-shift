@@ -9,6 +9,8 @@ fn main() {
     let with_services = args.iter().any(|a| a == "services");
     let keep_up = args.iter().any(|a| a == "modern");
     let selective = args.iter().any(|a| a == "selective");
+    // Watches the outlook and uses taxes, service cuts and bonds.
+    let prudent = args.iter().any(|a| a == "prudent");
     let mut w = World::new(seed);
     if args.iter().any(|a| a == "scratch") {
         scratch_town(&mut w);
@@ -19,7 +21,8 @@ fn main() {
     let mut worst_ms = 0.0f64;
     let (mut fires, mut burned) = (0u32, 0u32);
     println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp crime fires burned tax");
-    while w.year() < 1941 && w.collapsed.is_none() {
+    let end = if args.iter().any(|a| a == "long") { END_YEAR + 1 } else { 1941 };
+    while w.year() < end && w.collapsed.is_none() {
         let t = Instant::now();
         w.tick();
         // The scripted mayor takes only federal relief.
@@ -35,6 +38,9 @@ fn main() {
         }
         if keep_up || selective {
             modernise(&mut w, selective);
+        }
+        if prudent {
+            prudent_mayor(&mut w);
         }
         if with_services {
             add_services(&mut w);
@@ -54,6 +60,10 @@ fn main() {
             // reset yearly counters after printing below
         }
         worst_ms = worst_ms.max(t.elapsed().as_secs_f64() * 1000.0);
+        if w.month % 60 == 0 && std::env::var("LEDGER").is_ok() {
+            let l: Vec<String> = w.ledger().lines().iter().map(|(n, v)| format!("{n} {v:.0}")).collect();
+            println!("  ledger {}: {}", w.year(), l.join(", "));
+        }
         if w.month % 12 == 0 {
             let s = &w.stats;
             let jam = w.tiles.iter().filter(|t| t.kind.is_road()).map(|t| t.congestion_factor()).fold(1.0, f32::max);
@@ -189,7 +199,7 @@ fn add_services(w: &mut World) {
         }
     }
     for i in existing {
-        if w.tiles[i].tech < w.tech_now() && w.money > 3000.0 {
+        if w.tiles[i].tech < w.tech_for(SKind::Waterworks) && w.money > 3000.0 {
             let p = w.apply(Tool::Service(SKind::Waterworks), &[i]);
             println!("  {} upgraded the waterworks: ${:.0}", w.date_string(), p.cost);
         }
@@ -235,5 +245,36 @@ fn modernise(w: &mut World, selective: bool) {
     if paved > 0 && w.month % 12 == 0 {
         let (cost, _, bad, roads) = w.modernise_bill();
         println!("  {} paving: {bad}/{roads} streets behind, bill ${cost:.0}", w.date_string());
+    }
+}
+
+/// A mayor who reads the treasurer's outlook: raises taxes when money is
+/// draining, cuts services and borrows in a crisis, and undoes it when the
+/// books recover.
+fn prudent_mayor(w: &mut World) {
+    let trend = w.trend();
+    let broke_soon = w.months_to_broke().is_some_and(|m| m < 36.0);
+    if w.month % 6 == 0 {
+        if broke_soon && w.tax_pct() < 16.0 {
+            w.adjust_tax(1.0);
+        } else if trend > 80.0 && w.money > 20000.0 && w.tax_pct() > 8.0 {
+            w.adjust_tax(-1.0);
+        }
+    }
+    if w.money < 1000.0 && trend < 0.0 {
+        if w.service_budget > 0.76 {
+            w.adjust_service_budget(-1);
+        }
+        if w.bond_refused().is_none() {
+            w.issue_bond();
+        }
+    }
+    if w.money > 12000.0 && trend > 0.0 {
+        if w.service_budget < 1.0 {
+            w.adjust_service_budget(1);
+        }
+        if w.debt() > 0.0 && w.money > 20000.0 {
+            w.repay_bond();
+        }
     }
 }

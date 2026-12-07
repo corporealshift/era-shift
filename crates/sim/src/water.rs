@@ -145,7 +145,7 @@ impl World {
         for t in self.tiles.iter_mut() {
             t.fouled = t.fouled.saturating_sub(1);
         }
-        let tech = self.tech_now();
+        let tech = self.tech_for(SKind::Waterworks);
         if self.month % 12 == 0 && tech > 0 && self.year() == WATER_TECH_YEARS[tech as usize] {
             let behind = self.tiles.iter().any(|t| t.kind == Kind::Service(SKind::Waterworks) && t.tech < tech);
             let what = if tech == 1 {

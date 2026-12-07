@@ -17,7 +17,9 @@ pub const LAND_COST_GROWTH: f64 = 1.3;
 pub fn purchase_cap(era: Era) -> Option<u32> {
     match era {
         Era::Rail => Some(3),
-        Era::Motor => None,
+        Era::Motor => Some(6),
+        Era::Postwar => Some(9),
+        Era::Modern => None,
     }
 }
 
@@ -86,7 +88,12 @@ impl World {
         if let Some(cap) = purchase_cap(self.era())
             && self.land_bought >= cap
         {
-            return Some(format!("The county allows no more annexations until {SHIFT_YEAR}"));
+            let next = match self.era() {
+                Era::Rail => SHIFT_YEAR,
+                Era::Motor => POSTWAR_YEAR,
+                _ => MODERN_YEAR,
+            };
+            return Some(format!("The county allows no more annexations until {next}"));
         }
         None
     }

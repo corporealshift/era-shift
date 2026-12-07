@@ -130,6 +130,8 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 }
                 SKind::Fairground => Model::Fairground,
                 SKind::Asylum => Model::Asylum,
+                SKind::Mall => Model::Mall(w.mall_dead() as u8),
+                SKind::TownCentre => Model::TownCentre,
             };
             m
         }

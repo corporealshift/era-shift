@@ -15,6 +15,10 @@ pub enum Model {
     /// Later styles of the motor-age kinds: (style 0..4, variant, level).
     /// Style 0 1940s-50s, 1 1960s-70s, 2 1980s-90s, 3 2000s-10s.
     House(u8, u8, u8),
+    /// Shopping mall: 0 trading, 1 dead.
+    Mall(u8),
+    /// Town centre on a redeveloped mall.
+    TownCentre,
     Block(u8, u8, u8),
     Retail(u8, u8, u8),
     Works(u8, u8, u8),
@@ -97,6 +101,8 @@ impl Model {
                 | Model::Shop(..)
                 | Model::Store(..)
                 | Model::House(..)
+                | Model::Mall(_)
+                | Model::TownCentre
                 | Model::Block(..)
                 | Model::Retail(..)
                 | Model::Works(..)
@@ -185,6 +191,7 @@ impl Model {
                 ]);
             }
         }
+        v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre]);
         for st in 0..LATER_STYLES {
             for k in 0..LATER_VARIANTS {
                 for l in 1..=3 {
@@ -228,6 +235,8 @@ impl Model {
             Model::Shop(v, l) => shop(&mut m, v, l),
             Model::Store(v, l) => store(&mut m, v, l),
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
+            Model::Mall(d) => mall(&mut m, d > 0),
+            Model::TownCentre => town_centre(&mut m),
             Model::Block(s, v, l) => later_block(&mut m, s, v, l),
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
             Model::Works(s, v, l) => later_works(&mut m, s, v, l),
@@ -4133,5 +4142,61 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 }
             }
         }
+    }
+}
+
+/// A shopping mall: 0 trading (anchor stores, a skylit atrium, a full
+/// lot), 1 dead (faded, signs gone, boarded doors, weeds in an empty lot).
+fn mall(m: &mut Mesh, dead: bool) {
+    let wall = if dead { rgb(0.66, 0.63, 0.58) } else { STUCCO[1] };
+    let (x0, x1, z0, z1) = (-0.47, 0.47, -0.47, -0.02);
+    m.cuboid(v(x0, 0.0, z0), v(x1, 0.2, z1), wall, TAR);
+    // Anchors at each end, a touch taller.
+    for (a, b, k) in [(x0, -0.22, 0usize), (0.22, x1, 2)] {
+        m.cuboid(v(a, 0.0, z0), v(b, 0.26, z1 + 0.02), mix(wall, TRIM, 0.3), TAR);
+        let sign = if dead { mix(wall, TAR, 0.2) } else { POP[k] };
+        m.block(v(a + 0.04, 0.19, z1 + 0.02), v(b - 0.04, 0.24, z1 + 0.026), sign);
+    }
+    // Atrium skylight and entrance.
+    m.gable(-0.16, z0 + 0.1, 0.16, z1 - 0.06, 0.2, 0.07, false, if dead { mix(GLASS, TAR, 0.5) } else { GLASS }, wall);
+    m.cuboid(v(-0.07, 0.0, z1), v(0.07, 0.17, z1 + 0.05), mix(wall, TRIM, 0.5), TAR);
+    m.block(v(-0.05, 0.0, z1 + 0.05), v(0.05, 0.11, z1 + 0.056), if dead { DARK_WOOD } else { GLASS });
+    m.block(v(-0.48, 0.0, 0.03), v(0.48, 0.005, 0.49), if dead { rgb(0.38, 0.38, 0.36) } else { LOT });
+    if dead {
+        for (x, z) in [(-0.3, 0.2), (0.12, 0.34), (0.36, 0.12), (-0.08, 0.42)] {
+            m.blob(v(x, 0.015, z), [0.04, 0.02, 0.03], LAWN);
+        }
+        m.block(v(0.36, 0.0, 0.4), v(0.38, 0.3, 0.42), TRIM);
+        m.block(v(0.3, 0.24, 0.395), v(0.44, 0.32, 0.425), rgb(0.5, 0.5, 0.48));
+    } else {
+        for k in 0..12u8 {
+            let x = -0.42 + 0.075 * k as f32;
+            later_car(m, x, 0.12 + 0.18 * (k % 2) as f32, true, k);
+        }
+        m.block(v(0.36, 0.0, 0.4), v(0.38, 0.36, 0.42), TRIM);
+        m.block(v(0.29, 0.28, 0.395), v(0.45, 0.38, 0.425), POP[1]);
+    }
+}
+
+/// A town centre on an old mall site: flats over shops round a square.
+fn town_centre(m: &mut Mesh) {
+    let fh = 0.17;
+    for (k, (x0, z0, x1, z1)) in [(-0.47, -0.47, -0.12, -0.05), (0.12, -0.47, 0.47, -0.05), (-0.47, 0.18, -0.2, 0.47), (0.2, 0.18, 0.47, 0.47)].into_iter().enumerate() {
+        let floors = 2 + (k % 2);
+        let h = fh * (floors + 1) as f32;
+        m.cuboid(v(x0, 0.0, z0), v(x1, fh, z1), DARK_WOOD, DARK_WOOD);
+        m.cuboid(v(x0, fh, z0), v(x1, h, z1), PANELS[k % 4], TAR);
+        m.windows(v(x0, fh, z0), v(x1, h, z1), floors, 3, 3, WINDOW);
+        m.block(v(x0 + 0.02, 0.01, z1), v(x1 - 0.02, fh - 0.03, z1 + 0.006), GLASS);
+    }
+    // The square: paving, trees, a fountain, café umbrellas.
+    m.block(v(-0.2, 0.0, -0.05), v(0.2, 0.006, 0.18), with([0.78, 0.74, 0.66, 1.0], mat::PAVING));
+    m.cylinder(0.0, 0.06, 0.0, 0.03, 0.05, 12, STONE, with([0.4, 0.6, 0.75, 1.0], mat::GLASS));
+    for (x, z) in [(-0.14, 0.12), (0.14, 0.12)] {
+        tree(m, 3, x, z, 0.35);
+    }
+    for (k, x) in [-0.08, 0.08].into_iter().enumerate() {
+        m.block(v(x - 0.004, 0.0, -0.01), v(x + 0.004, 0.07, 0.0), TRIM);
+        m.cone(x, -0.005, 0.06, 0.08, 0.04, 8, POP[k * 2]);
     }
 }

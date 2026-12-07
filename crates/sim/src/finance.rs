@@ -257,6 +257,11 @@ impl World {
             }
             if let Kind::Service(sk) = t.kind {
                 l.enterprise += sk.income(t.staff, self.fair_until.is_some());
+                l.enterprise += match sk {
+                    SKind::Mall => t.staff as f64 * malls::MALL_LEASE * self.mall_pull() as f64,
+                    SKind::TownCentre => t.staff as f64 * malls::CENTRE_LEASE,
+                    _ => 0.0,
+                };
             }
             l.repairs += self.tile_wear(t).2;
             let [streets, railway, tram, services] = self.tile_upkeep(t);

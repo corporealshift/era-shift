@@ -30,6 +30,11 @@ pub enum SKind {
     RailYard,
     Fairground,
     Asylum,
+    /// A shopping mall (from 1956): see `malls`.
+    Mall,
+    /// What a dead mall becomes when redeveloped: homes over shops round a
+    /// square.
+    TownCentre,
 }
 
 impl SKind {
@@ -66,6 +71,8 @@ impl SKind {
             SKind::RailYard => "Rail yard",
             SKind::Fairground => "Fairground",
             SKind::Asylum => "State asylum",
+            SKind::Mall => "Shopping mall",
+            SKind::TownCentre => "Town centre",
         }
     }
     pub fn build_cost(self) -> f64 {
@@ -78,6 +85,8 @@ impl SKind {
             SKind::Park => 250.0,
             SKind::Hospital => 2200.0,
             SKind::Waterworks => 1600.0,
+            SKind::Mall => 6000.0,
+            SKind::TownCentre => malls::REDEVELOP_COST,
             _ => 0.0,
         }
     }
@@ -91,6 +100,8 @@ impl SKind {
             SKind::Park => 4.0,
             SKind::Hospital => 35.0,
             SKind::Waterworks => 20.0,
+            SKind::Mall => 30.0,
+            SKind::TownCentre => 20.0,
             _ => 0.0,
         }
     }
@@ -109,6 +120,8 @@ impl SKind {
             SKind::RailYard => 60,
             SKind::Fairground => 30,
             SKind::Asylum => 50,
+            SKind::Mall => 80,
+            SKind::TownCentre => 40,
         }
     }
     /// Response / catchment time in minutes over the road network.
@@ -187,6 +200,8 @@ impl World {
             )),
             SKind::School if self.year() < SCHOOL_YEAR => Some(format!("Schools unlock in {SCHOOL_YEAR}")),
             SKind::Hospital if self.year() < HOSPITAL_YEAR => Some(format!("Hospitals unlock in {HOSPITAL_YEAR}")),
+            SKind::Mall if self.year() < malls::MALL_YEAR => Some(format!("Shopping malls arrive in {}", malls::MALL_YEAR)),
+            SKind::TownCentre => Some("Redevelop a dead mall to make a town centre (Mall tool on the mall)".into()),
             s if s.landmark() => Some("Landmarks only come through special offers".into()),
             SKind::College if !self.college_unlocked => Some(format!(
                 "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_MONTHS} months (now {} residents, {:.0}% crime, {}/{COLLEGE_MONTHS} months)",

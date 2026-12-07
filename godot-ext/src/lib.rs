@@ -57,7 +57,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 22] = [
+const TOOL_KEYS: [Key; 23] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -80,10 +80,11 @@ const TOOL_KEYS: [Key; 22] = [
     Key::G,
     Key::F,
     Key::J,
+    Key::K,
 ];
-const TOOL_LABELS: [&str; 22] = [
+const TOOL_LABELS: [&str; 23] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall",
 ];
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
@@ -149,7 +150,7 @@ fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
     ("Build", &[0, 1, 2, 3, 8, 9, 18, 21]),
     ("Zone", &[4, 5, 6, 20]),
-    ("Services", &[11, 12, 13, 14, 17, 16, 15, 19]),
+    ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 22]),
     ("Clear", &[7, 10]),
 ];
 const OVERLAY_KEYS: [Key; 11] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A];

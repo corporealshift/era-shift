@@ -342,6 +342,16 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.46, 0.1, 0.52, 0.76, ink);
             c.poly(&[(0.52, 0.1), (0.86, 0.2), (0.52, 0.32)], accent);
         }
+        // Mall: a long low block with a skylight and a shopping bag.
+        22 => {
+            c.rect(0.06, 0.5, 0.94, 0.86, with_alpha(ink, 0.55));
+            c.poly(&[(0.3, 0.5), (0.5, 0.36), (0.7, 0.5)], accent);
+            c.rect(0.42, 0.66, 0.58, 0.86, ink);
+            c.rect(0.12, 0.08, 0.4, 0.4, ink);
+            c.rect(0.18, 0.02, 0.2, 0.12, ink);
+            c.rect(0.32, 0.02, 0.34, 0.12, ink);
+            c.rect(0.18, 0.02, 0.34, 0.04, ink);
+        }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }
     c.finish()
@@ -351,7 +361,7 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
 mod tests {
     #[test]
     fn every_tool_draws_something() {
-        for k in 0..22 {
+        for k in 0..23 {
             let px = super::draw(k, [1.0; 4], [0.8, 0.6, 0.3, 1.0]);
             assert_eq!(px.len(), super::SIZE * super::SIZE * 4);
             let opaque = px.chunks(4).filter(|p| p[3] > 128).count();

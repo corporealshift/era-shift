@@ -16,6 +16,7 @@ pub mod density;
 pub mod modern;
 pub mod finance;
 pub mod land;
+pub mod malls;
 pub mod wear;
 use traffic::*;
 
@@ -435,7 +436,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -458,6 +459,7 @@ impl Tool {
         Tool::Service(SKind::Waterworks),
         Tool::Zone(Zone::Farm),
         Tool::BuyLand,
+        Tool::Service(SKind::Mall),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -1137,6 +1139,16 @@ impl World {
                     }
                 }
             }
+            Tool::Service(SKind::Mall) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(SKind::Mall)) => {
+                let i = cells[0];
+                if self.mall_dead() {
+                    p.ops.push(Op::Set(i, Kind::Service(SKind::TownCentre)));
+                    p.cost += malls::REDEVELOP_COST;
+                    p.note = Some("Redevelop the dead mall: flats over shops round a square".into());
+                } else {
+                    p.note = Some("The mall is still trading".into());
+                }
+            }
             Tool::Service(s) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(s)) && (modern::modernises(s) || s == SKind::Waterworks) => {
                 let i = cells[0];
                 let cost = self.modernise_cost(i);
@@ -1708,7 +1720,8 @@ impl World {
         }
         for i in 0..N {
             if let Kind::Service(s) = self.tiles[i].kind {
-                self.tiles[i].eff_jobs = if self.tiles[i].connected { s.staff() } else { 0 };
+                let jobs = if s == SKind::Mall { self.mall_jobs() } else { s.staff() };
+                self.tiles[i].eff_jobs = if self.tiles[i].connected { jobs } else { 0 };
                 continue;
             }
             let Some(b) = &self.tiles[i].building else {
@@ -1984,6 +1997,7 @@ impl World {
         let (_, food_share, food_matters) = self.food();
         let backward = self.backwardness();
         let tax_pts = self.tax_felt();
+        let mall_list = self.malls();
         let era2 = self.era2();
         let cs = self.car_share();
         // Access field: time from any home to the nearest workplace and back.
@@ -2115,6 +2129,10 @@ impl World {
             // age; in the motor age dirt and setts are a nuisance.
             // Potholes and ruts out front.
             d -= wear::WORN_DESIR * self.frontage_wear(i);
+            // Malls drain main street; dead ones blight; town centres lift.
+            if !mall_list.is_empty() {
+                d += self.mall_desir(i, &mall_list);
+            }
             if let Some(surf) = self.frontage_surface(i) {
                 if era2 {
                     d -= modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);

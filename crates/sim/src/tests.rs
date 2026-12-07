@@ -1699,3 +1699,35 @@ fn high_taxes_drive_people_off_even_in_a_healthy_town() {
     assert!((h as f32) < b as f32 * 0.93, "16% should cost people: {h} vs {b}");
     assert!(l >= b, "8% draws people: {l} vs {b}");
 }
+
+#[test]
+fn malls_rise_drain_main_street_die_and_are_redeveloped() {
+    let mut w = World::new(1);
+    demo_town(&mut w);
+    w.money = 1e6;
+    // Too early for a mall.
+    let spot = (0..N).find(|&i| w.plan(Tool::Service(SKind::Police), &[i]).note.is_none() && !w.plan(Tool::Service(SKind::Police), &[i]).ops.is_empty()).unwrap();
+    assert!(w.tool_locked(Tool::Service(SKind::Mall)).is_some());
+    w.month = ((1962 - START_YEAR) * 12) as u32;
+    assert!(w.tool_locked(Tool::Service(SKind::Mall)).is_none());
+    let p = w.apply(Tool::Service(SKind::Mall), &[spot]);
+    assert!(!p.ops.is_empty(), "{:?}", p.note);
+    // Shops near it lose trade while it thrives.
+    let shop = (0..N).find(|&i| w.tiles[i].zone() == Some(Zone::Com) && {
+        let (x, y) = ((i % W) as i32, (i / W) as i32);
+        (x - (spot % W) as i32).abs().max((y - (spot / W) as i32).abs()) <= 8
+    });
+    let malls = w.malls();
+    if let Some(s) = shop {
+        assert!(w.mall_desir(s, &malls) < 0.0, "main street drained");
+    }
+    w.month = ((1985 - START_YEAR) * 12) as u32;
+    assert!(w.mall_jobs() == SKind::Mall.staff() && !w.mall_dead());
+    // Still trading: the tool won't redevelop it.
+    assert!(w.plan(Tool::Service(SKind::Mall), &[spot]).ops.is_empty());
+    w.month = ((2010 - START_YEAR) * 12) as u32;
+    assert!(w.mall_dead() && w.mall_jobs() < SKind::Mall.staff() / 2);
+    let p = w.apply(Tool::Service(SKind::Mall), &[spot]);
+    assert!(!p.ops.is_empty(), "{:?}", p.note);
+    assert_eq!(w.tiles[spot].kind, Kind::Service(SKind::TownCentre));
+}

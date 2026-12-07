@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 22] = [
+const TOOL_KEYS: [KeyCode; 23] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -67,11 +67,12 @@ const TOOL_KEYS: [KeyCode; 22] = [
     KeyCode::G,
     KeyCode::F,
     KeyCode::J,
+    KeyCode::K,
 ];
-const TOOL_KEY_LABELS: [&str; 22] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J"];
-const TOOL_SHORT: [&str; 22] = [
+const TOOL_KEY_LABELS: [&str; 23] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J", "K"];
+const TOOL_SHORT: [&str; 23] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land",
+    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land", "Mall",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -88,6 +89,8 @@ fn service_color(s: SKind) -> Color {
         SKind::RailYard => Color::new(0.45, 0.40, 0.35, 1.0),
         SKind::Fairground => Color::new(0.95, 0.80, 0.40, 1.0),
         SKind::Asylum => Color::new(0.50, 0.48, 0.45, 1.0),
+        SKind::Mall => Color::new(0.85, 0.45, 0.60, 1.0),
+        SKind::TownCentre => Color::new(0.55, 0.70, 0.45, 1.0),
     }
 }
 
@@ -105,6 +108,8 @@ fn service_letter(s: SKind) -> &'static str {
         SKind::RailYard => "Y",
         SKind::Fairground => "E",
         SKind::Asylum => "A",
+        SKind::Mall => "$",
+        SKind::TownCentre => "T",
     }
 }
 

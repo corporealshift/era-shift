@@ -19,8 +19,13 @@ pub enum OfferKind {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub kind: OfferKind,
-    /// Tile the landmark would stand on, or the highway's row.
+    /// Tile the landmark would stand on (its footprint's corner), or the
+    /// highway's row.
     pub site: usize,
+    /// The landmark's footprint (0 = one tile, as offers made before
+    /// footprints).
+    #[serde(default)]
+    pub foot: [u8; 2],
     /// Month the offer was made; it lapses after `OFFER_MONTHS`.
     pub month: u32,
 }
@@ -33,6 +38,16 @@ pub const FAIR_MONTHS: u32 = 18;
 pub const FAIR_CLEANUP: f64 = 4000.0;
 
 impl OfferKind {
+    /// The landmark this offer builds, if it builds one.
+    pub fn landmark(self) -> Option<SKind> {
+        match self {
+            OfferKind::RailYard => Some(SKind::RailYard),
+            OfferKind::SteelWorks => Some(SKind::SteelWorks),
+            OfferKind::Asylum => Some(SKind::Asylum),
+            OfferKind::WorldsFair => Some(SKind::Fairground),
+            _ => None,
+        }
+    }
     pub const ALL: [OfferKind; 7] = [
         OfferKind::RailYard,
         OfferKind::StreetcarFranchise,
@@ -134,7 +149,7 @@ impl World {
         };
         match k {
             OfferKind::RailYard if y >= 1890 && pop >= 400 && has_depot => {
-                let sites = self.open_sites().into_iter().filter(|&i| neighbors(i).any(|j| self.tiles[j].kind == Kind::Rail)).collect();
+                let sites = self.open_sites().into_iter().filter(|&i| neighbors(i).any(|j| self.tiles[j].kind == Kind::Rail)).filter_map(|i| self.offer_fit(SKind::RailYard, i).map(|s| s.anchor)).collect();
                 by_dist(sites, false)
             }
             OfferKind::StreetcarFranchise if (1890..1913).contains(&y) && pop >= 500 && has_depot => {
@@ -144,24 +159,24 @@ impl World {
             OfferKind::SteelWorks if y >= 1895 && pop >= 600 && self.ind_jobs() >= 120 => {
                 // Not crowded onto the same street as another big employer.
                 let crowded = |i: usize| {
-                    within(i, 2).any(|(j, _)| matches!(self.tiles[j].kind, Kind::Service(SKind::RailYard | SKind::Port | SKind::SteelWorks)))
+                    within(i, 3).any(|(j, _)| matches!(self.service_at(j), Some(SKind::RailYard | SKind::Port | SKind::SteelWorks)))
                 };
-                let sites = self.open_sites().into_iter().filter(|&i| near_rail(i, 2) && res_near(i, 3) <= 2 && !crowded(i)).collect();
+                let sites = self.open_sites().into_iter().filter(|&i| near_rail(i, 2) && res_near(i, 3) <= 2 && !crowded(i)).filter_map(|i| self.offer_fit(SKind::SteelWorks, i).map(|s| s.anchor)).collect();
                 by_dist(sites, false)
             }
             OfferKind::Asylum if y >= 1895 && pop >= 700 => {
-                let sites: Vec<usize> = self.open_sites().into_iter().filter(|&i| manhattan(i, centre) <= 18).collect();
+                let sites: Vec<usize> = self.open_sites().into_iter().filter(|&i| manhattan(i, centre) <= 18).filter_map(|i| self.offer_fit(SKind::Asylum, i).map(|s| s.anchor)).collect();
                 by_dist(sites, true)
             }
             OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => {
-                let sites = self.open_sites().into_iter().filter(|&i| res_near(i, 4) >= 2).collect();
+                let sites = self.open_sites().into_iter().filter(|&i| res_near(i, 4) >= 2).filter_map(|i| self.offer_fit(SKind::Fairground, i).map(|s| s.anchor)).collect();
                 by_dist(sites, false)
             }
             OfferKind::Highway if y >= 1922 && self.car_share() >= 0.35 => {
                 // The row through the most town that has no water, depots or services on it.
                 (8..H - 12)
                     .filter(|&r| {
-                        (0..W).all(|x| !matches!(self.tiles[idx(x, r)].kind, Kind::Water | Kind::Depot | Kind::Service(_)))
+                        (0..W).all(|x| !matches!(self.tiles[idx(x, r)].kind, Kind::Water | Kind::Depot | Kind::Service(_) | Kind::Annex(_)))
                             && (0..W).filter(|&x| matches!(self.tiles[idx(x, r)].kind, Kind::Rail | Kind::Crossing)).count() <= 2
                     })
                     .max_by_key(|&r| {
@@ -224,7 +239,8 @@ impl World {
             }
             if let Some(site) = self.offer_site(k) {
                 self.offers_made.push(k);
-                self.offer = Some(Offer { kind: k, site, month: self.month });
+                let foot = k.landmark().and_then(|s| self.offer_fit(s, site)).map(|st| [st.w as u8, st.h as u8]).unwrap_or([0, 0]);
+                self.offer = Some(Offer { kind: k, site, foot, month: self.month });
                 self.say(&format!("OFFER: {}. Accept or decline.", k.title()));
                 return;
             }
@@ -236,7 +252,11 @@ impl World {
         let Some(o) = self.offer.take() else { return };
         self.offers_taken.push(o.kind);
         let place = |w: &mut World, s: SKind| {
-            w.tiles[o.site] = Tile::new(Kind::Service(s));
+            let f = o.foot;
+            let site = footprint::Site { anchor: o.site, w: (f[0] as usize).max(1), h: (f[1] as usize).max(1) };
+            // Land may have been built on since the offer: fit it again.
+            let site = if w.offer_fit(s, o.site) == Some(site) { site } else { w.offer_fit(s, o.site).unwrap_or(footprint::Site { anchor: o.site, w: 1, h: 1 }) };
+            w.put_service(s, site);
             w.refresh_network();
         };
         match o.kind {

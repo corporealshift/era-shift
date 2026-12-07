@@ -141,6 +141,96 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     Some((model, face(&road)))
 }
 
+
+/// How a multi-tile building is laid out on its footprint.
+pub struct Layout {
+    /// Where the main model stands, how big (in tiles) and which way it faces.
+    pub centre: V3,
+    pub size: f32,
+    pub yaw: f32,
+    /// The rest of the footprint: model, tile centre, yaw.
+    pub extras: Vec<(Model, V3, f32)>,
+}
+
+/// The layout of the building anchored at a, if it covers more than a tile.
+pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
+    use crate::models::*;
+    let Kind::Service(s) = w.tiles[a].kind else { return None };
+    let site = w.site_of(a);
+    if site.w * site.h <= 1 {
+        return None;
+    }
+    let tiles: Vec<usize> = site.tiles().collect();
+    let inside = |x: i32, z: i32| {
+        x >= 0 && z >= 0 && (x as usize) < W && (z as usize) < H && tiles.contains(&idx(x as usize, z as usize))
+    };
+    let at = |x: i32, z: i32| -> Option<&Tile> {
+        (x >= 0 && z >= 0 && (x as usize) < W && (z as usize) < H).then(|| &w.tiles[idx(x as usize, z as usize)])
+    };
+    // Quays and sidings: the same model down the whole frontage, each
+    // facing the water or the line.
+    if matches!(s, SKind::Port | SKind::RailYard) {
+        let feat = |t: &Tile| if s == SKind::Port { t.kind == Kind::Water } else { t.kind.is_rail() };
+        let mut extras = Vec::new();
+        for &j in &tiles[1..] {
+            let (x, z) = ((j % W) as i32, (j / W) as i32);
+            let face = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+                .into_iter()
+                .find(|&(dx, dz)| !inside(x + dx, z + dz) && at(x + dx, z + dz).is_some_and(feat))
+                .map(|(dx, dz)| (dx as f32).atan2(dz as f32))
+                .unwrap_or(yaw);
+            extras.push((model, tile_centre(j), face));
+        }
+        return Some(Layout { centre: tile_centre(a), size: 1.0, yaw, extras });
+    }
+    let (sw, sh) = (site.w as i32, site.h as i32);
+    let sq = sw.min(sh);
+    let (ax, az) = ((a % W) as i32, (a / W) as i32);
+    let road = |x: i32, z: i32| !inside(x, z) && at(x, z).is_some_and(|t| t.kind.is_road());
+    // Road tiles along each side of a square (x0, z0, size n): S, E, N, W.
+    let sides = |x0: i32, z0: i32, n: i32| -> [usize; 4] {
+        let c = |f: &dyn Fn(i32) -> (i32, i32)| (0..n).filter(|&k| { let (x, z) = f(k); road(x, z) }).count();
+        [c(&|k| (x0 + k, z0 + n)), c(&|k| (x0 + n, z0 + k)), c(&|k| (x0 + k, z0 - 1)), c(&|k| (x0 - 1, z0 + k))]
+    };
+    // The main building's square sits where it gets the most street.
+    let slots: Vec<(i32, i32)> = (0..=(sw - sq)).flat_map(|ox| (0..=(sh - sq)).map(move |oz| (ax + ox, az + oz))).collect();
+    let (mx, mz) = slots.iter().copied().max_by_key(|&(x, z)| (sides(x, z, sq).iter().sum::<usize>(), -(x - ax) - (z - az))).unwrap_or((ax, az));
+    let ss = sides(mx, mz, sq);
+    let dirs = [(0.0f32, 1.0f32), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+    let face = if ss.iter().any(|&n| n > 0) {
+        let k = (0..4).max_by_key(|&k| (ss[k], 4 - k)).unwrap();
+        dirs[k].0.atan2(dirs[k].1)
+    } else {
+        // Only the grounds reach the street: face across them.
+        let all = sides(ax, az, sw.max(sh));
+        let k = (0..4).max_by_key(|&k| (all[k], 4 - k)).unwrap();
+        dirs[k].0.atan2(dirs[k].1)
+    };
+    let n = sq as f32;
+    let centre = [mx as f32 + 0.5 * n, 0.0, mz as f32 + 0.5 * n];
+    let era2 = w.era2();
+    let g = match model {
+        Model::School | Model::SchoolGen(_) => GROUNDS_FIELD,
+        Model::Hospital if era2 => GROUNDS_PARKING,
+        Model::Waterworks(_) => GROUNDS_RESERVOIR,
+        Model::SteelWorks => GROUNDS_YARD,
+        Model::Fairground => GROUNDS_FAIR,
+        Model::Mall(0) => GROUNDS_PARKING,
+        Model::Mall(_) => GROUNDS_DEAD_LOT,
+        Model::TownCentre => GROUNDS_PLAZA,
+        _ => GROUNDS_GREEN,
+    };
+    let extras = tiles
+        .iter()
+        .filter(|&&j| {
+            let (x, z) = ((j % W) as i32, (j / W) as i32);
+            !(x >= mx && x < mx + sq && z >= mz && z < mz + sq)
+        })
+        .map(|&j| (Model::Grounds(g), tile_centre(j), face))
+        .collect();
+    Some(Layout { centre, size: n, yaw: face, extras })
+}
+
 /// Grime and age: condition 1 is fresh, 0 is derelict.
 pub fn weathered(condition: f32, abandoned: bool, empty: bool) -> Rgba {
     if abandoned {
@@ -214,8 +304,15 @@ impl SceneState {
             };
             if let Some((model, yaw)) = s {
                 let grow = smoothstep((time - born) / BUILD_SECONDS).max(0.02);
+                let lay = layout(w, i, model, yaw);
+                let (c, yaw, size) = match &lay {
+                    Some(l) => (l.centre, l.yaw, l.size),
+                    None => (c, yaw, 1.0),
+                };
                 let mut inst = Instance::new(model, c, yaw);
-                inst.scale = [1.0, grow, 1.0];
+                // A building on a bigger footprint is drawn bigger, but
+                // not as much taller.
+                inst.scale = [size, grow * (1.0 + 0.35 * (size - 1.0)), size];
                 if let Some(b) = &t.building {
                     inst.tint = weathered(b.condition, b.abandoned && b.fire == 0, b.occ == 0);
                     // No two neighbours quite alike: a little brightness and warmth.
@@ -253,9 +350,18 @@ impl SceneState {
                     inst.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
                 }
                 out.push(inst);
+                if let Some(l) = &lay {
+                    for &(m, p, y) in &l.extras {
+                        let mut e = Instance::new(m, p, y);
+                        e.scale = [1.0, grow, 1.0];
+                        e.tint = inst.tint;
+                        out.push(e);
+                    }
+                }
                 if model == Model::SteelWorks && t.staff > 0 && grow > 0.99 {
                     for (k, st) in crate::models::STEEL_STACKS.iter().enumerate() {
-                        let base = add(c, rot_y([st[0], 0.0, st[2]], yaw));
+                        let base = add(c, rot_y([st[0] * size, 0.0, st[2] * size], yaw));
+                        let st = [st[0], st[1] * (1.0 + 0.35 * (size - 1.0)), st[2]];
                         for q in 0..3 {
                             let ph = (time * 0.3 + q as f32 / 3.0 + k as f32 * 0.21).fract();
                             let mut p = Instance::new(
@@ -274,8 +380,9 @@ impl SceneState {
                 // A steamer that calls at a working port: moored, out to sea, back.
                 if model == Model::Port
                     && t.staff >= era_sim::services::PORT_MIN_STAFF
-                    && let Some(wj) = neighbors(i).find(|&j| w.tiles[j].kind == Kind::Water)
+                    && let Some((i, wj)) = w.site_of(i).tiles().flat_map(|p| neighbors(p).map(move |j| (p, j))).find(|&(_, j)| w.tiles[j].kind == Kind::Water)
                 {
+                    let c = tile_centre(i);
                     let d = sub(tile_centre(wj), c);
                     // Open water ahead: run out until land, then on past the map edge.
                     let (mut x, mut y) = ((wj % W) as i32, (wj / W) as i32);
@@ -863,6 +970,7 @@ mod prop_tests {
 pub fn lift(w: &World, list: &mut Vec<Instance>) {
     use crate::terrain::{surface_y, tile_corners};
     let mut plinths = Vec::new();
+    let mut footed: Vec<usize> = Vec::new();
     for inst in list.iter_mut() {
         let (x, z) = (inst.pos[0], inst.pos[2]);
         if x < 0.0 || z < 0.0 || x >= W as f32 || z >= H as f32 {
@@ -870,9 +978,25 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
         }
         let i = (z as usize) * W + x as usize;
         let t = &w.tiles[i];
-        let on_lot = t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Depot);
+        let on_lot = t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot);
         let pad_model = inst.model.is_structure()
             || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
+        // A multi-tile building stands level across its whole footprint,
+        // on one plinth.
+        let a = w.anchor(i);
+        let site = w.site_of(a);
+        if pad_model && matches!(t.kind, Kind::Service(_) | Kind::Annex(_)) && site.w * site.h > 1 {
+            let (hi, lo) = site.tiles().map(|j| tile_corners(w, j)).fold((f32::MIN, f32::MAX), |(h, l), (a, b)| (h.max(a), l.min(b)));
+            inst.pos[1] += hi;
+            if inst.model.is_structure() && hi - lo > 0.02 && !footed.contains(&a) {
+                footed.push(a);
+                let (x0, z0) = ((a % W) as f32, (a / W) as f32);
+                let mut p = Instance::new(Model::Plinth, [x0 + 0.5 * site.w as f32, lo, z0 + 0.5 * site.h as f32], 0.0);
+                p.scale = [site.w as f32, hi - lo, site.h as f32];
+                plinths.push(p);
+            }
+            continue;
+        }
         if pad_model && !t.kind.is_road() {
             let (hi, lo) = tile_corners(w, i);
             inst.pos[1] += hi;

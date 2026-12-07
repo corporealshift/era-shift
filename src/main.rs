@@ -616,6 +616,14 @@ impl Game {
                             draw_text(service_letter(sk), c.x - s * 0.22, c.y + s * 0.28, s * 0.85, WHITE);
                         }
                     }
+                    Kind::Annex(a) => {
+                        // Part of a big building: its colour, no inset.
+                        let at = &tiles[a as usize];
+                        if let Kind::Service(sk) = at.kind {
+                            let col = if at.connected && at.staff > 0 { service_color(sk) } else { shade(service_color(sk), 0.5) };
+                            draw_rectangle(p.x, p.y, s, s, shade(col, 0.9));
+                        }
+                    }
                     Kind::Lot(z) => {
                         draw_rectangle(p.x, p.y, s, s, lerp_color(grass, zone_color(z), 0.45));
                         if t.building.is_none() && t.burn > 0 {

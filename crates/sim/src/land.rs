@@ -63,7 +63,7 @@ impl World {
         self.own_middle();
         for i in 0..N {
             let t = &self.tiles[i];
-            if matches!(t.kind, Kind::Lot(_) | Kind::Service(_) | Kind::Depot | Kind::Parking) || (t.kind.is_road() && t.paved > 0) {
+            if matches!(t.kind, Kind::Lot(_) | Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) || (t.kind.is_road() && t.paved > 0) {
                 self.owned[parcel_of(i)] = true;
             }
         }

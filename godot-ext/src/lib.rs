@@ -101,7 +101,7 @@ fn minimap_pixels(w: &World) -> Vec<u8> {
                 Kind::Rail | Kind::Crossing => [0.30, 0.24, 0.20],
                 Kind::Depot => [0.62, 0.24, 0.18],
                 Kind::Parking => [0.42, 0.42, 0.44],
-                Kind::Service(_) => [0.80, 0.30, 0.28],
+                Kind::Service(_) | Kind::Annex(_) => [0.80, 0.30, 0.28],
                 k if k.is_road() || t.bridge => {
                     if t.streetcar { [0.78, 0.55, 0.45] } else if t.wide { [0.72, 0.72, 0.70] } else { [0.58, 0.56, 0.52] }
                 }
@@ -758,7 +758,9 @@ impl INode3D for EraCity {
         if let Some(v) = arg("--preview") {
             let p: Vec<usize> = v.split(',').filter_map(|s| s.parse().ok()).collect();
             if p.len() == 4 {
-                self.tool = Tool::Zone(Zone::Res);
+                // --tool N picks the tool by its place in the toolbar.
+                self.tool = arg("--tool").and_then(|s| s.parse::<usize>().ok()).and_then(|k| Tool::ALL.get(k).copied()).unwrap_or(Tool::Zone(Zone::Res));
+                self.world.turn = args.iter().any(|a| a == "--turn");
                 self.drag = Some((p[0], p[1]));
                 self.hover = Some((p[2], p[3]));
                 self.keep_preview = true;
@@ -789,6 +791,49 @@ impl INode3D for EraCity {
                 for _ in 0..3 {
                     self.world.tick();
                 }
+            }
+        }
+        // --footprints: put up every big building near the middle of town,
+        // for screenshots of footprints.
+        if args.iter().any(|a| a == "--footprints") {
+            let w = &mut self.world;
+            w.fire_unlocked = true;
+            w.college_unlocked = true;
+            w.money += 1e5;
+            w.own_middle();
+            let md = |a: usize, b: usize| (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W);
+            let centre = idx(32, 34);
+            let mut kinds = vec![SKind::School, SKind::Hospital, SKind::Waterworks, SKind::College, SKind::Port];
+            if w.year() >= 1956 {
+                kinds.push(SKind::Mall);
+            }
+            for s in kinds {
+                if w.tool_locked(Tool::Service(s)).is_some() {
+                    continue;
+                }
+                let spot = (0..N).filter(|&i| w.plan(Tool::Service(s), &[i]).site.is_some()).min_by_key(|&i| md(i, centre));
+                if let Some(i) = spot {
+                    let p = w.apply(Tool::Service(s), &[i]);
+                    godot_print!("[footprints] {} at {:?}", s.name(), p.site);
+                }
+            }
+            for s in [SKind::SteelWorks, SKind::RailYard, SKind::Asylum, SKind::Fairground] {
+                let spot = (0..N)
+                    .filter(|&i| w.tiles[i].kind == Kind::Empty && w.owns(i))
+                    .filter_map(|i| w.offer_fit(s, i))
+                    .filter(|site| site.tiles().all(|j| w.owns(j)))
+                    .min_by_key(|site| md(site.anchor, centre));
+                if let Some(site) = spot {
+                    w.put_service(s, site);
+                    godot_print!("[footprints] {} at {:?}", s.name(), site);
+                }
+            }
+            w.refresh_network();
+            for _ in 0..3 {
+                w.tick();
+            }
+            if w.offer.is_some() {
+                w.decline_offer();
             }
         }
         if let Some(f) = arg("--frac").and_then(|s| s.parse::<f32>().ok()) {
@@ -1843,6 +1888,15 @@ impl EraCity {
     fn key(&mut self, key: Key) {
         if let Some(k) = TOOL_KEYS.iter().position(|x| *x == key) {
             self.select_tool(k);
+        } else if key == Key::R
+            && let Tool::Service(s) = self.tool
+            && s.footprint().0 != s.footprint().1
+        {
+            // R turns a big building while placing it (otherwise an overlay).
+            self.world.turn = !self.world.turn;
+            let (a, b) = s.footprint();
+            let (a, b) = if self.world.turn { (b, a) } else { (a, b) };
+            self.show_toast(&format!("{}: {}x{} (R turns it)", s.name(), a, b));
         } else if let Some(k) = OVERLAY_KEYS.iter().position(|x| *x == key) {
             let cur = Overlay::LIST.iter().position(|o| o.0 == self.overlay).map(|p| p as i32).unwrap_or(-1);
             self.set_overlay(if cur == k as i32 { -1 } else { k as i32 });
@@ -2309,6 +2363,43 @@ impl EraCity {
         {
             cells = era_sim::land::parcel_tiles(era_sim::land::parcel_of(i)).collect();
         }
+        // A service shows its whole footprint where it would go; red where
+        // it won't fit.
+        let mut refused = false;
+        if let Tool::Service(s) = self.tool
+            && let Some(&i) = cells.first()
+        {
+            let w = &self.world;
+            if w.service_at(i) == Some(s) {
+                cells = w.site_of(w.anchor(i)).tiles().collect();
+            } else {
+                match w.service_site(s, i, w.turn) {
+                    Ok(site) => cells = site.tiles().collect(),
+                    Err(_) => {
+                        refused = true;
+                        let (a, b) = s.footprint();
+                        let (a, b) = if w.turn { (b, a) } else { (a, b) };
+                        let (x, z) = (i % W, i / W);
+                        cells = (0..b).flat_map(|dz| (0..a).map(move |dx| (x + dx, z + dz))).filter(|&(x, z)| x < W && z < H).map(|(x, z)| idx(x, z)).collect();
+                    }
+                }
+            }
+        }
+        // Bulldozing any part of a big building takes all of it.
+        if self.tool == Tool::Bulldoze {
+            let w = &self.world;
+            let mut more = Vec::new();
+            for &i in &cells {
+                if matches!(w.tiles[i].kind, Kind::Service(_) | Kind::Annex(_)) {
+                    for j in w.site_of(w.anchor(i)).tiles() {
+                        if !cells.contains(&j) && !more.contains(&j) {
+                            more.push(j);
+                        }
+                    }
+                }
+            }
+            cells.extend(more);
+        }
         // Shade the land the town doesn't own (rebuilt when that changes).
         if self.owned_key.as_deref() != Some(&self.world.owned[..]) {
             self.owned_key = Some(self.world.owned.clone());
@@ -2339,7 +2430,8 @@ impl EraCity {
                     let (x0, z0) = (x + a as f32 * step, z + b as f32 * step);
                     let (x1, z1) = (x0 + step, z0 + step);
                     let c = [0.5 * (x0 + x1), y(0.5 * (x0 + x1), 0.5 * (z0 + z1)) - 1.0, 0.5 * (z0 + z1)];
-                    hm.quad_out([x0, y(x0, z0), z0], [x1, y(x1, z0), z0], [x1, y(x1, z1), z1], [x0, y(x0, z1), z1], [1.0, 0.7, 0.15, 0.55], c);
+                    let col = if refused { [0.95, 0.2, 0.15, 0.55] } else { [1.0, 0.7, 0.15, 0.55] };
+                    hm.quad_out([x0, y(x0, z0), z0], [x1, y(x1, z0), z0], [x1, y(x1, z1), z1], [x0, y(x0, z1), z1], col, c);
                 }
             }
         }
@@ -2603,12 +2695,17 @@ fn gallery_instances() -> Vec<era_art::Instance> {
 
 /// Multi-line description of a tile for the side panel.
 fn tile_text(w: &World, i: usize) -> String {
+    // Part of a big building: show the building.
+    if let Kind::Annex(a) = w.tiles[i].kind {
+        return tile_text(w, a as usize);
+    }
     let t = &w.tiles[i];
     let (x, y) = (i % W, i / W);
     let head = match (&t.building, t.kind) {
         (Some(b), _) if b.abandoned => format!("Abandoned {}", b.kind.name()),
         (Some(b), _) => b.kind.name().to_string(),
         (None, Kind::Lot(z)) => format!("{z:?} zone (empty)"),
+        (None, Kind::Service(s)) if w.site_of(i).w * w.site_of(i).h > 1 => format!("{} ({}x{})", s.name(), w.site_of(i).w, w.site_of(i).h),
         (None, Kind::Service(s)) => s.name().to_string(),
         (None, Kind::Road) if t.wide => "Wide road".into(),
         (None, k) => format!("{k:?}"),

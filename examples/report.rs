@@ -181,8 +181,20 @@ fn scratch_town(w: &mut World) {
 /// Police and a college early, a fire station once allowed, schools from 1900.
 fn add_services(w: &mut World) {
     let try_build = |w: &mut World, s: SKind, at: (usize, usize)| {
-        if w.tiles[idx(at.0, at.1)].kind != Kind::Service(s) && w.tool_locked(Tool::Service(s)).is_none() {
-            let p = w.apply(Tool::Service(s), &[idx(at.0, at.1)]);
+        let md = |a: usize, b: usize| (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W);
+        let round = |c: usize| {
+            let mut v: Vec<usize> = (0..N).filter(|&j| md(j, c) <= 3).collect();
+            v.sort_by_key(|&j| md(j, c));
+            v
+        };
+        let near = |w: &World| round(idx(at.0, at.1)).into_iter().any(|j| w.service_at(j) == Some(s));
+        if w.service_at(idx(at.0, at.1)) != Some(s) && !near(w) && w.tool_locked(Tool::Service(s)).is_none() {
+            // The spot planned for it, or the nearest place a few tiles off
+            // that it fits (a big building needs room in a built-up town).
+            let c = idx(at.0, at.1);
+            let spot = round(c).into_iter().find(|&j| w.plan(Tool::Service(s), &[j]).site.is_some());
+            let Some(spot) = spot else { return };
+            let p = w.apply(Tool::Service(s), &[spot]);
             if !p.ops.is_empty() {
                 println!("  {} built {}: ${:.0}", w.date_string(), s.name(), p.cost);
             }

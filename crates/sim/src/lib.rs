@@ -18,6 +18,7 @@ pub mod finance;
 pub mod land;
 pub mod malls;
 pub mod wear;
+pub mod footprint;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -238,6 +239,9 @@ pub enum Kind {
     Verge,
     Service(SKind),
     Water,
+    /// Covered by the multi-tile building anchored at this tile (see
+    /// `footprint`).
+    Annex(u16),
 }
 
 impl Kind {
@@ -302,6 +306,9 @@ pub struct Tile {
     /// On a road or service: wear not yet repaired (0 new .. 1 worn out).
     #[serde(default)]
     pub wear: f32,
+    /// On a service's anchor: the size it was built at, in tiles (0 = 1).
+    #[serde(default)]
+    pub foot: [u8; 2],
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -374,6 +381,7 @@ impl Tile {
             tech: 0,
             paved: 0,
             wear: 0.0,
+            foot: [0, 0],
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -544,6 +552,9 @@ pub struct Plan {
     /// What it adds to the monthly upkeep (negative: saves).
     #[serde(default)]
     pub upkeep: f64,
+    /// For a service: the footprint it would take.
+    #[serde(skip)]
+    pub site: Option<footprint::Site>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -574,6 +585,9 @@ pub struct Stats {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct World {
     pub tiles: Vec<Tile>,
+    /// The player has turned the next service's footprint (UI state).
+    #[serde(skip)]
+    pub turn: bool,
     /// Months since January 1885.
     pub month: u32,
     /// Steps taken in this month after the month began (0 when the next
@@ -728,6 +742,7 @@ impl World {
             }
         }
         let mut w = World {
+            turn: false,
             tiles,
             month: 0,
             substep: 0,
@@ -932,8 +947,12 @@ impl World {
     }
 
     /// Road tiles adjacent to a lot, which give it access.
+    /// (For a multi-tile service: round its whole footprint.)
     pub fn frontage(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        neighbors(i).filter(move |&j| self.tiles[j].kind.is_road() && !self.raised(j))
+        let big = matches!(self.tiles[i].kind, Kind::Service(_)) && self.tiles[i].foot.iter().any(|&f| f > 1);
+        let round = if big { self.around(i) } else { Vec::new() };
+        let small = if big { None } else { Some(neighbors(i)) };
+        small.into_iter().flatten().chain(round).filter(move |&j| self.tiles[j].kind.is_road() && !self.raised(j))
     }
 
     fn has_parking_near(&self, i: usize) -> bool {
@@ -1113,7 +1132,7 @@ impl World {
                     let deck = (ha + (hb - ha) * along + ramp).max(g + if k == 0 || k == n - 1 { 0.0 } else { 0.2 });
                     let raised = deck - g >= DECK_MIN || t.kind == Kind::Water;
                     let ok_kind = matches!(t.kind, Kind::Water | Kind::Road | Kind::Rail | Kind::Crossing) || self.empty_land(i);
-                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Depot | Kind::Parking) {
+                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
                         p.note = Some("Something in the way: bulldoze it first".into());
                         continue;
                     }
@@ -1144,8 +1163,8 @@ impl World {
                     }
                 }
             }
-            Tool::Service(SKind::Mall) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(SKind::Mall)) => {
-                let i = cells[0];
+            Tool::Service(SKind::Mall) if cells.first().is_some_and(|&i| self.service_at(i) == Some(SKind::Mall)) => {
+                let i = self.anchor(cells[0]);
                 if self.mall_dead() {
                     p.ops.push(Op::Set(i, Kind::Service(SKind::TownCentre)));
                     p.cost += malls::REDEVELOP_COST;
@@ -1154,8 +1173,8 @@ impl World {
                     p.note = Some("The mall is still trading".into());
                 }
             }
-            Tool::Service(s) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(s)) && (modern::modernises(s) || s == SKind::Waterworks) => {
-                let i = cells[0];
+            Tool::Service(s) if cells.first().is_some_and(|&i| self.service_at(i) == Some(s)) && (modern::modernises(s) || s == SKind::Waterworks) => {
+                let i = self.anchor(cells[0]);
                 let cost = self.modernise_cost(i);
                 if cost > 0.0 {
                     p.ops.push(Op::Modernise(i));
@@ -1166,17 +1185,13 @@ impl World {
             }
             Tool::Service(s) => {
                 if let Some(&i) = cells.first() {
-                    if !self.empty_land(i) {
-                        p.note = Some(format!("{} needs clear land", s.name()));
-                    } else if self.slope(i) > MAX_BUILD_SLOPE {
-                        p.note = Some("Too steep to build on".into());
-                    } else if !neighbors(i).any(|j| self.tiles[j].kind.is_road()) {
-                        p.note = Some(format!("{} must face a road", s.name()));
-                    } else if s == SKind::Port && !neighbors(i).any(|j| self.tiles[j].kind == Kind::Water) {
-                        p.note = Some("A port must be on the waterfront".into());
-                    } else {
-                        p.ops.push(Op::Set(i, Kind::Service(s)));
-                        p.cost += s.build_cost();
+                    match self.service_site(s, i, self.turn) {
+                        Err(why) => p.note = Some(why),
+                        Ok(site) => {
+                            p.ops.extend(World::place_ops(s, site));
+                            p.cost += s.build_cost();
+                            p.site = Some(site);
+                        }
                     }
                 }
             }
@@ -1208,9 +1223,18 @@ impl World {
                 }
             }
             Tool::Bulldoze => {
+                let mut cleared = Vec::new();
                 for &i in &cells {
                     let t = &self.tiles[i];
-                    if t.building.is_some() {
+                    if matches!(t.kind, Kind::Service(_) | Kind::Annex(_)) {
+                        let a = self.anchor(i);
+                        if !cleared.contains(&a) {
+                            cleared.push(a);
+                            let ops = self.clear_ops(a);
+                            p.cost += 10.0 * ops.len() as f64;
+                            p.ops.extend(ops);
+                        }
+                    } else if t.building.is_some() {
                         demolish(&mut p, i); // lot keeps its zoning
                     } else if t.bridge {
                         p.ops.push(Op::Set(i, Kind::Water));
@@ -1224,7 +1248,7 @@ impl World {
             Tool::Parking => {
                 for &i in &cells {
                     let t = &self.tiles[i];
-                    if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() || matches!(t.kind, Kind::Service(_)) {
+                    if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_)) {
                         continue;
                     }
                     if t.building.is_some() {
@@ -1302,7 +1326,8 @@ impl World {
                 for &i in &roads {
                     let Some(j) = side_of(i, s) else { continue };
                     let k = self.tiles[j].kind;
-                    if k.is_rail() {
+                    // Widening goes round the railway and public buildings.
+                    if k.is_rail() || matches!(k, Kind::Service(_) | Kind::Annex(_)) {
                         continue;
                     }
                     if !(k.is_road() || k == Kind::Verge) {
@@ -1347,7 +1372,11 @@ impl World {
                         t.paved = modern::DIRT;
                     }
                     let was_road = t.kind.is_road();
+                    let was_service = matches!(t.kind, Kind::Service(_));
                     t.kind = k;
+                    if !was_service {
+                        t.foot = [0, 0];
+                    }
                     t.levee = false;
                     if !k.is_road() {
                         t.bridge = false;
@@ -1361,6 +1390,7 @@ impl World {
                         t.streetcar = false;
                         t.vol = 0.0;
                     }
+                    self.grow_foot(i, k);
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
                 Op::Modernise(i) => {
@@ -1496,7 +1526,7 @@ impl World {
                 let k = self.tiles[i].kind;
                 (k.is_road() && on_edge(i))
                     || (k == Kind::Depot && rail[i].is_some())
-                    || (k.is_road() && neighbors(i).any(|j| self.tiles[j].kind == Kind::Service(SKind::Port)))
+                    || (k.is_road() && neighbors(i).any(|j| self.service_at(j) == Some(SKind::Port)))
             })
             .collect();
         for &i in &q {
@@ -1513,12 +1543,24 @@ impl World {
         for i in 0..N {
             let c = if self.tiles[i].kind.is_road() {
                 seen[i]
-            } else if matches!(self.tiles[i].kind, Kind::Lot(_) | Kind::Service(_)) {
+            } else if matches!(self.tiles[i].kind, Kind::Service(_)) {
+                self.around(i).into_iter().any(|j| seen[j])
+            } else if matches!(self.tiles[i].kind, Kind::Lot(_)) {
                 neighbors(i).any(|j| seen[j])
             } else {
                 false
             };
             self.tiles[i].connected = c;
+        }
+        for i in 0..N {
+            if let Kind::Annex(a) = self.tiles[i].kind {
+                if matches!(self.tiles[a as usize].kind, Kind::Service(_)) {
+                    self.tiles[i].connected = self.tiles[a as usize].connected;
+                } else {
+                    // Its building has gone (a flood took the anchor, say).
+                    self.tiles[i] = Tile::new(Kind::Empty);
+                }
+            }
         }
         // Back fields are worked from the farm in front: farmland links
         // through neighbouring farmland up to three fields from the road.
@@ -1817,6 +1859,7 @@ impl World {
             let mut got: Vec<(usize, u32, f32, bool)> = Vec::new();
             self.search.run(&self.net, &seeds, COMMUTE_BUDGET, |tile, mode, t| {
                 for j in neighbors(tile) {
+                    let j = if let Kind::Annex(a) = self.tiles[j].kind { a as usize } else { j };
                     if open[j] == 0 {
                         continue; // homes have no open jobs
                     }

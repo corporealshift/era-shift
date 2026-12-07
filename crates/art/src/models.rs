@@ -21,6 +21,8 @@ pub enum Model {
     TownCentre,
     /// A school of a later generation: 0 1945, 1 1970, 2 1985 on.
     SchoolGen(u8),
+    /// The rest of a big building's footprint: see `GROUNDS_*`.
+    Grounds(u8),
     Block(u8, u8, u8),
     Retail(u8, u8, u8),
     Works(u8, u8, u8),
@@ -124,6 +126,7 @@ impl Model {
                 | Model::Asylum
                 | Model::Waterworks(_)
                 | Model::Farmstead(..)
+                | Model::Grounds(_)
         )
     }
 
@@ -195,6 +198,7 @@ impl Model {
             }
         }
         v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2)]);
+        v.extend((0..GROUNDS).map(Model::Grounds));
         for st in 0..LATER_STYLES {
             for k in 0..LATER_VARIANTS {
                 for l in 1..=3 {
@@ -240,6 +244,7 @@ impl Model {
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
             Model::Mall(d) => mall(&mut m, d > 0),
             Model::TownCentre => town_centre(&mut m),
+            Model::Grounds(k) => grounds(&mut m, k),
             Model::SchoolGen(k) => school_gen(&mut m, k),
             Model::Block(s, v, l) => later_block(&mut m, s, v, l),
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
@@ -4246,6 +4251,124 @@ fn school_gen(m: &mut Mesh, k: u8) {
             m.block(v(-0.4, 0.005, 0.2), v(-0.38, 0.007, 0.22), TRIM);
             for k in 0..3 {
                 m.block(v(0.3 + 0.04 * k as f32, 0.0, -0.1), v(0.31 + 0.04 * k as f32, 0.05, -0.06), IRON); // bike racks
+            }
+        }
+    }
+}
+
+/// Grounds on the spare tiles of a big building's footprint.
+pub const GROUNDS_FIELD: u8 = 0;
+pub const GROUNDS_GREEN: u8 = 1;
+pub const GROUNDS_RESERVOIR: u8 = 2;
+pub const GROUNDS_PARKING: u8 = 3;
+pub const GROUNDS_YARD: u8 = 4;
+pub const GROUNDS_PLAZA: u8 = 5;
+pub const GROUNDS_FAIR: u8 = 6;
+pub const GROUNDS_DEAD_LOT: u8 = 7;
+pub const GROUNDS: u8 = 8;
+
+fn grounds(m: &mut Mesh, k: u8) {
+    let gravel = with(rgb(0.50, 0.47, 0.42), mat::BALLAST);
+    match k {
+        GROUNDS_FIELD => {
+            // A playing field: running track round a pitch, goals at the ends.
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), with(rgb(0.58, 0.34, 0.26), mat::DIRT));
+            m.block(v(-0.40, 0.006, -0.42), v(0.40, 0.010, 0.42), LAWN);
+            for z in [-0.42f32, 0.0, 0.41] {
+                m.block(v(-0.40, 0.010, z - 0.004), v(0.40, 0.012, z + 0.004), TRIM);
+            }
+            for z in [-0.36f32, 0.36] {
+                m.block(v(-0.07, 0.01, z - 0.004), v(-0.064, 0.07, z + 0.004), TRIM);
+                m.block(v(0.064, 0.01, z - 0.004), v(0.07, 0.07, z + 0.004), TRIM);
+                m.block(v(-0.07, 0.064, z - 0.004), v(0.07, 0.07, z + 0.004), TRIM);
+            }
+            // Bleachers along one side.
+            for r in 0..3 {
+                let y = 0.02 * r as f32;
+                m.block(v(0.42, 0.0, -0.25 + 0.0), v(0.48 - 0.018 * r as f32, 0.03 + y, 0.25), WOOD);
+            }
+        }
+        GROUNDS_GREEN => {
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
+            m.block(v(-0.04, 0.008, -0.49), v(0.04, 0.011, 0.49), with(rgb(0.80, 0.74, 0.58), mat::PAVING));
+            m.block(v(-0.49, 0.008, -0.04), v(0.49, 0.011, 0.04), with(rgb(0.80, 0.74, 0.58), mat::PAVING));
+            for (x, z, t) in [(-0.28, -0.28, 0u8), (0.28, -0.26, 1), (-0.26, 0.28, 2), (0.27, 0.3, 0), (-0.1, -0.3, 1)] {
+                tree(m, t, x, z, 1.0);
+            }
+            m.cylinder(0.0, 0.0, 0.0, 0.03, 0.12, 8, STONE, STONE); // a statue on its plinth
+        }
+        GROUNDS_RESERVOIR => {
+            let water = with(rgb(0.16, 0.30, 0.40), mat::WATER);
+            m.block(v(-0.47, 0.0, -0.47), v(0.47, 0.05, 0.47), STONE);
+            m.block(v(-0.42, 0.0, -0.42), v(0.42, 0.04, 0.42), water);
+            m.block(v(-0.02, 0.0, -0.42), v(0.02, 0.06, 0.42), STONE); // the dividing wall
+            m.block(v(0.30, 0.05, -0.47), v(0.47, 0.13, -0.36), with(rgb(0.62, 0.36, 0.26), mat::BRICK));
+        }
+        GROUNDS_PARKING | GROUNDS_DEAD_LOT => {
+            let full = k == GROUNDS_PARKING;
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), LOT);
+            for row in 0..3 {
+                let z = -0.34 + 0.32 * row as f32;
+                for c in 0..6 {
+                    let x = -0.40 + 0.16 * c as f32;
+                    m.block(v(x - 0.003 + 0.08, 0.006, z - 0.07), v(x + 0.003 + 0.08, 0.008, z + 0.07), TRIM);
+                    if full && (c + row * 2) % 3 != 0 {
+                        later_car(m, x + 0.01, z, true, (c + row) as u8);
+                    }
+                }
+            }
+            for (x, z) in [(-0.45f32, -0.45f32), (0.45, 0.45)] {
+                m.block(v(x - 0.006, 0.0, z - 0.006), v(x + 0.006, 0.28, z + 0.006), IRON); // lamp posts
+                m.block(v(x - 0.03, 0.27, z - 0.012), v(x + 0.03, 0.29, z + 0.012), IRON);
+            }
+            if !full {
+                // Weeds through the cracks.
+                for (x, z) in [(-0.2f32, 0.1f32), (0.25, -0.3), (0.05, 0.38), (-0.38, -0.15)] {
+                    m.block(v(x - 0.05, 0.006, z - 0.03), v(x + 0.05, 0.012, z + 0.03), with(rgb(0.36, 0.44, 0.22), mat::GRASS));
+                }
+            }
+        }
+        GROUNDS_YARD => {
+            // Ore and coke piles, a gantry over a siding.
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), gravel);
+            m.cone(-0.22, -0.18, 0.0, 0.16, 0.2, 10, with(rgb(0.45, 0.22, 0.14), mat::DIRT));
+            m.cone(0.2, -0.22, 0.0, 0.13, 0.17, 10, with(rgb(0.14, 0.13, 0.13), mat::DIRT));
+            m.cone(-0.05, 0.12, 0.0, 0.1, 0.13, 10, with(rgb(0.52, 0.30, 0.18), mat::DIRT));
+            for x in [-0.36f32, 0.36] {
+                m.block(v(x - 0.015, 0.0, 0.28), v(x + 0.015, 0.3, 0.31), IRON);
+                m.block(v(x - 0.015, 0.0, 0.42), v(x + 0.015, 0.3, 0.45), IRON);
+            }
+            m.block(v(-0.40, 0.28, 0.27), v(0.40, 0.32, 0.46), IRON);
+            m.block(v(-0.49, 0.006, 0.35), v(0.49, 0.012, 0.38), IRON);
+        }
+        GROUNDS_PLAZA => {
+            let paving = with(rgb(0.78, 0.72, 0.62), mat::PAVING);
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), paving);
+            m.cylinder(0.0, 0.0, 0.0, 0.03, 0.16, 12, STONE, with(rgb(0.30, 0.45, 0.55), mat::WATER)); // fountain
+            m.cylinder(0.0, 0.0, 0.03, 0.12, 0.03, 8, STONE, STONE);
+            for (x, z, t) in [(-0.34, -0.34, 1u8), (0.34, -0.34, 2), (-0.34, 0.34, 0), (0.34, 0.34, 1)] {
+                m.block(v(x - 0.07, 0.008, z - 0.07), v(x + 0.07, 0.03, z + 0.07), LAWN);
+                tree(m, t, x, z, 0.9);
+            }
+            for (x, z) in [(-0.2f32, 0.0f32), (0.2, 0.0)] {
+                m.block(v(x - 0.012, 0.01, z - 0.05), v(x + 0.012, 0.03, z + 0.05), WOOD);
+            }
+            // Cafe umbrellas.
+            for (x, z, c) in [(0.0f32, -0.3f32, 0usize), (0.12, 0.3, 1), (-0.12, 0.3, 2)] {
+                let col = [rgb(0.80, 0.30, 0.25), rgb(0.25, 0.45, 0.65), rgb(0.85, 0.70, 0.25)][c];
+                m.block(v(x - 0.004, 0.0, z - 0.004), v(x + 0.004, 0.1, z + 0.004), IRON);
+                m.cone(x, z, 0.09, 0.13, 0.07, 8, col);
+            }
+        }
+        _ => {
+            // Fair: lawn, striped tents and flags.
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
+            for (x, z, c) in [(-0.25f32, -0.22f32, 0usize), (0.22, -0.25, 1), (0.0, 0.2, 2), (-0.3, 0.3, 1), (0.3, 0.3, 0)] {
+                let col = [rgb(0.85, 0.25, 0.2), rgb(0.95, 0.92, 0.85), rgb(0.25, 0.4, 0.75)][c];
+                m.cylinder(x, z, 0.0, 0.1, 0.08, 10, col, col);
+                m.cone(x, z, 0.08, 0.2, 0.11, 10, col);
+                m.block(v(x - 0.003, 0.2, z - 0.003), v(x + 0.003, 0.26, z + 0.003), IRON);
+                m.block(v(x, 0.23, z - 0.002), v(x + 0.04, 0.26, z + 0.002), [0.9, 0.8, 0.2, 1.0]);
             }
         }
     }

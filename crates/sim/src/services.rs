@@ -254,7 +254,7 @@ impl World {
         let cost = |i: usize| (HORSE_MIN * (1.0 + 2.0 * self.grade(i).min(1.0)) * (1.0 - m) + self.net.car_cost[i] * m).min(3.0);
         let mut dist = vec![f32::INFINITY; N];
         let mut heap = BinaryHeap::new();
-        for j in neighbors(src) {
+        for j in self.around(src) {
             if self.net.road[j] {
                 dist[j] = 0.0;
                 heap.push(Reverse((0u32, j as u32)));

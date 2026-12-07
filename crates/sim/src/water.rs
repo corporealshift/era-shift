@@ -64,7 +64,7 @@ impl World {
             // Mains: breadth-first along roads from the works' frontage.
             let mut dist = vec![u32::MAX; N];
             let mut q = VecDeque::new();
-            for j in neighbors(w) {
+            for j in self.around(w) {
                 if self.tiles[j].kind.is_road() {
                     dist[j] = 1;
                     q.push_back(j);
@@ -87,8 +87,8 @@ impl World {
             for &r in &mains {
                 for l in neighbors(r) {
                     let t = &self.tiles[l];
-                    let lot = t.building.is_some() || matches!(t.kind, Kind::Lot(_) | Kind::Service(_));
-                    if lot && l != w && self.ground(l) <= top && !lots.contains(&l) {
+                    let lot = t.building.is_some() || matches!(t.kind, Kind::Lot(_) | Kind::Service(_) | Kind::Annex(_));
+                    if lot && l != w && self.anchor(l) != w && self.ground(l) <= top && !lots.contains(&l) {
                         lots.push(l);
                     }
                 }

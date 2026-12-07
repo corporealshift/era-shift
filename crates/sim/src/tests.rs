@@ -796,7 +796,7 @@ fn offers_come_once_and_landmarks_work() {
         t.streetcar = false;
     }
     let depot = v.offer_site(events::OfferKind::StreetcarFranchise).expect("franchise offered");
-    v.offer = Some(events::Offer { kind: events::OfferKind::StreetcarFranchise, site: depot, month: v.month });
+    v.offer = Some(events::Offer { kind: events::OfferKind::StreetcarFranchise, site: depot, foot: [0, 0], month: v.month });
     v.accept_offer();
     assert!(v.tiles.iter().filter(|t| t.streetcar).count() >= 30, "franchise laid track");
     assert!(v.franchise);
@@ -820,7 +820,7 @@ fn worlds_fair_booms_then_costs() {
     let mut w = grown_demo(6, 1905);
     w.stats.pop = w.stats.pop.max(900);
     let site = w.offer_site(events::OfferKind::WorldsFair).expect("fair site");
-    w.offer = Some(events::Offer { kind: events::OfferKind::WorldsFair, site, month: w.month });
+    w.offer = Some(events::Offer { kind: events::OfferKind::WorldsFair, site, foot: [0, 0], month: w.month });
     w.accept_offer();
     w.tick();
     let near = within(site, 3).map(|(j, _)| w.tiles[j].landmark).fold(f32::MIN, f32::max);
@@ -847,7 +847,7 @@ fn highway_cuts_through_a_row() {
     let site = w.offer_site(events::OfferKind::Highway).expect("highway row");
     let row = site / W;
     let before = (0..W).filter(|&x| w.tiles[idx(x, row)].building.is_some()).count();
-    w.offer = Some(events::Offer { kind: events::OfferKind::Highway, site, month: w.month });
+    w.offer = Some(events::Offer { kind: events::OfferKind::Highway, site, foot: [0, 0], month: w.month });
     w.accept_offer();
     assert!((0..W).all(|x| w.tiles[idx(x, row)].kind.is_road() && w.tiles[idx(x, row)].wide), "row {row} is wide road");
     assert!((0..W).all(|x| w.tiles[idx(x, row)].building.is_none()), "{before} buildings cleared");
@@ -1729,5 +1729,51 @@ fn malls_rise_drain_main_street_die_and_are_redeveloped() {
     assert!(w.mall_dead() && w.mall_jobs() < SKind::Mall.staff() / 2);
     let p = w.apply(Tool::Service(SKind::Mall), &[spot]);
     assert!(!p.ops.is_empty(), "{:?}", p.note);
-    assert_eq!(w.tiles[spot].kind, Kind::Service(SKind::TownCentre));
+    assert_eq!(w.service_at(spot), Some(SKind::TownCentre));
+    // The town centre keeps the mall's footprint.
+    let a = w.anchor(spot);
+    assert_eq!((w.site_of(a).w * w.site_of(a).h), 6);
+}
+
+#[test]
+fn big_services_cover_several_tiles_and_go_as_one() {
+    let mut w = grown_demo(1, 1905);
+    w.money = 1e6;
+    w.college_unlocked = true;
+    // A college takes two by two, facing a road from any side.
+    let spot = (0..N).find(|&i| w.plan(Tool::Service(SKind::College), &[i]).note.is_none() && !w.plan(Tool::Service(SKind::College), &[i]).ops.is_empty()).unwrap();
+    let p = w.apply(Tool::Service(SKind::College), &[spot]);
+    let site = p.site.unwrap();
+    assert_eq!((site.w, site.h), (2, 2));
+    let tiles: Vec<usize> = site.tiles().collect();
+    assert!(tiles.contains(&spot));
+    assert_eq!(tiles.iter().filter(|&&i| w.tiles[i].kind == Kind::Service(SKind::College)).count(), 1);
+    assert!(tiles.iter().all(|&i| w.service_at(i) == Some(SKind::College) && w.anchor(i) == site.anchor));
+    for _ in 0..3 {
+        w.tick();
+        if w.tiles[site.anchor].staff > 0 {
+            break;
+        }
+    }
+    let t = &w.tiles[site.anchor];
+    assert!(t.connected && t.staff > 0, "staffed from its frontage: {} {} {} {:?} emp {}/{}", t.connected, t.eff_jobs, t.staff, site, w.stats.employed, w.stats.pop);
+    // Bulldozing any tile of it clears the lot.
+    let last = *tiles.last().unwrap();
+    let p = w.apply(Tool::Bulldoze, &[last]);
+    assert_eq!(p.ops.len(), 4);
+    assert!(tiles.iter().all(|&i| w.tiles[i].kind == Kind::Empty && w.tiles[i].foot == [0, 0]));
+    // Turned, a school runs the other way.
+    w.month = ((1925 - START_YEAR) * 12) as u32;
+    w.fire_unlocked = true;
+    w.turn = true;
+    if let Some(c) = (0..N).find(|&i| w.plan(Tool::Service(SKind::School), &[i]).site.is_some_and(|s| s.anchor == i && s.w == 1)) {
+        assert_eq!(w.plan(Tool::Service(SKind::School), &[c]).site.unwrap().h, 2);
+    }
+    // A footprint never takes part of a built lot.
+    w.turn = false;
+    for i in 0..N {
+        if let Some(s) = w.plan(Tool::Service(SKind::Hospital), &[i]).site {
+            assert!(s.tiles().all(|j| w.tiles[j].building.is_none() && !w.tiles[j].kind.is_road()));
+        }
+    }
 }

@@ -59,7 +59,7 @@ pub fn surface(w: &World, i: usize) -> Surface {
             let u = &w.tiles[j];
             matches!(
                 u.kind,
-                Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_)
+                Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_) | Kind::Annex(_)
             ) || u.streetcar && u.kind.is_road()
         });
     if main { Surface::Setts } else { Surface::Macadam }
@@ -751,13 +751,25 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     );
                 }
             }
-            Kind::Service(_) => {
+            Kind::Service(_) | Kind::Annex(_) => {
                 m.flat(x0, z0, x1, z1, 0.0, tint(base));
+                // One pad across a whole footprint: no margin where it
+                // runs on into the next tile of the same building.
+                let a = w.anchor(i);
+                let (x, z) = (i % W, i / W);
+                let same = |dx: i32, dz: i32| {
+                    let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+                    nx >= 0 && nz >= 0 && (nx as usize) < W && (nz as usize) < H && {
+                        let j = idx(nx as usize, nz as usize);
+                        matches!(w.tiles[j].kind, Kind::Service(_) | Kind::Annex(_)) && w.anchor(j) == a
+                    }
+                };
+                let e = |s: bool| if s { 0.0 } else { 0.03 };
                 m.flat(
-                    x0 + 0.03,
-                    z0 + 0.03,
-                    x1 - 0.03,
-                    z1 - 0.03,
+                    x0 + e(same(-1, 0)),
+                    z0 + e(same(0, -1)),
+                    x1 - e(same(1, 0)),
+                    z1 - e(same(0, 1)),
                     0.002,
                     tint([0.66, 0.64, 0.60, 1.0]),
                 );

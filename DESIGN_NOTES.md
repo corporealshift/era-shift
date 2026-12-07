@@ -76,6 +76,10 @@ with Accept / Decline, and lapses after six months. As built:
 - Renewal into the new style needs car-ready lots; the scripted retrofit
   rarely creates them, so rail-era buildings mostly decay in place.
 - Sound is only in the Godot build.
+- Elevated roads are straight drags with ramps at both ends; there is no
+  per-segment height control yet. Rail can't be raised or cross water.
+- The macroquad build draws hills and decks, but its mouse picking still
+  hits the flat ground plane.
 - Rivers on generated maps step diagonally (tile staircase), softened only
   by the corner smoothing. Rivers never cross the railway, and a lone hill
   tile next to new development becomes a one-tile ramp.

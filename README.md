@@ -67,6 +67,7 @@ take a screenshot and quit), which are mainly for testing.
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
+| **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
 | **Tab** / **H** | Hide the side panel / the whole HUD (Godot build). |
@@ -89,8 +90,11 @@ Every new game generates a new valley from its seed (`crates/sim/src/mapgen.rs`)
 the railway crosses at a random row with a road in from the west edge, the
 sea lies along the north or south edge behind a ragged shore, most maps have
 a meandering river, some have lakes, and noise lays out hills and forests.
-Hills only rise on open land; zoning or building on a tile levels it and
-clears its trees. A map is rerolled unless there is plenty of flat, dry land
+Hills only rise on open land. Building clears the trees, but the hills stay:
+streets and rails follow the ground, buildings stand on level pads with stone
+foundations downhill, and ground that is too steep can't be zoned. Hills slow
+traffic, horses most of all. `--bridges` builds a showcase of raised roads on
+a generated map. A map is rerolled unless there is plenty of flat, dry land
 near the road. The demo (`--demo`) keeps the original hand-made map, which
 its scripted town and the balance reports are built for.
 

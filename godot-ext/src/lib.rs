@@ -107,6 +107,55 @@ fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
     mesh
 }
 
+fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+    Color::from_rgba(r, g, b, a)
+}
+
+fn style(bg: Color, border: Color, width: i32, radius: i32, margin: f32) -> Gd<godot::classes::StyleBoxFlat> {
+    let mut sb = godot::classes::StyleBoxFlat::new_gd();
+    sb.set_bg_color(bg);
+    sb.set_border_color(border);
+    sb.set_border_width_all(width);
+    sb.set_corner_radius_all(radius);
+    sb.set_content_margin_all(margin);
+    sb
+}
+
+/// HUD theme in the style of the era: walnut and brass for the rail era,
+/// charcoal, chrome and teal for the motor age. Serif type throughout.
+fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
+    let mut theme = godot::classes::Theme::new_gd();
+    let mut font = godot::classes::SystemFont::new_gd();
+    let names: PackedStringArray = ["Noto Serif", "DejaVu Serif", "Liberation Serif", "serif"].iter().map(|s| GString::from(*s)).collect();
+    font.set_font_names(&names);
+    font.set_font_weight(if motor { 500 } else { 400 });
+    theme.set_default_font(&font);
+    theme.set_default_font_size(15);
+    let (panel, edge, button, accent, ink, text) = if motor {
+        (rgba(0.10, 0.12, 0.13, 0.90), rgba(0.62, 0.68, 0.70, 1.0), rgba(0.17, 0.20, 0.22, 1.0), rgba(0.22, 0.62, 0.62, 1.0), rgba(0.04, 0.08, 0.08, 1.0), rgba(0.90, 0.94, 0.93, 1.0))
+    } else {
+        (rgba(0.15, 0.10, 0.07, 0.90), rgba(0.74, 0.58, 0.30, 1.0), rgba(0.26, 0.18, 0.12, 1.0), rgba(0.78, 0.62, 0.30, 1.0), rgba(0.14, 0.09, 0.04, 1.0), rgba(0.96, 0.90, 0.76, 1.0))
+    };
+    theme.set_stylebox("panel", "PanelContainer", &style(panel, edge, 2, 5, 8.0));
+    theme.set_stylebox("normal", "Button", &style(button, edge.darkened(0.45), 1, 3, 5.0));
+    theme.set_stylebox("hover", "Button", &style(button.lightened(0.15), edge, 1, 3, 5.0));
+    theme.set_stylebox("pressed", "Button", &style(accent, edge, 1, 3, 5.0));
+    theme.set_stylebox("hover_pressed", "Button", &style(accent.lightened(0.1), edge, 1, 3, 5.0));
+    theme.set_stylebox("focus", "Button", &godot::classes::StyleBoxEmpty::new_gd());
+    for name in ["font_color", "font_hover_color", "font_focus_color"] {
+        theme.set_color(name, "Button", text);
+    }
+    theme.set_color("font_pressed_color", "Button", ink);
+    theme.set_color("font_hover_pressed_color", "Button", ink);
+    theme.set_color("font_color", "Label", text);
+    theme.set_color("font_shadow_color", "Label", rgba(0.0, 0.0, 0.0, 0.5));
+    theme.set_constant("shadow_offset_x", "Label", 1);
+    theme.set_constant("shadow_offset_y", "Label", 1);
+    theme.set_constant("separation", "HBoxContainer", 4);
+    theme.set_constant("separation", "VBoxContainer", 6);
+    theme
+}
+
 fn vertex_color_material() -> Gd<StandardMaterial3D> {
     let mut mat = StandardMaterial3D::new_gd();
     mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
@@ -183,6 +232,8 @@ pub struct EraCity {
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
     gallery: bool,
+    ui_root: Option<Gd<Control>>,
+    ui_motor: bool,
 }
 
 #[godot_api]
@@ -228,6 +279,8 @@ impl INode3D for EraCity {
             shot: None,
             selftest: None,
             gallery: false,
+            ui_root: None,
+            ui_motor: false,
         }
     }
 
@@ -662,7 +715,9 @@ impl EraCity {
         root.add_child(&toast_panel);
         self.toast_panel = Some(toast_panel);
 
+        root.set_theme(&era_theme(false));
         layer.add_child(&root);
+        self.ui_root = Some(root.clone());
         self.base_mut().add_child(&layer);
         self.hud = Some(hud);
         self.info = Some(info);
@@ -905,6 +960,13 @@ impl EraCity {
     }
 
     fn update_ui(&mut self, dt: f32) {
+        let motor = self.world.era2();
+        if motor != self.ui_motor {
+            self.ui_motor = motor;
+            if let Some(r) = self.ui_root.as_mut() {
+                r.set_theme(&era_theme(motor));
+            }
+        }
         let w = &self.world;
         let st = &w.stats;
         let era = if w.era2() { "MOTOR AGE" } else { "RAIL ERA" };

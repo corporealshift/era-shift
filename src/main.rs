@@ -4,6 +4,8 @@ use era_shift::sim::traffic::CAP_NARROW;
 use era_shift::sim::*;
 use macroquad::prelude::*;
 
+mod view3d;
+
 const TS: f32 = 16.0; // tile size in world pixels
 const TOP: f32 = 34.0;
 const BOTTOM: f32 = 58.0;
@@ -101,14 +103,23 @@ struct Game {
     toast: Option<(String, f32)>,
     pop_series: Vec<u32>,
     reached_1930: bool,
+    three_d: bool,
+    v3d: view3d::View3D,
 }
 
-fn window_conf() -> Conf {
-    Conf {
-        window_title: "Era Shift".to_owned(),
-        window_width: 1440,
-        window_height: 920,
-        high_dpi: false,
+fn window_conf() -> macroquad::conf::Conf {
+    macroquad::conf::Conf {
+        miniquad_conf: Conf {
+            window_title: "Era Shift".to_owned(),
+            window_width: 1440,
+            window_height: 920,
+            high_dpi: false,
+            sample_count: 4,
+            ..Default::default()
+        },
+        // The 3D view draws big batched meshes.
+        draw_call_vertex_capacity: 65_536,
+        draw_call_index_capacity: 200_000,
         ..Default::default()
     }
 }
@@ -187,6 +198,8 @@ impl Game {
             toast: None,
             pop_series: Vec::new(),
             reached_1930: false,
+            three_d: true,
+            v3d: view3d::View3D::new(),
         };
         g.fit_view();
         g
@@ -216,6 +229,9 @@ impl Game {
     fn tile_at(&self, sp: Vec2) -> Option<(usize, usize)> {
         if !self.view_rect().contains(sp) {
             return None;
+        }
+        if self.three_d {
+            return self.v3d.pick(sp);
         }
         let w = self.to_world(sp) / TS;
         (w.x >= 0.0 && w.y >= 0.0 && (w.x as usize) < W && (w.y as usize) < H).then(|| (w.x as usize, w.y as usize))
@@ -269,11 +285,29 @@ impl Game {
         }
         if is_key_pressed(KeyCode::Home) {
             self.fit_view();
+            self.v3d.reset();
+        }
+        if is_key_pressed(KeyCode::G) {
+            self.three_d = !self.three_d;
         }
         if self.world.collapsed.is_some() && is_key_pressed(KeyCode::Enter) {
             *self = Game::new(self.seed.wrapping_add(1), self.demo);
             return;
         }
+        if self.three_d {
+            let over = self.view_rect().contains(mouse);
+            self.v3d.input(mouse, over);
+        } else {
+            self.camera_2d(mouse);
+        }
+        // UI clicks
+        if is_mouse_button_pressed(MouseButton::Left) && self.ui_click(mouse) {
+            return;
+        }
+        self.build_input(mouse);
+    }
+
+    fn camera_2d(&mut self, mouse: Vec2) {
         let dt = get_frame_time();
         let pan = 600.0 * dt / self.zoom;
         if is_key_down(KeyCode::Left) {
@@ -308,10 +342,9 @@ impl Game {
                 self.pan_from = None;
             }
         }
-        // UI clicks
-        if is_mouse_button_pressed(MouseButton::Left) && self.ui_click(mouse) {
-            return;
-        }
+    }
+
+    fn build_input(&mut self, mouse: Vec2) {
         // Build drag
         if self.world.collapsed.is_some() {
             return;
@@ -598,21 +631,36 @@ impl Game {
         draw_rectangle_lines(a.x, a.y, W as f32 * s, H as f32 * s, 2.0, Color::new(0.1, 0.1, 0.1, 1.0));
     }
 
+    /// Tiles under the current drag or hover, and whether a drag is active.
+    fn preview_cells(&self) -> Option<(Vec<usize>, bool)> {
+        let hover = self.tile_at(Vec2::from(mouse_position()));
+        match (self.drag, hover) {
+            (Some(a), Some(b)) => Some((self.drag_cells(a, b), true)),
+            (Some(a), None) => Some((self.drag_cells(a, a), true)),
+            (None, Some(b)) => Some((vec![idx(b.0, b.1)], false)),
+            _ => None,
+        }
+    }
+
+    fn draw_3d(&mut self) {
+        let cells = self.preview_cells().map(|c| c.0).unwrap_or_default();
+        let col = tool_color(self.tool);
+        let ov = art_overlay(self.overlay);
+        let running = self.speed > 0 && self.world.collapsed.is_none();
+        self.v3d.draw(&self.world, ov, running, &cells, Color::new(col.r, col.g, col.b, 0.5));
+    }
+
     fn draw_preview(&self) {
         let mouse = Vec2::from(mouse_position());
         let s = TS * self.zoom;
-        let hover = self.tile_at(mouse);
-        let (cells, start) = match (self.drag, hover) {
-            (Some(a), Some(b)) => (self.drag_cells(a, b), true),
-            (Some(a), None) => (self.drag_cells(a, a), true),
-            (None, Some(b)) => (vec![idx(b.0, b.1)], false),
-            _ => return,
-        };
+        let Some((cells, start)) = self.preview_cells() else { return };
         let col = tool_color(self.tool);
-        for &i in &cells {
-            let p = self.to_screen(vec2((i % W) as f32 * TS, (i / W) as f32 * TS));
-            draw_rectangle(p.x, p.y, s, s, Color::new(col.r, col.g, col.b, 0.45));
-            draw_rectangle_lines(p.x, p.y, s, s, 1.0, Color::new(1.0, 1.0, 1.0, 0.6));
+        if !self.three_d {
+            for &i in &cells {
+                let p = self.to_screen(vec2((i % W) as f32 * TS, (i / W) as f32 * TS));
+                draw_rectangle(p.x, p.y, s, s, Color::new(col.r, col.g, col.b, 0.45));
+                draw_rectangle_lines(p.x, p.y, s, s, 1.0, Color::new(1.0, 1.0, 1.0, 0.6));
+            }
         }
         if start || self.tool.is_single() || matches!(self.tool, Tool::Bulldoze | Tool::Widen | Tool::Parking) {
             let plan = self.world.plan(self.tool, &cells);
@@ -920,6 +968,23 @@ impl Game {
     }
 }
 
+fn art_overlay(o: Overlay) -> era_art::Overlay {
+    use era_art::Overlay as A;
+    match o {
+        Overlay::None => A::None,
+        Overlay::Access => A::Access,
+        Overlay::Condition => A::Condition,
+        Overlay::Desirability => A::Desirability,
+        Overlay::Occupancy => A::Occupancy,
+        Overlay::Traffic => A::Traffic,
+        Overlay::Crime => A::Crime,
+        Overlay::Pollution => A::Pollution,
+        Overlay::Police => A::Police,
+        Overlay::FireDanger => A::FireDanger,
+        Overlay::School => A::School,
+    }
+}
+
 fn wrap(s: &str, max_w: f32, fs: u16) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -961,6 +1026,24 @@ async fn main() {
             g.overlay = l.0;
         }
     }
+    if args.iter().any(|a| a == "--2d") {
+        g.three_d = false;
+    }
+    if let Some(v) = arg("--view") {
+        // yaw,pitch,dist,x,z for screenshots
+        let p: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+        if p.len() == 5 {
+            (g.v3d.yaw, g.v3d.pitch, g.v3d.dist) = (p[0], p[1], p[2]);
+            g.v3d.target = vec2(p[3], p[4]);
+        }
+    }
+    if let Some(n) = arg("--animate").and_then(|s| s.parse::<u32>().ok()) {
+        // Let traffic settle before a screenshot.
+        for _ in 0..n {
+            g.v3d.traffic.update(&g.world, 1.0 / 30.0);
+        }
+        g.v3d.clock = 10.0;
+    }
     let shot = arg("--shot");
     let mut frames = 0;
     if !demo {
@@ -976,7 +1059,11 @@ async fn main() {
                 g.toast = None;
             }
         }
-        g.draw_map();
+        if g.three_d {
+            g.draw_3d();
+        } else {
+            g.draw_map();
+        }
         g.draw_preview();
         g.draw_ui();
         frames += 1;

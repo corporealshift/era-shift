@@ -1,0 +1,297 @@
+//! A tiny flat-shaded mesh builder. Y is up; one map tile is 1.0 x 1.0.
+//! Faces are emitted counter-clockwise as seen from outside, with explicit
+//! per-face normals, so any renderer can light them.
+
+pub type V3 = [f32; 3];
+pub type Rgba = [f32; 4];
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub positions: Vec<V3>,
+    pub normals: Vec<V3>,
+    pub colors: Vec<Rgba>,
+    pub indices: Vec<u32>,
+}
+
+pub fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+pub fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+pub fn scale(a: V3, k: f32) -> V3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+pub fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+pub fn normalize(a: V3) -> V3 {
+    let l = dot(a, a).sqrt();
+    if l > 1e-9 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] }
+}
+
+/// Rotate around +Y: (0,0,1) turns toward +X for positive angles
+/// (matches Godot's `Basis::from_axis_angle(Vector3::UP, yaw)`).
+pub fn rot_y(v: V3, yaw: f32) -> V3 {
+    let (s, c) = yaw.sin_cos();
+    [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c]
+}
+
+pub fn rgb(r: f32, g: f32, b: f32) -> Rgba {
+    [r, g, b, 1.0]
+}
+
+pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
+pub fn darken(c: Rgba, k: f32) -> Rgba {
+    [c[0] * k, c[1] * k, c[2] * k, c[3]]
+}
+
+impl Mesh {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    /// Triangle with a flat normal; flipped if it would face toward `inside`.
+    pub fn tri_out(&mut self, a: V3, b: V3, c: V3, color: Rgba, inside: V3) {
+        let mut n = cross(sub(b, a), sub(c, a));
+        let centre = scale(add(add(a, b), c), 1.0 / 3.0);
+        let (b, c) = if dot(n, sub(centre, inside)) < 0.0 {
+            n = scale(n, -1.0);
+            (c, b)
+        } else {
+            (b, c)
+        };
+        let n = normalize(n);
+        let base = self.positions.len() as u32;
+        for p in [a, b, c] {
+            self.positions.push(p);
+            self.normals.push(n);
+            self.colors.push(color);
+        }
+        self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    /// Planar quad (a,b,c,d in order around the edge), facing away from `inside`.
+    pub fn quad_out(&mut self, a: V3, b: V3, c: V3, d: V3, color: Rgba, inside: V3) {
+        let mut n = cross(sub(b, a), sub(c, a));
+        if dot(n, n) < 1e-12 {
+            n = cross(sub(c, a), sub(d, a));
+        }
+        let centre = scale(add(add(a, b), add(c, d)), 0.25);
+        let flip = dot(n, sub(centre, inside)) < 0.0;
+        let n = normalize(if flip { scale(n, -1.0) } else { n });
+        let base = self.positions.len() as u32;
+        let order = if flip { [a, d, c, b] } else { [a, b, c, d] };
+        for p in order {
+            self.positions.push(p);
+            self.normals.push(n);
+            self.colors.push(color);
+        }
+        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Horizontal quad facing up.
+    pub fn flat(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
+        self.quad_out([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], color, [0.5 * (x0 + x1), y - 1.0, 0.5 * (z0 + z1)]);
+    }
+
+    /// Axis-aligned box without a bottom face.
+    pub fn cuboid(&mut self, min: V3, max: V3, side: Rgba, top: Rgba) {
+        let [x0, y0, z0] = min;
+        let [x1, y1, z1] = max;
+        let c = scale(add(min, max), 0.5);
+        self.quad_out([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], top, c);
+        self.quad_out([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], side, c);
+        self.quad_out([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], side, c);
+        self.quad_out([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], side, c);
+        self.quad_out([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], side, c);
+    }
+
+    pub fn block(&mut self, min: V3, max: V3, color: Rgba) {
+        self.cuboid(min, max, color, color);
+    }
+
+    /// Gable roof over the rectangle (x0,z0)-(x1,z1) at eave height `y`,
+    /// ridge running along X (or Z if `along_z`).
+    pub fn gable(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, along_z: bool, roof: Rgba, wall: Rgba) {
+        let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
+        if !along_z {
+            let zm = 0.5 * (z0 + z1);
+            self.quad_out([x0, y, z1], [x1, y, z1], [x1, y + h, zm], [x0, y + h, zm], roof, inside);
+            self.quad_out([x0, y, z0], [x1, y, z0], [x1, y + h, zm], [x0, y + h, zm], roof, inside);
+            self.tri_out([x0, y, z0], [x0, y, z1], [x0, y + h, zm], wall, inside);
+            self.tri_out([x1, y, z0], [x1, y, z1], [x1, y + h, zm], wall, inside);
+        } else {
+            let xm = 0.5 * (x0 + x1);
+            self.quad_out([x1, y, z0], [x1, y, z1], [xm, y + h, z1], [xm, y + h, z0], roof, inside);
+            self.quad_out([x0, y, z0], [x0, y, z1], [xm, y + h, z1], [xm, y + h, z0], roof, inside);
+            self.tri_out([x0, y, z0], [x1, y, z0], [xm, y + h, z0], wall, inside);
+            self.tri_out([x0, y, z1], [x1, y, z1], [xm, y + h, z1], wall, inside);
+        }
+    }
+
+    /// Hip roof: four slopes up to a short ridge.
+    pub fn hip(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, roof: Rgba) {
+        let (dx, dz) = (x1 - x0, z1 - z0);
+        let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
+        let top = y + h;
+        if dx >= dz {
+            let i = dz * 0.5;
+            let zm = 0.5 * (z0 + z1);
+            let (ra, rb) = ([x0 + i, top, zm], [x1 - i, top, zm]);
+            self.quad_out([x0, y, z1], [x1, y, z1], rb, ra, roof, inside);
+            self.quad_out([x0, y, z0], [x1, y, z0], rb, ra, roof, inside);
+            self.tri_out([x0, y, z0], [x0, y, z1], ra, roof, inside);
+            self.tri_out([x1, y, z0], [x1, y, z1], rb, roof, inside);
+        } else {
+            let i = dx * 0.5;
+            let xm = 0.5 * (x0 + x1);
+            let (ra, rb) = ([xm, top, z0 + i], [xm, top, z1 - i]);
+            self.quad_out([x1, y, z0], [x1, y, z1], rb, ra, roof, inside);
+            self.quad_out([x0, y, z0], [x0, y, z1], rb, ra, roof, inside);
+            self.tri_out([x0, y, z0], [x1, y, z0], ra, roof, inside);
+            self.tri_out([x0, y, z1], [x1, y, z1], rb, roof, inside);
+        }
+    }
+
+    /// Vertical cylinder (open bottom) with a flat cap.
+    pub fn cylinder(&mut self, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, segs: usize, side: Rgba, cap: Rgba) {
+        let inside = [cx, 0.5 * (y0 + y1), cz];
+        let pt = |k: usize, y: f32| {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            [cx + r * a.cos(), y, cz + r * a.sin()]
+        };
+        for k in 0..segs {
+            self.quad_out(pt(k, y0), pt(k + 1, y0), pt(k + 1, y1), pt(k, y1), side, inside);
+            self.tri_out([cx, y1, cz], pt(k, y1), pt(k + 1, y1), cap, [cx, y1 - 1.0, cz]);
+        }
+    }
+
+    /// Cylinder lying along X, from x0 to x1 (boilers, tanks).
+    pub fn cylinder_x(&mut self, x0: f32, x1: f32, cy: f32, cz: f32, r: f32, segs: usize, side: Rgba, cap: Rgba) {
+        let pt = |k: usize, x: f32| {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            [x, cy + r * a.cos(), cz + r * a.sin()]
+        };
+        let inside = [0.5 * (x0 + x1), cy, cz];
+        for k in 0..segs {
+            self.quad_out(pt(k, x0), pt(k + 1, x0), pt(k + 1, x1), pt(k, x1), side, inside);
+            self.tri_out([x1, cy, cz], pt(k, x1), pt(k + 1, x1), cap, [x1 - 1.0, cy, cz]);
+            self.tri_out([x0, cy, cz], pt(k, x0), pt(k + 1, x0), cap, [x0 + 1.0, cy, cz]);
+        }
+    }
+
+    pub fn cone(&mut self, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, segs: usize, color: Rgba) {
+        let inside = [cx, y0 + 0.25 * (y1 - y0), cz];
+        let apex = [cx, y1, cz];
+        for k in 0..segs {
+            let a0 = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let a1 = (k + 1) as f32 / segs as f32 * std::f32::consts::TAU;
+            self.tri_out([cx + r * a0.cos(), y0, cz + r * a0.sin()], [cx + r * a1.cos(), y0, cz + r * a1.sin()], apex, color, inside);
+        }
+    }
+
+    /// Low-poly blob (octahedron stretched), for tree crowns, smoke and flames.
+    pub fn blob(&mut self, c: V3, r: [f32; 3], color: Rgba) {
+        let p = [
+            [c[0] + r[0], c[1], c[2]],
+            [c[0], c[1], c[2] + r[2]],
+            [c[0] - r[0], c[1], c[2]],
+            [c[0], c[1], c[2] - r[2]],
+        ];
+        let top = [c[0], c[1] + r[1], c[2]];
+        let bot = [c[0], c[1] - r[1], c[2]];
+        for k in 0..4 {
+            let (a, b) = (p[k], p[(k + 1) % 4]);
+            self.tri_out(a, b, top, color, c);
+            self.tri_out(a, b, bot, darken(color, 0.8), c);
+        }
+    }
+
+    /// A row of windows on the four walls of a box: `floors` storeys,
+    /// `cols` windows per storey along X sides and `cols_z` along Z sides.
+    pub fn windows(&mut self, min: V3, max: V3, floors: usize, cols: usize, cols_z: usize, color: Rgba) {
+        let [x0, y0, z0] = min;
+        let [x1, y1, z1] = max;
+        let fh = (y1 - y0) / floors as f32;
+        let e = 0.006;
+        let inside = scale(add(min, max), 0.5);
+        for f in 0..floors {
+            let wy0 = y0 + fh * (f as f32 + 0.3);
+            let wy1 = y0 + fh * (f as f32 + 0.75);
+            for (n, along_x) in [(cols, true), (cols_z, false)] {
+                if n == 0 {
+                    continue;
+                }
+                let (a0, a1) = if along_x { (x0, x1) } else { (z0, z1) };
+                let w = (a1 - a0) / n as f32;
+                for i in 0..n {
+                    let u0 = a0 + w * (i as f32 + 0.25);
+                    let u1 = a0 + w * (i as f32 + 0.75);
+                    if along_x {
+                        for z in [z0 - e, z1 + e] {
+                            self.quad_out([u0, wy0, z], [u1, wy0, z], [u1, wy1, z], [u0, wy1, z], color, inside);
+                        }
+                    } else {
+                        for x in [x0 - e, x1 + e] {
+                            self.quad_out([x, wy0, u0], [x, wy0, u1], [x, wy1, u1], [x, wy1, u0], color, inside);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Append another mesh, rotated by `yaw` and moved by `offset`.
+    pub fn append(&mut self, other: &Mesh, yaw: f32, offset: V3) {
+        let base = self.positions.len() as u32;
+        for (p, n) in other.positions.iter().zip(&other.normals) {
+            self.positions.push(add(rot_y(*p, yaw), offset));
+            self.normals.push(rot_y(*n, yaw));
+        }
+        self.colors.extend_from_slice(&other.colors);
+        self.indices.extend(other.indices.iter().map(|i| i + base));
+    }
+
+    /// Axis-aligned bounds (min, max).
+    pub fn bounds(&self) -> (V3, V3) {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for p in &self.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Bake simple sun + sky lighting into the vertex colours (for renderers
+    /// without lights, like the macroquad preview). Godot lights it for real.
+    pub fn baked(&self, sun: V3) -> Mesh {
+        let sun = normalize(sun);
+        let mut m = self.clone();
+        for (c, n) in m.colors.iter_mut().zip(&self.normals) {
+            let diffuse = dot(*n, sun).max(0.0);
+            let sky = 0.5 + 0.5 * n[1];
+            let k = 0.42 + 0.48 * diffuse + 0.18 * sky;
+            *c = [c[0] * k, c[1] * k, c[2] * k, c[3]];
+        }
+        m
+    }
+}

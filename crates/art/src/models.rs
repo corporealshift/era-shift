@@ -1,0 +1,599 @@
+//! Procedural low-poly models. Each fits one tile ([-0.5, 0.5] in X and Z),
+//! sits on y = 0 and faces +Z (its front, door or platform side).
+
+use crate::mesh::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Model {
+    Rowhouse(u8),
+    Tenement(u8),
+    Detached(u8),
+    Mill,
+    Factory,
+    Shop(u8),
+    Store(u8),
+    Depot,
+    Police,
+    FireStation,
+    School,
+    College,
+    Port,
+    Tree(u8),
+    Car(u8),
+    Truck,
+    Wagon,
+    Streetcar,
+    Locomotive,
+    Boxcar(u8),
+    Flame,
+    Smoke,
+    ParkedCar(u8),
+}
+
+/// Number of colour/shape variants for models that take one.
+pub const VARIANTS: u8 = 4;
+
+impl Model {
+    pub fn all() -> Vec<Model> {
+        let mut v = vec![
+            Model::Mill,
+            Model::Factory,
+            Model::Depot,
+            Model::Police,
+            Model::FireStation,
+            Model::School,
+            Model::College,
+            Model::Port,
+            Model::Truck,
+            Model::Wagon,
+            Model::Streetcar,
+            Model::Locomotive,
+            Model::Flame,
+            Model::Smoke,
+        ];
+        for k in 0..VARIANTS {
+            v.extend([
+                Model::Rowhouse(k),
+                Model::Tenement(k),
+                Model::Detached(k),
+                Model::Shop(k),
+                Model::Store(k),
+                Model::Tree(k),
+                Model::Car(k),
+                Model::Boxcar(k),
+                Model::ParkedCar(k),
+            ]);
+        }
+        v
+    }
+
+    /// Stable small integer id (for engines that index meshes).
+    pub fn id(self) -> usize {
+        Model::all().iter().position(|m| *m == self).unwrap()
+    }
+
+    pub fn build(self) -> Mesh {
+        let mut m = Mesh::new();
+        match self {
+            Model::Rowhouse(v) => rowhouse(&mut m, v),
+            Model::Tenement(v) => tenement(&mut m, v),
+            Model::Detached(v) => detached(&mut m, v),
+            Model::Mill => mill(&mut m),
+            Model::Factory => factory(&mut m),
+            Model::Shop(v) => shop(&mut m, v),
+            Model::Store(v) => store(&mut m, v),
+            Model::Depot => depot(&mut m),
+            Model::Police => police(&mut m),
+            Model::FireStation => fire_station(&mut m),
+            Model::School => school(&mut m),
+            Model::College => college(&mut m),
+            Model::Port => port(&mut m),
+            Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
+            Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
+            Model::Truck => truck(&mut m),
+            Model::Wagon => wagon(&mut m),
+            Model::Streetcar => streetcar(&mut m),
+            Model::Locomotive => locomotive(&mut m),
+            Model::Boxcar(v) => boxcar(&mut m, v),
+            Model::Flame => flame(&mut m),
+            Model::Smoke => m.blob([0.0, 0.0, 0.0], [0.09, 0.08, 0.09], rgb(0.55, 0.55, 0.55)),
+        }
+        m
+    }
+}
+
+// ---------------------------------------------------------------- palette
+
+const BRICKS: [Rgba; 4] = [
+    [0.62, 0.27, 0.20, 1.0],
+    [0.54, 0.23, 0.18, 1.0],
+    [0.70, 0.38, 0.27, 1.0],
+    [0.48, 0.28, 0.23, 1.0],
+];
+const CLAPBOARD: [Rgba; 4] = [
+    [0.93, 0.88, 0.72, 1.0],
+    [0.70, 0.80, 0.86, 1.0],
+    [0.76, 0.85, 0.70, 1.0],
+    [0.94, 0.93, 0.90, 1.0],
+];
+const HOUSE_ROOFS: [Rgba; 4] = [
+    [0.55, 0.25, 0.18, 1.0],
+    [0.30, 0.40, 0.33, 1.0],
+    [0.38, 0.38, 0.41, 1.0],
+    [0.45, 0.30, 0.22, 1.0],
+];
+const AWNINGS: [Rgba; 4] = [
+    [0.75, 0.18, 0.15, 1.0],
+    [0.20, 0.45, 0.30, 1.0],
+    [0.20, 0.35, 0.65, 1.0],
+    [0.85, 0.65, 0.20, 1.0],
+];
+const CAR_PAINT: [Rgba; 4] = [
+    [0.08, 0.08, 0.09, 1.0],
+    [0.15, 0.25, 0.18, 1.0],
+    [0.38, 0.10, 0.10, 1.0],
+    [0.15, 0.18, 0.32, 1.0],
+];
+
+const SLATE: Rgba = [0.24, 0.26, 0.30, 1.0];
+const WINDOW: Rgba = [0.14, 0.17, 0.22, 1.0];
+const GLASS: Rgba = [0.52, 0.64, 0.72, 1.0];
+const TRIM: Rgba = [0.88, 0.86, 0.80, 1.0];
+const TAR: Rgba = [0.22, 0.21, 0.21, 1.0];
+const STONE: Rgba = [0.70, 0.67, 0.60, 1.0];
+const CONCRETE: Rgba = [0.75, 0.73, 0.68, 1.0];
+const WOOD: Rgba = [0.50, 0.36, 0.24, 1.0];
+const DARK_WOOD: Rgba = [0.32, 0.22, 0.15, 1.0];
+const IRON: Rgba = [0.12, 0.12, 0.13, 1.0];
+const WHEEL: Rgba = [0.07, 0.07, 0.07, 1.0];
+
+fn v(x: f32, y: f32, z: f32) -> V3 {
+    [x, y, z]
+}
+
+/// A door on the front (+Z) face of a wall at z.
+fn door(m: &mut Mesh, cx: f32, z: f32, w: f32, h: f32, color: Rgba) {
+    let e = 0.007;
+    m.quad_out(v(cx - w / 2.0, 0.0, z + e), v(cx + w / 2.0, 0.0, z + e), v(cx + w / 2.0, h, z + e), v(cx - w / 2.0, h, z + e), color, v(cx, h / 2.0, z - 1.0));
+}
+
+fn flagpole(m: &mut Mesh, x: f32, z: f32, h: f32, flag: Rgba) {
+    m.block(v(x - 0.006, 0.0, z - 0.006), v(x + 0.006, h, z + 0.006), TRIM);
+    m.block(v(x + 0.006, h - 0.08, z - 0.003), v(x + 0.1, h - 0.02, z + 0.003), flag);
+}
+
+// ---------------------------------------------------------------- housing
+
+fn rowhouse(m: &mut Mesh, var: u8) {
+    // Three narrow brick houses sharing party walls, ridge along the street.
+    let n = 3;
+    let w = 0.84 / n as f32;
+    for i in 0..n {
+        let k = (var as usize + i) % 4;
+        let brick = BRICKS[k];
+        let x0 = -0.42 + w * i as f32;
+        let x1 = x0 + w;
+        let h = 0.40 + 0.04 * ((i + var as usize) % 2) as f32;
+        let (z0, z1) = (-0.28, 0.24);
+        m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, brick);
+        m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 2, 0, WINDOW);
+        m.gable(x0 - 0.005, z0 - 0.03, x1 + 0.005, z1 + 0.03, h, 0.13, false, SLATE, brick);
+        door(m, x0 + w * 0.3, z1, 0.06, 0.13, DARK_WOOD);
+        m.block(v(x0 + w * 0.18, 0.0, z1), v(x0 + w * 0.42, 0.03, z1 + 0.06), STONE); // stoop
+        m.block(v(x1 - 0.035, h + 0.04, -0.06), v(x1 - 0.005, h + 0.2, 0.0), darken(brick, 0.85)); // chimney
+        m.block(v(x0, h - 0.02, z1), v(x1, h, z1 + 0.012), TRIM); // cornice line
+    }
+}
+
+fn tenement(m: &mut Mesh, var: u8) {
+    let brick = darken(BRICKS[var as usize % 4], 0.92);
+    let floors = 4 + (var as usize % 2);
+    let h = 0.2 * floors as f32;
+    let (x0, z0, x1, z1) = (-0.44, -0.40, 0.44, 0.38);
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), floors, 4, 3, WINDOW);
+    // Ground-floor band and cornice
+    m.block(v(x0 - 0.01, 0.0, z1 - 0.005), v(x1 + 0.01, 0.06, z1 + 0.012), STONE);
+    m.cuboid(v(x0 - 0.03, h, z0 - 0.03), v(x1 + 0.03, h + 0.04, z1 + 0.03), TRIM, TAR);
+    door(m, 0.0, z1 + 0.012, 0.1, 0.16, DARK_WOOD);
+    // Fire escape on the front: platforms and a ladder
+    for f in 1..floors {
+        let y = 0.2 * f as f32;
+        m.block(v(0.12, y, z1 + 0.01), v(0.38, y + 0.012, z1 + 0.07), IRON);
+        m.block(v(0.12, y + 0.012, z1 + 0.065), v(0.38, y + 0.06, z1 + 0.07), IRON);
+    }
+    m.block(v(0.33, 0.2, z1 + 0.02), v(0.345, h, z1 + 0.035), IRON);
+    // Rooftop: chimneys and a water tank
+    for x in [-0.35, -0.05, 0.25] {
+        m.block(v(x, h, -0.3), v(x + 0.06, h + 0.12, -0.24), darken(brick, 0.8));
+    }
+    if var % 2 == 0 {
+        for (lx, lz) in [(-0.27, 0.0), (-0.15, 0.0), (-0.27, 0.12), (-0.15, 0.12)] {
+            m.block(v(lx - 0.008, h, lz - 0.008), v(lx + 0.008, h + 0.1, lz + 0.008), DARK_WOOD);
+        }
+        m.cylinder(-0.21, 0.06, h + 0.1, h + 0.22, 0.08, 8, WOOD, WOOD);
+        m.cone(-0.21, 0.06, h + 0.22, h + 0.29, 0.085, 8, DARK_WOOD);
+    }
+}
+
+fn detached(m: &mut Mesh, var: u8) {
+    let wall = CLAPBOARD[var as usize % 4];
+    let roof = HOUSE_ROOFS[(var as usize + 1) % 4];
+    let (x0, z0, x1, z1) = (-0.26, -0.18, 0.12, 0.14);
+    let h = 0.2;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 1, 3, 2, WINDOW);
+    if var % 2 == 0 {
+        m.hip(x0 - 0.03, z0 - 0.03, x1 + 0.03, z1 + 0.03, h, 0.13, roof);
+    } else {
+        m.gable(x0 - 0.03, z0 - 0.03, x1 + 0.03, z1 + 0.03, h, 0.15, false, roof, wall);
+    }
+    // Porch with posts and a little roof
+    m.block(v(-0.2, 0.0, z1), v(0.04, 0.025, z1 + 0.1), WOOD);
+    for x in [-0.19, 0.025] {
+        m.block(v(x, 0.025, z1 + 0.085), v(x + 0.012, 0.15, z1 + 0.097), TRIM);
+    }
+    m.block(v(-0.21, 0.15, z1), v(0.05, 0.165, z1 + 0.11), roof);
+    door(m, -0.08, z1, 0.05, 0.13, DARK_WOOD);
+    // Garage and driveway: the car age
+    let garage = mix(wall, TRIM, 0.3);
+    m.cuboid(v(0.2, 0.0, -0.08), v(0.42, 0.14, 0.2), garage, garage);
+    m.gable(0.19, -0.1, 0.43, 0.22, 0.14, 0.07, true, roof, garage);
+    door(m, 0.31, 0.2, 0.16, 0.11, mix(garage, DARK_WOOD, 0.5));
+    m.block(v(0.22, 0.0, 0.2), v(0.4, 0.008, 0.5), rgb(0.62, 0.60, 0.56));
+    tree(m, var.wrapping_add(1), -0.36, -0.36, 0.8);
+}
+
+// ---------------------------------------------------------------- industry
+
+fn mill(m: &mut Mesh) {
+    let brick = BRICKS[0];
+    let (x0, z0, x1, z1) = (-0.46, -0.42, 0.38, 0.30);
+    let h = 0.36;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, brick);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 7, 5, WINDOW);
+    // Sawtooth roof: teeth run along X, glazing faces north (-Z)
+    let teeth = 4;
+    let tz = (z1 - z0) / teeth as f32;
+    for t in 0..teeth {
+        let za = z0 + tz * t as f32;
+        let zb = za + tz;
+        let top = h + 0.12;
+        let inside = v(0.5 * (x0 + x1), h + 0.04, 0.5 * (za + zb));
+        m.quad_out(v(x0, h, zb), v(x1, h, zb), v(x1, top, za), v(x0, top, za), SLATE, inside);
+        m.quad_out(v(x0, h, za), v(x1, h, za), v(x1, top, za), v(x0, top, za), GLASS, inside);
+        m.tri_out(v(x0, h, za), v(x0, h, zb), v(x0, top, za), brick, inside);
+        m.tri_out(v(x1, h, za), v(x1, h, zb), v(x1, top, za), brick, inside);
+    }
+    // Smokestack
+    m.cylinder(0.32, -0.34, 0.0, 1.2, 0.055, 10, darken(brick, 0.9), IRON);
+    m.cylinder(0.32, -0.34, 1.12, 1.2, 0.068, 10, darken(brick, 0.7), IRON);
+    // Loading dock and big doors
+    m.block(v(-0.3, 0.0, z1), v(0.1, 0.05, z1 + 0.12), STONE);
+    door(m, -0.1, z1, 0.16, 0.2, DARK_WOOD);
+    m.block(v(0.12, 0.0, z1 + 0.02), v(0.22, 0.08, z1 + 0.12), WOOD); // crates
+}
+
+fn factory(m: &mut Mesh) {
+    let (x0, z0, x1, z1) = (-0.46, -0.44, 0.46, 0.34);
+    let h = 0.44;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), CONCRETE, rgb(0.55, 0.55, 0.53));
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 6, 5, GLASS);
+    // Concrete piers between bays
+    for i in 0..=6 {
+        let x = x0 + (x1 - x0) * i as f32 / 6.0;
+        m.block(v(x - 0.012, 0.0, z1), v(x + 0.012, h, z1 + 0.015), darken(CONCRETE, 0.9));
+    }
+    m.block(v(x0, h, z1 - 0.01), v(x1, h + 0.06, z1 + 0.02), rgb(0.25, 0.35, 0.55)); // sign band
+    // Roof water tower
+    for (lx, lz) in [(0.18, -0.25), (0.32, -0.25), (0.18, -0.11), (0.32, -0.11)] {
+        m.block(v(lx - 0.01, h, lz - 0.01), v(lx + 0.01, h + 0.16, lz + 0.01), IRON);
+    }
+    m.cylinder(0.25, -0.18, h + 0.16, h + 0.3, 0.1, 10, WOOD, WOOD);
+    m.cone(0.25, -0.18, h + 0.3, h + 0.38, 0.105, 10, DARK_WOOD);
+    m.cylinder(-0.35, -0.33, h, h + 0.35, 0.04, 8, rgb(0.5, 0.48, 0.45), IRON);
+    // Truck bay
+    door(m, 0.1, z1 + 0.015, 0.2, 0.18, rgb(0.35, 0.36, 0.38));
+    m.block(v(-0.05, 0.0, z1), v(0.25, 0.004, z1 + 0.15), rgb(0.5, 0.5, 0.48));
+}
+
+// ---------------------------------------------------------------- commerce
+
+fn shop(m: &mut Mesh, var: u8) {
+    let brick = BRICKS[(var as usize + 2) % 4];
+    let (x0, z0, x1, z1) = (-0.4, -0.3, 0.4, 0.3);
+    let h = 0.46;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+    m.windows(v(x0, h * 0.5, z0), v(x1, h, z1), 1, 3, 2, WINDOW);
+    let e = 0.008;
+    m.quad_out(v(-0.34, 0.03, z1 + e), v(0.34, 0.03, z1 + e), v(0.34, 0.2, z1 + e), v(-0.34, 0.2, z1 + e), GLASS, v(0.0, 0.1, 0.0));
+    door(m, 0.0, z1 + 2.0 * e, 0.08, 0.17, DARK_WOOD);
+    // Awning
+    let aw = AWNINGS[var as usize % 4];
+    m.quad_out(v(-0.38, 0.26, z1), v(0.38, 0.26, z1), v(0.38, 0.2, z1 + 0.13), v(-0.38, 0.2, z1 + 0.13), aw, v(0.0, 0.0, z1));
+    m.cuboid(v(x0 - 0.02, h, z1 - 0.02), v(x1 + 0.02, h + 0.06, z1 + 0.02), TRIM, TAR); // parapet
+}
+
+fn store(m: &mut Mesh, var: u8) {
+    let wall = mix(CLAPBOARD[var as usize % 4], CONCRETE, 0.5);
+    let (x0, z0, x1, z1) = (-0.46, -0.32, 0.46, 0.26);
+    let h = 0.28;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, rgb(0.45, 0.45, 0.45));
+    let e = 0.008;
+    m.quad_out(v(-0.42, 0.03, z1 + e), v(0.42, 0.03, z1 + e), v(0.42, 0.2, z1 + e), v(-0.42, 0.2, z1 + e), GLASS, v(0.0, 0.1, 0.0));
+    // Stepped art-deco sign front
+    let sign = AWNINGS[(var as usize + 1) % 4];
+    m.block(v(-0.2, h, z1 - 0.03), v(0.2, h + 0.1, z1 + 0.01), wall);
+    m.block(v(-0.08, h + 0.1, z1 - 0.03), v(0.08, h + 0.16, z1 + 0.01), wall);
+    m.block(v(-0.4, 0.21, z1), v(0.4, 0.26, z1 + 0.02), sign);
+    door(m, 0.0, z1 + 2.0 * e, 0.12, 0.17, rgb(0.3, 0.3, 0.32));
+}
+
+// ---------------------------------------------------------------- civic
+
+fn depot(m: &mut Mesh) {
+    let wall = rgb(0.72, 0.55, 0.38);
+    let roof = rgb(0.25, 0.38, 0.30);
+    m.cuboid(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), wall, wall);
+    m.windows(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), 1, 5, 2, WINDOW);
+    door(m, 0.0, 0.02, 0.08, 0.15, DARK_WOOD);
+    m.hip(-0.42, -0.38, 0.42, 0.2, 0.22, 0.12, roof); // deep eaves over the platform
+    m.block(v(-0.46, 0.0, 0.02), v(0.46, 0.04, 0.48), STONE); // platform
+    for x in [-0.38, -0.12, 0.12, 0.38] {
+        m.block(v(x - 0.01, 0.04, 0.36), v(x + 0.01, 0.2, 0.38), DARK_WOOD);
+    }
+    m.block(v(-0.44, 0.2, 0.18), v(0.44, 0.215, 0.42), roof); // platform canopy
+    // Clock tower
+    m.cuboid(v(-0.05, 0.3, -0.12), v(0.05, 0.45, -0.02), wall, wall);
+    m.block(v(-0.03, 0.38, -0.018), v(0.03, 0.43, -0.012), TRIM);
+    m.hip(-0.07, -0.14, 0.07, 0.0, 0.45, 0.08, roof);
+}
+
+fn police(m: &mut Mesh) {
+    let (x0, z0, x1, z1) = (-0.36, -0.3, 0.36, 0.22);
+    let h = 0.4;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STONE, TAR);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 4, 3, WINDOW);
+    m.cuboid(v(x0 - 0.02, h, z0 - 0.02), v(x1 + 0.02, h + 0.05, z1 + 0.02), darken(STONE, 0.85), TAR);
+    m.block(v(-0.12, 0.0, z1), v(0.12, 0.03, z1 + 0.1), STONE); // steps
+    door(m, 0.0, z1, 0.09, 0.17, rgb(0.15, 0.2, 0.35));
+    for x in [-0.09, 0.09] {
+        m.block(v(x - 0.015, 0.16, z1 + 0.01), v(x + 0.015, 0.2, z1 + 0.04), rgb(0.25, 0.45, 1.0)); // blue lamps
+    }
+    flagpole(m, 0.3, 0.38, 0.7, rgb(0.7, 0.15, 0.15));
+}
+
+fn fire_station(m: &mut Mesh) {
+    let brick = rgb(0.68, 0.22, 0.16);
+    let (x0, z0, x1, z1) = (-0.4, -0.32, 0.2, 0.26);
+    let h = 0.4;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+    m.windows(v(x0, h * 0.55, z0), v(x1, h, z1), 1, 3, 2, WINDOW);
+    for cx in [-0.24, 0.04] {
+        door(m, cx, z1, 0.18, 0.2, rgb(0.45, 0.1, 0.08));
+    }
+    m.block(v(x0, h, z1 - 0.01), v(x1, h + 0.04, z1 + 0.02), TRIM);
+    // Hose-drying tower
+    m.cuboid(v(0.2, 0.0, -0.32), v(0.4, 0.85, -0.12), brick, brick);
+    m.windows(v(0.2, 0.3, -0.32), v(0.4, 0.85, -0.12), 2, 1, 1, WINDOW);
+    m.hip(0.18, -0.34, 0.42, -0.1, 0.85, 0.1, SLATE);
+    m.block(v(-0.36, 0.0, z1), v(0.2, 0.004, 0.5), rgb(0.55, 0.55, 0.53)); // apron
+}
+
+fn school(m: &mut Mesh) {
+    let brick = BRICKS[2];
+    let (x0, z0, x1, z1) = (-0.46, -0.3, 0.46, 0.2);
+    let h = 0.36;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, brick);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 7, 3, WINDOW);
+    m.gable(x0 - 0.02, z0 - 0.03, x1 + 0.02, z1 + 0.03, h, 0.14, false, SLATE, brick);
+    door(m, 0.0, z1, 0.1, 0.17, DARK_WOOD);
+    m.gable(-0.1, z1, 0.1, z1 + 0.08, 0.2, 0.06, true, SLATE, TRIM); // entry gable
+    // Bell cupola
+    m.cuboid(v(-0.05, h + 0.1, -0.1), v(0.05, h + 0.22, 0.0), TRIM, TRIM);
+    m.hip(-0.07, -0.12, 0.07, 0.02, h + 0.22, 0.1, SLATE);
+    flagpole(m, -0.38, 0.38, 0.6, rgb(0.2, 0.3, 0.7));
+}
+
+fn college(m: &mut Mesh) {
+    let marble = rgb(0.90, 0.88, 0.83);
+    let (x0, z0, x1, z1) = (-0.42, -0.36, 0.42, 0.12);
+    let h = 0.42;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), marble, rgb(0.6, 0.6, 0.58));
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 6, 3, WINDOW);
+    // Portico: steps, six columns and a pediment
+    m.block(v(-0.28, 0.0, z1), v(0.28, 0.04, 0.42), marble);
+    for i in 0..6 {
+        let x = -0.24 + 0.096 * i as f32;
+        m.cylinder(x, 0.36, 0.04, 0.38, 0.022, 8, marble, marble);
+    }
+    m.block(v(-0.28, 0.38, z1), v(0.28, 0.42, 0.42), marble);
+    m.gable(-0.28, z1, 0.28, 0.42, 0.42, 0.1, true, rgb(0.55, 0.55, 0.55), marble);
+    // Drum and dome
+    m.cylinder(0.0, -0.14, h, h + 0.12, 0.14, 12, marble, marble);
+    for (y0, y1, r) in [(0.12, 0.18, 0.14), (0.18, 0.23, 0.12), (0.23, 0.27, 0.085), (0.27, 0.29, 0.04)] {
+        m.cylinder(0.0, -0.14, h + y0, h + y1, r, 12, rgb(0.42, 0.58, 0.52), rgb(0.42, 0.58, 0.52));
+    }
+}
+
+fn port(m: &mut Mesh) {
+    // Warehouse at the back, pier reaching out over the water in front.
+    let wall = rgb(0.56, 0.42, 0.30);
+    m.cuboid(v(-0.44, 0.0, -0.46), v(0.44, 0.28, -0.06), wall, wall);
+    m.gable(-0.46, -0.48, 0.46, -0.04, 0.28, 0.12, false, rgb(0.35, 0.3, 0.28), wall);
+    door(m, -0.2, -0.06, 0.16, 0.2, DARK_WOOD);
+    door(m, 0.2, -0.06, 0.16, 0.2, DARK_WOOD);
+    m.block(v(-0.44, 0.0, -0.06), v(0.44, 0.03, 0.5), rgb(0.6, 0.55, 0.47)); // quay
+    m.block(v(-0.12, -0.02, 0.5), v(0.12, 0.03, 1.35), WOOD); // pier
+    for z in [0.6, 0.85, 1.1, 1.32] {
+        for x in [-0.11, 0.1] {
+            m.block(v(x, -0.3, z), v(x + 0.025, 0.0, z + 0.025), DARK_WOOD);
+        }
+    }
+    // Crane
+    m.block(v(0.26, 0.03, 0.2), v(0.34, 0.5, 0.28), rgb(0.25, 0.25, 0.27));
+    m.block(v(0.28, 0.48, -0.05), v(0.32, 0.52, 0.75), rgb(0.25, 0.25, 0.27));
+    m.block(v(0.295, 0.25, 0.72), v(0.305, 0.48, 0.73), IRON);
+    for (x, z, c) in [(-0.35, 0.1, WOOD), (-0.26, 0.12, rgb(0.3, 0.4, 0.55)), (-0.3, 0.24, rgb(0.6, 0.3, 0.2))] {
+        m.block(v(x, 0.03, z), v(x + 0.08, 0.1, z + 0.08), c);
+    }
+}
+
+// ---------------------------------------------------------------- nature
+
+fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
+    let trunk = rgb(0.38, 0.26, 0.16);
+    let greens = [rgb(0.28, 0.50, 0.25), rgb(0.22, 0.42, 0.22), rgb(0.36, 0.55, 0.28), rgb(0.20, 0.36, 0.24)];
+    let g = greens[var as usize % 4];
+    if var % 4 == 3 {
+        m.cylinder(x, z, 0.0, 0.06 * s, 0.02 * s, 5, trunk, trunk);
+        m.cone(x, z, 0.05 * s, 0.25 * s, 0.1 * s, 6, g);
+        m.cone(x, z, 0.14 * s, 0.34 * s, 0.075 * s, 6, darken(g, 0.9));
+    } else {
+        m.cylinder(x, z, 0.0, 0.1 * s, 0.018 * s, 5, trunk, trunk);
+        m.blob(v(x, 0.17 * s, z), [0.09 * s, 0.09 * s, 0.09 * s], g);
+        m.blob(v(x + 0.04 * s, 0.22 * s, z - 0.02 * s), [0.06 * s, 0.07 * s, 0.06 * s], mix(g, rgb(0.5, 0.65, 0.3), 0.2));
+    }
+}
+
+// ---------------------------------------------------------------- vehicles
+
+fn wheels(m: &mut Mesh, x: f32, zs: &[f32], r: f32) {
+    for &z in zs {
+        for sx in [-x, x - 0.02] {
+            m.block(v(sx, 0.0, z - r), v(sx + 0.02, 2.0 * r, z + r), WHEEL);
+        }
+    }
+}
+
+fn car(m: &mut Mesh, var: u8) {
+    // A boxy 1910s-20s motorcar.
+    let paint = CAR_PAINT[var as usize % 4];
+    m.cuboid(v(-0.055, 0.025, -0.12), v(0.055, 0.07, 0.12), paint, paint);
+    m.cuboid(v(-0.05, 0.07, -0.09), v(0.05, 0.13, 0.03), darken(paint, 0.8), IRON);
+    m.block(v(-0.045, 0.07, 0.03), v(0.045, 0.12, 0.035), GLASS);
+    m.block(v(-0.04, 0.06, 0.12), v(0.04, 0.075, 0.13), rgb(0.85, 0.8, 0.6)); // lamps
+    wheels(m, 0.065, &[-0.08, 0.08], 0.025);
+}
+
+fn truck(m: &mut Mesh) {
+    let paint = rgb(0.25, 0.32, 0.22);
+    m.cuboid(v(-0.065, 0.03, 0.06), v(0.065, 0.14, 0.18), paint, IRON);
+    m.block(v(-0.055, 0.09, 0.18), v(0.055, 0.13, 0.185), GLASS);
+    m.cuboid(v(-0.07, 0.03, -0.2), v(0.07, 0.06, 0.06), WOOD, WOOD);
+    m.cuboid(v(-0.06, 0.06, -0.18), v(0.06, 0.14, 0.03), rgb(0.6, 0.55, 0.42), rgb(0.55, 0.5, 0.4));
+    wheels(m, 0.075, &[-0.14, 0.12], 0.03);
+}
+
+fn wagon(m: &mut Mesh) {
+    // Horse and cart.
+    let horse = rgb(0.38, 0.25, 0.15);
+    m.cuboid(v(-0.025, 0.06, 0.06), v(0.025, 0.11, 0.18), horse, horse);
+    m.block(v(-0.018, 0.1, 0.17), v(0.018, 0.15, 0.22), horse);
+    for (x, z) in [(-0.022, 0.07), (0.012, 0.07), (-0.022, 0.16), (0.012, 0.16)] {
+        m.block(v(x, 0.0, z), v(x + 0.01, 0.06, z + 0.012), darken(horse, 0.7));
+    }
+    m.cuboid(v(-0.06, 0.04, -0.16), v(0.06, 0.1, 0.03), WOOD, rgb(0.7, 0.62, 0.45));
+    for z in [-0.1] {
+        for x in [-0.075, 0.06] {
+            m.block(v(x, 0.0, z - 0.045), v(x + 0.015, 0.09, z + 0.045), DARK_WOOD);
+        }
+    }
+}
+
+fn streetcar(m: &mut Mesh) {
+    let cream = rgb(0.92, 0.86, 0.62);
+    let green = rgb(0.18, 0.40, 0.28);
+    m.cuboid(v(-0.075, 0.02, -0.3), v(0.075, 0.09, 0.3), green, green);
+    m.cuboid(v(-0.075, 0.09, -0.3), v(0.075, 0.17, 0.3), cream, cream);
+    for i in 0..6 {
+        let z = -0.25 + i as f32 * 0.09;
+        for x in [-0.077, 0.077] {
+            let s = if x < 0.0 { -1.0 } else { 1.0 };
+            m.quad_out(v(x, 0.11, z), v(x, 0.11, z + 0.06), v(x, 0.155, z + 0.06), v(x, 0.155, z), WINDOW, v(x - s, 0.13, z));
+        }
+    }
+    m.cuboid(v(-0.065, 0.17, -0.31), v(0.065, 0.19, 0.31), rgb(0.4, 0.4, 0.42), rgb(0.4, 0.4, 0.42));
+    m.block(v(-0.004, 0.19, -0.2), v(0.004, 0.2, 0.1), IRON); // trolley pole
+    wheels(m, 0.06, &[-0.2, 0.2], 0.02);
+}
+
+fn locomotive(m: &mut Mesh) {
+    m.cuboid(v(-0.08, 0.03, -0.24), v(0.08, 0.06, 0.24), IRON, IRON); // frame
+    // boiler along Z: build along X then rotate
+    let mut b = Mesh::new();
+    b.cylinder_x(-0.2, 0.12, 0.13, 0.0, 0.07, 10, rgb(0.1, 0.1, 0.11), rgb(0.2, 0.2, 0.2));
+    m.append(&b, -std::f32::consts::FRAC_PI_2, [0.0, 0.0, 0.0]);
+    m.cuboid(v(-0.085, 0.06, -0.24), v(0.085, 0.25, -0.11), rgb(0.15, 0.15, 0.16), rgb(0.35, 0.12, 0.1)); // cab
+    m.cylinder(0.0, 0.14, 0.18, 0.3, 0.025, 8, IRON, IRON); // stack
+    m.cylinder(0.0, 0.02, 0.19, 0.24, 0.03, 8, rgb(0.6, 0.5, 0.25), rgb(0.6, 0.5, 0.25)); // dome
+    m.quad_out(v(-0.08, 0.0, 0.24), v(0.08, 0.0, 0.24), v(0.06, 0.06, 0.2), v(-0.06, 0.06, 0.2), rgb(0.6, 0.12, 0.1), v(0.0, 0.05, 0.0));
+    wheels(m, 0.085, &[-0.16, -0.04, 0.08, 0.18], 0.035);
+}
+
+fn boxcar(m: &mut Mesh, var: u8) {
+    let colors = [rgb(0.45, 0.22, 0.15), rgb(0.30, 0.30, 0.32), rgb(0.50, 0.40, 0.25), rgb(0.25, 0.30, 0.38)];
+    let c = colors[var as usize % 4];
+    if var % 4 == 2 {
+        // Open coal hopper
+        m.cuboid(v(-0.08, 0.04, -0.18), v(0.08, 0.15, 0.18), c, c);
+        m.block(v(-0.07, 0.15, -0.16), v(0.07, 0.17, 0.16), rgb(0.1, 0.1, 0.1));
+    } else {
+        m.cuboid(v(-0.08, 0.04, -0.18), v(0.08, 0.2, 0.18), c, darken(c, 0.8));
+        door(m, 0.0, 0.18, 0.08, 0.12, darken(c, 0.7));
+    }
+    wheels(m, 0.08, &[-0.12, 0.12], 0.025);
+}
+
+fn flame(m: &mut Mesh) {
+    m.blob([0.0, 0.12, 0.0], [0.14, 0.14, 0.14], rgb(0.95, 0.35, 0.08));
+    m.blob([0.05, 0.22, -0.03], [0.08, 0.12, 0.08], rgb(1.0, 0.6, 0.12));
+    m.blob([-0.04, 0.18, 0.05], [0.07, 0.1, 0.07], rgb(1.0, 0.85, 0.3));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_model_builds_with_sane_geometry() {
+        for model in Model::all() {
+            let m = model.build();
+            assert!(m.triangle_count() > 4, "{model:?} is empty");
+            assert_eq!(m.positions.len(), m.normals.len());
+            assert_eq!(m.positions.len(), m.colors.len());
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
+            for n in &m.normals {
+                assert!((dot(*n, *n) - 1.0).abs() < 1e-3, "{model:?} has a bad normal");
+            }
+            let (lo, hi) = m.bounds();
+            let reach = if model == Model::Port { 1.4 } else { 0.5 };
+            assert!(lo[0] >= -0.5 && hi[0] <= 0.5, "{model:?} too wide: {lo:?} {hi:?}");
+            assert!(lo[2] >= -0.5 && hi[2] <= reach, "{model:?} too deep: {lo:?} {hi:?}");
+            assert!(lo[1] >= -0.31, "{model:?} sinks: {lo:?}");
+        }
+    }
+
+    #[test]
+    fn faces_point_outward() {
+        // For a closed convex box every normal points away from its centre.
+        let mut m = Mesh::new();
+        m.cuboid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], rgb(1.0, 1.0, 1.0), rgb(1.0, 1.0, 1.0));
+        for t in m.indices.chunks(3) {
+            let c = scale(add(add(m.positions[t[0] as usize], m.positions[t[1] as usize]), m.positions[t[2] as usize]), 1.0 / 3.0);
+            let n = m.normals[t[0] as usize];
+            assert!(dot(n, sub(c, [0.5, 0.5, 0.5])) > 0.0);
+            // and the winding agrees with the normal (counter-clockwise from outside)
+            let w = cross(sub(m.positions[t[1] as usize], m.positions[t[0] as usize]), sub(m.positions[t[2] as usize], m.positions[t[0] as usize]));
+            assert!(dot(w, n) > 0.0);
+        }
+    }
+
+    #[test]
+    fn model_ids_are_unique() {
+        let all = Model::all();
+        for (k, m) in all.iter().enumerate() {
+            assert_eq!(m.id(), k);
+        }
+    }
+}

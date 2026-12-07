@@ -1,0 +1,241 @@
+//! Places models on the map: buildings facing their street, trees, parked
+//! cars, smoke from working mills, flames on burning lots. Keeps a little
+//! state so new buildings rise out of the ground.
+
+use crate::mesh::*;
+use crate::models::{Model, VARIANTS};
+use crate::overlay::{self, Overlay};
+use crate::terrain::{hash, hash01};
+use era_sim::traffic::neighbors;
+use era_sim::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Instance {
+    pub model: Model,
+    pub pos: V3,
+    pub yaw: f32,
+    pub scale: V3,
+    pub tint: Rgba,
+}
+
+impl Instance {
+    pub fn new(model: Model, pos: V3, yaw: f32) -> Self {
+        Instance { model, pos, yaw, scale: [1.0; 3], tint: [1.0; 4] }
+    }
+}
+
+/// Seconds a new building takes to rise.
+pub const BUILD_SECONDS: f32 = 1.5;
+
+pub fn tile_centre(i: usize) -> V3 {
+    [(i % W) as f32 + 0.5, 0.0, (i / W) as f32 + 0.5]
+}
+
+/// Yaw that turns a model's +Z front toward neighbour tile j.
+pub fn yaw_toward(i: usize, j: usize) -> f32 {
+    let dx = (j % W) as f32 - (i % W) as f32;
+    let dz = (j / W) as f32 - (i / W) as f32;
+    dx.atan2(dz)
+}
+
+fn variant(i: usize) -> u8 {
+    (hash(i, 7) % VARIANTS as u32) as u8
+}
+
+/// The model that represents tile i's structure, if any, and which way it faces.
+pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
+    let t = &w.tiles[i];
+    let face = |pred: &dyn Fn(&Tile) -> bool| -> f32 {
+        // Prefer south, east, north, west so rows line up.
+        let order = [(0i32, 1i32), (1, 0), (0, -1), (-1, 0)];
+        let (x, y) = ((i % W) as i32, (i / W) as i32);
+        for (dx, dy) in order {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= W as i32 || ny >= H as i32 {
+                continue;
+            }
+            let j = ny as usize * W + nx as usize;
+            if pred(&w.tiles[j]) {
+                return yaw_toward(i, j);
+            }
+        }
+        0.0
+    };
+    let road = |t: &Tile| t.kind.is_road();
+    let model = match (&t.building, t.kind) {
+        (Some(b), _) => match b.kind {
+            BKind::Rowhouse => Model::Rowhouse(variant(i)),
+            BKind::Tenement => Model::Tenement(variant(i)),
+            BKind::Detached => Model::Detached(variant(i)),
+            BKind::Mill => Model::Mill,
+            BKind::Factory => Model::Factory,
+            BKind::Shop => Model::Shop(variant(i)),
+            BKind::Store => Model::Store(variant(i)),
+        },
+        (None, Kind::Depot) => return Some((Model::Depot, face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing))),
+        (None, Kind::Service(s)) => {
+            let m = match s {
+                SKind::Police => Model::Police,
+                SKind::Fire => Model::FireStation,
+                SKind::School => Model::School,
+                SKind::College => Model::College,
+                SKind::Port => return Some((Model::Port, face(&|t: &Tile| t.kind == Kind::Water))),
+            };
+            m
+        }
+        _ => return None,
+    };
+    Some((model, face(&road)))
+}
+
+/// Grime and age: condition 1 is fresh, 0 is derelict.
+pub fn weathered(condition: f32, abandoned: bool, empty: bool) -> Rgba {
+    if abandoned {
+        return [0.42, 0.38, 0.35, 1.0];
+    }
+    let c = mix([1.0; 4], [0.62, 0.58, 0.50, 1.0], (1.0 - condition) * 0.8);
+    if empty { darken(c, 0.88) } else { c }
+}
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+#[derive(Default)]
+pub struct SceneState {
+    /// Per tile: the structure last seen and when it appeared (seconds).
+    seen: Vec<Option<(Model, f32)>>,
+}
+
+impl SceneState {
+    pub fn new() -> Self {
+        SceneState { seen: Vec::new() }
+    }
+
+    /// Everything to draw this frame. `time` is a running clock in seconds.
+    pub fn instances(&mut self, w: &World, ov: Overlay, time: f32) -> Vec<Instance> {
+        let first = self.seen.is_empty();
+        if first {
+            self.seen = vec![None; N];
+        }
+        let era2 = w.era2();
+        let mut out = Vec::new();
+        for i in 0..N {
+            let t = &w.tiles[i];
+            let c = tile_centre(i);
+            let s = structure(w, i);
+            // Construction: track when each structure appeared.
+            let born = match (self.seen[i], s) {
+                (Some((m0, t0)), Some((m1, _))) if m0 == m1 => t0,
+                (_, Some((m1, _))) => {
+                    let t0 = if first { -100.0 } else { time };
+                    self.seen[i] = Some((m1, t0));
+                    t0
+                }
+                (_, None) => {
+                    self.seen[i] = None;
+                    0.0
+                }
+            };
+            if let Some((model, yaw)) = s {
+                let grow = smoothstep((time - born) / BUILD_SECONDS).max(0.02);
+                let mut inst = Instance::new(model, c, yaw);
+                inst.scale = [1.0, grow, 1.0];
+                if let Some(b) = &t.building {
+                    inst.tint = weathered(b.condition, b.abandoned, b.occ == 0);
+                    if b.abandoned {
+                        inst.scale[1] *= 0.92;
+                    }
+                }
+                if let (Overlay::None | Overlay::Traffic, _) = (ov, ()) {
+                } else if let Some(v) = overlay::value(w, i, ov) {
+                    inst.tint = mix(inst.tint, overlay::heat(v), 0.65);
+                } else {
+                    inst.tint = darken(inst.tint, 0.6);
+                }
+                out.push(inst);
+                // Smoke from working mills and factories
+                if let Some(b) = &t.building
+                    && b.occ > 0
+                    && matches!(b.kind, BKind::Mill | BKind::Factory)
+                    && grow > 0.99
+                {
+                    let (stack, top) = if b.kind == BKind::Mill { ([0.32, 0.0, -0.34], 1.22) } else { ([-0.35, 0.0, -0.33], 0.82) };
+                    let base = add(c, rot_y(stack, yaw));
+                    for k in 0..4 {
+                        let ph = (time * 0.25 + k as f32 / 4.0 + hash01(i, 3)).fract();
+                        let mut p = Instance::new(Model::Smoke, [base[0] + ph * 0.35, top + ph * 0.7, base[2] + ph * 0.12], 0.0);
+                        let sz = 0.6 + ph * 1.8;
+                        p.scale = [sz, sz, sz];
+                        let grey = if b.kind == BKind::Mill { 0.55 + 0.3 * ph } else { 0.75 + 0.15 * ph };
+                        p.tint = [grey, grey, grey, 1.0];
+                        out.push(p);
+                    }
+                }
+            }
+            // Flames on freshly burned lots
+            if t.building.is_none() && t.burn > 12 {
+                let f = 0.8 + 0.25 * (time * 9.0 + i as f32).sin() + 0.1 * (time * 23.0).sin();
+                let mut fl = Instance::new(Model::Flame, c, time * 0.7);
+                fl.scale = [f * 1.6, f * 1.8, f * 1.6];
+                out.push(fl);
+                for k in 0..3 {
+                    let ph = (time * 0.4 + k as f32 / 3.0).fract();
+                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.2, 0.4 + ph * 1.2, c[2]], 0.0);
+                    let sz = 1.0 + ph * 2.0;
+                    p.scale = [sz, sz, sz];
+                    p.tint = [0.25, 0.24, 0.24, 1.0];
+                    out.push(p);
+                }
+            }
+            // Trees on open land and verges
+            let tree_p = match t.kind {
+                Kind::Empty => 0.13,
+                Kind::Verge => 0.5,
+                Kind::Lot(_) if t.building.is_none() && t.burn == 0 => 0.06,
+                _ => 0.0,
+            };
+            if tree_p > 0.0 && hash01(i, 11) < tree_p {
+                let n = 1 + (hash(i, 12) % 3) as usize;
+                for k in 0..n {
+                    let jx = hash01(i, 20 + k as u32) * 0.7 - 0.35;
+                    let jz = hash01(i, 30 + k as u32) * 0.7 - 0.35;
+                    let mut tr = Instance::new(Model::Tree((hash(i, 40 + k as u32) % 4) as u8), [c[0] + jx, 0.0, c[2] + jz], hash01(i, 50) * 6.0);
+                    let s = 0.8 + 0.6 * hash01(i, 60 + k as u32);
+                    tr.scale = [s, s, s];
+                    if ov != Overlay::None {
+                        tr.tint = darken(tr.tint, 0.6);
+                    }
+                    out.push(tr);
+                }
+            }
+            // Parked cars once there are cars
+            if t.kind == Kind::Parking && era2 {
+                let filled = (w.car_share() / 0.7 * 10.0) as usize;
+                for k in 0..filled.min(10) {
+                    let row = k / 5;
+                    let col = k % 5;
+                    if hash01(i, 70 + k as u32) > 0.8 {
+                        continue;
+                    }
+                    let x = c[0] - 0.4 + 0.2 * col as f32;
+                    let z = c[2] + if row == 0 { -0.27 } else { 0.27 };
+                    out.push(Instance::new(Model::ParkedCar((hash(i, 80 + k as u32) % 4) as u8), [x, 0.0, z], 0.0));
+                }
+            }
+            // A motorcar in some detached-house driveways
+            if let Some(b) = &t.building
+                && b.kind == BKind::Detached
+                && b.occ > 0
+                && hash01(i, 90) < w.car_share() / 0.7
+                && let Some((_, yaw)) = s
+            {
+                let p = add(c, rot_y([0.31, 0.0, 0.36], yaw));
+                out.push(Instance::new(Model::ParkedCar(variant(i)), p, yaw));
+            }
+        }
+        let _ = neighbors(0);
+        out
+    }
+}

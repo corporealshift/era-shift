@@ -9,6 +9,10 @@ varying vec3 wp;
 varying vec3 wn;
 varying flat float code;
 
+/// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
+uniform float snow = 0.0;
+uniform float autumn = 0.0;
+
 const float PLAIN = 0.0;
 const float GRASS = 1.0;
 const float DIRT = 2.0;
@@ -286,6 +290,30 @@ void fragment() {
 	} else if (code == BARK) {
 		vec2 t = normalize(vec2(-wn.z, wn.x) + 1e-4);
 		c *= 0.8 + 0.35 * noise2(vec2(dot(xz, t) * 120.0, wp.y * 12.0));
+	}
+	// Autumn: broadleaf crowns (lighter greens than the pines) turn.
+	if (autumn > 0.0 && code == FOLIAGE && COLOR.g > 0.38) {
+		float k = autumn * smoothstep(0.2, 0.7, noise2(floor(xz * 3.0) + 0.5) + 0.2);
+		vec3 fall = mix(vec3(0.55, 0.22, 0.04), vec3(0.75, 0.55, 0.08), noise2(xz * 2.0));
+		c = mix(c, fall * (0.6 + 0.6 * noise3(wp * 20.0)), k * 0.85);
+	}
+	// Snow on everything facing the sky; roads and paving are cleared to
+	// slush, water and glass stay clear.
+	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != FLOOD && code != PAINT && code != METAL) {
+		float cover = snow * smoothstep(0.35, 0.8, wn.y);
+		bool street = code == SETTS || code == ASPHALT || code == MACADAM || code == PAVING || code == DIRT || code == BALLAST;
+		if (street) {
+			cover *= 0.45 * smoothstep(0.3, 0.7, noise2(xz * 7.0));
+		}
+		// Patchy at the edges of the season, wind-drifted, thin on steep rock.
+		float drift = fbm2(xz * 1.7 + 11.0);
+		cover *= smoothstep(0.0, 0.35, snow + drift * 0.6 - 0.3);
+		if (code == FOLIAGE) {
+			cover *= 0.75 * smoothstep(0.3, 0.7, noise3(wp * 25.0));
+		}
+		vec3 white = vec3(0.86, 0.89, 0.93) * (0.92 + 0.08 * noise2(xz * 40.0));
+		c = mix(c, street ? vec3(0.55, 0.55, 0.56) : white, clamp(cover, 0.0, 1.0));
+		rough = mix(rough, 0.6, cover);
 	}
 	ALBEDO = c;
 	ROUGHNESS = rough;

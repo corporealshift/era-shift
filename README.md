@@ -107,6 +107,14 @@ build with `--variants 1` (or 2, 3) to see every variant at a level. Streets
 get gas lamps (electric after 1915), hydrants and benches, the railway gets
 telegraph poles, and the countryside gets bushes, flowers and rocks.
 
+## Seasons
+
+The year turns: snow settles on roofs, fields and trees from December to
+March (streets are cleared to slush), and the broadleaf trees colour in
+October. Fires are about half again as likely in midwinter, when every
+stove is lit, and less likely in summer. Floods come in April. `--month M`
+with `--skip-to` starts in that month (screenshots).
+
 ## Rivers, floods and views
 
 Generated maps with a river flood in some springs (April, about one year in

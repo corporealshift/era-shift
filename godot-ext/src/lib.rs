@@ -336,7 +336,9 @@ impl INode3D for EraCity {
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
         if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
             let policy = arg("--offers").unwrap_or_else(|| "decline".into());
-            while self.world.year() < y && self.world.collapsed.is_none() {
+            // `--month M` (1-12) goes on into that month of the year.
+            let month = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 12) - 1;
+            while (self.world.year() < y || self.world.month % 12 < month) && self.world.collapsed.is_none() {
                 self.world.tick();
                 if self.world.offer.is_some() {
                     match policy.as_str() {
@@ -1315,6 +1317,12 @@ impl EraCity {
     // ------------------------------------------------------------ rendering
 
     fn render(&mut self) {
+        // Seasons: snow and autumn colour from the time of year.
+        let month = (self.world.month % 12) as f32 + self.acc.min(1.0);
+        if let Some(m) = self.material.as_mut() {
+            m.set_shader_parameter("snow", &era_art::snow_cover(month).to_variant());
+            m.set_shader_parameter("autumn", &era_art::autumn(month).to_variant());
+        }
         let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.levee).count());
         if self.terrain_key != Some(key) {
             let mesh = to_array_mesh(&terrain::terrain(&self.world, self.overlay));

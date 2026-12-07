@@ -466,8 +466,10 @@ impl World {
             self.say("After the blaze the council can fund fire stations (X).");
         }
         // New outbreaks.
+        // Stoves and lamps burn hardest in winter.
+        let season = winter_fire_factor(self.month);
         for i in 0..N {
-            let p = self.ignition(i);
+            let p = self.ignition(i) * season;
             if p <= 0.0 || self.rand() >= p {
                 continue;
             }
@@ -722,4 +724,11 @@ impl World {
             self.say(&format!("{name} outbreak near ({x},{y}): {lost} residents died or fled.{hint}"));
         }
     }
+}
+
+/// How much likelier fires are this month (stoves in winter, open windows in
+/// summer); averages 1 over the year.
+pub fn winter_fire_factor(month: u32) -> f32 {
+    const F: [f32; 12] = [1.5, 1.4, 1.1, 0.9, 0.8, 0.75, 0.75, 0.8, 0.9, 1.0, 1.2, 1.5];
+    F[(month % 12) as usize] / 1.05
 }

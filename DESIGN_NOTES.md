@@ -272,39 +272,46 @@ survives 1/5 without levers, 5/5 with the prudent mayor ($0.7-4.0k).
 Modern + retrofit: 0/5, 1/5 with levers (a second ends $8.6k in debt).
 Retrofit with 16% taxes: 0/5, by emigration.
 
-## Next: eras past 1980, building styles, malls (Kyle, 7 Dec 2026)
+## Done: eras to 2020, building styles, malls, schools (7 Dec 2026)
 
 Kyle: "there's some fun to be done with later eras past 1980 too ... a
 building aesthetic that we can use to shift from 40s and 50s to 60s and
 70s, and again from 80s and 90s into the 2000s and 2010s. plus the move to
 malls, then away from them. and maybe schools and other amenities change a
-lot during those eras too". Not started; the plan:
+lot during those eras too".
 
-1. Eras: add 1985 (80s/90s) and 2000 (2000s/2010s), game to 2020.
-   `TECH_YEARS`, `BEHIND_EFF`, `TECH_UPKEEP`, `tech_name` gain two levels
-   (`TOP_TECH` = 6); `Era` gains two variants; land caps (Modern gets a
-   cap, the last era none); `economy()` and `era_name()` extended.
-2. Building styles without new kinds: a `style: u8` on `Building`, set from
-   the year when built (rail, motor, 40s/50s, 60s/70s, 80s/90s,
-   2000s/2010s). `scene.rs` passes it to the Detached / Apartment /
-   Factory / Store models (models.rs ~l.1000-1924), which branch on it:
-   ranch house, split-level, postmodern gable, modern townhouse; slab
-   blocks, glass towers. Renewal: buildings two or more styles behind can
-   rebuild in the current style.
-3. Malls: a Mall service from 1956. Wide car catchment, a business-tax
-   boost, and it pulls trade from main-street Shops and Stores nearby.
-   Traffic falls from the 1990s and online shopping arrives in 2000; by
-   2010 it's a dead mall (upkeep, blight on its neighbours) until the
-   player redevelops it (use the tool again) into a mixed-use centre
-   (homes and jobs, a desirability boost).
-4. Amenities: two more generations of school, hospital, police, fire and
-   park (open-plan, computer labs, 1:1 laptops; regional medical centre;
-   sports fields), each dearer to run, so keeping up keeps squeezing the
-   budget.
-5. UI palettes: 1970 earthy brown, orange and avocado; 1985 pastel teal
-   and pink; 2000 dark and blue (keeps "ending in dark modern"). Then
-   rerun the 5 seeds, add screenshots to `screenshots/index.html`, and
-   report.
+- Eras: Edge city (1985), Return to town (2000), game to 2020. Seven
+  service generations (`TOP_TECH` 6); upkeep up to x2.2. Parks and colleges
+  modernise from 1945 (`tech_floor`). Economy: long boom, 2008 crash, slow
+  recovery. `prosperity()` lifts the tax base after 1945 (1.5 by 1970, 1.8
+  by 2000): without it a town founded in 1945 couldn't pay its way at all.
+- Styles: `Building.style` from `style_now()` (0 pre-war, 2-5 by decade);
+  `Model::House/Block/Retail/Works(style, variant, level)` in models.rs.
+  `restyle()` rebuilds tired buildings two styles behind from the 1960s.
+- Malls: `malls.rs`. Pull curve 1956-2012, jobs and leases scale with it,
+  main-street drain, dead-mall blight, redevelopment into `TownCentre`.
+- Schools: buses widen catchment from tech 3; school weight +60% by 1985;
+  `Model::SchoolGen` 1945 / 1970 / 1985+.
+- UI: six palettes. Godot `--later` gallery, `--set-year` with `--month`,
+  `--tour-speed`. Report: `late` (demo town founded 1945), `grow`, malls in
+  the services mayor. `World.founded` delays the ghost-town check.
+
+5 seeds to 1941: unchanged (the levers strategy survives 5/5, the rest
+fail as before). Past 1941 the scripted mayors don't get far: from 1885
+the careful mayor goes insolvent around 1944-1952 (it holds taxes at 16%,
+which now costs people, and never cuts dead tram lines); the demo town
+founded in 1945 lasts to 1966-2006 (3 of 5 past 1990) and none reach
+2020. None of them builds a mall (they never have $9k spare) or grows (the
+town always has vacancies). So the later eras are untested by a strategy
+that plays them well; they need a playtest, and the scripted mayors would
+need to remove tram lines, cut taxes back and expand to be a fair check.
+
+Limits:
+- A mall is one tile with a big model, not a real footprint.
+- Only the motor-age kinds (house, flats, store, works) take decade
+  looks; rail-era kinds built late keep their own. Services other than
+  schools keep their old models.
+- The 64x64 valley runs out of land to buy by about 1970.
 
 ## Where I stopped, and what's next
 

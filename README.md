@@ -4,7 +4,8 @@ A prototype city builder about retrofitting. You build a rail town in 1885.
 In 1915 the motor age arrives, and nothing upgrades for free. Rail-era streets,
 track and buildings stay as they are, and changing them costs money and
 displaces the people who live there. The Depression follows in 1929, the
-postwar boom in 1945 and the modern city in 1970; the game runs to 1980.
+postwar boom in 1945, the modern city in 1970, the edge city of malls and
+office parks in 1985 and the return to town in 2000; the game runs to 2020.
 
 Native desktop game in Rust. There are two front ends over the same simulation
 and the same procedural low-poly models:
@@ -71,7 +72,8 @@ take a screenshot and quit), which are mainly for testing.
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
 | **F** Farmland | Zone farmland ($1 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
-| **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each one after costs 30% more. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, then no limit but the price. |
+| **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each one after costs 30% more. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, 12 by 1985, 15 by 2000, then no limit but the price (the 64x64 valley has 12 parcels to buy, so in practice the caps stop mattering after 1970). |
+| **K** Mall | A shopping mall ($6,000, from 1956). See Malls below. Use K on a dead mall to redevelop it into a town centre ($5,000). |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
@@ -171,22 +173,52 @@ the technology of their day and fall behind as the years pass:
 | 1900 | fire alarm telegraph, ladder wagon | telephone call boxes | graded school |
 | 1915 | motor fire engines | motor patrol cars | high school with laboratories |
 | 1945 | radio-dispatched engines and ladder trucks | two-way radio cars | consolidated school with buses |
-| 1970 | computer dispatch and paramedics | computer dispatch and 911 | comprehensive school |
+| 1970 | computer dispatch and paramedics | computer dispatch and 911 | open-plan school with a gym and library |
+| 1985 | hazmat units and thermal cameras | community policing, in-car computers | magnet school with computer labs |
+| 2000 | GPS dispatch, community paramedics | body cameras, data-led patrols | STEM academy, a laptop for every pupil |
+
+Hospitals go from infirmary to telehealth, ports from timber wharf to
+automated container terminal. Parks (pool, sports complex, greenway and
+skate park) and colleges (state college to tech incubator) modernise too,
+from 1945. A modernised school from 1945 on runs buses (its catchment grows
+by half), and families weigh schools 60% more by 1985.
 
 An outdated service covers less: 60% of its coverage one generation
 behind, 30% two behind, 20% three and 15% four. A fire or police station
 that hasn't been motorised still turns out with horses in the motor age.
 Use the service's tool on it to modernise: its build cost for each
 generation it catches up. Modern equipment also costs more to run (10% more
-at the 1900 standard, 25% at 1915, 45% at 1945, 70% at 1970). The waterworks
+at the 1900 standard, 25% at 1915, 45% at 1945, 70% at 1970, 95% at 1985,
+120% at 2000). The waterworks
 tops out at the 1915 treatment plant.
 
 **After the Depression.** The postwar boom (1945) lifts the economy above
 its 1920s level and a baby boom brings families until the mid-1960s; car
 ownership climbs past 90%. The modern city (1970) cools the economy again
-and puts every service built before it a generation behind. The UI takes on
-each era's look: paper and brass, motor-age ivory and teal, postwar slate
-and orange, modern dark and blue, with a title card as each era begins.
+and puts every service built before it a generation behind. The long boom of
+the 1980s and 1990s ends in the 2008 crash and a slow recovery. Incomes and
+property values rise after the war (1.5x by 1970, 1.8x by 2000), so the
+tax base keeps pace with dearer services. The UI takes on each era's look:
+paper and brass, motor-age ivory and teal, postwar slate and orange, 1970s
+brown and harvest gold, 1980s grey, teal and hot pink, then dark and blue
+from 2000, with a title card as each era begins.
+
+**Buildings by decade.** Houses, flats, shops and works keep the look of
+the years they were built in: 1940s-50s Cape Cods, ranches, red-brick
+garden flats, drive-ins and sawtooth plants; 1960s-70s split-levels,
+concrete slab towers, strip malls and metal sheds; 1980s-90s vinyl houses
+with front garages, stucco garden apartments, big boxes and mirrored
+office parks; 2000s-10s flat-roofed boxes and townhouses, five-over-ones on
+shopfronts, glass storefronts and distribution sheds. From the 1960s,
+tired buildings two decade-styles behind are rebuilt in the current look.
+
+**Malls.** A mall's pull rises from 1956 to 1975, holds to 1995, then
+fades as shopping moves online. While it trades it employs up to 80, pays
+the town leases and draws trade from main-street shops within 8 tiles (up
+to 15% desirability); homes nearby like it. By about 2005 it's dead: it
+sheds jobs and rent and blights lots within 4 tiles. Redevelop it (K
+again) into a town centre: flats over shops round a square, 40 jobs and
+10% more desirability for homes and shops within 5 tiles.
 
 **Streets** start as dirt. Drag the Road tool over a street to pave it:
 setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. Widening a
@@ -444,7 +476,8 @@ for screenshots.
   floods and levees; `wear.rs` wear and repairs; `finance.rs` the
   ledger, bonds, service budgets,
   warnings and the creditors' notice; `land.rs` parcels and annexation;
-  `modern.rs` technology generations and paving; `tests.rs` has the
+  `modern.rs` technology generations and paving; `malls.rs` malls and
+  town centres; `wear.rs` wear and repairs; `tests.rs` has the
   headless tests.
 - `crates/art/`: engine-agnostic 3D. `models.rs` holds the procedural
   low-poly buildings and vehicles; `terrain.rs` the ground, coast, roads and

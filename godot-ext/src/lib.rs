@@ -570,6 +570,8 @@ pub struct EraCity {
     gallery: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
+    /// Game speed during `--tour` (1 normally).
+    tour_speed: u32,
     /// `--variants L`: every shape variant of every building type at level L.
     variants: Option<u8>,
     /// `--tour`: seconds into a scripted camera flight (for recording video).
@@ -667,6 +669,7 @@ impl INode3D for EraCity {
             selftest: None,
             gallery: false,
             later_gallery: false,
+            tour_speed: 1,
             variants: None,
             tour: None,
             elevated: false,
@@ -857,6 +860,7 @@ impl INode3D for EraCity {
         }
         if args.iter().any(|a| a == "--tour") {
             self.tour = Some(0.0);
+            self.tour_speed = arg("--tour-speed").and_then(|s| s.parse().ok()).unwrap_or(1);
         }
         if args.iter().any(|a| a == "--flood") {
             self.world.flood_now(true);
@@ -1020,6 +1024,17 @@ impl EraCity {
         let Some(t) = self.tour.as_mut() else { return };
         *t += dt;
         let t = *t;
+        if self.later_gallery {
+            // A slow orbit round the later-decade buildings.
+            self.target = Vector3::new(20.0, 0.0, 41.0);
+            self.yaw = 0.2 + 0.11 * t;
+            self.pitch = 0.62 - 0.12 * (t * 0.12).sin();
+            self.dist = 13.5 - 2.0 * (t * 0.09).sin();
+            if let Some(side) = self.side.as_mut() {
+                side.set_visible(false);
+            }
+            return;
+        }
         // (seconds, target x, z, yaw, pitch, distance)
         let demo_path: [(f32, f32, f32, f32, f32, f32); 7] = [
             (0.0, 32.0, 32.0, 0.6, 0.95, 48.0),
@@ -1058,9 +1073,10 @@ impl EraCity {
                 self.world.accept_offer();
                 self.terrain_key = None;
             }
-            // 1x: a year in eighteen seconds, so the seasons turn without flicker.
-            if self.speed != 1 {
-                self.set_speed(1);
+            // 1x: a year in eighteen seconds, so the seasons turn without
+            // flicker (--tour-speed 3 to watch a town grow).
+            if self.speed != self.tour_speed {
+                self.set_speed(self.tour_speed);
             }
         }
         if let Some(side) = self.side.as_mut() {
@@ -2036,7 +2052,8 @@ impl EraCity {
         if self.world.collapsed.is_some() || self.speed == 0 {
             return;
         }
-        self.acc += dt * if self.speed == 3 { 6.0 } else { 2.0 };
+        // 1x: 2 steps a second, 3x: 6; faster only for recorded tours.
+        self.acc += dt * if self.speed >= 3 { 2.0 * self.speed as f32 } else { 2.0 };
         let mut n = 0;
         while self.acc >= 1.0 && n < 4 {
             self.acc -= 1.0;

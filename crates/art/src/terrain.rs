@@ -152,6 +152,34 @@ fn fill_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
 
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
 
+/// Ground height at grid corner (x, z): the lowest of the four tiles that
+/// meet there, so developed land, roads and water stay flat and hills only
+/// rise on open country.
+pub fn corner_h(w: &World, x: usize, z: usize) -> f32 {
+    let mut h = f32::MAX;
+    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let (tx, tz) = (x as i32 - dx, z as i32 - dz);
+        if tx < 0 || tz < 0 || tx >= W as i32 || tz >= H as i32 {
+            return 0.0;
+        }
+        let t = &w.tiles[tz as usize * W + tx as usize];
+        h = h.min(if t.kind == Kind::Empty { t.elev } else { 0.0 });
+    }
+    h
+}
+
+/// Ground height under any point (bilinear across its tile).
+pub fn ground_y(w: &World, x: f32, z: f32) -> f32 {
+    let (x, z) = (x.clamp(0.0, W as f32 - 0.001), z.clamp(0.0, H as f32 - 0.001));
+    let (tx, tz) = (x.floor() as usize, z.floor() as usize);
+    let (u, v) = (x - tx as f32, z - tz as f32);
+    let h00 = corner_h(w, tx, tz);
+    let h10 = corner_h(w, tx + 1, tz);
+    let h01 = corner_h(w, tx, tz + 1);
+    let h11 = corner_h(w, tx + 1, tz + 1);
+    (h00 * (1.0 - u) + h10 * u) * (1.0 - v) + (h01 * (1.0 - u) + h11 * u) * v
+}
+
 pub fn grass_color(i: usize) -> Rgba {
     let n = hash01(i, 1);
     mix(GRASS, [0.50, 0.62, 0.32, 1.0], n * 0.6)
@@ -230,7 +258,24 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             Kind::Empty | Kind::Verge => {
                 let col = tint(if t.kind == Kind::Verge { mix(base, [0.55, 0.65, 0.40, 1.0], 0.4) } else { base });
                 let cuts: Vec<(i32, i32)> = CORNERS.iter().copied().filter(|&(dx, dz)| cut_corner(w, i, dx, dz)).collect();
-                if cuts.is_empty() {
+                let (tx, tz) = (i % W, i / W);
+                let hs = [corner_h(w, tx, tz), corner_h(w, tx + 1, tz), corner_h(w, tx + 1, tz + 1), corner_h(w, tx, tz + 1)];
+                if cuts.is_empty() && hs.iter().any(|&h| h > 0.0) {
+                    // Hillside: split into four triangles round a raised centre,
+                    // greener on the slopes, rocky toward the tops.
+                    let hc = 0.25 * hs.iter().sum::<f32>();
+                    let hill = |h: f32| -> Rgba {
+                        let c = mix(col, tint([0.42, 0.54, 0.30, 1.0]), (h * 0.35).min(0.6));
+                        mix(c, tint([0.55, 0.52, 0.45, 1.0]), ((h - 1.5) * 0.8).clamp(0.0, 0.7))
+                    };
+                    let p = [[x0, hs[0], z0], [x1, hs[1], z0], [x1, hs[2], z1], [x0, hs[3], z1]];
+                    let centre = [cx, hc, cz];
+                    for k in 0..4 {
+                        let (a, b) = (p[k], p[(k + 1) % 4]);
+                        let col = hill((a[1] + b[1] + hc) / 3.0 + 0.15 * hash01(i, 70 + k as u32));
+                        m.tri_out(a, b, centre, col, [cx, hc - 5.0, cz]);
+                    }
+                } else if cuts.is_empty() {
                     m.flat(x0, z0, x1, z1, 0.0, col);
                 } else {
                     // Fan from the centre around the outline, corners cut where needed.
@@ -405,19 +450,42 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
 }
 
 /// Land and sea around the playable map, so the camera never sees past the
-/// edge of the world: fields to the north, east and west, the sea to the south.
-pub fn surroundings() -> Mesh {
+/// edge of the world: fields beyond the land edges, the sea carried on past
+/// whichever edge (north or south) the coast lies along.
+pub fn surroundings(world: &World) -> Mesh {
     let mut m = Mesh::new();
     let (w, h) = (W as f32, H as f32);
     let far = 260.0;
-    let coast = 57.0;
     let field = darken(GRASS, 0.93);
     let sea = darken(WATER, 0.95);
-    m.flat(-far, -far, w + far, 0.0, -0.01, field);
-    m.flat(-far, 0.0, 0.0, coast, -0.01, field);
-    m.flat(w, 0.0, w + far, coast, -0.01, field);
-    m.flat(-far, coast, 0.0, h, WATER_Y, sea);
-    m.flat(w, coast, w + far, h, WATER_Y, sea);
-    m.flat(-far, h, w + far, h + far, WATER_Y, sea);
+    // How deep the sea reaches in from each edge, at the map's sides.
+    let depth = |y_of: &dyn Fn(usize) -> usize| -> f32 {
+        let mut d = 0;
+        for k in 0..H / 2 {
+            if [0, W - 1].iter().all(|&x| world.tiles[idx(x, y_of(k))].kind == Kind::Water) {
+                d = k + 1;
+            } else {
+                break;
+            }
+        }
+        d as f32
+    };
+    let south = depth(&|k| H - 1 - k);
+    let north = depth(&|k| k);
+    let (n_land, s_land) = (north, h - south);
+    // North beyond the edge.
+    m.flat(-far, -far, w + far, 0.0, if north > 0.0 { WATER_Y } else { -0.01 }, if north > 0.0 { sea } else { field });
+    // South beyond the edge.
+    m.flat(-far, h, w + far, h + far, if south > 0.0 { WATER_Y } else { -0.01 }, if south > 0.0 { sea } else { field });
+    // East and west: sea alongside the coastal strips, fields alongside the land.
+    for (a, b) in [(-far, 0.0), (w, w + far)] {
+        if north > 0.0 {
+            m.flat(a, 0.0, b, n_land, WATER_Y, sea);
+        }
+        m.flat(a, n_land, b, s_land, -0.01, field);
+        if south > 0.0 {
+            m.flat(a, s_land, b, h, WATER_Y, sea);
+        }
+    }
     m
 }

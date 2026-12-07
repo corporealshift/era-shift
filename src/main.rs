@@ -193,7 +193,7 @@ fn tool_color(t: Tool) -> Color {
 
 impl Game {
     fn new(seed: u64, demo: bool) -> Self {
-        let mut world = World::new(seed);
+        let mut world = if demo { World::new(seed) } else { World::generated(seed) };
         if demo {
             demo_town(&mut world);
             world.say("Demo town loaded: a working rail-era town. Fast-forward to see 1915 arrive.");
@@ -1095,7 +1095,7 @@ async fn main() {
         .position(|a| a == "--seed")
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(1885);
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 1_000_000).unwrap_or(1885));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let mut g = Game::new(seed, demo);
     // Debug/testing helpers: fast-forward, pick an overlay, screenshot and quit.

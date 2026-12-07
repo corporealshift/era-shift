@@ -416,18 +416,28 @@ impl SceneState {
             }
             // Trees on open land and verges
             let tree_p = match t.kind {
-                Kind::Empty => 0.13,
+                Kind::Empty => 0.13f32.max(t.forest * 1.2),
                 Kind::Verge => 0.5,
                 Kind::Lot(_) if t.building.is_none() && t.burn == 0 => 0.06,
                 _ => 0.0,
             };
             if tree_p > 0.0 && hash01(i, 11) < tree_p {
-                let n = 1 + (hash(i, 12) % 3) as usize;
+                // Woods are dense, mostly conifers on the hills.
+                let n = 1 + (hash(i, 12) % 3) as usize + (t.forest * 5.0) as usize;
                 for k in 0..n {
-                    let jx = hash01(i, 20 + k as u32) * 0.7 - 0.35;
-                    let jz = hash01(i, 30 + k as u32) * 0.7 - 0.35;
-                    let mut tr = Instance::new(Model::Tree((hash(i, 40 + k as u32) % 4) as u8), [c[0] + jx, 0.0, c[2] + jz], hash01(i, 50) * 6.0);
-                    let s = 0.8 + 0.6 * hash01(i, 60 + k as u32);
+                    let jx = hash01(i, 20 + k as u32) * 0.84 - 0.42;
+                    let jz = hash01(i, 30 + k as u32) * 0.84 - 0.42;
+                    let (px, pz) = (c[0] + jx, c[2] + jz);
+                    let y = crate::terrain::ground_y(w, px, pz);
+                    let variety = if t.forest > 0.3 && (t.elev > 0.6 || hash01(i, 80 + k as u32) < 0.4) {
+                        crate::models::CONIFERS[(hash(i, 90 + k as u32) % 2) as usize] as u32
+                    } else if t.kind == Kind::Verge && hash01(i, 85) < 0.6 {
+                        7 // poplars line the widened roads
+                    } else {
+                        hash(i, 40 + k as u32) % crate::models::TREE_VARIANTS as u32
+                    };
+                    let mut tr = Instance::new(Model::Tree(variety as u8), [px, y, pz], hash01(i, 50 + k as u32) * 6.0);
+                    let s = 0.8 + 0.6 * hash01(i, 60 + k as u32) + 0.3 * t.forest;
                     tr.scale = [s, s, s];
                     if ov != Overlay::None {
                         tr.tint = darken(tr.tint, 0.6);

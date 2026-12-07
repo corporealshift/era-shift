@@ -2,6 +2,7 @@
 //! No rendering here: everything is headless and
 //! unit-testable. One `tick()` advances the city by one month.
 
+pub mod mapgen;
 pub mod services;
 pub mod traffic;
 
@@ -249,6 +250,12 @@ pub struct Tile {
     pub freight: f32,
     // --- network ---
     pub connected: bool,
+    /// Hill height on undeveloped land (world units); building levels it.
+    #[serde(default)]
+    pub elev: f32,
+    /// Natural woodland density 0..1 on undeveloped land; building clears it.
+    #[serde(default)]
+    pub forest: f32,
     /// Smoothed car-equivalent volume (roads) or freight tonnage (rail).
     pub vol: f32,
     pub riders: f32,
@@ -284,6 +291,8 @@ impl Tile {
             eff_jobs: 0,
             freight: 0.0,
             connected: false,
+            elev: 0.0,
+            forest: 0.0,
             vol: 0.0,
             riders: 0.0,
         }
@@ -550,6 +559,22 @@ impl World {
         };
         w.refresh_network();
         w.say("Spring 1885. The railway has come to the valley. Build a depot, streets and mills.");
+        w
+    }
+
+    /// A new game on a freshly generated valley (see `mapgen`).
+    pub fn generated(seed: u64) -> Self {
+        let mut w = World::new(seed);
+        let m = mapgen::generate(&mut w, seed);
+        w.log.clear();
+        let coast = if m.coast_north { "north" } else { "south" };
+        let river = if m.river { ", a river winding through it" } else { "" };
+        let lakes = match m.lakes {
+            0 => String::new(),
+            1 => ", a lake".into(),
+            n => format!(", {n} lakes"),
+        };
+        w.say(&format!("Spring 1885. The railway has come to a new valley: sea to the {coast}{river}{lakes}, hills and woods. Build a depot, streets and mills."));
         w
     }
 
@@ -992,6 +1017,13 @@ impl World {
 
     /// Recompute which tiles are connected to the outside world.
     pub fn refresh_network(&mut self) {
+        // Building on land levels the hills and clears the woods for good.
+        for t in self.tiles.iter_mut() {
+            if t.kind != Kind::Empty {
+                t.elev = 0.0;
+                t.forest = 0.0;
+            }
+        }
         let rail = self.rail_reach();
         // Road entrances: roads on the map edge, plus depots on a live railway.
         let mut seen = vec![false; N];

@@ -309,7 +309,9 @@ impl INode3D for EraCity {
         // Command line after `--`: --demo, --seed N, --skip-to YEAR, --overlay N, --shot file.png, --view yaw,pitch,dist,x,z
         let args: Vec<String> = Os::singleton().get_cmdline_user_args().as_slice().iter().map(|s| s.to_string()).collect();
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-        let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(1885);
+        // A new valley every game unless a seed is given.
+        let clock_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885);
+        let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(clock_seed);
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
         if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
             let policy = arg("--offers").unwrap_or_else(|| "decline".into());
@@ -468,13 +470,16 @@ impl EraCity {
     /// Start a new game (or the demo town).
     #[func]
     pub fn new_game(&mut self, seed: i64, demo: bool) {
-        self.world = World::new(seed as u64);
+        self.world = if demo { World::new(seed as u64) } else { World::generated(seed as u64) };
         self.demo = demo;
+        if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
+            n.set_mesh(&to_array_mesh(&terrain::surroundings(&self.world)));
+        }
         if demo {
             demo_town(&mut self.world);
             self.world.say("Demo town loaded: a working rail-era town. Fast-forward to see 1915 arrive.");
         } else {
-            self.show_toast("1885. Build a depot on the railway (3) or a port on the harbour (B), streets to it (1), then zone homes (5), mills (6) and shops (7). Space starts time.");
+            self.show_toast("1885. Build a depot on the railway (3) or a port on the coast (B), streets to it (1), then zone homes (5), mills (6) and shops (7). Space starts time.");
         }
         self.scene = SceneState::new();
         self.traffic = Traffic::new(seed as u64 ^ 0x5eed);
@@ -759,7 +764,8 @@ impl EraCity {
         water.set_position(Vector3::new(W as f32 / 2.0, terrain::WATER_Y + 0.015, H as f32 / 2.0));
         self.base_mut().add_child(&water);
         let mut around = MeshInstance3D::new_alloc();
-        around.set_mesh(&to_array_mesh(&terrain::surroundings()));
+        around.set_mesh(&to_array_mesh(&terrain::surroundings(&self.world)));
+        around.set_name("Around");
         around.set_material_override(&mat);
         self.base_mut().add_child(&around);
 

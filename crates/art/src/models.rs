@@ -89,6 +89,9 @@ impl Model {
                 ]);
             }
         }
+        for k in VARIANTS..TREE_VARIANTS {
+            v.push(Model::Tree(k));
+        }
         for k in 0..VARIANTS {
             v.extend([
                 Model::Tree(k),
@@ -827,10 +830,50 @@ fn port(m: &mut Mesh) {
 
 // ---------------------------------------------------------------- nature
 
+/// Tree kinds: 0-2 round broadleaf, 3 small fir, 4 tall pine, 5 birch,
+/// 6 broad oak, 7 poplar.
+pub const TREE_VARIANTS: u8 = 8;
+/// Tree kinds that grow in hill woods.
+pub const CONIFERS: [u8; 2] = [3, 4];
+
 fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
     let trunk = rgb(0.38, 0.26, 0.16);
     let greens = [rgb(0.28, 0.50, 0.25), rgb(0.22, 0.42, 0.22), rgb(0.36, 0.55, 0.28), rgb(0.20, 0.36, 0.24)];
     let g = greens[var as usize % 4];
+    if var == 4 {
+        // Tall pine: bare trunk, three tiers.
+        let g = rgb(0.17, 0.33, 0.22);
+        m.cylinder(x, z, 0.0, 0.14 * s, 0.018 * s, 5, trunk, trunk);
+        m.cone(x, z, 0.1 * s, 0.3 * s, 0.1 * s, 7, g);
+        m.cone(x, z, 0.2 * s, 0.4 * s, 0.08 * s, 7, darken(g, 0.92));
+        m.cone(x, z, 0.3 * s, 0.5 * s, 0.055 * s, 7, darken(g, 0.85));
+        return;
+    }
+    if var == 5 {
+        // Birch: pale trunk, light airy crown.
+        let bark = rgb(0.88, 0.86, 0.80);
+        m.cylinder(x, z, 0.0, 0.2 * s, 0.012 * s, 5, bark, bark);
+        let g = rgb(0.48, 0.64, 0.30);
+        m.blob(v(x, 0.22 * s, z), [0.055 * s, 0.09 * s, 0.055 * s], g);
+        m.blob(v(x + 0.03 * s, 0.17 * s, z + 0.02 * s), [0.045 * s, 0.06 * s, 0.045 * s], darken(g, 0.92));
+        return;
+    }
+    if var == 6 {
+        // Broad oak: thick trunk, wide clustered crown.
+        m.cylinder(x, z, 0.0, 0.11 * s, 0.03 * s, 6, trunk, trunk);
+        let g = rgb(0.25, 0.44, 0.20);
+        for (dx, dy, dz, r) in [(0.0, 0.2, 0.0, 0.12), (0.08, 0.17, 0.03, 0.08), (-0.07, 0.18, -0.03, 0.08), (0.02, 0.26, -0.05, 0.08), (-0.03, 0.15, 0.07, 0.07)] {
+            m.blob(v(x + dx * s, dy * s, z + dz * s), [r * s, r * 0.85 * s, r * s], mix(g, rgb(0.4, 0.58, 0.26), dx.abs() * 2.0));
+        }
+        return;
+    }
+    if var == 7 {
+        // Lombardy poplar: tall and narrow.
+        m.cylinder(x, z, 0.0, 0.06 * s, 0.015 * s, 5, trunk, trunk);
+        let g = rgb(0.30, 0.48, 0.22);
+        m.blob(v(x, 0.24 * s, z), [0.045 * s, 0.2 * s, 0.045 * s], g);
+        return;
+    }
     if var % 4 == 3 {
         m.cylinder(x, z, 0.0, 0.06 * s, 0.02 * s, 5, trunk, trunk);
         m.cone(x, z, 0.05 * s, 0.25 * s, 0.1 * s, 6, g);

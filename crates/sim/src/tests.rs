@@ -914,3 +914,51 @@ fn the_nearest_station_answers_and_distance_costs_time() {
 fn manhattan(a: usize, b: usize) -> usize {
     (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W)
 }
+
+#[test]
+fn generated_maps_differ_and_are_playable() {
+    let mut shapes = std::collections::HashSet::new();
+    for seed in 0..40u64 {
+        let w = World::generated(seed);
+        let key: Vec<u8> = w.tiles.iter().map(|t| (t.kind == Kind::Water) as u8 + 2 * (t.elev > 0.5) as u8).collect();
+        shapes.insert(key);
+        // The railway crosses the whole map and reaches both edges.
+        let rails = w.tiles.iter().filter(|t| t.kind == Kind::Rail).count();
+        assert_eq!(rails, W, "seed {seed}");
+        // The road is connected to the outside.
+        assert!(w.tiles.iter().any(|t| t.kind == Kind::Road && t.connected), "seed {seed}");
+        // Water, hills and woods appear.
+        assert!(w.tiles.iter().any(|t| t.kind == Kind::Water), "seed {seed}");
+        assert!(w.tiles.iter().any(|t| t.forest > 0.5), "seed {seed}");
+        assert!(w.log[0].contains("new valley"));
+    }
+    assert!(shapes.len() >= 38, "only {} distinct maps", shapes.len());
+}
+
+#[test]
+fn a_town_grows_on_a_generated_map_and_building_levels_hills() {
+    for seed in [3u64, 11, 29] {
+        let mut w = World::generated(seed);
+        let rail_y = (0..H).find(|&y| w.tiles[idx(5, y)].kind == Kind::Rail).unwrap() as i32;
+        let road_y = (0..H).find(|&y| w.tiles[idx(0, y)].kind == Kind::Road).unwrap() as i32;
+        let sg = (road_y - rail_y).signum();
+        let row = |dy: i32, x0: usize, x1: usize| -> Vec<usize> { (x0..=x1).map(|x| idx(x, (rail_y + sg * dy) as usize)).collect() };
+        w.apply(Tool::Road, &row(3, 13, 14));
+        w.apply(Tool::Road, &[idx(14, (rail_y + 2 * sg) as usize)]);
+        w.apply(Tool::Road, &row(2, 14, 30));
+        w.apply(Tool::Depot, &[idx(16, (rail_y + sg) as usize)]);
+        w.apply(Tool::Road, &[idx(16, (rail_y + 2 * sg) as usize)]);
+        w.apply(Tool::Zone(Zone::Ind), &row(1, 17, 30));
+        w.apply(Tool::Zone(Zone::Res), &row(3, 15, 30));
+        for i in row(3, 15, 30) {
+            if matches!(w.tiles[i].kind, Kind::Lot(_)) {
+                assert_eq!(w.tiles[i].elev, 0.0);
+                assert_eq!(w.tiles[i].forest, 0.0);
+            }
+        }
+        for _ in 0..48 {
+            w.tick();
+        }
+        assert!(w.stats.pop > 30, "seed {seed}: pop {}", w.stats.pop);
+    }
+}

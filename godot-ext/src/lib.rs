@@ -581,13 +581,15 @@ impl EraCity {
             (42.0, 32.0, 32.0, 4.6, 0.95, 46.0),
         ];
         let valley_path: [(f32, f32, f32, f32, f32, f32); 7] = [
+            // Seed 2 with --bridges: the timber trestle, the iron truss and
+            // the flooded bank, the concrete viaduct, the railway overpass.
             (0.0, 32.0, 32.0, 0.0, 1.0, 60.0),
-            (7.0, 28.0, 30.0, 0.9, 0.55, 34.0),
-            (14.0, 24.0, 26.0, 1.8, 0.45, 26.0),
-            (21.0, 36.0, 34.0, 2.7, 0.42, 28.0),
-            (28.0, 40.0, 30.0, 3.6, 0.5, 30.0),
-            (35.0, 32.0, 32.0, 4.5, 0.7, 44.0),
-            (42.0, 32.0, 32.0, 5.4, 1.0, 60.0),
+            (7.0, 14.5, 27.5, 0.8, 0.5, 13.0),
+            (14.0, 30.5, 20.0, 1.3, 0.45, 12.0),
+            (21.0, 46.5, 17.5, 1.9, 0.4, 13.0),
+            (28.0, 22.5, 37.5, 2.8, 0.5, 10.0),
+            (35.0, 32.0, 30.0, 3.8, 0.75, 35.0),
+            (42.0, 32.0, 32.0, 5.0, 1.0, 60.0),
         ];
         let path = if self.demo { &demo_path } else { &valley_path };
         let k = path.iter().rposition(|p| p.0 <= t).unwrap_or(0).min(path.len() - 2);
@@ -595,7 +597,8 @@ impl EraCity {
         let u = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
         let u = u * u * (3.0 - 2.0 * u);
         let l = |x: f32, y: f32| x + (y - x) * u;
-        self.target = Vector3::new(l(a.1, b.1), 0.0, l(a.2, b.2));
+        let (tx, tz) = (l(a.1, b.1), l(a.2, b.2));
+        self.target = Vector3::new(tx, terrain::surface_y(&self.world, tx, tz), tz);
         self.yaw = l(a.3, b.3);
         self.pitch = l(a.4, b.4);
         self.dist = l(a.5, b.5);
@@ -605,8 +608,9 @@ impl EraCity {
                 self.world.accept_offer();
                 self.terrain_key = None;
             }
-            if self.speed != 3 {
-                self.set_speed(3);
+            // 1x: a year in six seconds, so the seasons turn without flicker.
+            if self.speed != 1 {
+                self.set_speed(1);
             }
         }
         if let Some(side) = self.side.as_mut() {

@@ -1194,6 +1194,10 @@ fn gallery_instances() -> Vec<era_art::Instance> {
             }
         }
     }
+    let civic = [Model::Park, Model::Hospital, Model::SteelWorks, Model::RailYard, Model::Fairground, Model::Asylum, Model::Police, Model::FireStation, Model::School, Model::College];
+    for (k, m) in civic.into_iter().enumerate() {
+        out.push(era_art::Instance::new(m, [15.5 + 1.6 * k as f32, 0.0, 47.0], 0.0));
+    }
     out
 }
 

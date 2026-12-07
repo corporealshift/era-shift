@@ -43,7 +43,7 @@ of a new game purely through injected key and mouse events (depot, streets,
 zoning, clicking the 3x button, toggling an overlay) and prints what the sim
 did, which is a quick check that picking and the HUD still work.
 
-Other flags after `--`: `--seed N`, `--skip-to YEAR`, `--overlay N` (0-9),
+Other flags after `--`: `--seed N`, `--skip-to YEAR` (with `--offers accept|decline|ask`), `--overlay N` (0-9),
 `--view yaw,pitch,dist,x,z`, `--shot file.png`.
 
 The first build takes about a minute. Other flags: `--seed N`, plus
@@ -65,6 +65,8 @@ take a screenshot and quit), which are mainly for testing.
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
+| **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
+| **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
 | **[** / **]** (or **Tab**) | 1x speed (2 months/s) / 3x speed (6 months/s) |
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy |

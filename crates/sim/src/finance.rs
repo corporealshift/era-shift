@@ -243,7 +243,7 @@ impl World {
     /// This month's books (without paying them).
     pub fn ledger(&self) -> Ledger {
         let wages = 0.4 + 0.6 * self.economy() as f64;
-        let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
+        let rate = (self.tax_pct() / BASE_TAX_PCT) as f64 * self.prosperity() as f64;
         let mut l = Ledger { produce: self.food_income, ..Ledger::default() };
         for t in &self.tiles {
             if let Some(b) = &t.building {
@@ -301,6 +301,24 @@ impl World {
                 "Council restores full budgets for the town's services.".to_string()
             };
             self.say(&msg);
+        }
+    }
+
+    /// How much richer people are than in the rail era: property values and
+    /// incomes rise after the war (1.5 by 1970, 1.8 by 2000, about 2 by 2020),
+    /// and with them the tax base. Running costs rise too (see
+    /// `modern::TECH_UPKEEP`).
+    pub fn prosperity(&self) -> f32 {
+        let y = self.year_f();
+        let p = POSTWAR_YEAR as f32;
+        if y < p {
+            1.0
+        } else if y < 1970.0 {
+            1.0 + 0.02 * (y - p)
+        } else if y < 2000.0 {
+            1.5 + 0.01 * (y - 1970.0)
+        } else {
+            (1.8 + 0.0075 * (y - 2000.0)).min(2.0)
         }
     }
 

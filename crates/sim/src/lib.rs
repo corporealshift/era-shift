@@ -640,6 +640,10 @@ pub struct World {
     pub floods_total: u32,
     #[serde(default)]
     pub flood_damage_total: u32,
+    /// Month the town was founded (0: 1885); a new town gets ten years
+    /// before it can be called a ghost town.
+    #[serde(default)]
+    pub founded: u32,
     /// Parcels of land the town owns (see `land`); it builds only there.
     #[serde(default = "land::all_owned")]
     pub owned: Vec<bool>,
@@ -757,6 +761,7 @@ impl World {
             flood_damage_total: 0,
             ledger: finance::Ledger::default(),
             owned: land::all_owned(),
+            founded: 0,
             land_bought: 0,
             tax_felt: BASE_TAX_PCT,
             bonds: Vec::new(),
@@ -2716,7 +2721,7 @@ impl World {
             Some(format!("Insolvent: the creditors' notice ran out with the town owing ${:.0}. They take over.", -self.money))
         } else if self.peak_pop >= 400 && (pop as f32) < self.peak_pop as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {}.", self.peak_pop))
-        } else if self.year() >= 1895 && pop < 50 {
+        } else if self.month >= self.founded + 120 && pop < 50 {
             Some(format!("Ghost town: only {pop} residents in {}.", self.year()))
         } else {
             None

@@ -11,11 +11,18 @@ fn main() {
     let selective = args.iter().any(|a| a == "selective");
     // Watches the outlook and uses taxes, service cuts and bonds.
     let prudent = args.iter().any(|a| a == "prudent");
+    // Grows the town after the war: zones along streets, buys land.
+    let grow = args.iter().any(|a| a == "grow");
     let mut w = World::new(seed);
     if args.iter().any(|a| a == "scratch") {
         scratch_town(&mut w);
     } else {
         demo_town(&mut w);
+    }
+    // `late`: the demo town founded in 1945, to play the later eras.
+    if args.iter().any(|a| a == "late") {
+        w.month = ((1945 - START_YEAR) * 12) as u32;
+        w.founded = w.month;
     }
     let t0 = Instant::now();
     let mut worst_ms = 0.0f64;
@@ -41,6 +48,9 @@ fn main() {
         }
         if prudent {
             prudent_mayor(&mut w);
+        }
+        if grow && w.year() >= 1945 && w.month % 6 == 0 {
+            grow_town(&mut w);
         }
         if with_services {
             add_services(&mut w);
@@ -207,6 +217,26 @@ fn add_services(w: &mut World) {
     if w.money > 8000.0 {
         try_build(w, SKind::College, (47, 38));
     }
+    // A mall on the edge of town once they arrive; redeveloped when it dies.
+    let mall = (0..N).find(|&i| w.tiles[i].kind == Kind::Service(SKind::Mall));
+    if mall.is_none() && w.tool_locked(Tool::Service(SKind::Mall)).is_none() && w.money > 9000.0 && !(0..N).any(|i| w.tiles[i].kind == Kind::Service(SKind::TownCentre)) {
+        let spot = (0..N)
+            .filter(|&i| w.owns(i) && !w.plan(Tool::Service(SKind::Mall), &[i]).ops.is_empty())
+            .min_by_key(|&i| ((i % W) as i32 - 40).pow(2) + ((i / W) as i32 - 30).pow(2));
+        if let Some(i) = spot {
+            let p = w.apply(Tool::Service(SKind::Mall), &[i]);
+            println!("  {} built a mall at ({},{}): ${:.0}", w.date_string(), i % W, i / W, p.cost);
+        }
+    }
+    if let Some(i) = mall
+        && w.mall_dead()
+        && w.money > 7000.0
+    {
+        let p = w.apply(Tool::Service(SKind::Mall), &[i]);
+        if !p.ops.is_empty() {
+            println!("  {} redeveloped the dead mall into a town centre: ${:.0}", w.date_string(), p.cost);
+        }
+    }
 }
 
 /// A mayor who keeps up: modernises each service as soon as the money is
@@ -276,5 +306,68 @@ fn prudent_mayor(w: &mut World) {
         if w.debt() > 0.0 && w.money > 20000.0 {
             w.repay_bond();
         }
+    }
+}
+
+/// After the war: when homes fill up, zone empty land along existing
+/// streets (homes, with some industry and shops), and lay a street into
+/// newly bought land when there's no frontage left.
+fn grow_town(w: &mut World) {
+    if w.stats.vacancy > 0.12 || w.money < 4000.0 {
+        return;
+    }
+    let front: Vec<usize> = (0..N)
+        .filter(|&i| w.tiles[i].kind == Kind::Empty && w.owns(i) && w.slope(i) <= 0.35)
+        .filter(|&i| era_shift::sim::traffic::neighbors(i).any(|j| w.tiles[j].kind == Kind::Road && w.tiles[j].connected))
+        .collect();
+    if front.len() < 10 {
+        // New streets: extend a connected road straight on into empty land.
+        let mut built = 0;
+        for i in 0..N {
+            if built >= 2 || w.money < 6000.0 {
+                break;
+            }
+            if w.tiles[i].kind != Kind::Road || !w.tiles[i].connected {
+                continue;
+            }
+            for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let line: Vec<usize> = (1..=12)
+                    .map(|k| ((i % W) as i32 + dx * k, (i / W) as i32 + dy * k))
+                    .take_while(|&(x, y)| x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H)
+                    .map(|(x, y)| idx(x as usize, y as usize))
+                    .take_while(|&j| w.tiles[j].kind == Kind::Empty && w.owns(j))
+                    .collect();
+                if line.len() >= 10 {
+                    w.apply(Tool::Road, &line);
+                    built += 1;
+                    break;
+                }
+            }
+        }
+        if built == 0 && w.money > 8000.0 {
+            for p in 0..era_shift::sim::land::PW * era_shift::sim::land::PH {
+                if w.land_refused(p).is_none() {
+                    let i = era_shift::sim::land::parcel_tiles(p).nth(8 * era_shift::sim::land::PARCEL + 8).unwrap();
+                    let c = w.apply(Tool::BuyLand, &[i]).cost;
+                    println!("  {} bought land: ${c:.0}", w.date_string());
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    let mut n = 0;
+    for (k, &i) in front.iter().enumerate().take(30) {
+        let z = match k % 10 {
+            0 | 1 => Zone::Ind,
+            2 => Zone::Com,
+            _ => Zone::Res,
+        };
+        if !w.apply(Tool::Zone(z), &[i]).ops.is_empty() {
+            n += 1;
+        }
+    }
+    if n > 0 && w.month % 60 == 0 {
+        println!("  {} zoned {n} lots", w.date_string());
     }
 }

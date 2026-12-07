@@ -749,6 +749,7 @@ impl INode3D for EraCity {
         if let Some(y) = arg("--set-year").and_then(|s| s.parse::<i32>().ok()) {
             let m = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 12) - 1;
             self.world.month = ((y - START_YEAR).max(0) * 12) as u32 + m;
+            self.world.founded = self.world.month;
         }
         // Show a tool drag for screenshots: --preview x0,z0,x1,z1 (with the current tool).
         if let Some(v) = arg("--preview") {

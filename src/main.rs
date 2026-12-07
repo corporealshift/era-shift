@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 18] = [
+const TOOL_KEYS: [KeyCode; 19] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -63,6 +63,7 @@ const TOOL_KEYS: [KeyCode; 18] = [
     KeyCode::B,
     KeyCode::N,
     KeyCode::M,
+    KeyCode::L,
 ];
 const TOOL_KEY_LABELS: [&str; 18] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M"];
 const TOOL_SHORT: [&str; 18] = [
@@ -181,6 +182,7 @@ fn zone_color(z: Zone) -> Color {
 fn tool_color(t: Tool) -> Color {
     match t {
         Tool::Road | Tool::Widen | Tool::ElevatedRoad => Color::new(0.45, 0.45, 0.45, 1.0),
+        Tool::Levee => Color::new(0.40, 0.55, 0.30, 1.0),
         Tool::Rail | Tool::RemoveRail => Color::new(0.45, 0.32, 0.22, 1.0),
         Tool::Depot => Color::new(0.50, 0.30, 0.55, 1.0),
         Tool::Streetcar => Color::new(0.85, 0.68, 0.15, 1.0),

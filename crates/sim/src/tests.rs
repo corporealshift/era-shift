@@ -1036,3 +1036,104 @@ fn bridge_showcase_builds_raised_roads_on_generated_maps() {
     }
     assert!(any >= 3, "river crossings built: {any}");
 }
+
+/// A small river valley on the classic map: a river along row 50 with low
+/// land beside it and a hill to the south.
+fn river_world() -> World {
+    let mut w = World::new(9);
+    w.money = 1e6;
+    for x in 0..W {
+        let i = idx(x, 50);
+        w.tiles[i].kind = Kind::Water;
+        w.tiles[i].river = true;
+        for y in 51..58 {
+            w.tiles[idx(x, y)].elev = match y { 55 => 0.8, 56.. => 1.2, _ => 0.0 };
+        }
+    }
+    w
+}
+
+#[test]
+fn floods_spread_over_low_ground_and_levees_stop_them() {
+    let mut w = river_world();
+    let plain = w.floodplain(floods::FLOOD_REACH, 0.0);
+    assert!(plain[idx(10, 51)] == 1 && plain[idx(10, 53)] == 3);
+    assert_eq!(plain[idx(10, 55)], 0, "the hill stays dry");
+    // A levee along the bank keeps the land behind it dry.
+    let bank: Vec<usize> = (5..=15).map(|x| idx(x, 51)).collect();
+    let p = w.apply(Tool::Levee, &bank);
+    assert!(p.note.is_none() && w.tiles[idx(10, 51)].levee);
+    let plain = w.floodplain(floods::FLOOD_REACH, 0.0);
+    assert_eq!(plain[idx(10, 52)], 0, "behind the levee");
+    assert!(plain[idx(20, 52)] > 0, "past the end of the levee it still floods");
+    // Zoning over a levee removes it.
+    w.apply(Tool::Zone(Zone::Res), &[idx(5, 51)]);
+    assert!(!w.tiles[idx(5, 51)].levee);
+}
+
+#[test]
+fn a_spring_flood_damages_low_buildings_and_is_remembered() {
+    let mut w = river_world();
+    let low = idx(30, 52);
+    let high = idx(30, 56);
+    for i in [low, high] {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].building = Some(Building::new(BKind::Rowhouse));
+        w.tiles[i].building.as_mut().unwrap().occ = 12;
+    }
+    // Spring after spring until the river rises.
+    let mut flooded = false;
+    for _ in 0..30 * 12 {
+        w.month += 1;
+        w.floods();
+        if w.floods_total > 0 {
+            flooded = true;
+            break;
+        }
+    }
+    assert!(flooded, "a flood within thirty springs");
+    assert_eq!(w.month % 12, 3, "floods come in April");
+    assert!(w.tiles[low].flooded > 0);
+    assert!(w.tiles[low].building.as_ref().unwrap().condition < 1.0);
+    assert!(w.tiles[low].building.as_ref().unwrap().occ < 12);
+    assert_eq!(w.tiles[high].building.as_ref().unwrap().occ, 12, "the hill stayed dry");
+    assert!(w.log.iter().any(|m| m.contains("flood")));
+}
+
+#[test]
+fn homes_with_a_view_are_more_desirable() {
+    let mut w = river_world();
+    let road: Vec<usize> = (20..=40).map(|x| idx(x, 54)).collect();
+    w.apply(Tool::Road, &road);
+    w.apply(Tool::Road, &drag_cells(Tool::Road, (20, 54), (20, 26)));
+    let (low, high) = (idx(30, 53), idx(30, 55));
+    w.apply(Tool::Zone(Zone::Res), &[low, high]);
+    w.tiles[low].elev = 0.6; // above the floodplain, no view of note
+    for _ in 0..2 {
+        w.tick();
+    }
+    assert!(w.tiles[high].desir > w.tiles[low].desir, "{} vs {}", w.tiles[high].desir, w.tiles[low].desir);
+}
+
+#[test]
+fn timber_trestles_wear_out_and_cost_upkeep() {
+    let mut w = river_world();
+    let line: Vec<usize> = (48..=53).map(|y| idx(12, y)).collect();
+    w.apply(Tool::ElevatedRoad, &line);
+    let span = idx(12, 50);
+    assert_eq!(w.tiles[span].deck_style, DeckStyle::TIMBER);
+    assert!(w.deck_upkeep() > 0.0);
+    // Forty years on, the old trestle has come down.
+    let mut down = false;
+    for _ in 0..45 * 12 {
+        w.month += 1;
+        w.bridges_age();
+        if w.tiles[span].deck.is_none() {
+            down = true;
+            break;
+        }
+    }
+    assert!(down, "the trestle fell");
+    assert!(w.bridge_age_years(span) > floods::TIMBER_LIFE_YEARS || w.tiles[span].kind == Kind::Water);
+    assert!(w.log.iter().any(|m| m.contains("trestle")));
+}

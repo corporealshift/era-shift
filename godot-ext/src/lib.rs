@@ -56,7 +56,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 18] = [
+const TOOL_KEYS: [Key; 19] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -75,10 +75,11 @@ const TOOL_KEYS: [Key; 18] = [
     Key::B,
     Key::N,
     Key::M,
+    Key::L,
 ];
-const TOOL_LABELS: [&str; 18] = [
+const TOOL_LABELS: [&str; 19] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee",
 ];
 const OVERLAY_KEYS: [Key; 10] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P];
 
@@ -421,6 +422,10 @@ impl INode3D for EraCity {
         }
         if args.iter().any(|a| a == "--tour") {
             self.tour = Some(0.0);
+        }
+        if args.iter().any(|a| a == "--flood") {
+            self.world.flood_now(true);
+            self.terrain_key = None;
         }
         if args.iter().any(|a| a == "--nohud") {
             if let Some(r) = self.ui_root.as_mut() {
@@ -1310,7 +1315,7 @@ impl EraCity {
     // ------------------------------------------------------------ rendering
 
     fn render(&mut self) {
-        let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty).count());
+        let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.levee).count());
         if self.terrain_key != Some(key) {
             let mesh = to_array_mesh(&terrain::terrain(&self.world, self.overlay));
             if let Some(t) = self.terrain_node.as_mut() {
@@ -1571,9 +1576,17 @@ fn tile_text(w: &World, i: usize) -> String {
     }
     if let Some(d) = t.deck {
         let style = ["timber trestle", "iron truss", "concrete"][t.deck_style.min(2) as usize];
-        s += &format!("Raised {:.1} above ground, {style}\n", d - w.ground(i));
+        s += &format!("Raised {:.1} above ground, {style}, {:.0} years old\n", d - w.ground(i), w.bridge_age_years(i));
     } else if w.ground(i) > 0.05 {
         s += &format!("Height {:.1}, slope {:.1}\n", w.ground(i), w.slope(i));
+    }
+    if t.levee {
+        s += "Levee: holds back the spring flood\n";
+    }
+    if t.flooded > 0 {
+        s += "Under floodwater\n";
+    } else if t.kind != Kind::Water && w.floodplain(era_sim::floods::FLOOD_REACH, 0.0)[i] > 0 {
+        s += "On the floodplain (low ground by the river)\n";
     }
     if let Kind::Service(sk) = t.kind {
         s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());

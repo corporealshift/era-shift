@@ -100,6 +100,7 @@ pub mod mat {
     pub const TARROOF: u8 = 22;
     pub const FOLIAGE: u8 = 23;
     pub const BARK: u8 = 24;
+    pub const FLOOD: u8 = 25;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

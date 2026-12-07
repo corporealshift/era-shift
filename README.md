@@ -67,6 +67,7 @@ take a screenshot and quit), which are mainly for testing.
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
+| **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
@@ -105,6 +106,24 @@ factories four, chosen per lot, so a street rarely repeats. Run the Godot
 build with `--variants 1` (or 2, 3) to see every variant at a level. Streets
 get gas lamps (electric after 1915), hydrants and benches, the railway gets
 telegraph poles, and the countryside gets bushes, flowers and rocks.
+
+## Rivers, floods and views
+
+Generated maps with a river flood in some springs (April, about one year in
+three). The water spreads from the river over low ground (below 0.35 above
+the river, three tiles out, five in a great flood) until high ground or a
+levee stops it. It lies for two months, damages the buildings it reaches and
+floods some residents out. Once the town has seen a flood, homes on the
+floodplain are less desirable. Homes up the hillside or by the water get a
+desirability bonus for the view.
+
+Raised decks cost upkeep each month: timber $2 a tile, iron $1.20, concrete
+$0.80. Timber trestles wear out after about thirty years. You get a warning
+first, then spans start to give way. A flood can carry off an old timber span
+over the river. Rebuild by dragging the elevated road over it again; in a
+later era that gets you iron or concrete. Hover a tile to see a bridge's age
+or whether it is on the floodplain. `--flood` forces a great flood at start,
+for screenshots.
 
 ## How it works
 

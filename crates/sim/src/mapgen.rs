@@ -110,6 +110,7 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
             for k in 0..width {
                 let yy = (y + k).clamp(0, H as i32 - 1) as usize;
                 w.tiles[idx(x, yy)].kind = Kind::Water;
+                w.tiles[idx(x, yy)].river = true;
             }
             if x > 0 {
                 let prev = (0..H).filter(|&yy| w.tiles[idx(x - 1, yy)].kind == Kind::Water && (yy as i32 - y).abs() < 8).collect::<Vec<_>>();
@@ -117,6 +118,7 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
                     let (a, b) = if (py as i32) < y { (py as i32, y) } else { (y, py as i32) };
                     for yy in a..=b {
                         w.tiles[idx(x, yy as usize)].kind = Kind::Water;
+                        w.tiles[idx(x, yy as usize)].river = true;
                     }
                 }
             }
@@ -269,6 +271,11 @@ pub fn bridge_showcase(w: &mut World) -> Vec<(usize, u8)> {
         w.apply(Tool::Zone(Zone::Res), &line(x + 1, y0, x + 1, y1));
         w.apply(Tool::Zone(Zone::Res), &line(x - 1, y0, x - 1, y1));
     }
+    // A levee along the river bank near the middle crossing.
+    let bank: Vec<usize> = (24..=36)
+        .filter_map(|x| (1..H - 1).find(|&y| w.tiles[idx(x, y)].river && w.tiles[idx(x, y + 1)].kind == Kind::Empty).map(|y| idx(x, y + 1)))
+        .collect();
+    w.apply(Tool::Levee, &bank);
     // An overpass over the railway, and a depot with mills by the line.
     w.month = (1920 - START_YEAR) as u32 * 12;
     let ox = 22;

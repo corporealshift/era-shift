@@ -940,6 +940,48 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                 }
             }
         }
+        // A levee: a grassy bank with a path along its crown, joined to
+        // the levee tiles beside it.
+        if t.levee {
+            let lv0 = m.positions.len();
+            let li0 = m.indices.len();
+            let hgt = 0.16;
+            let r = 0.16;
+            let grass = tint(darken(mix(base, [0.40, 0.55, 0.28, 1.0], 0.5), 0.95));
+            let path = tint(with([0.55, 0.48, 0.36, 1.0], mat::DIRT));
+            let arms: Vec<(f32, f32)> = neighbors(i).filter(|&j| w.tiles[j].levee).map(|j| dir(i, j)).collect();
+            let crown = |ax: f32, az: f32| -> (f32, f32, f32, f32) {
+                // Crown rectangle from the centre out along (ax, az).
+                if ax != 0.0 {
+                    let (a, b) = if ax > 0.0 { (cx, x1) } else { (x0, cx) };
+                    (a, cz - r, b, cz + r)
+                } else {
+                    let (a, b) = if az > 0.0 { (cz, z1) } else { (z0, cz) };
+                    (cx - r, a, cx + r, b)
+                }
+            };
+            let mut crowns = vec![(cx - r, cz - r, cx + r, cz + r)];
+            for &(ax, az) in &arms {
+                crowns.push(crown(ax, az));
+            }
+            for &(a, b, c, d) in &crowns {
+                m.flat(a, b, c, d, hgt, grass);
+                // Slopes down each side of the crown to the ground.
+                let k = 0.22;
+                m.quad_out([a, hgt, b], [c, hgt, b], [c + 0.0, 0.0, b - k], [a, 0.0, b - k], grass, [0.5 * (a + c), -1.0, 0.5 * (b + d)]);
+                m.quad_out([a, hgt, d], [c, hgt, d], [c, 0.0, d + k], [a, 0.0, d + k], grass, [0.5 * (a + c), -1.0, 0.5 * (b + d)]);
+                m.quad_out([a, hgt, b], [a, hgt, d], [a - k, 0.0, d], [a - k, 0.0, b], grass, [0.5 * (a + c), -1.0, 0.5 * (b + d)]);
+                m.quad_out([c, hgt, b], [c, hgt, d], [c + k, 0.0, d], [c + k, 0.0, b], grass, [0.5 * (a + c), -1.0, 0.5 * (b + d)]);
+                let p = 0.05;
+                m.flat(a.max(cx - p).min(c), b.max(cz - p).min(d), c.min(cx + p).max(a), d.min(cz + p).max(b), hgt + 0.002, path);
+                let _ = p;
+            }
+            for v in lv0..m.positions.len() {
+                let p = m.positions[v];
+                m.positions[v][1] += ground_y(w, p[0].clamp(x0 - 0.3, x1 + 0.3), p[2].clamp(z0 - 0.3, z1 + 0.3));
+            }
+            m.renormal(li0);
+        }
         // Lay this tile's geometry over the hills: roads, rails, lots and
         // pads follow the ground; a raised road rides its deck instead.
         let draped =
@@ -957,6 +999,15 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             m.renormal(i0);
         }
         deck_structure(&mut m, w, i, &tint);
+        // Floodwater lying over low ground.
+        if t.flooded > 0 && t.kind != Kind::Water {
+            let fv0 = m.positions.len();
+            m.flat(x0, z0, x1, z1, 0.045, tint(with([0.58, 0.47, 0.30, 1.0], mat::FLOOD)));
+            for v in fv0..m.positions.len() {
+                let p = m.positions[v];
+                m.positions[v][1] += ground_y(w, p[0], p[2]).max(0.0);
+            }
+        }
     }
     // Seabed under the water so the coast has depth
     m.flat(

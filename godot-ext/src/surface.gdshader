@@ -34,6 +34,7 @@ const float BALLAST = 21.0;
 const float TARROOF = 22.0;
 const float FOLIAGE = 23.0;
 const float BARK = 24.0;
+const float FLOOD = 25.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -271,6 +272,17 @@ void fragment() {
 		c *= mix(1.0, 0.72 + 0.5 * n, detail(0.04)) * (0.85 + 0.3 * m);
 		c *= 0.9 + 0.25 * clamp(wn.y, 0.0, 1.0);
 		rough = 0.95;
+	} else if (code == FLOOD) {
+		// Muddy floodwater: silt swirls, slow ripples, the sky in it.
+		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		float fres = pow(1.0 - abs(dot(v, vec3(0.0, 1.0, 0.0))), 3.0);
+		float swirl = fbm2(xz * 1.3 + vec2(TIME * 0.05, TIME * 0.03));
+		float rip = noise2(xz * 9.0 + vec2(TIME * 0.4, -TIME * 0.3));
+		vec3 mud = c * (0.8 + 0.4 * swirl);
+		vec3 sky = vec3(0.30, 0.36, 0.42);
+		c = mix(mud * 0.95, sky * 0.5, 0.05 + 0.2 * fres) * (0.92 + 0.16 * rip);
+		rough = 0.22;
+		spec = 0.3;
 	} else if (code == BARK) {
 		vec2 t = normalize(vec2(-wn.z, wn.x) + 1e-4);
 		c *= 0.8 + 0.35 * noise2(vec2(dot(xz, t) * 120.0, wp.y * 12.0));

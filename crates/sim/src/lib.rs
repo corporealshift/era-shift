@@ -8,6 +8,7 @@ pub mod traffic;
 
 pub use services::SKind;
 pub mod events;
+pub mod floods;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -217,6 +218,18 @@ pub struct Tile {
     /// How a raised deck was built (by the era it went up in): see `DeckStyle`.
     #[serde(default)]
     pub deck_style: u8,
+    /// Month the deck was built (timber trestles wear out).
+    #[serde(default)]
+    pub deck_built: u32,
+    /// A river channel (spring floods come from here).
+    #[serde(default)]
+    pub river: bool,
+    /// An earthen levee on open land: floodwater can't pass it.
+    #[serde(default)]
+    pub levee: bool,
+    /// Months a flood still lies on this tile.
+    #[serde(default)]
+    pub flooded: u8,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -277,6 +290,10 @@ impl Tile {
             bridge: false,
             deck: None,
             deck_style: 0,
+            deck_built: 0,
+            river: false,
+            levee: false,
+            flooded: 0,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -332,10 +349,12 @@ pub enum Tool {
     /// A road raised on a deck from one end of the drag to the other: a
     /// viaduct across a valley, an overpass over the railway, a high bridge.
     ElevatedRoad,
+    /// Earthen levees along a river: spring floods can't pass them.
+    Levee,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 18] = [
+    pub const ALL: [Tool; 19] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -354,6 +373,7 @@ impl Tool {
         Tool::Service(SKind::Port),
         Tool::Service(SKind::Park),
         Tool::Service(SKind::Hospital),
+        Tool::Levee,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -370,6 +390,7 @@ impl Tool {
             Tool::RemoveRail => "Remove rail",
             Tool::Service(s) => s.name(),
             Tool::ElevatedRoad => "Elevated road",
+            Tool::Levee => "Levee",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -377,7 +398,7 @@ impl Tool {
     }
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
-        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad)
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee)
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
@@ -396,6 +417,8 @@ pub enum Op {
     /// Raise a road on a deck at this height (making the tile a road, a
     /// bridge over water, or an overpass over rail).
     Deck(usize, f32),
+    /// Raise an earthen levee on open land.
+    Levee(usize),
 }
 
 /// Bridge and viaduct construction, by era: timber trestles in the early
@@ -499,6 +522,11 @@ pub struct World {
     pub relief_until: Option<u32>,
     /// Buildings rebuilt in a newer era's style.
     pub renewed_total: u32,
+    /// Spring floods so far, and buildings they damaged.
+    #[serde(default)]
+    pub floods_total: u32,
+    #[serde(default)]
+    pub flood_damage_total: u32,
     rng: u64,
     #[serde(skip, default = "Search::new")]
     search: Search,
@@ -580,6 +608,8 @@ impl World {
             relief_until: None,
             tax: BASE_TAX_PCT,
             renewed_total: 0,
+            floods_total: 0,
+            flood_damage_total: 0,
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
                 let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -820,6 +850,18 @@ impl World {
                     }
                 }
             }
+            Tool::Levee => {
+                for &i in &cells {
+                    let t = &self.tiles[i];
+                    if matches!(t.kind, Kind::Empty | Kind::Verge) && !t.levee {
+                        p.ops.push(Op::Levee(i));
+                        p.cost += floods::LEVEE_COST;
+                    }
+                }
+                if p.ops.is_empty() {
+                    p.note = Some("Levees go on open land, usually along the riverbank".into());
+                }
+            }
             Tool::ElevatedRoad => {
                 let n = cells.len();
                 if n < 2 {
@@ -1044,6 +1086,7 @@ impl World {
                     let t = &mut self.tiles[i];
                     let was_road = t.kind.is_road();
                     t.kind = k;
+                    t.levee = false;
                     if !k.is_road() {
                         t.bridge = false;
                         t.deck = None;
@@ -1058,6 +1101,10 @@ impl World {
                     }
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
+                Op::Levee(i) => {
+                    self.tiles[i].levee = true;
+                    self.tiles[i].forest = 0.0;
+                }
                 Op::Widen(i) => self.tiles[i].wide = true,
                 Op::Bridge(i) => {
                     let t = &mut self.tiles[i];
@@ -1081,6 +1128,7 @@ impl World {
                     }
                     t.deck = Some(h);
                     t.deck_style = style;
+                    t.deck_built = self.month;
                 }
             }
         }
@@ -1253,6 +1301,8 @@ impl World {
         self.levels();
         self.renewal();
         self.fires(&mut st);
+        self.floods();
+        self.bridges_age();
         self.epidemics(&mut st);
         self.budget(&mut st);
         self.offers();
@@ -1633,6 +1683,9 @@ impl World {
         }
 
         self.update_crime();
+        // Low land the river reaches in an ordinary spring flood.
+        let plain = self.floodplain(floods::FLOOD_REACH, 0.0);
+        let near_water: Vec<bool> = (0..N).map(|i| within(i, 2).any(|(j, _)| self.tiles[j].kind == Kind::Water && !self.tiles[j].bridge)).collect();
 
         for i in 0..N {
             let Some(zone) = self.tiles[i].zone() else {
@@ -1705,6 +1758,17 @@ impl World {
             }
             if zone == Zone::Ind {
                 d += 0.5 * pollution; // mills don't mind each other's smoke
+            }
+            if zone == Zone::Res {
+                // A view: homes up the hillside or by the water are sought after.
+                d += floods::VIEW_HILL * (self.ground(i) / 2.0).min(1.0);
+                if near_water[i] {
+                    d += floods::VIEW_WATER;
+                }
+            }
+            if plain[i] > 0 && self.floods_total > 0 {
+                // Once the river has risen, people remember where it went.
+                d -= floods::FLOODPLAIN_PENALTY;
             }
             let t = &mut self.tiles[i];
             t.access = access;
@@ -2126,7 +2190,7 @@ impl World {
         const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
         let wages = 0.4 + 0.6 * self.economy() as f64;
         let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
-        let (mut inc, mut exp) = (0.0f64, 0.0f64);
+        let (mut inc, mut exp) = (0.0f64, self.deck_upkeep());
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
@@ -2152,6 +2216,7 @@ impl World {
                 Kind::Crossing => 1.2,
                 Kind::Depot => 20.0,
                 Kind::Parking => 0.5,
+                Kind::Empty | Kind::Verge if t.levee => 0.3,
                 Kind::Service(s) => {
                     st.service_upkeep += s.upkeep();
                     s.upkeep()

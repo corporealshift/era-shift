@@ -475,7 +475,31 @@ fn ports_need_water() {
     assert_eq!(w.tiles[idx(52, 50)].kind, Kind::Water);
     assert!(w.apply(Tool::Service(SKind::Port), &[idx(47, 35)]).ops.is_empty(), "inland");
     assert!(!w.apply(Tool::Service(SKind::Port), &[idx(49, 46)]).ops.is_empty(), "waterfront");
-    assert!(w.apply(Tool::Road, &[idx(52, 50)]).ops.is_empty(), "no building on water");
+    assert!(w.apply(Tool::Zone(Zone::Res), &[idx(52, 50)]).ops.is_empty(), "no building on water");
+    assert!(w.apply(Tool::Rail, &[idx(52, 50)]).ops.is_empty(), "no rail bridges");
+}
+
+#[test]
+fn roads_bridge_water_and_bulldozing_restores_it() {
+    let mut w = World::new(1);
+    harbour_street(&mut w);
+    // Across the inlet mouth at y=48: x 48 is land, 49..55 water, 56 land.
+    w.apply(Tool::Service(SKind::Port), &[idx(49, 46)]);
+    w.apply(Tool::Road, &[idx(48, 47)]);
+    let row: Vec<usize> = (48..=56).map(|x| idx(x, 48)).collect();
+    let money = w.money;
+    let p = w.apply(Tool::Road, &row);
+    let bridges = p.ops.iter().filter(|o| matches!(o, Op::Bridge(_))).count();
+    assert_eq!(bridges, 7, "{:?}", p.ops);
+    assert!(money - w.money >= 7.0 * BRIDGE_COST);
+    assert!((49..=55).all(|x| w.tiles[idx(x, 48)].kind == Kind::Road && w.tiles[idx(x, 48)].bridge));
+    assert!(w.tiles[idx(56, 48)].connected, "the far bank is reached");
+    w.apply(Tool::Bulldoze, &[idx(52, 48)]);
+    assert_eq!(w.tiles[idx(52, 48)].kind, Kind::Water);
+    assert!(!w.tiles[idx(52, 48)].bridge);
+    // Bulldozing open water does nothing.
+    assert!(w.apply(Tool::Bulldoze, &[idx(52, 52)]).ops.is_empty());
+    assert_eq!(w.tiles[idx(52, 52)].kind, Kind::Water);
 }
 
 #[test]

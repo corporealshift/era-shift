@@ -127,7 +127,10 @@ fn streetcar_rails(m: &mut Mesh, cx: f32, cz: f32, arms: &[(f32, f32)]) {
 }
 
 fn is_water(w: &World, x: i32, y: i32) -> Option<bool> {
-    (x >= 0 && y >= 0 && x < W as i32 && y < H as i32).then(|| w.tiles[y as usize * W + x as usize].kind == Kind::Water)
+    (x >= 0 && y >= 0 && x < W as i32 && y < H as i32).then(|| {
+        let t = &w.tiles[y as usize * W + x as usize];
+        t.kind == Kind::Water || t.bridge
+    })
 }
 
 /// A point of open land whose corner (dx, dz) juts into the water: it is
@@ -286,12 +289,39 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
             Kind::Road | Kind::Crossing | Kind::Depot | Kind::Rail => {
                 let road_like = t.kind.is_road() && t.kind != Kind::Depot;
+                if t.bridge {
+                    // Water below, piers, a deck with sides; railings where the deck meets water.
+                    let era2 = w.era2();
+                    let (struct_col, rail_col) = if era2 { ([0.62, 0.60, 0.56, 1.0], [0.70, 0.68, 0.64, 1.0]) } else { ([0.36, 0.26, 0.18, 1.0], [0.30, 0.22, 0.15, 1.0]) };
+                    m.flat(x0, z0, x1, z1, WATER_Y, tint(WATER));
+                    let horizontal = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).any(|j| dir(i, j).1 == 0.0);
+                    for k in [-0.3f32, 0.3] {
+                        let (px, pz) = if horizontal { (cx, cz + k) } else { (cx + k, cz) };
+                        m.cylinder(px, pz, SEABED_Y, -0.05, 0.05, 8, tint(struct_col), tint(struct_col));
+                    }
+                    m.cuboid([x0, -0.06, z0], [x1, 0.0, z1], tint(darken(struct_col, 0.85)), tint(struct_col));
+                    for j in neighbors(i) {
+                        let u = &w.tiles[j];
+                        if u.kind.is_road() {
+                            continue;
+                        }
+                        let (dx, dz) = dir(i, j);
+                        let (rx0, rz0, rx1, rz1) = match (dx as i32, dz as i32) {
+                            (1, _) => (x1 - 0.03, z0, x1, z1),
+                            (-1, _) => (x0, z0, x0 + 0.03, z1),
+                            (_, 1) => (x0, z1 - 0.03, x1, z1),
+                            _ => (x0, z0, x1, z0 + 0.03),
+                        };
+                        m.block([rx0, 0.0, rz0], [rx1, 0.07, rz1], tint(rail_col));
+                    }
+                }
                 if t.kind == Kind::Rail || t.kind == Kind::Depot {
                     m.flat(x0, z0, x1, z1, 0.0, tint(if t.kind == Kind::Depot { [0.62, 0.60, 0.56, 1.0] } else { base }));
                 }
                 if road_like {
                     let kind = surface(w, i);
                     let col = match kind {
+                        Surface::Dirt if t.bridge => [0.46, 0.36, 0.26, 1.0], // timber deck
                         Surface::Dirt => mix(DIRT, [0.50, 0.44, 0.30, 1.0], hash01(i, 5) * 0.6),
                         Surface::Setts => SETTS,
                         Surface::Macadam => mix(MACADAM, COBBLE, hash01(i, 5) * 0.3),
@@ -307,7 +337,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         first.unwrap_or(true)
                     };
                     let straight = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).count() <= 2;
-                    if !traffic && straight && kind == Surface::Dirt {
+                    if !traffic && straight && kind == Surface::Dirt && !t.bridge {
                         for g in [-0.12, 0.12] {
                             if horizontal {
                                 m.flat(x0, cz + g - 0.025, x1, cz + g + 0.025, 0.0055, tint(RUT));

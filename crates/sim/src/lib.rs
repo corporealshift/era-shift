@@ -15,6 +15,8 @@ pub const N: usize = W * H;
 
 pub const START_YEAR: i32 = 1885;
 pub const WARN_YEAR: i32 = 1911;
+/// Cost of a road bridge, per water tile.
+pub const BRIDGE_COST: f64 = 350.0;
 pub const SHIFT_YEAR: i32 = 1915;
 /// Maximum one-way commute, minutes.
 pub const COMMUTE_BUDGET: f32 = 40.0;
@@ -187,6 +189,9 @@ pub struct Tile {
     pub kind: Kind,
     pub wide: bool,
     pub streetcar: bool,
+    /// A road carried over water; bulldozing it leaves water again.
+    #[serde(default)]
+    pub bridge: bool,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -238,6 +243,7 @@ impl Tile {
             kind,
             wide: false,
             streetcar: false,
+            bridge: false,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -346,6 +352,8 @@ pub enum Op {
     Set(usize, Kind),
     Streetcar(usize),
     Widen(usize),
+    /// Carry a road over a water tile.
+    Bridge(usize),
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -643,7 +651,14 @@ impl World {
                     if self.empty_land(i) {
                         p.ops.push(Op::Set(i, if road { Kind::Road } else { Kind::Rail }));
                         p.cost += if road { 40.0 } else { 80.0 };
-                    } else if (road && k == Kind::Rail) || (!road && k == Kind::Road) {
+                    } else if k == Kind::Water {
+                        if road {
+                            p.ops.push(Op::Bridge(i));
+                            p.cost += BRIDGE_COST;
+                        } else {
+                            p.note = Some("The railway can't bridge water here; build a road bridge".into());
+                        }
+                    } else if (road && k == Kind::Rail) || (!road && k == Kind::Road && !self.tiles[i].bridge) {
                         p.ops.push(Op::Set(i, Kind::Crossing));
                         p.cost += 60.0;
                     } else if matches!(k, Kind::Lot(_)) && self.tiles[i].building.is_some() {
@@ -705,7 +720,10 @@ impl World {
                     let t = &self.tiles[i];
                     if t.building.is_some() {
                         demolish(&mut p, i); // lot keeps its zoning
-                    } else if t.kind != Kind::Empty {
+                    } else if t.bridge {
+                        p.ops.push(Op::Set(i, Kind::Water));
+                        p.cost += 60.0;
+                    } else if t.kind != Kind::Empty && t.kind != Kind::Water {
                         p.ops.push(Op::Set(i, Kind::Empty));
                         p.cost += 10.0;
                     }
@@ -832,6 +850,9 @@ impl World {
                     let t = &mut self.tiles[i];
                     let was_road = t.kind.is_road();
                     t.kind = k;
+                    if !k.is_road() {
+                        t.bridge = false;
+                    }
                     t.building = None;
                     t.eff_jobs = 0;
                     t.staff = 0;
@@ -843,6 +864,11 @@ impl World {
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
                 Op::Widen(i) => self.tiles[i].wide = true,
+                Op::Bridge(i) => {
+                    let t = &mut self.tiles[i];
+                    t.kind = Kind::Road;
+                    t.bridge = true;
+                }
             }
         }
         if p.displaced > 0 {
@@ -1205,6 +1231,33 @@ impl World {
             }
             if matches!(t.kind, Kind::Service(_)) {
                 t.staff = t.eff_jobs - open[i];
+            }
+        }
+        // Landmark employers pay better: they hire away from ordinary mills
+        // and shops nearby until they're staffed.
+        for l in 0..N {
+            let Kind::Service(s) = self.tiles[l].kind else { continue };
+            if !s.landmark() || !self.tiles[l].connected {
+                continue;
+            }
+            let mut want = self.tiles[l].eff_jobs.saturating_sub(self.tiles[l].staff);
+            if want == 0 {
+                continue;
+            }
+            let mut from: Vec<usize> = within(l, 15)
+                .map(|(j, _)| j)
+                .filter(|&j| self.tiles[j].building.as_ref().is_some_and(|b| b.kind.zone() != Zone::Res && b.occ > 0))
+                .collect();
+            from.sort_by_key(|&j| manhattan(j, l));
+            for j in from {
+                if want == 0 {
+                    break;
+                }
+                let b = self.tiles[j].building.as_mut().unwrap();
+                let k = b.occ.min(want);
+                b.occ -= k;
+                want -= k;
+                self.tiles[l].staff += k;
             }
         }
         // Trucks: workplaces ship freight by road to the map edge.
@@ -1999,6 +2052,11 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Road, &cells(49, 35, 49, 46));
     w.apply(Tool::Service(SKind::Port), &[idx(50, 46)]);
     w.apply(Tool::Zone(Zone::Ind), &cells(48, 38, 48, 45));
+    // A bridge over the inlet mouth to a few streets on the east bank.
+    w.apply(Tool::Road, &cells(49, 47, 49, 49));
+    w.apply(Tool::Road, &cells(50, 49, 58, 49));
+    w.apply(Tool::Road, &cells(58, 40, 58, 48));
+    w.apply(Tool::Zone(Zone::Res), &cells(59, 40, 60, 48));
     w.money = START_MONEY;
 }
 

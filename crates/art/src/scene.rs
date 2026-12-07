@@ -222,7 +222,8 @@ impl SceneState {
                     let (sx, sy) = (d[0].round() as i32, d[2].round() as i32);
                     let mut run = 1.0f32;
                     while x >= 0 && y >= 0 && x < W as i32 && y < H as i32 {
-                        if w.tiles[y as usize * W + x as usize].kind != Kind::Water {
+                        let u = &w.tiles[y as usize * W + x as usize];
+                        if u.kind != Kind::Water && !u.bridge {
                             break;
                         }
                         x += sx;

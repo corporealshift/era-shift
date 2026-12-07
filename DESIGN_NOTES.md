@@ -67,6 +67,43 @@ with Accept / Decline, and lapses after six months. As built:
 - Street furniture and country props; per-building colour jitter.
 - Fire crews drive from the station and fight the fire on arrival.
 
+## Done overnight (6–7 Dec 2026)
+
+- Surface shader (`godot-ext/src/surface.gdshader`): every colour carries a
+  material code in its alpha (`art::mesh::mat`), and the shader draws grass,
+  dirt, sand, rock, setts, macadam, asphalt, paving, planks, brick, siding,
+  stone, stucco, shingle, slate, tile, glass, metal, paint, concrete,
+  ballast, tar roofs, foliage, bark and floodwater procedurally in world
+  space. Smoke has its own soft shader.
+- Vehicles rebuilt: four car bodies, stake trucks, horse-drawn wagons,
+  clerestory streetcars, a 4-4-0 with tender, boxcars, hoppers and tank
+  cars, motor pumpers and horse-drawn fire wagons.
+- Detail: framed sash windows with sills, roof eaves, verges and ridge caps,
+  survey stakes on zoned lots, pads under built lots.
+- Elevation (earlier in the night): elevated roads, viaducts, overpasses and
+  bridges in timber, iron or concrete by era.
+- Floods and levees, view desirability, deck upkeep, ageing timber trestles
+  (`crates/sim/src/floods.rs`).
+- Seasons: snow and autumn colour, winter fire risk, `--month`.
+- New gameplay video and screenshots 55–71.
+
+## Where I stopped, and what's next
+
+All work above is committed; tests pass (55 sim tests) and both front ends
+build. Ideas in rough priority order:
+
+1. Day and night: the 0.5 s-per-day clock is too fast for a light cycle,
+   but a dusk pass (lit windows, street lamps, headlights) in the evening of
+   each month could work. Windows already carry the GLASS code, so the
+   shader can make them emissive.
+2. Snow on the macroquad build (it has no shader; tint the terrain colours).
+3. Water treatment and disease: a waterworks service, with typhoid near
+   flooded or crowded wards. Pairs with floods.
+4. Raising rail (viaducts for trains) and per-segment height control.
+5. A third building style for 1940+ (see below).
+6. The bridges showcase runs at a loss (it is a camera set, not a town);
+   give it a budget that pays for its decks if it becomes a scenario.
+
 ## Still rough
 
 - No third building style yet: the Depression is an economic era, not a new
@@ -83,4 +120,3 @@ with Accept / Decline, and lapses after six months. As built:
 - Rivers on generated maps step diagonally (tile staircase), softened only
   by the corner smoothing. Rivers never cross the railway, and a lone hill
   tile next to new development becomes a one-tile ramp.
-- Zoned lots awaiting a building are plain cleared ground.

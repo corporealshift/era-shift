@@ -339,6 +339,8 @@ pub struct EraCity {
     /// The money warning last shown (see `finance::Alarm`).
     alarm_seen: finance::Alarm,
     budget_label: Option<Gd<Label>>,
+    /// `--preview`: hold the staged drag (the mouse doesn't move it).
+    keep_preview: bool,
     burning_before: usize,
     side: Option<Gd<PanelContainer>>,
     ui_motor: bool,
@@ -406,6 +408,7 @@ impl INode3D for EraCity {
             muted: false,
             alarm_seen: finance::Alarm::Fine,
             budget_label: None,
+            keep_preview: false,
             burning_before: 0,
             side: None,
             ui_motor: false,
@@ -455,6 +458,16 @@ impl INode3D for EraCity {
                 self.traffic.update(&self.world, 1.0 / 30.0);
             }
             self.clock = 10.0;
+        }
+        // Show a tool drag for screenshots: --preview x0,z0,x1,z1 (with the current tool).
+        if let Some(v) = arg("--preview") {
+            let p: Vec<usize> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+            if p.len() == 4 {
+                self.tool = Tool::Zone(Zone::Res);
+                self.drag = Some((p[0], p[1]));
+                self.hover = Some((p[2], p[3]));
+                self.keep_preview = true;
+            }
         }
         // Stage the books for screenshots: --money N (then a month passes).
         if let Some(m) = arg("--money").and_then(|s| s.parse::<f64>().ok()) {
@@ -1096,6 +1109,9 @@ impl EraCity {
         hl_mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
         hl_mat.set_transparency(Transparency::ALPHA);
         hl_mat.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+        hl_mat.set_flag(Flags::DISABLE_DEPTH_TEST, true);
+        hl_mat.set_cull_mode(godot::classes::base_material_3d::CullMode::DISABLED);
+        hl_mat.set_render_priority(10);
         let mut hl = MeshInstance3D::new_alloc();
         hl.set_material_override(&hl_mat);
         self.base_mut().add_child(&hl);
@@ -1460,7 +1476,9 @@ impl EraCity {
         let m = vp.get_mouse_position();
         // No cursor highlight while the HUD is hidden (clean screenshots).
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
-        self.hover = if over_ui || !hud { None } else { self.pick(m) };
+        if !self.keep_preview {
+            self.hover = if over_ui || !hud { None } else { self.pick(m) };
+        }
     }
 
     // ------------------------------------------------------------ sim
@@ -1702,10 +1720,22 @@ impl EraCity {
             (None, Some(b)) => vec![idx(b.0, b.1)],
             _ => Vec::new(),
         };
+        // Drape the highlight over hills and decks (a 4x4 grid per tile), and
+        // draw it without depth testing so slopes and buildings can't hide it.
         let mut hm = ArtMesh::new();
+        const SUB: usize = 4;
         for &i in &cells {
-            let (x, z) = ((i % W) as f32, (i / W) as f32);
-            hm.flat(x + 0.03, z + 0.03, x + 0.97, z + 0.97, 0.04, [1.0, 0.95, 0.6, 0.45]);
+            let (x, z) = ((i % W) as f32 + 0.03, (i / W) as f32 + 0.03);
+            let step = 0.94 / SUB as f32;
+            let y = |px: f32, pz: f32| terrain::surface_y(&self.world, px, pz) + 0.05;
+            for a in 0..SUB {
+                for b in 0..SUB {
+                    let (x0, z0) = (x + a as f32 * step, z + b as f32 * step);
+                    let (x1, z1) = (x0 + step, z0 + step);
+                    let c = [0.5 * (x0 + x1), y(0.5 * (x0 + x1), 0.5 * (z0 + z1)) - 1.0, 0.5 * (z0 + z1)];
+                    hm.quad_out([x0, y(x0, z0), z0], [x1, y(x1, z0), z0], [x1, y(x1, z1), z1], [x0, y(x0, z1), z1], [1.0, 0.7, 0.15, 0.55], c);
+                }
+            }
         }
         if let Some(h) = self.highlight.as_mut() {
             h.set_mesh(&to_array_mesh(&hm));

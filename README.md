@@ -91,6 +91,8 @@ take a screenshot and quit), which are mainly for testing.
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy. While placing a building that isn't square, **R** turns it instead. |
 | **T Y U** | Extra overlays: Traffic, Crime, Pollution |
 | **I O P** | Police coverage, Fire danger, School coverage |
+| **A S D** | Water, Land value (what lots are worth to build on), Wear (roads and public buildings waiting for repairs) |
+| Side panel only | All services (average cover from the services the town can build now), Fire cover, Hospitals, Parks (Godot build) |
 | **Esc** | Cancel the current drag |
 | **Enter** | Restart after a collapse |
 

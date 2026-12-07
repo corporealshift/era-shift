@@ -153,7 +153,7 @@ const TOOL_GROUPS: [(&str, &[usize]); 4] = [
     ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 22]),
     ("Clear", &[7, 10]),
 ];
-const OVERLAY_KEYS: [Key; 11] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A];
+const OVERLAY_KEYS: [Key; 13] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A, Key::S, Key::D];
 
 /// `--water` (screenshots): build a waterworks near the middle of town once
 /// it can be afforded, and bring it up to date as new technology arrives.
@@ -1601,7 +1601,7 @@ impl EraCity {
         let mut ov_group = ButtonGroup::new_gd();
         ov_group.set_allow_unpress(true);
         for (k, (_, key, name)) in Overlay::LIST.iter().enumerate() {
-            let b = toggle(&format!("{key} {name}"), Some(&ov_group));
+            let b = toggle(&if *key == ' ' { name.to_string() } else { format!("{key} {name}") }, Some(&ov_group));
             grid.add_child(&b);
             self.overlay_buttons.push(b);
             let _ = k;

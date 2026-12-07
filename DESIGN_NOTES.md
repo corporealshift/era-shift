@@ -365,6 +365,13 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: overlays for land value, coverage and wear (7 Dec 2026)
+
+`era_art::overlay`: Land value (S), Wear (D, roads and public buildings,
+annexes read their anchor), and button-only All services (police plus the
+fire, school and hospital cover the town can have by now), Fire cover,
+Hospitals, Parks. The macroquad build keeps its own shorter list.
+
 ## Done: bigger map (7 Dec 2026)
 
 - `W`, `H` 128 (`N` 16384). The old 64x64 map is the valley in the middle:

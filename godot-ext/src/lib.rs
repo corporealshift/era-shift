@@ -328,6 +328,9 @@ impl INode3D for EraCity {
             }
             self.clock = 10.0;
         }
+        if let Some(c) = arg("--clock").and_then(|s| s.parse::<f32>().ok()) {
+            self.clock = c;
+        }
         // Stage a fire for screenshots: --fire x,y[,months]
         if let Some(spec) = arg("--fire") {
             let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();

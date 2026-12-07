@@ -211,6 +211,57 @@ impl SceneState {
                         }
                     }
                 }
+                // A steamer that calls at a working port: moored, out to sea, back.
+                if model == Model::Port
+                    && t.staff >= era_sim::services::PORT_MIN_STAFF
+                    && let Some(wj) = neighbors(i).find(|&j| w.tiles[j].kind == Kind::Water)
+                {
+                    let d = sub(tile_centre(wj), c);
+                    // Open water ahead: run out until land, then on past the map edge.
+                    let (mut x, mut y) = ((wj % W) as i32, (wj / W) as i32);
+                    let (sx, sy) = (d[0].round() as i32, d[2].round() as i32);
+                    let mut run = 1.0f32;
+                    while x >= 0 && y >= 0 && x < W as i32 && y < H as i32 {
+                        if w.tiles[y as usize * W + x as usize].kind != Kind::Water {
+                            break;
+                        }
+                        x += sx;
+                        y += sy;
+                        run += 1.0;
+                    }
+                    let open_sea = !(x >= 0 && y >= 0 && x < W as i32 && y < H as i32);
+                    let far = if open_sea { run + 14.0 } else { (run - 2.0).max(0.0) };
+                    let period = 70.0;
+                    let ph = ((time + hash01(i, 13) * period) % period) / period;
+                    // 0-0.25 moored, 0.25-0.55 out, 0.55-0.7 away, 0.7-1 back in
+                    let (along, outbound) = if ph < 0.25 {
+                        (0.0, true)
+                    } else if ph < 0.55 {
+                        (smoothstep((ph - 0.25) / 0.3) * far, true)
+                    } else if ph < 0.7 {
+                        (far, true)
+                    } else {
+                        ((1.0 - smoothstep((ph - 0.7) / 0.3)) * far, false)
+                    };
+                    let hidden = ph >= 0.55 && ph < 0.7 && open_sea;
+                    if !hidden {
+                        // Alongside the pier (which runs out along d), then straight out.
+                        let side = [d[2] * 0.45, 0.0, -d[0] * 0.45];
+                        let pos = add(add(c, scale(d, 1.25 + along)), side);
+                        let yaw = if outbound { yaw_toward(i, wj) } else { yaw_toward(wj, i) };
+                        let bob = 0.008 * (time * 1.3 + i as f32).sin();
+                        out.push(Instance::new(Model::Ship, [pos[0], crate::terrain::WATER_Y + 0.05 + bob, pos[2]], yaw));
+                        let f = add(pos, rot_y(crate::models::SHIP_FUNNEL, yaw));
+                        for k in 0..3 {
+                            let q = (time * 0.4 + k as f32 / 3.0).fract();
+                            let mut p = Instance::new(Model::Smoke, [f[0] - d[0] * q * 0.3, crate::terrain::WATER_Y + 0.5 + q * 0.7, f[2] - d[2] * q * 0.3], 0.0);
+                            let sz = 0.4 + q * 1.2;
+                            p.scale = [sz, sz, sz];
+                            p.tint = [0.3, 0.3, 0.3, 0.8 * (1.0 - q)];
+                            out.push(p);
+                        }
+                    }
+                }
                 // Smoke from working mills and factories
                 if let Some(b) = &t.building
                     && b.occ > 0

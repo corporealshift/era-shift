@@ -23,6 +23,8 @@ pub enum Model {
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
+    /// Coastal steamer, bow toward +Z.
+    Ship,
     Park,
     Hospital,
     SteelWorks,
@@ -69,6 +71,7 @@ impl Model {
             Model::Ruin(1),
             Model::Ruin(2),
             Model::FireEngine,
+            Model::Ship,
         ];
         for l in 1..=3 {
             v.extend([Model::Mill(l), Model::Factory(l)]);
@@ -132,6 +135,7 @@ impl Model {
             Model::Flame => flame(&mut m),
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
+            Model::Ship => ship(&mut m),
             Model::Smoke => {
                 let c = rgb(0.9, 0.9, 0.9);
                 m.sphere([0.0, 0.0, 0.0], [0.08, 0.07, 0.08], c, 7, 4);
@@ -979,6 +983,43 @@ fn ruin(m: &mut Mesh, k: u8) {
     }
 }
 
+/// A coastal steamer: black hull with a red waterline, white deckhouse,
+/// a funnel and two masts.
+fn ship(m: &mut Mesh) {
+    let hull = rgb(0.10, 0.10, 0.11);
+    let red = rgb(0.62, 0.16, 0.12);
+    let white = rgb(0.92, 0.90, 0.84);
+    let deck = rgb(0.62, 0.50, 0.36);
+    let (hw, l) = (0.16, 0.62);
+    // Hull: a box with a pointed bow.
+    m.cuboid(v(-hw, -0.06, -l), v(hw, -0.02, l - 0.18), red, red);
+    m.cuboid(v(-hw, -0.02, -l), v(hw, 0.1, l - 0.18), hull, deck);
+    let bow = l + 0.05;
+    for (y0, y1, c) in [(-0.06, -0.02, red), (-0.02, 0.1, hull)] {
+        m.quad_out(v(-hw, y0, l - 0.18), v(0.0, y0, bow), v(0.0, y1, bow), v(-hw, y1, l - 0.18), c, v(0.3, 0.0, l - 0.3));
+        m.quad_out(v(hw, y0, l - 0.18), v(0.0, y0, bow), v(0.0, y1, bow), v(hw, y1, l - 0.18), c, v(-0.3, 0.0, l - 0.3));
+    }
+    m.tri_out(v(-hw, 0.1, l - 0.18), v(hw, 0.1, l - 0.18), v(0.0, 0.1, bow), deck, v(0.0, -1.0, l - 0.1));
+    // Deckhouse and bridge
+    m.cuboid(v(-0.1, 0.1, -0.22), v(0.1, 0.2, 0.18), white, white);
+    m.windows(v(-0.1, 0.1, -0.22), v(0.1, 0.2, 0.18), 1, 4, 0, WINDOW);
+    m.cuboid(v(-0.08, 0.2, 0.06), v(0.08, 0.27, 0.16), white, rgb(0.5, 0.5, 0.5));
+    // Funnel
+    m.cylinder(0.0, -0.06, 0.2, 0.42, 0.045, 10, rgb(0.78, 0.30, 0.12), IRON);
+    m.cylinder(0.0, -0.06, 0.38, 0.42, 0.047, 10, IRON, IRON);
+    // Masts and cargo hatches
+    for z in [-0.45, 0.38] {
+        m.cylinder(0.0, z, 0.1, 0.6, 0.012, 6, DARK_WOOD, DARK_WOOD);
+        m.block(v(-0.08, 0.45, z - 0.006), v(0.08, 0.46, z + 0.006), DARK_WOOD);
+    }
+    for z in [-0.36, 0.3] {
+        m.cuboid(v(-0.08, 0.1, z - 0.06), v(0.08, 0.13, z + 0.06), WOOD, rgb(0.3, 0.28, 0.25));
+    }
+}
+
+/// Funnel top of the ship, for smoke.
+pub const SHIP_FUNNEL: [f32; 3] = [0.0, 0.44, -0.06];
+
 /// Horse-drawn steam pumper red, with a ladder and brass boiler.
 fn fire_engine(m: &mut Mesh) {
     let red = rgb(0.78, 0.12, 0.10);
@@ -1020,6 +1061,9 @@ mod tests {
                 assert!((dot(*n, *n) - 1.0).abs() < 1e-3, "{model:?} has a bad normal");
             }
             let (lo, hi) = m.bounds();
+            if model == Model::Ship {
+                continue; // a vessel, not a building on a lot
+            }
             let reach = if model == Model::Port { 1.4 } else { 0.5 };
             assert!(lo[0] >= -0.5 && hi[0] <= 0.5, "{model:?} too wide: {lo:?} {hi:?}");
             assert!(lo[2] >= -0.5 && hi[2] <= reach, "{model:?} too deep: {lo:?} {hi:?}");

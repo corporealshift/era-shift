@@ -117,6 +117,9 @@ impl SKind {
     }
 }
 
+/// Dockworkers a port needs before it handles freight.
+pub const PORT_MIN_STAFF: u16 = 5;
+
 /// Year hospitals can be built.
 pub const HOSPITAL_YEAR: i32 = 1900;
 /// Residents one fully staffed hospital can look after.
@@ -186,9 +189,15 @@ impl World {
         }
     }
 
-    /// Staffed or not, ports on the network (freight and trade hubs).
-    pub(crate) fn ports(&self) -> Vec<usize> {
-        (0..N).filter(|&i| self.tiles[i].kind == Kind::Service(SKind::Port) && self.tiles[i].connected).collect()
+    /// Working ports on the network (freight and trade hubs). A port needs
+    /// a few dockworkers before ships call.
+    pub fn ports(&self) -> Vec<usize> {
+        (0..N)
+            .filter(|&i| {
+                let t = &self.tiles[i];
+                t.kind == Kind::Service(SKind::Port) && t.connected && t.staff >= PORT_MIN_STAFF
+            })
+            .collect()
     }
 
     /// Track the college endowment condition; called with each month's stats.

@@ -1708,7 +1708,7 @@ impl World {
         if b.condition < if next == 2 { 0.6 } else { 0.75 } {
             return Some("needs better upkeep (condition)");
         }
-        if t.crime_level > if next == 2 { 0.12 } else { 0.07 } {
+        if t.crime_level > if next == 2 { 0.12 } else { 0.09 } {
             return Some("too much crime");
         }
         if t.police < 0.2 {
@@ -1723,7 +1723,7 @@ impl World {
             (Zone::Res, 3) if t.pollution > 0.35 => Some("too polluted"),
             (Zone::Com, 3) if t.desir < 0.55 || t.access < 0.6 => Some("needs more desirability and access"),
             (Zone::Ind, 3) if t.school < 0.25 => Some("needs schooled workers (school coverage)"),
-            (_, 3) if self.fire_unlocked && t.fire_cov < 0.3 => Some("needs fire coverage"),
+            (_, 3) if self.fire_unlocked && t.fire_cov < 0.2 => Some("needs fire coverage"),
             _ => None,
         }
     }
@@ -1831,6 +1831,7 @@ impl World {
     }
 
     fn budget(&mut self, st: &mut Stats) {
+        const MUNICIPAL_PER_RESIDENT: f64 = 0.09;
         let (mut inc, mut exp) = (0.0f64, 0.0f64);
         for t in &self.tiles {
             if let Some(b) = &t.building {
@@ -1867,6 +1868,8 @@ impl World {
                 exp += 1.5;
             }
         }
+        // Running the town: lighting, sanitation, the town hall.
+        exp += MUNICIPAL_PER_RESIDENT * self.population() as f64;
         self.money += inc - exp;
         st.income = inc;
         st.expenses = exp;
@@ -1992,6 +1995,10 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Streetcar, &cells(30, 18, 30, 45));
     w.apply(Tool::Streetcar, &cells(18, 41, 46, 41));
     w.apply(Tool::Service(SKind::Police), &[idx(29, 39)]);
+    // A small harbour: a lane down to the inlet, a quay, and warehouses.
+    w.apply(Tool::Road, &cells(49, 35, 49, 46));
+    w.apply(Tool::Service(SKind::Port), &[idx(50, 46)]);
+    w.apply(Tool::Zone(Zone::Ind), &cells(48, 38, 48, 45));
     w.money = START_MONEY;
 }
 

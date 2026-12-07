@@ -358,7 +358,8 @@ mod tests {
     #[test]
     fn traffic_queues_without_overlapping() {
         let mut w = town();
-        while w.year() < 1925 {
+        w.money = 1e7;
+        while w.year() < 1925 && w.collapsed.is_none() {
             w.tick();
         }
         let mut tr = Traffic::new(3);

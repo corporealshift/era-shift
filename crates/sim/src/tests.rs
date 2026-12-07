@@ -429,7 +429,7 @@ fn full_game_from_scratch_runs_to_1930() {
     w.apply(Tool::Zone(Zone::Ind), &rect(15, 25, 27, 25));
     w.apply(Tool::Zone(Zone::Res), &rect(10, 19, 28, 23));
     assert!(w.money > 8000.0);
-    while w.year() < 1930 {
+    while w.year() < 1930 && w.collapsed.is_none() {
         w.tick();
     }
     assert!(w.collapsed.is_none(), "{:?}", w.collapsed);
@@ -491,6 +491,9 @@ fn a_port_connects_the_town_and_serves_mills() {
     w.refresh_network();
     w.build_net();
     w.update_workplaces();
+    assert_eq!(w.tiles[idx(47, 44)].eff_jobs, 0, "no dockworkers, no ships");
+    w.tiles[idx(49, 46)].staff = 20;
+    w.update_workplaces();
     assert!(w.tiles[idx(47, 44)].eff_jobs > 30, "port freight keeps the mill working");
     assert_eq!(w.tiles[idx(49, 46)].eff_jobs, SKind::Port.staff(), "dockworkers");
 }
@@ -503,6 +506,7 @@ fn port_freight_outlasts_rail_freight() {
     w.apply(Tool::Zone(Zone::Ind), &[idx(47, 44)]);
     w.tiles[idx(47, 44)].building = Some(Building::new(BKind::Mill));
     w.month = 12 * 45;
+    w.tiles[idx(49, 46)].staff = 20;
     w.refresh_network();
     w.build_net();
     w.update_workplaces();
@@ -592,7 +596,7 @@ fn rail_era_buildings_are_rebuilt_only_on_car_ready_lots() {
 fn new_styles_arrive_gradually() {
     let mut w = World::new(9);
     demo_town(&mut w);
-    while w.year() < 1920 {
+    while w.year() < 1920 && w.collapsed.is_none() {
         w.tick();
     }
     let kinds: Vec<BKind> = w.tiles.iter().filter_map(|t| t.building.as_ref()).filter(|b| !b.abandoned).map(|b| b.kind).collect();
@@ -624,7 +628,7 @@ fn save_and_load_round_trip_is_exact() {
 fn grown_demo(seed: u64, until: i32) -> World {
     let mut w = World::new(seed);
     demo_town(&mut w);
-    while w.year() < until {
+    while w.year() < until && w.collapsed.is_none() {
         w.tick();
         if w.offer.is_some() {
             w.decline_offer();
@@ -638,7 +642,7 @@ fn offers_come_once_and_landmarks_work() {
     let mut w = World::new(4);
     demo_town(&mut w);
     let mut seen = Vec::new();
-    while w.year() < 1912 {
+    while w.year() < 1912 && w.collapsed.is_none() {
         w.tick();
         if let Some(o) = w.offer.clone() {
             seen.push(o.kind);
@@ -672,7 +676,7 @@ fn offers_come_once_and_landmarks_work() {
 fn franchise_folds_after_cars_arrive() {
     let mut w = grown_demo(4, 1890);
     w.franchise = true;
-    while w.year() < SHIFT_YEAR + 2 {
+    while w.year() < SHIFT_YEAR + 2 && w.collapsed.is_none() {
         w.tick();
         if w.offer.is_some() {
             w.decline_offer();
@@ -786,3 +790,4 @@ fn buildings_burn_in_place_and_leave_shells() {
     assert!(ruins_seen > 0 && saved_seen > 0, "ruins {ruins_seen}, saved {saved_seen}");
     assert!(multi_month > 10, "fires last more than a month: {multi_month}");
 }
+

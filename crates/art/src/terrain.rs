@@ -126,6 +126,29 @@ fn streetcar_rails(m: &mut Mesh, cx: f32, cz: f32, arms: &[(f32, f32)]) {
     }
 }
 
+fn is_water(w: &World, x: i32, y: i32) -> Option<bool> {
+    (x >= 0 && y >= 0 && x < W as i32 && y < H as i32).then(|| w.tiles[y as usize * W + x as usize].kind == Kind::Water)
+}
+
+/// A point of open land whose corner (dx, dz) juts into the water: it is
+/// cut back at 45 degrees so the coast isn't a staircase.
+pub fn cut_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
+    if !matches!(w.tiles[i].kind, Kind::Empty | Kind::Verge) {
+        return false;
+    }
+    let (x, y) = ((i % W) as i32, (i / W) as i32);
+    is_water(w, x + dx, y) == Some(true) && is_water(w, x, y + dz) == Some(true) && is_water(w, x + dx, y + dz) == Some(true)
+}
+
+/// A corner (dx, dz) of a water tile tucked between two land tiles: filled
+/// with a sandy triangle.
+fn fill_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
+    let (x, y) = ((i % W) as i32, (i / W) as i32);
+    is_water(w, x + dx, y) == Some(false) && is_water(w, x, y + dz) == Some(false)
+}
+
+const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
+
 pub fn grass_color(i: usize) -> Rgba {
     let n = hash01(i, 1);
     mix(GRASS, [0.50, 0.62, 0.32, 1.0], n * 0.6)
@@ -154,20 +177,88 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             Kind::Water => {
                 let shade = 0.92 + 0.08 * hash01(i, 2);
                 m.flat(x0, z0, x1, z1, WATER_Y, tint(darken(WATER, shade)));
-                // Banks where the land drops into the water
+                // Banks where the land drops into the water (shortened where
+                // the land's corner is cut back).
+                let bank = [0.55, 0.48, 0.36, 1.0];
                 for j in neighbors(i) {
                     if w.tiles[j].kind == Kind::Water {
                         continue;
                     }
                     let (dx, dz) = dir(i, j);
                     let (ex, ez) = (cx + dx * 0.5, cz + dz * 0.5);
-                    let (a, b) = if dx != 0.0 { ([ex, 0.0, z0], [ex, 0.0, z1]) } else { ([x0, 0.0, ez], [x1, 0.0, ez]) };
-                    let bank = [0.55, 0.48, 0.36, 1.0];
-                    m.quad_out(a, b, [b[0], SEABED_Y, b[2]], [a[0], SEABED_Y, a[2]], bank, [ex + dx, -0.1, ez + dz]);
+                    let (mut a, mut b) = if dx != 0.0 { ([ex, 0.0, z0], [ex, 0.0, z1]) } else { ([x0, 0.0, ez], [x1, 0.0, ez]) };
+                    // Corners of j along this edge, as seen from j.
+                    let (jdx, jdz) = (-dx as i32, -dz as i32);
+                    if jdx != 0 {
+                        if cut_corner(w, j, jdx, -1) {
+                            a[2] += 0.5;
+                        }
+                        if cut_corner(w, j, jdx, 1) {
+                            b[2] -= 0.5;
+                        }
+                    } else {
+                        if cut_corner(w, j, -1, jdz) {
+                            a[0] += 0.5;
+                        }
+                        if cut_corner(w, j, 1, jdz) {
+                            b[0] -= 0.5;
+                        }
+                    }
+                    if (b[0] - a[0]).abs() + (b[2] - a[2]).abs() > 0.01 {
+                        m.quad_out(a, b, [b[0], SEABED_Y, b[2]], [a[0], SEABED_Y, a[2]], bank, [ex + dx, -0.1, ez + dz]);
+                    }
+                }
+                // Sandy fill in corners tucked between two land tiles, with a
+                // beach sloping into the water.
+                for (dx, dz) in CORNERS {
+                    if !fill_corner(w, i, dx, dz) {
+                        continue;
+                    }
+                    let c0 = [cx + dx as f32 * 0.5, 0.0, cz + dz as f32 * 0.5];
+                    let p1 = [cx, 0.0, cz + dz as f32 * 0.5];
+                    let p2 = [cx + dx as f32 * 0.5, 0.0, cz];
+                    let sand = tint(mix(grass_color(i), SAND, 0.75));
+                    m.tri_out(c0, p1, p2, sand, [c0[0], -1.0, c0[2]]);
+                    let inward = [-(dx as f32) * 0.1, 0.0, -(dz as f32) * 0.1];
+                    let (q1, q2) = (add(p1, inward), add(p2, inward));
+                    m.quad_out(p1, p2, [q2[0], SEABED_Y, q2[2]], [q1[0], SEABED_Y, q1[2]], tint(bank), [c0[0], -1.0, c0[2]]);
                 }
             }
-            Kind::Empty => m.flat(x0, z0, x1, z1, 0.0, tint(base)),
-            Kind::Verge => m.flat(x0, z0, x1, z1, 0.0, tint(mix(base, [0.55, 0.65, 0.40, 1.0], 0.4))),
+            Kind::Empty | Kind::Verge => {
+                let col = tint(if t.kind == Kind::Verge { mix(base, [0.55, 0.65, 0.40, 1.0], 0.4) } else { base });
+                let cuts: Vec<(i32, i32)> = CORNERS.iter().copied().filter(|&(dx, dz)| cut_corner(w, i, dx, dz)).collect();
+                if cuts.is_empty() {
+                    m.flat(x0, z0, x1, z1, 0.0, col);
+                } else {
+                    // Fan from the centre around the outline, corners cut where needed.
+                    let mut ring: Vec<V3> = Vec::new();
+                    for (dx, dz) in CORNERS {
+                        let corner = [cx + dx as f32 * 0.5, 0.0, cz + dz as f32 * 0.5];
+                        if cuts.contains(&(dx, dz)) {
+                            // Entering along one edge, leaving along the other (clockwise order).
+                            let a = [cx + dx as f32 * 0.5, 0.0, cz];
+                            let b = [cx, 0.0, cz + dz as f32 * 0.5];
+                            let (first, second) = if (dx == dz) == (dx < 0) { (a, b) } else { (b, a) };
+                            let _ = corner;
+                            ring.push(first);
+                            ring.push(second);
+                            // Beach sloping down from the cut into the water.
+                            let out = [dx as f32 * 0.12, 0.0, dz as f32 * 0.12];
+                            let (fa, fb) = (add(first, out), add(second, out));
+                            let sand = tint(mix(base, SAND, 0.4));
+                            m.quad_out(first, second, [fb[0], SEABED_Y, fb[2]], [fa[0], SEABED_Y, fa[2]], sand, [cx, -1.0, cz]);
+                        } else {
+                            ring.push(corner);
+                        }
+                    }
+                    let c = [cx, 0.0, cz];
+                    ring.sort_by(|p, q| (p[2] - cz).atan2(p[0] - cx).total_cmp(&(q[2] - cz).atan2(q[0] - cx)));
+                    for k in 0..ring.len() {
+                        let (p, q) = (ring[k], ring[(k + 1) % ring.len()]);
+                        m.tri_out(c, p, q, col, [cx, -1.0, cz]);
+                    }
+                }
+            }
             Kind::Lot(z) => {
                 let pad = match (z, &t.building) {
                     (_, None) if t.burn > 0 => [0.12, 0.10, 0.09, 1.0],

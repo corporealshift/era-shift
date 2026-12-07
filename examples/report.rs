@@ -7,6 +7,8 @@ fn main() {
     let seed = args.iter().find_map(|s| s.parse().ok()).unwrap_or(7);
     let retrofit = args.iter().any(|a| a == "retrofit");
     let with_services = args.iter().any(|a| a == "services");
+    let keep_up = args.iter().any(|a| a == "modern");
+    let selective = args.iter().any(|a| a == "selective");
     let mut w = World::new(seed);
     if args.iter().any(|a| a == "scratch") {
         scratch_town(&mut w);
@@ -30,6 +32,9 @@ fn main() {
         }
         if retrofit && w.month == 12 * 31 {
             retrofit_town(&mut w);
+        }
+        if keep_up || selective {
+            modernise(&mut w, selective);
         }
         if with_services {
             add_services(&mut w);
@@ -184,12 +189,51 @@ fn add_services(w: &mut World) {
         }
     }
     for i in existing {
-        if w.tiles[i].water_tech < w.water_tech_now() && w.money > 3000.0 {
+        if w.tiles[i].tech < w.tech_now() && w.money > 3000.0 {
             let p = w.apply(Tool::Service(SKind::Waterworks), &[i]);
             println!("  {} upgraded the waterworks: ${:.0}", w.date_string(), p.cost);
         }
     }
     if w.money > 8000.0 {
         try_build(w, SKind::College, (47, 38));
+    }
+}
+
+/// A mayor who keeps up: modernises each service as soon as the money is
+/// there (keeping a reserve), then paves streets, tram and main streets
+/// first, a block at a time.
+fn modernise(w: &mut World, selective: bool) {
+    const RESERVE: f64 = 5000.0;
+    for i in 0..N {
+        if let Kind::Service(s) = w.tiles[i].kind {
+            let c = w.modernise_cost(i);
+            if c > 0.0 && w.money - c > RESERVE {
+                w.apply(Tool::Service(s), &[i]);
+                println!("  {} modernised {} at ({},{}): ${:.0}", w.date_string(), s.name(), i % W, i / W, c);
+            }
+        }
+    }
+    if w.stats.income - w.stats.expenses <= 0.0 {
+        return; // pave only while the books are in the black
+    }
+    let want = w.surface_now();
+    let mut streets: Vec<usize> = (0..N)
+        .filter(|&i| w.tiles[i].kind.is_road() && w.tiles[i].kind != Kind::Depot && w.tiles[i].connected && w.road_surface(i) < want)
+        // A selective mayor paves only the tram lines and the busy streets.
+        .filter(|&i| !selective || w.tiles[i].streetcar || w.tiles[i].vol > 20.0)
+        .collect();
+    streets.sort_by_key(|&i| (!w.tiles[i].streetcar, i));
+    let mut paved = 0;
+    for i in streets.into_iter().take(20) {
+        let c = era_shift::sim::modern::PAVE_COST[want as usize];
+        if w.money - c <= RESERVE {
+            break;
+        }
+        w.apply(Tool::Road, &[i]);
+        paved += 1;
+    }
+    if paved > 0 && w.month % 12 == 0 {
+        let (cost, _, bad, roads) = w.modernise_bill();
+        println!("  {} paving: {bad}/{roads} streets behind, bill ${cost:.0}", w.date_string());
     }
 }

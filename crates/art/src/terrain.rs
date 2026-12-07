@@ -34,10 +34,10 @@ const MACADAM: Rgba = with([0.38, 0.37, 0.36, 1.0], mat::MACADAM);
 const BOARDWALK: Rgba = with([0.52, 0.42, 0.32, 1.0], mat::PLANKS);
 const CLEARED: Rgba = with([0.60, 0.56, 0.40, 1.0], mat::DIRT);
 
-/// What a street is surfaced with. Rail-era side streets are dirt; main
-/// streets (trams, shops, the depot) are laid with brick setts; the motor
-/// age paves side streets with macadam over 1915-1922, block by block;
-/// widened roads are asphalt.
+/// What a street is surfaced with: what the player has paved it to
+/// (`modern`). Dirt until paved; setts on main streets (trams, shops, the
+/// depot) and macadam elsewhere once paved in the rail era; asphalt in the
+/// motor age, and on widened roads and raised decks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
     Dirt,
@@ -47,9 +47,12 @@ pub enum Surface {
 }
 
 pub fn surface(w: &World, i: usize) -> Surface {
+    use era_sim::modern::{ASPHALT, DIRT};
     let t = &w.tiles[i];
-    if t.wide {
-        return Surface::Asphalt;
+    match w.road_surface(i) {
+        ASPHALT => return Surface::Asphalt,
+        DIRT => return Surface::Dirt,
+        _ => {}
     }
     let main = t.streetcar
         || neighbors(i).any(|j| {
@@ -59,17 +62,7 @@ pub fn surface(w: &World, i: usize) -> Surface {
                 Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_)
             ) || u.streetcar && u.kind.is_road()
         });
-    if main {
-        return Surface::Setts;
-    }
-    // Paving spreads street by street: rows pave together.
-    let paved = ((w.year_f() - SHIFT_YEAR as f32) / 7.0).clamp(0.0, 1.0);
-    let street = (i / W) as u32 * 31 + (i % W) as u32 / 6;
-    if paved > 0.0 && hash01(street as usize, 77) < paved {
-        Surface::Macadam
-    } else {
-        Surface::Dirt
-    }
+    if main { Surface::Setts } else { Surface::Macadam }
 }
 const ASPHALT: Rgba = with([0.26, 0.26, 0.28, 1.0], mat::ASPHALT);
 const SIDEWALK: Rgba = with([0.70, 0.68, 0.64, 1.0], mat::PAVING);

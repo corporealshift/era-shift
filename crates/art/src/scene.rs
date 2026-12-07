@@ -110,7 +110,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::Port => return Some((Model::Port, face(&|t: &Tile| t.kind == Kind::Water))),
                 SKind::Park => Model::Park,
                 SKind::Hospital => Model::Hospital,
-                SKind::Waterworks => Model::Waterworks(t.water_tech.min(2)),
+                SKind::Waterworks => Model::Waterworks(t.tech.min(2)),
                 SKind::SteelWorks => Model::SteelWorks,
                 SKind::RailYard => {
                     return Some((
@@ -414,7 +414,8 @@ impl SceneState {
                 if prog >= 0.0
                     && let Some(route) = crew_route(w, st as usize, i)
                 {
-                    let model = if w.era2() {
+                    // Only a motorised station sends a motor engine.
+                    let model = if w.motorised(st as usize) {
                         Model::FireEngine
                     } else {
                         Model::FireWagon

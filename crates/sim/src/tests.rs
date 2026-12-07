@@ -311,6 +311,11 @@ fn motorised_response_covers_more_until_streets_jam() {
     };
     let horses = covered(&mut w);
     w.month = 12 * 45;
+    let stuck = covered(&mut w);
+    assert!(stuck <= horses, "an unmodernised station still sends horses: {horses} -> {stuck}");
+    let p = w.apply(Tool::Service(SKind::Police), &[idx(5, 35)]);
+    assert_eq!(p.ops, vec![Op::Modernise(idx(5, 35))]);
+    assert!(w.motorised(idx(5, 35)));
     let motors = covered(&mut w);
     for t in w.tiles.iter_mut().filter(|t| t.kind.is_road()) {
         t.vol = 60.0;
@@ -681,7 +686,7 @@ fn offers_come_once_and_landmarks_work() {
     dedup.dedup();
     assert_eq!(dedup.len(), seen.len(), "each offer comes once");
     let steel = (0..N).find(|&i| w.tiles[i].kind == Kind::Service(SKind::SteelWorks)).expect("steel works built");
-    assert!(w.tiles[steel].staff > 0, "steel works employs people");
+    assert!(w.tiles[steel].staff > 0, "steel works employs people: {} {} {} {}", w.tiles[steel].eff_jobs, w.tiles[steel].connected, w.population(), w.stats.unemployment);
     let smoky = within(steel, 3).map(|(j, _)| w.tiles[j].pollution).fold(0.0f32, f32::max);
     assert!(smoky > 0.5, "smoke around the works: {smoky}");
     assert!(!seen.contains(&events::OfferKind::StreetcarFranchise), "the demo already has streetcars");
@@ -1166,7 +1171,7 @@ fn water_town() -> (World, usize) {
 #[test]
 fn waterworks_pipe_water_along_the_mains_up_to_their_head() {
     let (mut w, works) = water_town();
-    assert_eq!(w.tiles[works].water_tech, 0, "1885: a pumping station and reservoir");
+    assert_eq!(w.tiles[works].tech, 0, "1885: a pumping station and reservoir");
     let (near_low, near_high, far_low) = (idx(28, 53), idx(28, 55), idx(34, 53));
     assert!(w.tiles[near_low].water > 0.9, "piped along the street");
     assert!((w.tiles[near_low].water_q - water::WATER_QUALITY[0]).abs() < 1e-6);
@@ -1179,9 +1184,9 @@ fn waterworks_pipe_water_along_the_mains_up_to_their_head() {
     // In 1900 the filters and tower come; the upgrade reaches higher and further.
     w.month = ((1900 - START_YEAR) * 12) as u32;
     let p = w.apply(Tool::Service(SKind::Waterworks), &[works]);
-    assert_eq!(p.ops, vec![Op::UpgradeWater(works)]);
+    assert_eq!(p.ops, vec![Op::Modernise(works)]);
     assert_eq!(p.cost, water::WATER_UPGRADE_COST[1]);
-    assert_eq!(w.tiles[works].water_tech, 1);
+    assert_eq!(w.tiles[works].tech, 1);
     w.compute_water();
     assert!(w.tiles[near_high].water > 0.9, "the tower pushes water up the hill");
     assert!(w.tiles[far_low].water > 0.9, "longer mains");
@@ -1362,4 +1367,64 @@ fn land_is_worth_more_by_the_depot_and_the_tram() {
     }
     w.compute_land_value();
     assert!(w.tiles[near].land_value > w.tiles[far].land_value + 0.2, "{} vs {}", w.tiles[near].land_value, w.tiles[far].land_value);
+}
+
+#[test]
+fn services_fall_behind_and_modernising_costs_twice() {
+    let mut w = World::new(1);
+    w.money = 1e9;
+    w.apply(Tool::Road, &rect(14, 34, 60, 34));
+    w.apply(Tool::Zone(Zone::Res), &rect(2, 33, 60, 33));
+    w.fire_unlocked = true;
+    let fire = idx(20, 35);
+    w.apply(Tool::Service(SKind::Fire), &[fire]);
+    assert_eq!(w.tiles[fire].kind, Kind::Service(SKind::Fire));
+    assert_eq!(w.tiles[fire].tech, 0);
+    let cover = |w: &mut World| {
+        services_month(w);
+        w.tiles[idx(20, 33)].fire_cov
+    };
+    let new = cover(&mut w);
+    w.month = (1916 - START_YEAR) as u32 * 12;
+    assert_eq!(w.behind(fire), 2);
+    let old = cover(&mut w);
+    assert!(old < new * 0.6, "two eras behind: {new} -> {old}");
+    assert!(!w.motorised(fire), "still horse-drawn");
+    assert!(w.backwardness() > 0.3, "the town has a backward reputation: {}", w.backwardness());
+    let cost = w.modernise_cost(fire);
+    assert_eq!(cost, modern::MODERNISE_SHARE * SKind::Fire.build_cost() * 2.0);
+    let before = w.money;
+    let p = w.apply(Tool::Service(SKind::Fire), &[fire]);
+    assert_eq!(p.ops, vec![Op::Modernise(fire)]);
+    assert!((before - w.money - cost).abs() < 1e-6);
+    assert!(w.motorised(fire));
+    assert!(cover(&mut w) > old);
+    let (_, svc, _, _) = w.modernise_bill();
+    assert_eq!(svc, 0);
+    // ... and modern engines cost more to run.
+    assert!(modern::TECH_UPKEEP[2] > modern::TECH_UPKEEP[0]);
+    let note = w.apply(Tool::Service(SKind::Fire), &[fire]).note.unwrap();
+    assert!(note.contains("up to date"), "{note}");
+}
+
+#[test]
+fn dirt_streets_drag_down_the_motor_age_until_paved() {
+    let mut w = World::new(1);
+    w.money = 1e9;
+    w.apply(Tool::Road, &rect(14, 34, 60, 34));
+    let lot = idx(30, 33);
+    w.tiles[lot].kind = Kind::Lot(Zone::Res);
+    assert_eq!(w.frontage_surface(lot), Some(modern::DIRT));
+    // Before 1915 the best paving is setts.
+    let p = w.apply(Tool::Road, &[idx(30, 34)]);
+    assert_eq!(p.ops, vec![Op::Pave(idx(30, 34), modern::SETTS)]);
+    assert_eq!(w.frontage_surface(lot), Some(modern::SETTS));
+    w.month = (1925 - START_YEAR) as u32 * 12;
+    let p = w.apply(Tool::Road, &[idx(30, 34), idx(31, 34)]);
+    assert_eq!(p.ops.len(), 2, "both repaved to asphalt");
+    assert_eq!(w.road_surface(idx(30, 34)), modern::ASPHALT);
+    assert!(w.apply(Tool::Road, &[idx(30, 34)]).ops.is_empty(), "already asphalt");
+    // The bill counts what's left.
+    let (cost, _, bad, roads) = w.modernise_bill();
+    assert!(bad > 0 && bad < roads && cost > 0.0);
 }

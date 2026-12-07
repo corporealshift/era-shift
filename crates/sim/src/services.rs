@@ -233,7 +233,8 @@ impl World {
 
     /// Road tiles reachable from a service within `limit` minutes.
     fn response(&self, src: usize, limit: f32) -> Vec<(usize, f32)> {
-        let m = self.motor_share();
+        // Only a modernised station turns out with motors.
+        let m = if self.motorised(src) { self.motor_share() } else { 0.0 };
         // Horses labour up hills far more than engines do.
         let cost = |i: usize| (HORSE_MIN * (1.0 + 2.0 * self.grade(i).min(1.0)) * (1.0 - m) + self.net.car_cost[i] * m).min(3.0);
         let mut dist = vec![f32::INFINITY; N];
@@ -332,6 +333,7 @@ impl World {
                     .sum()
             };
             let eff = staffing
+                * modern::BEHIND_EFF[self.behind(i).min(2) as usize]
                 * match s {
                     SKind::Police => (POLICE_CAPACITY / load.max(1.0)).min(1.0),
                     SKind::School => (SCHOOL_CAPACITY / load.max(1.0)).min(1.0),

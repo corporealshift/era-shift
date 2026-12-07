@@ -99,9 +99,9 @@ fn water_policy(w: &mut World) {
         }
     }
     for i in existing {
-        if w.tiles[i].water_tech < w.water_tech_now() && w.money > 3000.0 {
+        if w.tiles[i].tech < w.tech_now() && w.money > 3000.0 {
             w.apply(Tool::Service(SKind::Waterworks), &[i]);
-            godot_print!("[water] upgraded to tech {} in {}", w.tiles[i].water_tech, w.year());
+            godot_print!("[water] upgraded to tech {} in {}", w.tiles[i].tech, w.year());
         }
     }
 }
@@ -1618,7 +1618,7 @@ impl EraCity {
         }
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let info = format!(
-            "Commutes: walk {:.0}%  tram {:.0}%  car {:.0}%\nAvg commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {}\nIncome ${:.0}   Upkeep ${:.0} /mo\nCrime {:.0}%   Fires {} ({} lost)\nServices ${:.0}/mo   Peak pop {}\nTool: {}{}",
+            "Commutes: walk {:.0}%  tram {:.0}%  car {:.0}%\nAvg commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {}\nIncome ${:.0}   Upkeep ${:.0} /mo\nCrime {:.0}%   Fires {} ({} lost)\nServices ${:.0}/mo   Peak pop {}{}\nTool: {}{}",
             st.walk_trips as f32 / trips * 100.0,
             st.transit_trips as f32 / trips * 100.0,
             st.car_trips as f32 / trips * 100.0,
@@ -1633,6 +1633,17 @@ impl EraCity {
             w.burned_total,
             st.service_upkeep,
             w.peak_pop,
+            {
+                let (cost, svc, bad, roads) = w.modernise_bill();
+                if cost > 0.0 {
+                    format!(
+                        "\nBehind the times: {svc} service(s), {}% of streets\n  ${cost:.0} to bring up to date",
+                        if roads > 0 { bad * 100 / roads } else { 0 }
+                    )
+                } else {
+                    String::new()
+                }
+            },
             if self.tool == Tool::Road {
                 if self.elevated { "Road, ELEVATED (PgDn: ground)" } else { "Road (PgUp: elevated)" }
             } else {
@@ -1775,6 +1786,12 @@ fn tile_text(w: &World, i: usize) -> String {
     let mut s = format!("({x},{y}) {head}\n");
     if t.kind.is_road() {
         s += &format!("Traffic {:.0}/{:.0}  x{:.1} travel time\n", t.vol, t.capacity(), t.congestion_factor());
+        let surf = w.road_surface(i);
+        s += &format!("Surface: {}", era_sim::modern::SURFACE_NAMES[surf as usize]);
+        if surf < w.surface_now() {
+            s += &format!("  (pave to {}: drag Road over it, ${:.0}/tile)", era_sim::modern::SURFACE_NAMES[w.surface_now() as usize], era_sim::modern::PAVE_COST[w.surface_now() as usize]);
+        }
+        s += "\n";
     }
     if let Some(d) = t.deck {
         let style = ["timber trestle", "iron truss", "concrete"][t.deck_style.min(2) as usize];
@@ -1792,12 +1809,26 @@ fn tile_text(w: &World, i: usize) -> String {
     }
     if let Kind::Service(sk) = t.kind {
         s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());
+        if era_sim::modern::modernises(sk) {
+            let tech = t.tech.min(2);
+            s += &format!("Runs {} ({} standard)\n", era_sim::modern::tech_name(sk, tech), era_sim::modern::TECH_YEARS[tech as usize]);
+            let behind = w.behind(i);
+            if behind > 0 {
+                s += &format!(
+                    "OUT OF DATE: coverage {:.0}%. Modernise to {} for ${:.0} ({} again)\n",
+                    era_sim::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0,
+                    era_sim::modern::tech_name(sk, w.tech_now()),
+                    w.modernise_cost(i),
+                    tool_key_label(Tool::Service(sk))
+                );
+            }
+        }
         if sk == SKind::Waterworks {
             use era_sim::water::*;
-            let tech = t.water_tech.min(2) as usize;
+            let tech = t.tech.min(2) as usize;
             s += &format!("{} (built to {} standards)\n", WATER_TECH_NAMES[tech], WATER_TECH_YEARS[tech]);
             s += &format!("Mains reach {} tiles; pushes water {:.1} up\n", WATER_REACH[tech], WATER_HEAD[tech]);
-            let now = w.water_tech_now() as usize;
+            let now = w.tech_now() as usize;
             if now > tech {
                 s += &format!("Upgrade available: {} (${:.0}, G)\n", WATER_TECH_NAMES[now], WATER_UPGRADE_COST[now]);
             }
@@ -1878,4 +1909,15 @@ fn tile_text(w: &World, i: usize) -> String {
         }
     }
     s
+}
+
+/// The key a tool is on, e.g. "X" for the fire station.
+fn tool_key_label(t: Tool) -> String {
+    Tool::ALL
+        .iter()
+        .position(|&u| u == t)
+        .and_then(|k| TOOL_LABELS.get(k))
+        .and_then(|l| l.split(' ').next())
+        .map(|k| format!("key {k}"))
+        .unwrap_or_else(|| "its tool".into())
 }

@@ -142,7 +142,11 @@ impl World {
                 (track < 12).then(|| (0..N).find(|&i| self.tiles[i].kind == Kind::Depot)).flatten()
             }
             OfferKind::SteelWorks if y >= 1895 && pop >= 600 && self.ind_jobs() >= 120 => {
-                let sites = self.open_sites().into_iter().filter(|&i| near_rail(i, 2) && res_near(i, 3) <= 2).collect();
+                // Not crowded onto the same street as another big employer.
+                let crowded = |i: usize| {
+                    within(i, 2).any(|(j, _)| matches!(self.tiles[j].kind, Kind::Service(SKind::RailYard | SKind::Port | SKind::SteelWorks)))
+                };
+                let sites = self.open_sites().into_iter().filter(|&i| near_rail(i, 2) && res_near(i, 3) <= 2 && !crowded(i)).collect();
                 by_dist(sites, false)
             }
             OfferKind::Asylum if y >= 1895 && pop >= 700 => {

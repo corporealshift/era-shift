@@ -12,6 +12,7 @@ pub mod floods;
 pub mod water;
 pub mod farms;
 pub mod density;
+pub mod modern;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -260,9 +261,13 @@ pub struct Tile {
     pub water: f32,
     #[serde(default)]
     pub water_q: f32,
-    /// On a waterworks: its technology (see `water::WATER_TECH_NAMES`).
+    /// On a service: the technology it was built or last modernised to
+    /// (see `modern`, and `water::WATER_TECH_NAMES` for waterworks).
+    #[serde(default, alias = "water_tech")]
+    pub tech: u8,
+    /// On a road: its surface (`modern::DIRT`, `SETTS`, `ASPHALT`).
     #[serde(default)]
-    pub water_tech: u8,
+    pub paved: u8,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -332,7 +337,8 @@ impl Tile {
             land_value: 0.0,
             water: 0.0,
             water_q: 0.0,
-            water_tech: 0,
+            tech: 0,
+            paved: 0,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -461,8 +467,10 @@ pub enum Op {
     Deck(usize, f32),
     /// Raise an earthen levee on open land.
     Levee(usize),
-    /// Bring a waterworks up to this year's technology.
-    UpgradeWater(usize),
+    /// Bring a service up to this year's technology.
+    Modernise(usize),
+    /// Pave a road to a surface.
+    Pave(usize, u8),
 }
 
 /// Bridge and viaduct construction, by era: timber trestles in the early
@@ -902,6 +910,11 @@ impl World {
                         } else {
                             p.note = Some("The railway can't bridge water here; build a road bridge".into());
                         }
+                    } else if road && k.is_road() && k != Kind::Depot && self.road_surface(i) < self.surface_now() {
+                        // Dragging a road over a street paves it.
+                        let to = self.surface_now();
+                        p.ops.push(Op::Pave(i, to));
+                        p.cost += modern::PAVE_COST[to as usize];
                     } else if (road && k == Kind::Rail) || (!road && k == Kind::Road && !self.tiles[i].bridge) {
                         p.ops.push(Op::Set(i, Kind::Crossing));
                         p.cost += 60.0;
@@ -968,14 +981,14 @@ impl World {
                     }
                 }
             }
-            Tool::Service(SKind::Waterworks) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(SKind::Waterworks)) => {
+            Tool::Service(s) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(s)) && (modern::modernises(s) || s == SKind::Waterworks) => {
                 let i = cells[0];
-                let now = self.water_tech_now();
-                if self.tiles[i].water_tech < now {
-                    p.ops.push(Op::UpgradeWater(i));
-                    p.cost += water::WATER_UPGRADE_COST[now as usize];
+                let cost = self.modernise_cost(i);
+                if cost > 0.0 {
+                    p.ops.push(Op::Modernise(i));
+                    p.cost += cost;
                 } else {
-                    p.note = Some(format!("Already up to date: {}", water::WATER_TECH_NAMES[now as usize]));
+                    p.note = Some(format!("Already up to date: {}", modern::tech_name(s, self.tiles[i].tech)));
                 }
             }
             Tool::Service(s) => {
@@ -1153,9 +1166,12 @@ impl World {
             match op {
                 Op::Demolish(i) => left += self.demolish(i),
                 Op::Set(i, k) => {
-                    let tech = self.water_tech_now();
+                    let tech = self.tech_now();
                     let t = &mut self.tiles[i];
-                    t.water_tech = if k == Kind::Service(SKind::Waterworks) { tech } else { 0 };
+                    t.tech = if matches!(k, Kind::Service(_)) { tech } else { 0 };
+                    if k.is_road() && !t.kind.is_road() {
+                        t.paved = modern::DIRT;
+                    }
                     let was_road = t.kind.is_road();
                     t.kind = k;
                     t.levee = false;
@@ -1173,14 +1189,18 @@ impl World {
                     }
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
-                Op::UpgradeWater(i) => {
-                    self.tiles[i].water_tech = self.water_tech_now();
+                Op::Modernise(i) => {
+                    self.tiles[i].tech = self.tech_now();
                 }
+                Op::Pave(i, to) => self.tiles[i].paved = to,
                 Op::Levee(i) => {
                     self.tiles[i].levee = true;
                     self.tiles[i].forest = 0.0;
                 }
-                Op::Widen(i) => self.tiles[i].wide = true,
+                Op::Widen(i) => {
+                    self.tiles[i].wide = true;
+                    self.tiles[i].paved = modern::ASPHALT;
+                }
                 Op::Bridge(i) => {
                     let t = &mut self.tiles[i];
                     t.kind = Kind::Road;
@@ -1350,12 +1370,17 @@ impl World {
             let t = &self.tiles[i];
             self.net.road[i] = t.kind.is_road() && t.connected;
             self.net.tram[i] = self.net.road[i] && t.streetcar;
-            let f = t.congestion_factor();
+            let surf = if t.wide || t.deck.is_some() { modern::ASPHALT } else { t.paved } as usize;
+            let (f, rough) = if era2 && t.kind.is_road() {
+                (congestion_factor(t.vol, t.capacity() * modern::SURFACE_CAPACITY[surf]), modern::SURFACE_CAR_COST[surf])
+            } else {
+                (t.congestion_factor(), 1.0)
+            };
             let level_crossing = t.kind == Kind::Crossing && t.deck.is_none();
             let crossing = if level_crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
             // Hills slow traffic: a steep street costs up to twice the time.
             let climb = 1.0 + (self.grade(i) * 1.4).min(1.0);
-            self.net.car_cost[i] = CAR_MIN * f * climb + crossing;
+            self.net.car_cost[i] = CAR_MIN * f * climb * rough + crossing;
             // Streetcars share the lane with cars; they jam with the traffic.
             self.net.ride_cost[i] = RIDE_MIN * f.min(4.0);
         }
@@ -1393,6 +1418,7 @@ impl World {
         self.fires(&mut st);
         self.floods();
         self.water_month();
+        self.modern_month();
         self.bridges_age();
         self.epidemics(&mut st);
         self.budget(&mut st);
@@ -1715,6 +1741,7 @@ impl World {
     /// Access, pollution, congestion, crime and desirability for every lot.
     fn lot_numbers(&mut self) {
         let (_, food_share, food_matters) = self.food();
+        let backward = self.backwardness();
         let tax_pts = self.tax_pct();
         let era2 = self.era2();
         let cs = self.car_share();
@@ -1843,6 +1870,15 @@ impl World {
             if tram && !era2 {
                 d += 0.08;
             }
+            // The street out front: paved streets are cleaner in the horse
+            // age; in the motor age dirt and setts are a nuisance.
+            if let Some(surf) = self.frontage_surface(i) {
+                if era2 {
+                    d -= modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);
+                } else if surf >= modern::SETTS {
+                    d += 0.02;
+                }
+            }
             if era2 {
                 let strength = cs / 0.7;
                 match t.building.as_ref().map(|b| b.kind) {
@@ -1862,6 +1898,10 @@ impl World {
                 if near_water[i] {
                     d += floods::VIEW_WATER;
                 }
+            }
+            // A town that has fallen behind the times loses families and trade.
+            if matches!(zone, Zone::Res | Zone::Com) {
+                d -= modern::BACKWARD_DESIR * backward;
             }
             // Food brought in dear by rail while the farms can't feed the town.
             if zone == Zone::Res {
@@ -2321,7 +2361,7 @@ impl World {
                     if t.wide {
                         1.5
                     } else {
-                        0.6
+                        modern::ROAD_UPKEEP[t.paved.min(2) as usize]
                     }
                 }
                 Kind::Rail => 1.0,
@@ -2330,8 +2370,10 @@ impl World {
                 Kind::Parking => 0.5,
                 Kind::Empty | Kind::Verge if t.levee => 0.3,
                 Kind::Service(s) => {
-                    st.service_upkeep += s.upkeep();
-                    s.upkeep()
+                    // Modern equipment costs more to run.
+                    let u = if modern::modernises(s) { s.upkeep() * modern::TECH_UPKEEP[t.tech.min(2) as usize] } else { s.upkeep() };
+                    st.service_upkeep += u;
+                    u
                 }
                 _ => 0.0,
             };
@@ -2496,6 +2538,10 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Zone(Zone::Res), &cells(18, 35, 46, 45));
     w.apply(Tool::Streetcar, &cells(30, 18, 30, 45));
     w.apply(Tool::Streetcar, &cells(18, 41, 46, 41));
+    // Main street and the tram streets are paved with setts.
+    w.apply(Tool::Road, &cells(30, 18, 30, 45));
+    w.apply(Tool::Road, &cells(18, 41, 46, 41));
+    w.apply(Tool::Road, &cells(18, 24, 46, 24));
     w.apply(Tool::Service(SKind::Police), &[idx(29, 39)]);
     // A small harbour: a lane down to the inlet, a quay, and warehouses.
     w.apply(Tool::Road, &cells(49, 35, 49, 46));

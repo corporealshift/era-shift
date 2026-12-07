@@ -39,11 +39,6 @@ pub const FOUL_MONTHS: u8 = 6;
 pub const NOT_WATERBORNE: f32 = 0.35;
 
 impl World {
-    /// The best water technology available this year.
-    pub fn water_tech_now(&self) -> u8 {
-        WATER_TECH_YEARS.iter().rposition(|&y| self.year() >= y).unwrap_or(0) as u8
-    }
-
     /// Lay out supply: each staffed waterworks reaches lots along its mains
     /// up to its head; `water` is how well a lot is supplied (0..1) and
     /// `water_q` how safe that water is.
@@ -61,7 +56,7 @@ impl World {
             if staffing <= 0.0 {
                 continue;
             }
-            let tech = t.water_tech.min(2) as usize;
+            let tech = t.tech.min(2) as usize;
             let top = self.ground(w) + WATER_HEAD[tech];
             // A flood over the works fouls an open reservoir; filters cope
             // better, and chlorine nearly always.
@@ -150,9 +145,9 @@ impl World {
         for t in self.tiles.iter_mut() {
             t.fouled = t.fouled.saturating_sub(1);
         }
-        let tech = self.water_tech_now();
+        let tech = self.tech_now();
         if self.month % 12 == 0 && tech > 0 && self.year() == WATER_TECH_YEARS[tech as usize] {
-            let behind = self.tiles.iter().any(|t| t.kind == Kind::Service(SKind::Waterworks) && t.water_tech < tech);
+            let behind = self.tiles.iter().any(|t| t.kind == Kind::Service(SKind::Waterworks) && t.tech < tech);
             let what = if tech == 1 {
                 "Slow sand filters and iron water towers: cleaner water, pushed higher up the hills."
             } else {
@@ -181,7 +176,7 @@ impl World {
         self.tiles
             .iter()
             .filter(|t| t.kind == Kind::Service(SKind::Waterworks))
-            .map(|t| WATER_UPKEEP_EXTRA[t.water_tech.min(2) as usize])
+            .map(|t| WATER_UPKEEP_EXTRA[t.tech.min(2) as usize])
             .sum()
     }
 

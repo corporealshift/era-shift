@@ -685,7 +685,7 @@ impl EraCity {
                 self.world.accept_offer();
                 self.terrain_key = None;
             }
-            // 1x: a year in six seconds, so the seasons turn without flicker.
+            // 1x: a year in eighteen seconds, so the seasons turn without flicker.
             if self.speed != 1 {
                 self.set_speed(1);
             }
@@ -1358,6 +1358,11 @@ impl EraCity {
 
     // ------------------------------------------------------------ sim
 
+    /// How far through the calendar month play is (0..1), for the seasons.
+    fn month_frac(&self) -> f32 {
+        (self.world.month_progress() + self.acc.clamp(0.0, 1.0) / STEPS_PER_MONTH as f32).min(0.999)
+    }
+
     fn step(&mut self, dt: f32) {
         if self.world.collapsed.is_some() || self.speed == 0 {
             return;
@@ -1371,7 +1376,9 @@ impl EraCity {
             let fire_before = self.world.fire_unlocked;
             let college_before = self.world.college_unlocked;
             let had_offer = self.world.offer.is_some();
-            self.world.tick();
+            let month_before = self.world.month;
+            self.world.step();
+            let new_month = self.world.month != month_before;
             if !had_offer && self.world.offer.is_some() {
                 self.set_speed(0);
                 self.synth.play(sound::Sfx::Offer);
@@ -1395,6 +1402,9 @@ impl EraCity {
             }
             if !college_before && self.world.college_unlocked {
                 self.show_toast("A benefactor offers to endow a college. College unlocked (V).");
+            }
+            if !new_month {
+                continue;
             }
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;
@@ -1502,7 +1512,7 @@ impl EraCity {
 
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
-        let month = (self.world.month % 12) as f32 + self.acc.min(1.0);
+        let month = (self.world.month % 12) as f32 + self.month_frac();
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("snow", &era_art::snow_cover(month).to_variant());
             m.set_shader_parameter("autumn", &era_art::autumn(month).to_variant());
@@ -1517,7 +1527,7 @@ impl EraCity {
             }
             self.terrain_key = Some(key);
         }
-        self.scene.month_frac = self.acc;
+        self.scene.month_frac = self.month_frac();
         let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
         if let Some(l) = self.variants {
             list.extend(variant_instances(l));

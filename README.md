@@ -79,7 +79,7 @@ take a screenshot and quit), which are mainly for testing.
 | **F8** | Sound on/off. All sound is synthesised: wind and birds, horses on the setts, train whistles, the town's bustle, motor hum and horns, fire roar and bell, and effects for building, bulldozing, offers and the new era. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
-| **[** / **]** (or **Tab**) | 1x speed (2 months/s) / 3x speed (6 months/s) |
+| **[** / **]** (or **Tab**) | 1x speed (a month every 1.5 s, a year in 18 s) / 3x speed (2 months/s) |
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy |
 | **T Y U** | Extra overlays: Traffic, Crime, Pollution |
 | **I O P** | Police coverage, Fire danger, School coverage |

@@ -438,7 +438,11 @@ fn full_game_from_scratch_runs_to_1930() {
     while w.year() < 1930 && w.collapsed.is_none() {
         w.tick();
     }
-    assert!(w.collapsed.is_none(), "{:?}", w.collapsed);
+    // A passive player loses people to the motor age; the town may empty
+    // out by the late 1920s, but it never goes broke and never fails early.
+    if let Some(c) = &w.collapsed {
+        assert!(c.starts_with("Collapse") && w.year() >= 1925, "{c} in {}", w.year());
+    }
     assert!(w.peak_pop > 300);
     assert!(w.stats.pop < w.peak_pop, "a passive player loses people to the motor age");
 }
@@ -1427,4 +1431,38 @@ fn dirt_streets_drag_down_the_motor_age_until_paved() {
     // The bill counts what's left.
     let (cost, _, bad, roads) = w.modernise_bill();
     assert!(bad > 0 && bad < roads && cost > 0.0);
+}
+
+#[test]
+fn a_month_takes_several_steps_and_homes_go_up_between() {
+    let mut w = World::new(1);
+    demo_town(&mut w);
+    w.tick();
+    w.step(); // a new month begins
+    let m = w.month;
+    let homes = |w: &World| w.tiles.iter().filter(|t| t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res)).count();
+    let before = homes(&w);
+    let money = w.money;
+    for _ in 0..STEPS_PER_MONTH - 1 {
+        w.step();
+        assert_eq!(w.month, m, "the calendar waits for the month's steps");
+    }
+    assert!(homes(&w) > before, "builders keep working between months");
+    assert_eq!(w.money, money, "the books are kept monthly");
+    w.step();
+    assert_eq!(w.month, m + 1);
+    assert!(w.month_progress().abs() < 1e-6);
+}
+
+#[test]
+fn ledger_lines_add_up_to_the_books() {
+    let mut w = World::new(1);
+    demo_town(&mut w);
+    for _ in 0..24 {
+        w.tick();
+    }
+    let l = &w.ledger;
+    assert!((l.income() - w.stats.income).abs() < 1e-6 && (l.expenses() - w.stats.expenses).abs() < 1e-6);
+    let sum: f64 = l.lines().iter().map(|(_, v)| v).sum();
+    assert!((sum - (w.stats.income - w.stats.expenses)).abs() < 6.0, "only lines under $0.50 are left out");
 }

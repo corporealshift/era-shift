@@ -472,8 +472,9 @@ impl Game {
         if self.world.collapsed.is_some() || self.speed == 0 {
             return;
         }
-        let months_per_sec = if self.speed == 3 { 6.0 } else { 2.0 };
-        self.acc += get_frame_time() * months_per_sec;
+        // Steps of play a second; a month is `STEPS_PER_MONTH` steps.
+        let steps_per_sec = if self.speed == 3 { 6.0 } else { 2.0 };
+        self.acc += get_frame_time() * steps_per_sec;
         let mut n = 0;
         while self.acc >= 1.0 && n < 4 {
             self.acc -= 1.0;
@@ -481,9 +482,13 @@ impl Game {
             let era2_before = self.world.era2();
             let fire_before = self.world.fire_unlocked;
             let had_offer = self.world.offer.is_some();
-            self.world.tick();
+            let month_before = self.world.month;
+            self.world.step();
             if !had_offer && self.world.offer.is_some() {
                 self.speed = 0; // let the player read the offer
+            }
+            if self.world.month == month_before {
+                continue;
             }
             if !fire_before && self.world.fire_unlocked {
                 self.toast("Industry brings fire risk. Fire stations unlocked (X). Check O for fire danger.");

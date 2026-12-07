@@ -1,6 +1,7 @@
 //! Era Shift simulation core (crate `era-sim`).
 //! No rendering here: everything is headless and
-//! unit-testable. One `tick()` advances the city by one month.
+//! unit-testable. One `step()` is the front end's unit of play; a calendar
+//! month takes `STEPS_PER_MONTH` steps, and `tick()` advances a whole month.
 
 pub mod mapgen;
 pub mod services;
@@ -13,6 +14,7 @@ pub mod water;
 pub mod farms;
 pub mod density;
 pub mod modern;
+pub mod finance;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -44,6 +46,10 @@ pub const PARKING_PENALTY: f32 = 8.0;
 /// Minutes a car loses at a level crossing once trains and cars share it.
 pub const CROSSING_DELAY: f32 = 1.5;
 pub const START_MONEY: f64 = 15_000.0;
+/// Steps in a calendar month. Settlers arrive and homes go up every step,
+/// so the town grows at the pace of play while the seasons turn slowly;
+/// the books, upkeep, wear, fires and the calendar's events are monthly.
+pub const STEPS_PER_MONTH: u32 = 3;
 pub const INSOLVENT_AT: f64 = -5_000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
@@ -531,6 +537,10 @@ pub struct World {
     pub tiles: Vec<Tile>,
     /// Months since January 1885.
     pub month: u32,
+    /// Steps taken in this month after the month began (0 when the next
+    /// step starts a new month); see `STEPS_PER_MONTH`.
+    #[serde(default)]
+    pub substep: u32,
     pub money: f64,
     pub log: Vec<String>,
     pub stats: Stats,
@@ -591,6 +601,9 @@ pub struct World {
     pub floods_total: u32,
     #[serde(default)]
     pub flood_damage_total: u32,
+    /// Last month's accounts, line by line.
+    #[serde(default)]
+    pub ledger: finance::Ledger,
     rng: u64,
     #[serde(skip, default = "Search::new")]
     search: Search,
@@ -650,6 +663,7 @@ impl World {
         let mut w = World {
             tiles,
             month: 0,
+            substep: 0,
             money: START_MONEY,
             log: Vec::new(),
             stats: Stats::default(),
@@ -678,6 +692,7 @@ impl World {
             renewed_total: 0,
             floods_total: 0,
             flood_damage_total: 0,
+            ledger: finance::Ledger::default(),
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
                 let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1390,10 +1405,57 @@ impl World {
     // Monthly simulation
     // ------------------------------------------------------------------
 
+    /// Advance a whole calendar month (every step of it).
     pub fn tick(&mut self) {
+        loop {
+            self.step();
+            if self.substep == 0 || self.collapsed.is_some() {
+                break;
+            }
+        }
+    }
+
+    /// One step of play: a new month (everything) when the last one is
+    /// done, otherwise settlers and building only.
+    pub fn step(&mut self) {
         if self.collapsed.is_some() {
             return;
         }
+        if self.substep == 0 {
+            self.month_tick();
+        } else {
+            self.growth_step();
+        }
+        self.substep = (self.substep + 1) % STEPS_PER_MONTH;
+    }
+
+    /// How far through the month play is, 0..1 (before the next step).
+    pub fn month_progress(&self) -> f32 {
+        ((self.substep + STEPS_PER_MONTH - 1) % STEPS_PER_MONTH) as f32 / STEPS_PER_MONTH as f32
+    }
+
+    /// Between months: newcomers move into empty homes and builders put up
+    /// what the town needs.
+    fn growth_step(&mut self) {
+        let mut st = Stats::default();
+        self.arrivals(&mut st);
+        self.growth();
+        self.stats.arrivals += st.arrivals;
+        let (mut pop, mut housing) = (0u32, 0u32);
+        for t in &self.tiles {
+            if let Some(b) = &t.building
+                && !b.abandoned
+                && matches!(b.kind.zone(), Zone::Res | Zone::Farm)
+            {
+                pop += b.occ as u32;
+                housing += if b.kind.zone() == Zone::Res { b.cap as u32 } else { b.occ as u32 };
+            }
+        }
+        self.stats.pop = pop;
+        self.stats.housing = housing;
+    }
+
+    fn month_tick(&mut self) {
         self.month += 1;
         self.era_events();
         self.refresh_network();
@@ -1967,9 +2029,14 @@ impl World {
                     self.tiles[i].building.as_mut().unwrap().occ -= m;
                 }
             }
-            vac = self.vacancies(0.3);
         }
-        // Arrivals: settlers plus people drawn by open jobs.
+        self.arrivals(st);
+    }
+
+    /// Settlers plus people drawn by open jobs take the best vacancies; the
+    /// rest become demand for new housing.
+    fn arrivals(&mut self, st: &mut Stats) {
+        let vac = self.vacancies(0.3);
         let pop = self.population() as f32;
         let jobs: f32 = self.tiles.iter().map(|t| t.eff_jobs as f32).sum();
         let employed: f32 = self.tiles.iter().map(|t| t.employed as f32).sum();
@@ -1983,7 +2050,7 @@ impl World {
             .count() as f32;
         let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + 3.0 * colleges) * self.economy();
         let mut arrivals = self.sround(base + pull);
-        st.arrivals = arrivals;
+        st.arrivals += arrivals;
         for (j, _) in vac {
             if arrivals == 0 {
                 break;
@@ -2336,60 +2403,6 @@ impl World {
         if n > 0 {
             self.say(&format!("{n} old building(s) rebuilt in the motor-age style"));
         }
-    }
-
-    fn budget(&mut self, st: &mut Stats) {
-        const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
-        let wages = 0.4 + 0.6 * self.economy() as f64;
-        let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
-        let (mut inc, mut exp) = (self.food_income, self.deck_upkeep() + self.water_upkeep_extra());
-        for t in &self.tiles {
-            if let Some(b) = &t.building {
-                match b.kind.zone() {
-                    Zone::Res => inc += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64) * wages * rate,
-                    _ => inc += b.occ as f64 * 0.15 * (0.9 + 0.1 * b.level as f64) * rate,
-                }
-            }
-            if !self.franchise {
-                inc += t.riders as f64 * 0.01; // fares (per rider per tile)
-            }
-            if let Kind::Service(sk) = t.kind {
-                inc += sk.income(t.staff, self.fair_until.is_some());
-            }
-            exp += match t.kind {
-                Kind::Road => {
-                    if t.wide {
-                        1.5
-                    } else {
-                        modern::ROAD_UPKEEP[t.paved.min(2) as usize]
-                    }
-                }
-                Kind::Rail => 1.0,
-                Kind::Crossing => 1.2,
-                Kind::Depot => 20.0,
-                Kind::Parking => 0.5,
-                Kind::Empty | Kind::Verge if t.levee => 0.3,
-                Kind::Service(s) => {
-                    // Modern equipment costs more to run.
-                    let u = if modern::modernises(s) { s.upkeep() * modern::TECH_UPKEEP[t.tech.min(2) as usize] } else { s.upkeep() };
-                    st.service_upkeep += u;
-                    u
-                }
-                _ => 0.0,
-            };
-            if t.streetcar && !self.franchise {
-                exp += 1.5;
-            }
-        }
-        // Federal relief money while the programme runs.
-        if self.relief_until.is_some_and(|m| self.month < m) {
-            inc += RELIEF_GRANT;
-        }
-        // Running the town: lighting, sanitation, the town hall.
-        exp += MUNICIPAL_PER_RESIDENT * self.population() as f64;
-        self.money += inc - exp;
-        st.income = inc;
-        st.expenses = exp;
     }
 
     fn finish_stats(&mut self, st: &mut Stats) {

@@ -84,6 +84,13 @@ const TOOL_LABELS: [&str; 21] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
     "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms",
 ];
+/// The toolbar's groups, by index into `Tool::ALL`.
+const TOOL_GROUPS: [(&str, &[usize]); 4] = [
+    ("Build", &[0, 1, 2, 3, 8, 9, 18]),
+    ("Zone", &[4, 5, 6, 20]),
+    ("Services", &[11, 12, 13, 14, 17, 16, 15, 19]),
+    ("Clear", &[7, 10]),
+];
 const OVERLAY_KEYS: [Key; 11] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A];
 
 /// `--water` (screenshots): build a waterworks near the middle of town once
@@ -209,7 +216,9 @@ fn budget_text(w: &World) -> String {
 
 /// The UI's colours for one era. Everything the theme draws comes from
 /// here (icons are drawn white and tinted by `text` / `ink`), so a new
-/// look is a new palette.
+/// look is a new palette. The eras run from aged paper and brass to a
+/// clean dark modern look.
+#[derive(Clone)]
 struct UiPalette {
     /// Panel background.
     panel: Color,
@@ -223,32 +232,100 @@ struct UiPalette {
     ink: Color,
     /// Text and icons elsewhere.
     text: Color,
-    /// Font weight.
+    /// Warnings (money running low) and alarms (overdrawn, creditors).
+    warn: Color,
+    danger: Color,
+    /// Drop shadow under label text (transparent on light panels).
+    shadow: Color,
+    fonts: &'static [&'static str],
     weight: i32,
+    /// Corner radius and border width.
+    radius: i32,
+    border: i32,
+    /// The title card shown when the era begins: title and subtitle.
+    card: (&'static str, &'static str),
 }
 
-fn palette(motor: bool) -> UiPalette {
-    if motor {
-        UiPalette {
-            panel: rgba(0.10, 0.12, 0.13, 0.84),
-            edge: rgba(0.62, 0.68, 0.70, 1.0),
-            button: rgba(0.17, 0.20, 0.22, 1.0),
-            accent: rgba(0.22, 0.62, 0.62, 1.0),
-            ink: rgba(0.04, 0.08, 0.08, 1.0),
-            text: rgba(0.90, 0.94, 0.93, 1.0),
-            weight: 500,
-        }
-    } else {
-        UiPalette {
-            panel: rgba(0.15, 0.10, 0.07, 0.84),
-            edge: rgba(0.74, 0.58, 0.30, 1.0),
-            button: rgba(0.26, 0.18, 0.12, 1.0),
-            accent: rgba(0.78, 0.62, 0.30, 1.0),
-            ink: rgba(0.14, 0.09, 0.04, 1.0),
-            text: rgba(0.96, 0.90, 0.76, 1.0),
+const SERIF: &[&str] = &["Noto Serif", "DejaVu Serif", "Liberation Serif", "serif"];
+const SANS: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans", "sans-serif"];
+
+/// The palette for era number `k` (see `ui_era`).
+fn palette(k: usize) -> UiPalette {
+    match k {
+        // Rail era: cream paper, brass borders, serif type, dark brown ink.
+        0 => UiPalette {
+            panel: rgba(0.93, 0.88, 0.76, 0.96),
+            edge: rgba(0.64, 0.48, 0.20, 1.0),
+            button: rgba(0.88, 0.81, 0.66, 1.0),
+            accent: rgba(0.70, 0.52, 0.22, 1.0),
+            ink: rgba(0.13, 0.08, 0.03, 1.0),
+            text: rgba(0.24, 0.15, 0.07, 1.0),
+            warn: rgba(0.66, 0.38, 0.0, 1.0),
+            danger: rgba(0.70, 0.10, 0.06, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.0),
+            fonts: SERIF,
             weight: 400,
-        }
+            radius: 3,
+            border: 2,
+            card: ("The Rail Era", "The railway has come to the valley"),
+        },
+        // Motor age: cleaner ivory and black, deco teal, sans-serif.
+        1 => UiPalette {
+            panel: rgba(0.95, 0.94, 0.90, 0.95),
+            edge: rgba(0.18, 0.20, 0.20, 1.0),
+            button: rgba(0.87, 0.87, 0.83, 1.0),
+            accent: rgba(0.10, 0.42, 0.40, 1.0),
+            ink: rgba(0.97, 0.97, 0.94, 1.0),
+            text: rgba(0.11, 0.12, 0.12, 1.0),
+            warn: rgba(0.70, 0.42, 0.0, 1.0),
+            danger: rgba(0.74, 0.08, 0.06, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.0),
+            fonts: SANS,
+            weight: 500,
+            radius: 2,
+            border: 2,
+            card: ("The Motor Age", "Cars crowd the streets; trucks take the freight"),
+        },
+        // Postwar: mid-century slate with an orange highlight.
+        2 => UiPalette {
+            panel: rgba(0.27, 0.31, 0.35, 0.94),
+            edge: rgba(0.50, 0.56, 0.62, 1.0),
+            button: rgba(0.35, 0.40, 0.45, 1.0),
+            accent: rgba(0.90, 0.56, 0.22, 1.0),
+            ink: rgba(0.10, 0.07, 0.04, 1.0),
+            text: rgba(0.95, 0.95, 0.92, 1.0),
+            warn: rgba(1.0, 0.78, 0.35, 1.0),
+            danger: rgba(1.0, 0.45, 0.40, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.35),
+            fonts: SANS,
+            weight: 500,
+            radius: 5,
+            border: 1,
+            card: ("The Postwar Boom", "Families want houses, cars and highways"),
+        },
+        // Modern: clean dark slate with a blue highlight.
+        _ => UiPalette {
+            panel: rgba(0.10, 0.12, 0.15, 0.94),
+            edge: rgba(0.22, 0.26, 0.31, 1.0),
+            button: rgba(0.16, 0.19, 0.23, 1.0),
+            accent: rgba(0.24, 0.52, 0.95, 1.0),
+            ink: rgba(1.0, 1.0, 1.0, 1.0),
+            text: rgba(0.88, 0.91, 0.95, 1.0),
+            warn: rgba(1.0, 0.75, 0.30, 1.0),
+            danger: rgba(1.0, 0.42, 0.40, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.4),
+            fonts: SANS,
+            weight: 400,
+            radius: 6,
+            border: 1,
+            card: ("The Modern City", "Renewal, freeways and the suburbs"),
+        },
     }
+}
+
+/// Which UI palette the world is in.
+fn ui_era(w: &World) -> usize {
+    w.era() as usize
 }
 
 /// A tool's icon as a texture (white, tinted by the theme).
@@ -265,39 +342,48 @@ fn tool_icon(k: usize) -> Gd<godot::classes::ImageTexture> {
     godot::classes::ImageTexture::create_from_image(&img).expect("icon texture")
 }
 
-fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
+fn era_theme(k: usize) -> Gd<godot::classes::Theme> {
+    let p = palette(k);
     let mut theme = godot::classes::Theme::new_gd();
     let mut font = godot::classes::SystemFont::new_gd();
-    let names: PackedStringArray = ["Noto Serif", "DejaVu Serif", "Liberation Serif", "serif"].iter().map(|s| GString::from(*s)).collect();
+    let names: PackedStringArray = p.fonts.iter().map(|s| GString::from(*s)).collect();
     font.set_font_names(&names);
-    let p = palette(motor);
     font.set_font_weight(p.weight);
     theme.set_default_font(&font);
     theme.set_default_font_size(15);
-    let UiPalette { panel, edge, button, accent, ink, text, .. } = p;
-    for name in ["icon_normal_color", "icon_hover_color", "icon_focus_color"] {
-        theme.set_color(name, "Button", text);
-    }
-    theme.set_color("icon_pressed_color", "Button", ink);
-    theme.set_color("icon_hover_pressed_color", "Button", ink);
-    theme.set_color("icon_disabled_color", "Button", text.darkened(0.5));
-    theme.set_stylebox("panel", "PanelContainer", &style(panel, edge, 2, 5, 8.0));
-    theme.set_stylebox("normal", "Button", &style(button, edge.darkened(0.45), 1, 3, 5.0));
-    theme.set_stylebox("hover", "Button", &style(button.lightened(0.15), edge, 1, 3, 5.0));
-    theme.set_stylebox("pressed", "Button", &style(accent, edge, 1, 3, 5.0));
-    theme.set_stylebox("hover_pressed", "Button", &style(accent.lightened(0.1), edge, 1, 3, 5.0));
+    let UiPalette { panel, edge, button, accent, ink, text, shadow, radius, border, .. } = p;
+    theme.set_stylebox("panel", "PanelContainer", &style(panel, edge, border, radius + 2, 8.0));
+    theme.set_stylebox("normal", "Button", &style(button, edge.lerp(button, 0.45), 1, radius, 5.0));
+    theme.set_stylebox("hover", "Button", &style(button.lerp(accent, 0.25), edge, 1, radius, 5.0));
+    theme.set_stylebox("pressed", "Button", &style(accent, edge, 1, radius, 5.0));
+    theme.set_stylebox("hover_pressed", "Button", &style(accent.lerp(button, 0.15), edge, 1, radius, 5.0));
+    theme.set_stylebox("disabled", "Button", &style(button.lerp(panel, 0.6), edge.lerp(panel, 0.6), 1, radius, 5.0));
     theme.set_stylebox("focus", "Button", &godot::classes::StyleBoxEmpty::new_gd());
     for name in ["font_color", "font_hover_color", "font_focus_color"] {
         theme.set_color(name, "Button", text);
     }
     theme.set_color("font_pressed_color", "Button", ink);
     theme.set_color("font_hover_pressed_color", "Button", ink);
+    theme.set_color("font_disabled_color", "Button", text.lerp(panel, 0.55));
+    for name in ["icon_normal_color", "icon_hover_color", "icon_focus_color"] {
+        theme.set_color(name, "Button", text);
+    }
+    theme.set_color("icon_pressed_color", "Button", ink);
+    theme.set_color("icon_hover_pressed_color", "Button", ink);
+    theme.set_color("icon_disabled_color", "Button", text.lerp(panel, 0.55));
     theme.set_color("font_color", "Label", text);
-    theme.set_color("font_shadow_color", "Label", rgba(0.0, 0.0, 0.0, 0.5));
+    theme.set_color("font_shadow_color", "Label", shadow);
     theme.set_constant("shadow_offset_x", "Label", 1);
     theme.set_constant("shadow_offset_y", "Label", 1);
     theme.set_constant("separation", "HBoxContainer", 4);
     theme.set_constant("separation", "VBoxContainer", 6);
+    theme.set_stylebox("panel", "TooltipPanel", &style(panel, edge, 1, radius, 6.0));
+    // Side panel section headers: flat, in the text colour open or shut.
+    theme.set_type_variation("SectionHead", "Button");
+    for name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"] {
+        theme.set_color(name, "SectionHead", text);
+    }
+    theme.set_color("font_color", "TooltipLabel", text);
     theme
 }
 
@@ -405,7 +491,21 @@ pub struct EraCity {
     keep_preview: bool,
     burning_before: usize,
     side: Option<Gd<PanelContainer>>,
-    ui_motor: bool,
+    /// The era whose palette the UI wears (see `ui_era`).
+    ui_era: usize,
+    /// The era title card: seconds into it (None when not showing).
+    era_card_t: Option<f32>,
+    era_card: Option<Gd<PanelContainer>>,
+    era_card_labels: Vec<Gd<Label>>,
+    era_fade: Option<Gd<godot::classes::ColorRect>>,
+    /// Collapsible side panel sections: header button, content, title.
+    sections: Vec<(Gd<Button>, Gd<Control>, &'static str)>,
+    bottom_bar: Option<Gd<PanelContainer>>,
+    tip_panel: Option<Gd<PanelContainer>>,
+    /// The mouse has moved (edge scrolling waits for it, so scripted
+    /// screenshots don't drift).
+    mouse_seen: Option<Vector2>,
+    mouse_moved: bool,
     /// Time of day in hours, and whether it runs (K toggles).
     tod: f32,
     day_cycle: bool,
@@ -473,7 +573,16 @@ impl INode3D for EraCity {
             keep_preview: false,
             burning_before: 0,
             side: None,
-            ui_motor: false,
+            ui_era: 0,
+            era_card_t: None,
+            era_card: None,
+            era_card_labels: Vec::new(),
+            era_fade: None,
+            sections: Vec::new(),
+            bottom_bar: None,
+            tip_panel: None,
+            mouse_seen: None,
+            mouse_moved: false,
             tod: 11.0,
             day_cycle: true,
             sun: None,
@@ -530,6 +639,12 @@ impl INode3D for EraCity {
                 self.hover = Some((p[2], p[3]));
                 self.keep_preview = true;
             }
+        }
+        self.apply_theme(ui_era(&self.world));
+        // --card: play the era's title card (for screenshots, with --shot-frames).
+        if args.iter().any(|a| a == "--card") {
+            self.ui_era = usize::MAX;
+            self.era_card_t = Some(0.0);
         }
         // Stage the books for screenshots: --money N (then a month passes).
         if let Some(m) = arg("--money").and_then(|s| s.parse::<f64>().ok()) {
@@ -641,7 +756,8 @@ impl INode3D for EraCity {
             self.new_game(42, args.iter().any(|a| a == "--demo"));
         }
         if let Some(path) = arg("--shot") {
-            self.shot = Some((if self.selftest.is_some() { 260 } else { 30 }, path));
+            let frames = arg("--shot-frames").and_then(|s| s.parse().ok());
+            self.shot = Some((frames.unwrap_or(if self.selftest.is_some() { 260 } else { 30 }), path));
         }
     }
 
@@ -751,6 +867,8 @@ impl EraCity {
         self.terrain_key = None;
         self.reached_1930 = false;
         self.alarm_seen = finance::Alarm::Fine;
+        self.era_card_t = None;
+        self.apply_theme(ui_era(&self.world));
         self.set_speed(0);
     }
 
@@ -879,6 +997,8 @@ impl EraCity {
                 self.terrain_key = None;
                 self.reached_1930 = self.world.year() >= 1930;
                 self.alarm_seen = self.world.alarm_said;
+                self.era_card_t = None;
+                self.apply_theme(ui_era(&self.world));
                 self.set_speed(0);
                 let msg = format!("Loaded {}. Paused.", self.world.date_string());
                 self.show_toast(&msg);
@@ -1194,15 +1314,21 @@ impl EraCity {
         top.add_child(&hud);
         root.add_child(&top);
 
-        // Right panel
-        // Floats under the top bar and sizes to its content; Tab hides it.
+        // Right panel: from under the top bar down to the toolbar, scrolling
+        // when its sections don't fit; Tab hides it.
         let mut side = PanelContainer::new_alloc();
-        side.set_anchors_preset(LayoutPreset::TOP_RIGHT);
-        side.set_h_grow_direction(GrowDirection::BEGIN);
-        side.set_offset(godot::builtin::Side::TOP, 50.0);
+        side.set_anchor(godot::builtin::Side::LEFT, 1.0);
+        side.set_anchor(godot::builtin::Side::RIGHT, 1.0);
+        side.set_anchor(godot::builtin::Side::TOP, 0.0);
+        side.set_anchor(godot::builtin::Side::BOTTOM, 1.0);
+        side.set_offset(godot::builtin::Side::LEFT, -346.0);
         side.set_offset(godot::builtin::Side::RIGHT, -6.0);
-        side.set_custom_minimum_size(Vector2::new(290.0, 0.0));
+        side.set_offset(godot::builtin::Side::TOP, 50.0);
+        side.set_offset(godot::builtin::Side::BOTTOM, -100.0);
+        let mut scroll = godot::classes::ScrollContainer::new_alloc();
+        scroll.set_horizontal_scroll_mode(godot::classes::scroll_container::ScrollMode::DISABLED);
         let mut col = VBoxContainer::new_alloc();
+        col.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
         let mut speeds = HBoxContainer::new_alloc();
         let speed_group = ButtonGroup::new_gd();
         for t in ["Pause (Space)", "1x  [", "3x  ]"] {
@@ -1223,10 +1349,11 @@ impl EraCity {
         }
         col.add_child(&files);
         // The town's books and the levers to mend them.
+        let mut budget_box = VBoxContainer::new_alloc();
         let mut budget = label("", 13);
         budget.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        budget.set_custom_minimum_size(Vector2::new(280.0, 0.0));
-        col.add_child(&budget);
+        budget.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        budget_box.add_child(&budget);
         self.budget_label = Some(budget);
         let mut levers = HBoxContainer::new_alloc();
         for (text, method, tip) in [
@@ -1243,8 +1370,8 @@ impl EraCity {
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
             levers.add_child(&b);
         }
-        col.add_child(&levers);
-        col.add_child(&label("Overlays", 15));
+        budget_box.add_child(&levers);
+        self.add_section(&mut col, "Budget", budget_box.upcast());
         let mut grid = GridContainer::new_alloc();
         grid.set_columns(2);
         let mut ov_group = ButtonGroup::new_gd();
@@ -1255,20 +1382,21 @@ impl EraCity {
             self.overlay_buttons.push(b);
             let _ = k;
         }
-        col.add_child(&grid);
+        self.add_section(&mut col, "Overlays", grid.upcast());
         let mut info = label("", 14);
         info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        info.set_custom_minimum_size(Vector2::new(280.0, 0.0));
-        col.add_child(&info);
+        info.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        self.add_section(&mut col, "Town", info.clone().upcast());
         let mut hover_info = label("", 14);
         hover_info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        hover_info.set_custom_minimum_size(Vector2::new(280.0, 0.0));
-        col.add_child(&hover_info);
+        hover_info.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        self.add_section(&mut col, "Tile", hover_info.clone().upcast());
         let mut log = label("", 12);
         log.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        log.set_custom_minimum_size(Vector2::new(280.0, 0.0));
-        col.add_child(&log);
-        side.add_child(&col);
+        log.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        self.add_section(&mut col, "Log", log.clone().upcast());
+        scroll.add_child(&col);
+        side.add_child(&scroll);
         root.add_child(&side);
         self.side = Some(side);
 
@@ -1284,15 +1412,37 @@ impl EraCity {
             b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
             b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
             b.set_tooltip_text(Tool::ALL[k].name());
-            tools.add_child(&b);
             self.tool_buttons.push(b);
+        }
+        // Grouped: building, zoning, services, clearing; a caption over each.
+        for (g, (title, members)) in TOOL_GROUPS.iter().enumerate() {
+            if g > 0 {
+                tools.add_child(&godot::classes::VSeparator::new_alloc());
+            }
+            let mut gcol = VBoxContainer::new_alloc();
+            gcol.add_theme_constant_override("separation", 1);
+            let mut cap = label(title, 11);
+            cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+            gcol.add_child(&cap);
+            let mut row = HBoxContainer::new_alloc();
+            for &k in members.iter() {
+                row.add_child(&self.tool_buttons[k]);
+            }
+            gcol.add_child(&row);
+            tools.add_child(&gcol);
         }
         bottom.add_child(&tools);
         root.add_child(&bottom);
+        self.bottom_bar = Some(bottom);
 
-        // Tooltip and toast
+        // Tooltip (in its own panel, readable over any ground) and toast
+        let mut tip_panel = PanelContainer::new_alloc();
+        tip_panel.set_mouse_filter(MouseFilter::IGNORE);
         let tip = label("", 14);
-        root.add_child(&tip);
+        tip_panel.add_child(&tip);
+        tip_panel.set_visible(false);
+        root.add_child(&tip_panel);
+        self.tip_panel = Some(tip_panel);
         let mut toast_panel = PanelContainer::new_alloc();
         toast_panel.set_custom_minimum_size(Vector2::new(640.0, 0.0));
         toast_panel.set_mouse_filter(MouseFilter::IGNORE);
@@ -1330,7 +1480,30 @@ impl EraCity {
         offer.set_visible(false);
         root.add_child(&offer);
         self.offer_panel = Some(offer);
-        root.set_theme(&era_theme(false));
+        // The era title card, over a full-screen fade.
+        let mut fade = godot::classes::ColorRect::new_alloc();
+        fade.set_anchors_preset(LayoutPreset::FULL_RECT);
+        fade.set_mouse_filter(MouseFilter::IGNORE);
+        fade.set_color(rgba(0.0, 0.0, 0.0, 0.0));
+        fade.set_visible(false);
+        root.add_child(&fade);
+        self.era_fade = Some(fade);
+        let mut card = PanelContainer::new_alloc();
+        card.set_mouse_filter(MouseFilter::IGNORE);
+        card.set_custom_minimum_size(Vector2::new(620.0, 0.0));
+        let mut ccol = VBoxContainer::new_alloc();
+        for size in [20, 44, 18] {
+            let mut l = label("", size);
+            l.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+            l.set_custom_minimum_size(Vector2::new(600.0, 0.0));
+            ccol.add_child(&l);
+            self.era_card_labels.push(l);
+        }
+        card.add_child(&ccol);
+        card.set_visible(false);
+        root.add_child(&card);
+        self.era_card = Some(card);
+        root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
         self.base_mut().add_child(&layer);
@@ -1345,6 +1518,67 @@ impl EraCity {
     }
 
     // ------------------------------------------------------------ input
+
+    /// Put on era `k`'s skin.
+    fn apply_theme(&mut self, k: usize) {
+        self.ui_era = k;
+        if let Some(r) = self.ui_root.as_mut() {
+            r.set_theme(&era_theme(k));
+        }
+        for (head, _, _) in self.sections.iter_mut() {
+            head.set_theme_type_variation("SectionHead");
+        }
+    }
+
+    /// The era title card: the screen dims, the card comes up with the
+    /// era's name, the UI changes skin behind it, and it all fades away.
+    fn era_card_step(&mut self, dt: f32) {
+        const IN: f32 = 0.7;
+        const HOLD: f32 = 2.6;
+        const OUT: f32 = 1.0;
+        let Some(t) = self.era_card_t else { return };
+        let t = t + dt;
+        let era = ui_era(&self.world);
+        if t >= IN && self.ui_era != era {
+            self.apply_theme(era);
+            let p = palette(era);
+            let texts = [self.world.year().to_string(), p.card.0.to_string(), p.card.1.to_string()];
+            for (l, txt) in self.era_card_labels.iter_mut().zip(texts) {
+                l.set_text(&txt);
+            }
+        }
+        let a = if t < IN { t / IN } else if t < IN + HOLD { 1.0 } else { (1.0 - (t - IN - HOLD) / OUT).max(0.0) };
+        let done = t >= IN + HOLD + OUT;
+        let vp = self.base().get_viewport().map(|v| v.get_visible_rect().size).unwrap_or(Vector2::new(1600.0, 900.0));
+        if let Some(f) = self.era_fade.as_mut() {
+            f.set_visible(!done);
+            f.set_color(rgba(0.0, 0.0, 0.0, 0.55 * a));
+        }
+        if let Some(c) = self.era_card.as_mut() {
+            c.set_visible(!done && t >= IN);
+            c.set_modulate(Color::from_rgba(1.0, 1.0, 1.0, a));
+            c.reset_size();
+            let sz = c.get_size();
+            c.set_position(Vector2::new((vp.x - sz.x) / 2.0, (vp.y - sz.y) / 2.5));
+        }
+        self.era_card_t = if done { None } else { Some(t) };
+    }
+
+    /// A collapsible section of the side panel: a header button over its content.
+    fn add_section(&mut self, col: &mut Gd<VBoxContainer>, title: &'static str, content: Gd<Control>) {
+        let mut head = Button::new_alloc();
+        head.set_toggle_mode(true);
+        head.set_pressed_no_signal(true);
+        head.set_flat(true);
+        head.set_text_alignment(godot::global::HorizontalAlignment::LEFT);
+        head.add_theme_font_size_override("font_size", 15);
+        head.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        head.set_theme_type_variation("SectionHead");
+        head.set_text(&format!("▾ {title}"));
+        col.add_child(&head);
+        col.add_child(&content);
+        self.sections.push((head, content, title));
+    }
 
     fn select_tool(&mut self, k: usize) {
         self.synth.play(sound::Sfx::Click);
@@ -1445,6 +1679,13 @@ impl EraCity {
 
     /// Follow button presses (toggle groups) made with the mouse.
     fn poll_ui(&mut self) {
+        for (head, content, title) in self.sections.iter_mut() {
+            let open = head.is_pressed();
+            if content.is_visible() != open {
+                content.set_visible(open);
+                head.set_text(&format!("{} {title}", if open { "▾" } else { "▸" }));
+            }
+        }
         let tool_now = self.tool_buttons.iter().position(|b| b.is_pressed());
         let cur = Tool::ALL.iter().position(|x| *x == self.tool);
         if tool_now.is_some() && tool_now != cur {
@@ -1479,6 +1720,25 @@ impl EraCity {
         }
         if input.is_key_pressed(Key::RIGHT) {
             self.target += right * sp;
+        }
+        // Edge scrolling: the map moves when the mouse is near the window's
+        // edge (once the mouse has moved, and while the window has focus).
+        if let Some(vp) = self.base().get_viewport() {
+            let m = vp.get_mouse_position();
+            let size = vp.get_visible_rect().size;
+            if self.mouse_seen.is_some_and(|p| p.distance_to(m) > 2.0) {
+                self.mouse_moved = true;
+            }
+            self.mouse_seen = Some(m);
+            let focused = self.base().get_window().is_some_and(|w| w.has_focus());
+            let inside = m.x >= 0.0 && m.y >= 0.0 && m.x < size.x && m.y < size.y;
+            if self.mouse_moved && focused && inside && !self.orbiting && !self.panning && self.tour.is_none() {
+                const EDGE: f32 = 12.0;
+                let push = |d: f32| ((EDGE - d) / EDGE).clamp(0.0, 1.0);
+                let (l, r) = (push(m.x), push(size.x - 1.0 - m.x));
+                let (t, b) = (push(m.y), push(size.y - 1.0 - m.y));
+                self.target += (right * (r - l) + fwd * (t - b)) * sp * 1.2;
+            }
         }
         if input.is_key_pressed(Key::COMMA) {
             self.yaw += 1.5 * dt;
@@ -1822,12 +2082,10 @@ impl EraCity {
     }
 
     fn update_ui(&mut self, dt: f32) {
-        let motor = self.world.era2();
-        if motor != self.ui_motor {
-            self.ui_motor = motor;
-            if let Some(r) = self.ui_root.as_mut() {
-                r.set_theme(&era_theme(motor));
-            }
+        // A new era: the title card comes up and the UI changes its skin.
+        let era = ui_era(&self.world);
+        if era != self.ui_era && self.era_card_t.is_none() {
+            self.era_card_t = Some(0.0);
         }
         let w = &self.world;
         let st = &w.stats;
@@ -1928,12 +2186,13 @@ impl EraCity {
         }
         let budget = budget_text(w);
         let alarm = w.alarm();
+        let pal = palette(self.ui_era);
         if let Some(l) = self.budget_label.as_mut() {
             l.set_text(&budget);
             let c = match alarm {
-                finance::Alarm::Fine => Color::from_rgb(0.92, 0.92, 0.88),
-                finance::Alarm::Falling => Color::from_rgb(1.0, 0.8, 0.35),
-                _ => Color::from_rgb(1.0, 0.45, 0.4),
+                finance::Alarm::Fine => pal.text,
+                finance::Alarm::Falling => pal.warn,
+                _ => pal.danger,
             };
             l.add_theme_color_override("font_color", c);
         }
@@ -1941,10 +2200,10 @@ impl EraCity {
             // Flash the top bar while the creditors' notice runs.
             let flash = alarm == finance::Alarm::Notice && (self.clock * 2.0).fract() < 0.5;
             let c = match alarm {
-                finance::Alarm::Fine => Color::from_rgb(1.0, 1.0, 1.0),
-                finance::Alarm::Falling => Color::from_rgb(1.0, 0.85, 0.45),
-                _ if flash => Color::from_rgb(1.0, 1.0, 1.0),
-                _ => Color::from_rgb(1.0, 0.5, 0.45),
+                finance::Alarm::Fine => pal.text,
+                finance::Alarm::Falling => pal.warn,
+                _ if flash => pal.text,
+                _ => pal.danger,
             };
             l.add_theme_color_override("font_color", c);
         }
@@ -1956,7 +2215,11 @@ impl EraCity {
         }
         if let Some(l) = self.tip.as_mut() {
             l.set_text(&tip);
-            l.set_position(mouse + Vector2::new(18.0, 10.0));
+        }
+        if let Some(p) = self.tip_panel.as_mut() {
+            p.set_visible(!tip.is_empty());
+            p.reset_size();
+            p.set_position(mouse + Vector2::new(18.0, 12.0));
         }
         self.toast_left -= dt;
         let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
@@ -1981,11 +2244,24 @@ impl EraCity {
                 p.set_visible(false);
             }
         }
-        // Grey out locked tools
-        let locked: Vec<bool> = Tool::ALL.iter().map(|t| self.world.tool_locked(*t).is_some()).collect();
-        for (b, l) in self.tool_buttons.iter_mut().zip(locked) {
-            b.set_modulate(if l { Color::from_rgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE });
+        // Grey out locked tools; hovering one says why.
+        let locked: Vec<Option<String>> = Tool::ALL.iter().map(|t| self.world.tool_locked(*t)).collect();
+        for (k, (b, l)) in self.tool_buttons.iter_mut().zip(locked).enumerate() {
+            b.set_modulate(if l.is_some() { Color::from_rgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE });
+            let tip = match &l {
+                Some(why) => format!("{}: locked. {why}", Tool::ALL[k].name()),
+                None => Tool::ALL[k].name().to_string(),
+            };
+            if b.get_tooltip_text().to_string() != tip {
+                b.set_tooltip_text(&tip);
+            }
         }
+        // The side panel stops above the toolbar.
+        let bar = self.bottom_bar.as_ref().map(|b| b.get_size().y).unwrap_or(90.0);
+        if let Some(side) = self.side.as_mut() {
+            side.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
+        }
+        self.era_card_step(dt);
     }
 }
 

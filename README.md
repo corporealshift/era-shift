@@ -13,7 +13,7 @@ and the same procedural low-poly models:
 - **Godot 4** (`godot/`): the real-engine build. A Rust GDExtension
   (`godot-ext/`, via [gdext](https://godot-rust.github.io)) owns the sim and
   builds the scene, camera, HUD and animation, with real lights, shadows,
-  sky and SSAO. It needs Godot 4.5 or newer; see below.
+  sky, SSAO and animated water. It needs Godot 4.5 or newer; see below.
 
 ## Run
 
@@ -38,6 +38,13 @@ godot --path godot -- --demo --skip-to 1920 --shot /tmp/city.png   # screenshot 
 ```
 
 The Godot build has the same tools, keys and overlays as the macroquad build.
+Tested with Godot 4.7.2 (Forward+, Vulkan). `-- --selftest` plays the start
+of a new game purely through injected key and mouse events (depot, streets,
+zoning, clicking the 3x button, toggling an overlay) and prints what the sim
+did, which is a quick check that picking and the HUD still work.
+
+Other flags after `--`: `--seed N`, `--skip-to YEAR`, `--overlay N` (0-9),
+`--view yaw,pitch,dist,x,z`, `--shot file.png`.
 
 The first build takes about a minute. Other flags: `--seed N`, plus
 `--skip-to YEAR`, `--overlay Q..U` and `--shot out.png` (fast-forward,

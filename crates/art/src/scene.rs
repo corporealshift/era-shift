@@ -178,7 +178,7 @@ impl SceneState {
             if t.building.is_none() && t.burn > 12 {
                 let f = 0.8 + 0.25 * (time * 9.0 + i as f32).sin() + 0.1 * (time * 23.0).sin();
                 let mut fl = Instance::new(Model::Flame, c, time * 0.7);
-                fl.scale = [f * 1.6, f * 1.8, f * 1.6];
+                fl.scale = [f * 2.4, f * 2.8, f * 2.4];
                 out.push(fl);
                 for k in 0..3 {
                     let ph = (time * 0.4 + k as f32 / 3.0).fract();

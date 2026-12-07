@@ -30,6 +30,30 @@ struct EraShiftExtension;
 #[gdextension]
 unsafe impl ExtensionLibrary for EraShiftExtension {}
 
+const WATER_SHADER: &str = r#"
+shader_type spatial;
+render_mode specular_schlick_ggx;
+
+float wave(vec2 p, float t) {
+    return sin(p.x * 1.3 + p.y * 0.4 + t * 1.1) * 0.45 + sin(p.y * 1.9 - p.x * 0.7 - t * 0.8) * 0.35
+         + sin((p.x - p.y) * 4.3 + t * 1.9) * 0.12 + sin((p.x * 0.6 + p.y) * 7.1 - t * 2.3) * 0.08;
+}
+
+void fragment() {
+    vec2 p = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
+    float t = TIME;
+    float e = 0.05;
+    float h = wave(p, t);
+    vec3 n = normalize(vec3(h - wave(p + vec2(e, 0.0), t), e * 9.0, h - wave(p + vec2(0.0, e), t)));
+    NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+    float sparkle = smoothstep(0.75, 1.0, wave(p * 2.7, t * 1.3));
+    ALBEDO = mix(vec3(0.03, 0.13, 0.24), vec3(0.08, 0.24, 0.36), 0.5 + 0.5 * h) + sparkle * 0.04;
+    ROUGHNESS = 0.3;
+    METALLIC = 0.0;
+    SPECULAR = 0.35;
+}
+"#;
+
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
 const TOOL_KEYS: [Key; 16] = [
     Key::KEY_1,
@@ -149,12 +173,15 @@ pub struct EraCity {
     log: Option<Gd<Label>>,
     tip: Option<Gd<Label>>,
     toast: Option<Gd<Label>>,
+    toast_panel: Option<Gd<PanelContainer>>,
     toast_left: f32,
     tool_buttons: Vec<Gd<Button>>,
     overlay_buttons: Vec<Gd<Button>>,
     speed_buttons: Vec<Gd<Button>>,
     // screenshots: (frames left, path)
     shot: Option<(u32, String)>,
+    // --selftest: frame counter of the scripted input run
+    selftest: Option<u32>,
 }
 
 #[godot_api]
@@ -192,11 +219,13 @@ impl INode3D for EraCity {
             log: None,
             tip: None,
             toast: None,
+            toast_panel: None,
             toast_left: 0.0,
             tool_buttons: Vec::new(),
             overlay_buttons: Vec::new(),
             speed_buttons: Vec::new(),
             shot: None,
+            selftest: None,
         }
     }
 
@@ -228,14 +257,18 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3], 0.0, p[4]);
             }
         }
+        if args.iter().any(|a| a == "--selftest") {
+            self.selftest = Some(0);
+        }
         if let Some(path) = arg("--shot") {
-            self.shot = Some((30, path));
+            self.shot = Some((if self.selftest.is_some() { 260 } else { 30 }, path));
         }
     }
 
     fn process(&mut self, delta: f64) {
         let dt = (delta as f32).min(0.1);
         self.clock += dt;
+        self.selftest_step();
         self.poll_ui();
         self.camera_keys(dt);
         self.step(dt);
@@ -342,6 +375,107 @@ impl EraCity {
 }
 
 impl EraCity {
+    // ------------------------------------------------------------ self test
+
+    /// Queue an input event through the viewport, as if from the OS. Deferred,
+    /// because the viewport calls straight back into this node.
+    fn push(&mut self, ev: Gd<InputEvent>) {
+        if let Some(mut vp) = self.base().get_viewport() {
+            vp.call_deferred("push_input", &[ev.to_variant()]);
+        }
+    }
+
+    fn push_key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            let mut k = InputEventKey::new_gd();
+            k.set_keycode(key);
+            k.set_pressed(pressed);
+            self.push(k.upcast());
+        }
+    }
+
+    fn push_mouse(&mut self, at: Vector2, pressed: bool) {
+        let mut m = InputEventMouseMotion::new_gd();
+        m.set_position(at);
+        m.set_global_position(at);
+        self.push(m.upcast());
+        let mut b = InputEventMouseButton::new_gd();
+        b.set_button_index(MouseButton::LEFT);
+        b.set_position(at);
+        b.set_global_position(at);
+        b.set_pressed(pressed);
+        self.push(b.upcast());
+    }
+
+    fn tile_screen(&self, x: usize, y: usize) -> Vector2 {
+        self.camera.as_ref().map(|c| c.unproject_position(Vector3::new(x as f32 + 0.5, 0.0, y as f32 + 0.5))).unwrap_or(Vector2::ZERO)
+    }
+
+    fn drag_tiles(&mut self, a: (usize, usize), b: (usize, usize)) {
+        let (pa, pb) = (self.tile_screen(a.0, a.1), self.tile_screen(b.0, b.1));
+        self.push_mouse(pa, true);
+        self.push_mouse(pb, false);
+    }
+
+    fn count(&self, pred: impl Fn(&Tile) -> bool) -> usize {
+        self.world.tiles.iter().filter(|t| pred(t)).count()
+    }
+
+    fn report(&self, what: &str) {
+        godot_print!(
+            "[selftest] {what}: money ${:.0}, roads {}, depots {}, home lots {}, tool {}, overlay {:?}, speed {}, month {}",
+            self.world.money,
+            self.count(|t| t.kind == Kind::Road),
+            self.count(|t| t.kind == Kind::Depot),
+            self.count(|t| t.kind == Kind::Lot(Zone::Res)),
+            self.tool.name(),
+            self.overlay,
+            self.speed,
+            self.world.month
+        );
+    }
+
+    /// Scripted game start driven only by input events: depot, streets and
+    /// homes placed by mouse drags, overlay by key, speed by clicking the HUD.
+    fn selftest_step(&mut self) {
+        let Some(f) = self.selftest else { return };
+        self.selftest = Some(f + 1);
+        self.target = Vector3::new(30.0, 0.0, 28.0);
+        self.dist = 26.0;
+        match f {
+            10 => self.report("start"),
+            12 => self.push_key(Key::KEY_3),
+            16 => self.drag_tiles((30, 25), (30, 25)),
+            20 => self.report("after depot click"),
+            22 => self.push_key(Key::KEY_1),
+            26 => self.drag_tiles((30, 24), (30, 21)),
+            30 => self.drag_tiles((30, 27), (30, 33)),
+            32 => self.drag_tiles((26, 30), (34, 30)),
+            36 => self.report("after road drags"),
+            38 => self.push_key(Key::KEY_5),
+            42 => self.drag_tiles((31, 27), (34, 29)),
+            44 => self.drag_tiles((26, 31), (29, 33)),
+            46 => self.drag_tiles((31, 31), (34, 33)),
+            50 => self.report("after zoning"),
+            52 => self.push_key(Key::KEY_7),
+            56 => self.drag_tiles((26, 27), (29, 29)),
+            58 => self.push_key(Key::KEY_6),
+            60 => self.drag_tiles((31, 21), (33, 24)),
+            64 => {
+                let at = self.speed_buttons.get(2).map(|b| b.get_global_rect().center());
+                if let Some(at) = at {
+                    self.push_mouse(at, true);
+                    self.push_mouse(at, false);
+                }
+            }
+            70 => self.report("after clicking 3x"),
+            72 => self.push_key(Key::T),
+            76 => self.report("after T"),
+            250 => self.report("end"),
+            _ => {}
+        }
+    }
+
     // ------------------------------------------------------------ setup
 
     fn build_environment(&mut self) {
@@ -383,6 +517,20 @@ impl EraCity {
         terrain.set_material_override(&mat);
         self.base_mut().add_child(&terrain);
         self.terrain_node = Some(terrain);
+        // Animated sea: one plane just above the baked water. Land sits higher
+        // and hides it, so it only shows over the sea and the harbour.
+        let mut shader = godot::classes::Shader::new_gd();
+        shader.set_code(WATER_SHADER);
+        let mut wmat = godot::classes::ShaderMaterial::new_gd();
+        wmat.set_shader(&shader);
+        let mut plane = godot::classes::PlaneMesh::new_gd();
+        plane.set_size(Vector2::new(600.0, 600.0));
+        let mut water = MeshInstance3D::new_alloc();
+        water.set_mesh(&plane);
+        water.set_material_override(&wmat);
+        water.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+        water.set_position(Vector3::new(W as f32 / 2.0, terrain::WATER_Y + 0.015, H as f32 / 2.0));
+        self.base_mut().add_child(&water);
         let mut around = MeshInstance3D::new_alloc();
         around.set_mesh(&to_array_mesh(&terrain::surroundings()));
         around.set_material_override(&mat);
@@ -493,12 +641,16 @@ impl EraCity {
         // Tooltip and toast
         let tip = label("", 14);
         root.add_child(&tip);
-        let mut toast = label("", 20);
-        toast.set_anchors_preset(LayoutPreset::CENTER_TOP);
-        toast.set_position(Vector2::new(200.0, 80.0));
+        let mut toast_panel = PanelContainer::new_alloc();
+        toast_panel.set_custom_minimum_size(Vector2::new(640.0, 0.0));
+        toast_panel.set_mouse_filter(MouseFilter::IGNORE);
+        let mut toast = label("", 18);
         toast.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        toast.set_custom_minimum_size(Vector2::new(700.0, 0.0));
-        root.add_child(&toast);
+        toast.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+        toast.set_custom_minimum_size(Vector2::new(620.0, 0.0));
+        toast_panel.add_child(&toast);
+        root.add_child(&toast_panel);
+        self.toast_panel = Some(toast_panel);
 
         layer.add_child(&root);
         self.base_mut().add_child(&layer);
@@ -731,7 +883,10 @@ impl EraCity {
     fn show_toast(&mut self, msg: &str) {
         if let Some(t) = self.toast.as_mut() {
             t.set_text(msg);
-            t.set_visible(true);
+        }
+        if let Some(p) = self.toast_panel.as_mut() {
+            p.set_visible(true);
+            p.reset_size();
         }
         self.toast_left = 3.0 + msg.len() as f32 / 25.0;
     }
@@ -817,10 +972,13 @@ impl EraCity {
             l.set_position(mouse + Vector2::new(18.0, 10.0));
         }
         self.toast_left -= dt;
-        if self.toast_left <= 0.0
-            && let Some(t) = self.toast.as_mut()
-        {
-            t.set_visible(false);
+        let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
+        if let Some(p) = self.toast_panel.as_mut() {
+            p.reset_size();
+            p.set_position(Vector2::new(((vw - 300.0 - 640.0) / 2.0).max(0.0), 46.0));
+            if self.toast_left <= 0.0 {
+                p.set_visible(false);
+            }
         }
         // Grey out locked tools
         let locked: Vec<bool> = Tool::ALL.iter().map(|t| self.world.tool_locked(*t).is_some()).collect();

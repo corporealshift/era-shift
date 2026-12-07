@@ -135,9 +135,9 @@ fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
     theme.set_default_font(&font);
     theme.set_default_font_size(15);
     let (panel, edge, button, accent, ink, text) = if motor {
-        (rgba(0.10, 0.12, 0.13, 0.90), rgba(0.62, 0.68, 0.70, 1.0), rgba(0.17, 0.20, 0.22, 1.0), rgba(0.22, 0.62, 0.62, 1.0), rgba(0.04, 0.08, 0.08, 1.0), rgba(0.90, 0.94, 0.93, 1.0))
+        (rgba(0.10, 0.12, 0.13, 0.84), rgba(0.62, 0.68, 0.70, 1.0), rgba(0.17, 0.20, 0.22, 1.0), rgba(0.22, 0.62, 0.62, 1.0), rgba(0.04, 0.08, 0.08, 1.0), rgba(0.90, 0.94, 0.93, 1.0))
     } else {
-        (rgba(0.15, 0.10, 0.07, 0.90), rgba(0.74, 0.58, 0.30, 1.0), rgba(0.26, 0.18, 0.12, 1.0), rgba(0.78, 0.62, 0.30, 1.0), rgba(0.14, 0.09, 0.04, 1.0), rgba(0.96, 0.90, 0.76, 1.0))
+        (rgba(0.15, 0.10, 0.07, 0.84), rgba(0.74, 0.58, 0.30, 1.0), rgba(0.26, 0.18, 0.12, 1.0), rgba(0.78, 0.62, 0.30, 1.0), rgba(0.14, 0.09, 0.04, 1.0), rgba(0.96, 0.90, 0.76, 1.0))
     };
     theme.set_stylebox("panel", "PanelContainer", &style(panel, edge, 2, 5, 8.0));
     theme.set_stylebox("normal", "Button", &style(button, edge.darkened(0.45), 1, 3, 5.0));
@@ -242,6 +242,7 @@ pub struct EraCity {
     audio: Option<Gd<AudioStreamGeneratorPlayback>>,
     muted: bool,
     burning_before: usize,
+    side: Option<Gd<PanelContainer>>,
     ui_motor: bool,
 }
 
@@ -295,6 +296,7 @@ impl INode3D for EraCity {
             audio: None,
             muted: false,
             burning_before: 0,
+            side: None,
             ui_motor: false,
         }
     }
@@ -783,10 +785,13 @@ impl EraCity {
         root.add_child(&top);
 
         // Right panel
+        // Floats under the top bar and sizes to its content; Tab hides it.
         let mut side = PanelContainer::new_alloc();
-        side.set_anchors_preset(LayoutPreset::RIGHT_WIDE);
+        side.set_anchors_preset(LayoutPreset::TOP_RIGHT);
         side.set_h_grow_direction(GrowDirection::BEGIN);
-        side.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        side.set_offset(godot::builtin::Side::TOP, 50.0);
+        side.set_offset(godot::builtin::Side::RIGHT, -6.0);
+        side.set_custom_minimum_size(Vector2::new(290.0, 0.0));
         let mut col = VBoxContainer::new_alloc();
         let mut speeds = HBoxContainer::new_alloc();
         let speed_group = ButtonGroup::new_gd();
@@ -796,6 +801,7 @@ impl EraCity {
             self.speed_buttons.push(b);
         }
         col.add_child(&speeds);
+        col.add_child(&label("Tab hides this panel, H the whole HUD", 11));
         let mut files = HBoxContainer::new_alloc();
         for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game")] {
             let mut b = Button::new_alloc();
@@ -828,6 +834,7 @@ impl EraCity {
         col.add_child(&log);
         side.add_child(&col);
         root.add_child(&side);
+        self.side = Some(side);
 
         // Bottom toolbar
         let mut bottom = PanelContainer::new_alloc();
@@ -941,6 +948,16 @@ impl EraCity {
             self.accept_offer();
         } else if key == Key::BACKSPACE && self.world.offer.is_some() {
             self.decline_offer();
+        } else if key == Key::TAB {
+            if let Some(p) = self.side.as_mut() {
+                let v = p.is_visible();
+                p.set_visible(!v);
+            }
+        } else if key == Key::H {
+            if let Some(r) = self.ui_root.as_mut() {
+                let v = r.is_visible();
+                r.set_visible(!v);
+            }
         } else if key == Key::F8 {
             self.muted = !self.muted;
             let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
@@ -1201,7 +1218,7 @@ impl EraCity {
             if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
         );
         let hover = self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default();
-        let log: Vec<&str> = w.log.iter().rev().take(10).map(|s| s.as_str()).collect();
+        let log: Vec<&str> = w.log.iter().rev().take(7).map(|s| s.as_str()).collect();
         let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
         // Tooltip: cost and displacement of the current drag
         let tip = match (self.drag, self.hover) {

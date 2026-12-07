@@ -162,6 +162,37 @@ impl Traffic {
                 }
             }
         }
+        // Who is where, by lane, so vehicles queue instead of overlapping.
+        let lane_of = |k: VKind| match k {
+            VKind::Train => 2u8,
+            VKind::Streetcar => 1,
+            _ => 0,
+        };
+        let mut lanes: std::collections::HashMap<(u8, usize, usize), Vec<f32>> = std::collections::HashMap::new();
+        for v in &self.vehicles {
+            lanes.entry((lane_of(v.kind), v.cur, v.next)).or_default().push(v.t);
+        }
+        // Distance (in tiles) to the vehicle ahead in the same lane.
+        let gap_ahead = |v: &Vehicle| -> f32 {
+            let l = lane_of(v.kind);
+            let mut best = f32::MAX;
+            if let Some(ts) = lanes.get(&(l, v.cur, v.next)) {
+                for &t in ts {
+                    if t > v.t + 1e-4 {
+                        best = best.min(t - v.t);
+                    }
+                }
+            }
+            for ((ll, c, n), ts) in lanes.iter() {
+                if *ll == l && *c == v.next && *n != v.cur {
+                    for &t in ts {
+                        // Only those heading on, not coming back towards us.
+                        best = best.min(1.0 - v.t + t);
+                    }
+                }
+            }
+            best
+        };
         // Move.
         for k in 0..self.vehicles.len() {
             let v = self.vehicles[k].clone();
@@ -175,7 +206,17 @@ impl Traffic {
             };
             let slow = if matches!(v.kind, VKind::Train) { 1.0 } else { tile.congestion_factor().min(6.0) };
             let mut nv = v.clone();
-            nv.t += dt * base / slow;
+            let mut step = dt * base / slow;
+            if !matches!(v.kind, VKind::Train) {
+                let spacing = match v.kind {
+                    VKind::Streetcar => 0.75,
+                    VKind::Truck => 0.42,
+                    _ => 0.34,
+                };
+                let room = gap_ahead(&v) - spacing;
+                step = step.min(room.max(0.0));
+            }
+            nv.t += step;
             nv.life -= dt;
             while nv.t >= 1.0 {
                 nv.t -= 1.0;
@@ -312,6 +353,30 @@ mod tests {
         assert!(kinds.contains(&VKind::Streetcar));
         assert!(kinds.contains(&VKind::Train));
         assert!(!tr.instances().is_empty());
+    }
+
+    #[test]
+    fn traffic_queues_without_overlapping() {
+        let mut w = town();
+        while w.year() < 1925 {
+            w.tick();
+        }
+        let mut tr = Traffic::new(3);
+        for _ in 0..1200 {
+            tr.update(&w, 1.0 / 30.0);
+        }
+        let road: Vec<&Vehicle> = tr.vehicles.iter().filter(|v| matches!(v.kind, VKind::Car(_) | VKind::Truck | VKind::Wagon)).collect();
+        assert!(road.len() > 10, "some traffic: {}", road.len());
+        let mut close = 0;
+        for (a, va) in road.iter().enumerate() {
+            for vb in road.iter().skip(a + 1) {
+                if va.cur == vb.cur && va.next == vb.next && (va.t - vb.t).abs() < 0.2 {
+                    close += 1;
+                }
+            }
+        }
+        // Freshly spawned vehicles may sit close for a moment; queued ones don't.
+        assert!(close * 10 <= road.len(), "{close} overlapping pairs among {}", road.len());
     }
 
     #[test]

@@ -1850,6 +1850,18 @@ fn tile_text(w: &World, i: usize) -> String {
         s += &w.level_line(i).unwrap_or_default();
         s += "\n";
     }
+    if matches!(t.kind, Kind::Lot(Zone::Res)) {
+        use era_sim::density::*;
+        let lv = t.land_value;
+        let suits = w.home_for(i, w.era() == era_sim::Era::Motor);
+        s += &format!("Land value {:.0}%: suits {}", lv * 100.0, suits.name().to_lowercase());
+        if let Some(b) = &t.building
+            && suits.capacity() > b.kind.capacity()
+        {
+            s += " (may be rebuilt denser)";
+        }
+        s += &format!("\n  (rowhouses from {:.0}%, tenements from {:.0}%)\n", LV_ROWHOUSE * 100.0, LV_TENEMENT * 100.0);
+    }
     if t.zone().is_some() {
         s += &format!(
             "Access {:.0}%  Desirability {:.0}%\nCrime {:.0}%  Pollution {:.0}%\nPolice {:.0}%  Fire {:.0}%  School {:.0}%\n",

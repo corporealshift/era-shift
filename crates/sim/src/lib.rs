@@ -11,6 +11,7 @@ pub mod events;
 pub mod floods;
 pub mod water;
 pub mod farms;
+pub mod density;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -66,12 +67,14 @@ pub enum BKind {
     Store,
     /// A farm: farmstead or fields (see `farms::crop_of`).
     Farm,
+    /// A small house on a big lot: how a young town lives (see `density`).
+    Cottage,
 }
 
 impl BKind {
     pub fn zone(self) -> Zone {
         match self {
-            BKind::Rowhouse | BKind::Tenement | BKind::Detached | BKind::Apartment => Zone::Res,
+            BKind::Rowhouse | BKind::Tenement | BKind::Detached | BKind::Apartment | BKind::Cottage => Zone::Res,
             BKind::Mill | BKind::Factory => Zone::Ind,
             BKind::Shop | BKind::Store => Zone::Com,
             BKind::Farm => Zone::Farm,
@@ -88,19 +91,20 @@ impl BKind {
             BKind::Shop => 10,
             BKind::Store => 16,
             BKind::Farm => 8,
+            BKind::Cottage => 6,
         }
     }
     /// The era whose style this building is built in.
     pub fn era(self) -> Era {
         match self {
-            BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop | BKind::Farm => Era::Rail,
+            BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop | BKind::Farm | BKind::Cottage => Era::Rail,
             BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store => Era::Motor,
         }
     }
     /// What this building becomes when its lot is redeveloped in the next era.
     pub fn successor(self) -> Option<BKind> {
         match self {
-            BKind::Rowhouse => Some(BKind::Detached),
+            BKind::Rowhouse | BKind::Cottage => Some(BKind::Detached),
             BKind::Tenement => Some(BKind::Apartment),
             BKind::Mill => Some(BKind::Factory),
             BKind::Shop => Some(BKind::Store),
@@ -122,6 +126,7 @@ impl BKind {
             BKind::Shop => "Shop",
             BKind::Store => "Store",
             BKind::Farm => "Farm",
+            BKind::Cottage => "Cottage",
         }
     }
 }
@@ -246,6 +251,9 @@ pub struct Tile {
     /// A flood ruined this season's crop here.
     #[serde(default)]
     pub crop_lost: bool,
+    /// What the land is worth to build on (see `density`).
+    #[serde(default)]
+    pub land_value: f32,
     /// Piped water supply (0..1) and how safe it is (0..1); on roads, the
     /// mains.
     #[serde(default)]
@@ -321,6 +329,7 @@ impl Tile {
             flooded: 0,
             fouled: 0,
             crop_lost: false,
+            land_value: 0.0,
             water: 0.0,
             water_q: 0.0,
             water_tech: 0,
@@ -543,6 +552,9 @@ pub struct World {
     /// Last month's produce sales (paid in `budget`).
     #[serde(default)]
     pub food_income: f64,
+    /// Homes replaced by denser ones.
+    #[serde(default)]
+    pub infill_total: u32,
     /// A special offer waiting for the player's answer.
     #[serde(default)]
     pub offer: Option<events::Offer>,
@@ -647,6 +659,7 @@ impl World {
             epidemics_water: 0,
             farm_released: 0,
             food_income: 0.0,
+            infill_total: 0,
             offer: None,
             offers_made: Vec::new(),
             offers_taken: Vec::new(),
@@ -1369,12 +1382,14 @@ impl World {
         self.compute_services();
         self.compute_water();
         self.lot_numbers();
+        self.compute_land_value();
         self.migration(&mut st);
         self.growth();
         self.farm_month(&mut st);
         self.aging();
         self.levels();
         self.renewal();
+        self.densify();
         self.fires(&mut st);
         self.floods();
         self.water_month();
@@ -1833,6 +1848,7 @@ impl World {
                 match t.building.as_ref().map(|b| b.kind) {
                     Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
                     Some(BKind::Detached) => d += 0.05,
+                    Some(BKind::Cottage) => d += 0.03, // a yard with room for the car
                     Some(BKind::Store) if !parking => d -= 0.1 * strength,
                     _ => {}
                 }
@@ -1972,7 +1988,7 @@ impl World {
             .map(|b| b.cap as f32)
             .sum();
         let open = jobs - employed;
-        let mut res_n = (self.housing_demand / 10.0).ceil() as i32;
+        let mut res_n = (self.housing_demand / 5.0).ceil() as i32;
         let mut ind_n = (((pop - employed) + 20.0 + pop * 0.05 - open) / 40.0).ceil() as i32;
         if ind_jobs > pop * 1.3 + 40.0 {
             ind_n = 0;
@@ -1994,17 +2010,8 @@ impl World {
             let kind = match zone {
                 Zone::Res if res_n > 0 => {
                     res_n -= 1;
-                    let dense = self.frontage(i).any(|j| self.tiles[j].streetcar)
-                        || depots.iter().any(|&d| manhattan(d, i) <= 5)
-                        || within(i, 4).any(|(j, _)| {
-                            self.tiles[j].building.as_ref().is_some_and(|b| matches!(b.kind, BKind::Mill | BKind::Factory))
-                        });
-                    match (era2, dense) {
-                        (true, true) if self.car_ready(i) => BKind::Apartment,
-                        (true, _) => BKind::Detached,
-                        (false, true) => BKind::Tenement,
-                        (false, false) => BKind::Rowhouse,
-                    }
+                    // No density zoning: the land's value decides.
+                    self.home_for(i, era2)
                 }
                 Zone::Ind if ind_n > 0 => {
                     let rail_ok = depots.iter().chain(ports.iter()).any(|&d| manhattan(d, i) <= 6);

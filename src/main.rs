@@ -173,6 +173,7 @@ fn building_color(k: BKind) -> Color {
         BKind::Shop => Color::new(0.33, 0.43, 0.70, 1.0),
         BKind::Store => Color::new(0.48, 0.64, 0.88, 1.0),
         BKind::Farm => Color::new(0.82, 0.68, 0.36, 1.0),
+        BKind::Cottage => Color::new(0.90, 0.80, 0.62, 1.0),
     }
 }
 
@@ -584,7 +585,7 @@ impl Game {
                             }
                         }
                         if let Some(b) = &t.building {
-                            let inset = if b.kind == BKind::Detached { s * 0.22 } else { s * 0.08 };
+                            let inset = if matches!(b.kind, BKind::Detached | BKind::Cottage) { s * 0.22 } else { s * 0.08 };
                             let col = if b.abandoned {
                                 Color::new(0.22, 0.19, 0.17, 1.0)
                             } else {

@@ -1292,3 +1292,74 @@ fn floods_ruin_the_crop_and_a_town_without_farms_pays_for_food() {
     w.month = 45 * 12;
     assert!(w.food().2 <= 0.25 + 1e-6);
 }
+
+#[test]
+fn young_towns_build_cottages_and_land_value_decides_density() {
+    let mut w = World::new(9);
+    let cheap = idx(30, 30);
+    let dear = idx(31, 30);
+    for i in [cheap, dear] {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].desir = 0.6;
+    }
+    w.tiles[cheap].land_value = 0.1;
+    w.tiles[dear].land_value = 0.5;
+    assert_eq!(w.home_for(cheap, false), BKind::Cottage);
+    assert_eq!(w.home_for(dear, false), BKind::Rowhouse);
+    w.tiles[dear].land_value = 0.8;
+    assert_eq!(w.home_for(dear, false), BKind::Tenement);
+    assert_eq!(w.home_for(cheap, true), BKind::Detached, "motor-age sprawl");
+    // Nobody builds dense where nobody wants to live.
+    w.tiles[dear].desir = 0.2;
+    assert_eq!(w.home_for(dear, false), BKind::Cottage);
+}
+
+#[test]
+fn full_cottages_on_rising_land_give_way_to_rowhouses_while_the_edges_stay_loose() {
+    let mut w = World::new(9);
+    let (core, edge) = (idx(30, 30), idx(40, 30));
+    for (i, lv) in [(core, 0.5), (edge, 0.1)] {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].desir = 0.6;
+        w.tiles[i].land_value = lv;
+        let mut b = Building::new(BKind::Cottage);
+        b.occ = b.cap;
+        b.age_months = 60;
+        w.tiles[i].building = Some(b);
+    }
+    for _ in 0..200 {
+        w.housing_demand = 30.0;
+        w.densify();
+    }
+    assert_eq!(w.tiles[core].building.as_ref().unwrap().kind, BKind::Rowhouse);
+    assert_eq!(w.tiles[core].building.as_ref().unwrap().occ, 6, "the cottagers stay");
+    assert_eq!(w.tiles[edge].building.as_ref().unwrap().kind, BKind::Cottage);
+    assert!(w.infill_total >= 1);
+    // A young house isn't torn down, however dear the land.
+    let young = idx(30, 32);
+    w.tiles[young].kind = Kind::Lot(Zone::Res);
+    w.tiles[young].desir = 0.6;
+    w.tiles[young].land_value = 0.9;
+    let mut b = Building::new(BKind::Cottage);
+    b.occ = b.cap;
+    w.tiles[young].building = Some(b);
+    for _ in 0..100 {
+        w.housing_demand = 30.0;
+        w.densify();
+    }
+    assert_eq!(w.tiles[young].building.as_ref().unwrap().kind, BKind::Cottage);
+}
+
+#[test]
+fn land_is_worth_more_by_the_depot_and_the_tram() {
+    let mut w = World::new(9);
+    w.apply(Tool::Depot, &[idx(20, 25)]);
+    let near = idx(21, 24);
+    let far = idx(40, 24);
+    for i in [near, far] {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].desir = 0.5;
+    }
+    w.compute_land_value();
+    assert!(w.tiles[near].land_value > w.tiles[far].land_value + 0.2, "{} vs {}", w.tiles[near].land_value, w.tiles[far].land_value);
+}

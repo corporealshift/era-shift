@@ -9,6 +9,8 @@ pub enum Model {
     Rowhouse(u8, u8),
     Tenement(u8, u8),
     Detached(u8, u8),
+    /// A rail-era cottage on a big lot: variant, level.
+    Cottage(u8, u8),
     Apartment(u8, u8),
     Mill(u8, u8),
     Factory(u8, u8),
@@ -82,6 +84,7 @@ impl Model {
             Model::Rowhouse(..)
                 | Model::Tenement(..)
                 | Model::Detached(..)
+                | Model::Cottage(..)
                 | Model::Apartment(..)
                 | Model::Mill(..)
                 | Model::Factory(..)
@@ -165,6 +168,7 @@ impl Model {
                     Model::Rowhouse(k, l),
                     Model::Tenement(k, l),
                     Model::Detached(k, l),
+                    Model::Cottage(k, l),
                     Model::Apartment(k, l),
                     Model::Shop(k, l),
                     Model::Store(k, l),
@@ -200,6 +204,7 @@ impl Model {
             Model::Rowhouse(v, l) => rowhouse(&mut m, v, l),
             Model::Tenement(v, l) => tenement(&mut m, v, l),
             Model::Detached(v, l) => detached(&mut m, v, l),
+            Model::Cottage(v, l) => cottage(&mut m, v, l),
             Model::Apartment(v, l) => apartment(&mut m, v, l),
             Model::Mill(v, l) => mill(&mut m, v, l),
             Model::Factory(v, l) => factory(&mut m, v, l),
@@ -904,6 +909,91 @@ fn tenement_dumbbell(m: &mut Mesh, var: u8, lvl: u8) {
         }
         m.cylinder(-0.14, -0.24, h + 0.1, h + 0.22, 0.08, 8, WOOD, WOOD);
         m.cone(-0.14, -0.24, h + 0.22, h + 0.29, 0.085, 8, DARK_WOOD);
+    }
+}
+
+/// A storey-and-a-half cottage with a steep roof, set back on a big lot:
+/// picket fence, kitchen garden, a fruit tree, the privy and a washing
+/// line. Level 2 adds a kitchen wing at the back, level 3 a dormer and a
+/// veranda. The road is toward +Z.
+fn cottage(m: &mut Mesh, var: u8, lvl: u8) {
+    let brick = var % 4 == 3;
+    let wall = if brick { BRICKS[(var as usize / 4) % 4] } else { CLAPBOARD[var as usize % 4] };
+    let roof = HOUSE_ROOFS[(var as usize + 2) % 4];
+    // Some face the road gable-end on, some side-on.
+    let gable_front = var % 2 == 0;
+    let (x0, z0, x1, z1) = if gable_front { (-0.26, -0.06, -0.04, 0.24) } else { (-0.3, 0.02, 0.02, 0.24) };
+    let h = 0.13;
+    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 1, 2, 2, WINDOW);
+    m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.13, gable_front, roof, wall);
+    // Attic window in the front gable, or a dormer.
+    if gable_front {
+        m.block(v(-0.17, h + 0.03, z1 + 0.001), v(-0.13, h + 0.07, z1 + 0.006), WINDOW);
+    } else if lvl >= 3 {
+        m.cuboid(v(-0.16, h + 0.02, z1 - 0.06), v(-0.1, h + 0.08, z1 - 0.01), wall, wall);
+        m.gable(-0.17, z1 - 0.07, -0.09, z1, h + 0.08, 0.03, true, roof, wall);
+        m.block(v(-0.145, h + 0.03, z1 - 0.009), v(-0.115, h + 0.065, z1 - 0.005), WINDOW);
+    }
+    let cx = 0.5 * (x0 + x1);
+    door(m, cx, z1, 0.04, 0.09, DARK_WOOD);
+    m.block(v(cx - 0.04, 0.0, z1), v(cx + 0.04, 0.02, z1 + 0.04), STONE); // step
+    let cz = 0.5 * (z0 + z1);
+    m.block(v(cx - 0.015, h, cz - 0.015), v(cx + 0.015, h + 0.16, cz + 0.015), with(rgb(0.55, 0.3, 0.22), mat::BRICK)); // chimney
+    if lvl >= 2 {
+        // Kitchen wing out the back with a lean-to roof.
+        m.cuboid(v(x0 + 0.03, 0.0, z0 - 0.12), v(x1 - 0.05, 0.09, z0), wall, wall);
+        m.quad_out(
+            v(x0 + 0.01, 0.11, z0 + 0.005),
+            v(x1 - 0.03, 0.11, z0 + 0.005),
+            v(x1 - 0.03, 0.085, z0 - 0.135),
+            v(x0 + 0.01, 0.085, z0 - 0.135),
+            roof,
+            v(cx, 0.0, z0 - 0.06),
+        );
+    }
+    if lvl >= 3 {
+        // A veranda across the front.
+        m.block(v(x0, 0.0, z1), v(x1, 0.02, z1 + 0.07), WOOD);
+        for x in [x0 + 0.01, x1 - 0.02] {
+            m.block(v(x, 0.02, z1 + 0.06), v(x + 0.01, 0.09, z1 + 0.07), TRIM);
+        }
+        m.block(v(x0 - 0.01, 0.09, z1), v(x1 + 0.01, 0.1, z1 + 0.08), roof);
+    }
+    // Picket fence along the front with a gate in line with the door.
+    let pick = with(rgb(0.92, 0.91, 0.86), mat::PAINT);
+    for (a, b) in [(-0.47f32, cx - 0.05), (cx + 0.05, 0.47)] {
+        m.block(v(a, 0.0, 0.445), v(b, 0.04, 0.455), pick);
+    }
+    m.block(v(cx - 0.03, 0.0, 0.3), v(cx + 0.03, 0.003, 0.445), rgb(0.62, 0.56, 0.46)); // path
+    // Kitchen garden behind: rows of greens on dug earth.
+    let earth = with(rgb(0.36, 0.27, 0.19), mat::DIRT);
+    m.block(v(0.08, 0.0, -0.44), v(0.44, 0.006, -0.12), earth);
+    for k in 0..5 {
+        let x = 0.12 + 0.07 * k as f32;
+        let green = with(if k % 2 == 0 { rgb(0.30, 0.52, 0.22) } else { rgb(0.42, 0.58, 0.26) }, mat::FOLIAGE);
+        for p in 0..6 {
+            let z = -0.41 + 0.048 * p as f32;
+            m.lump(v(x, 0.012, z), [0.014, 0.011, 0.016], 90 + (k * 6 + p) as u32, green);
+        }
+    }
+    // A fruit tree in the side yard.
+    let tx = if var % 3 == 0 { 0.3 } else { 0.25 };
+    m.cylinder(tx, 0.15, 0.0, 0.06, 0.01, 6, with(rgb(0.36, 0.26, 0.17), mat::BARK), with(rgb(0.36, 0.26, 0.17), mat::BARK));
+    m.lump(v(tx, 0.1, 0.15), [0.06, 0.045, 0.06], 80 + var as u32, with(rgb(0.32, 0.5, 0.22), mat::LEAVES));
+    // The privy (until the sewers come) and a washing line.
+    let pw = with(rgb(0.52, 0.42, 0.30), mat::PLANKS);
+    m.cuboid(v(-0.44, 0.0, -0.44), v(-0.38, 0.08, -0.38), pw, pw);
+    m.block(v(-0.45, 0.08, -0.45), v(-0.37, 0.088, -0.37), darken(pw, 0.7));
+    for z in [-0.34f32, -0.14] {
+        m.block(v(-0.3, 0.0, z), v(-0.295, 0.07, z + 0.005), pw);
+    }
+    m.block(v(-0.3, 0.068, -0.34), v(-0.297, 0.071, -0.14), rgb(0.85, 0.85, 0.82));
+    if var % 2 == 1 {
+        for (k, c) in [rgb(0.9, 0.9, 0.88), rgb(0.6, 0.66, 0.78)].into_iter().enumerate() {
+            let z = -0.3 + 0.07 * k as f32;
+            m.block(v(-0.3, 0.035, z), v(-0.297, 0.068, z + 0.04), c);
+        }
     }
 }
 

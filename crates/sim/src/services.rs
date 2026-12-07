@@ -161,6 +161,7 @@ fn ignition_base(k: BKind) -> f32 {
         BKind::Detached => 0.00006,
         BKind::Apartment => 0.00008, // fireproof concrete and steel
         BKind::Farm => 0.00006,      // a barn fire now and then
+        BKind::Cottage => 0.00007,
     }
 }
 
@@ -173,6 +174,7 @@ fn combustible(k: BKind) -> f32 {
         BKind::Detached => 0.3,
         BKind::Apartment => 0.25,
         BKind::Farm => 0.5,
+        BKind::Cottage => 0.4,
     }
 }
 

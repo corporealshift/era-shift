@@ -89,7 +89,7 @@ fn main() {
     let jammed = roads.iter().filter(|r| r.2 > 2.0).count();
     println!("{} of {} road tiles over x2 travel time. busiest:", jammed, roads.len());
     for (i, v, f) in roads.iter().take(6) {
-        println!("  ({:2},{:2}) vol {:6.1} x{:.1} wide={}", i % W, i / W, v, f, w.tiles[*i].wide);
+        println!("  ({:2},{:2}) vol {:6.1} x{:.1} wide={}", (i % W) as i32 - OX as i32, (i / W) as i32 - OY as i32, v, f, w.tiles[*i].wide);
     }
     if let Some(c) = &w.collapsed {
         println!("COLLAPSED: {c}");
@@ -130,7 +130,7 @@ fn retrofit_town(w: &mut World) {
         let mut v = Vec::new();
         for y in y0..=y1 {
             for x in x0..=x1 {
-                v.push(idx(x, y));
+                v.push(at(x, y));
             }
         }
         v
@@ -159,13 +159,13 @@ fn scratch_town(w: &mut World) {
         let mut v = Vec::new();
         for y in y0..=y1 {
             for x in x0..=x1 {
-                v.push(idx(x, y));
+                v.push(at(x, y));
             }
         }
         v
     };
     let m0 = w.money;
-    w.apply(Tool::Depot, &[idx(20, 25)]);
+    w.apply(Tool::Depot, &[at(20, 25)]);
     w.apply(Tool::Road, &r(14, 18, 14, 33)); // link down to the country road
     w.apply(Tool::Road, &r(20, 18, 20, 24));
     for y in [18, 21, 24] {
@@ -180,18 +180,18 @@ fn scratch_town(w: &mut World) {
 
 /// Police and a college early, a fire station once allowed, schools from 1900.
 fn add_services(w: &mut World) {
-    let try_build = |w: &mut World, s: SKind, at: (usize, usize)| {
+    let try_build = |w: &mut World, s: SKind, spot0: (usize, usize)| {
         let md = |a: usize, b: usize| (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W);
         let round = |c: usize| {
             let mut v: Vec<usize> = (0..N).filter(|&j| md(j, c) <= 3).collect();
             v.sort_by_key(|&j| md(j, c));
             v
         };
-        let near = |w: &World| round(idx(at.0, at.1)).into_iter().any(|j| w.service_at(j) == Some(s));
-        if w.service_at(idx(at.0, at.1)) != Some(s) && !near(w) && w.tool_locked(Tool::Service(s)).is_none() {
+        let near = |w: &World| round(at(spot0.0, spot0.1)).into_iter().any(|j| w.service_at(j) == Some(s));
+        if w.service_at(at(spot0.0, spot0.1)) != Some(s) && !near(w) && w.tool_locked(Tool::Service(s)).is_none() {
             // The spot planned for it, or the nearest place a few tiles off
             // that it fits (a big building needs room in a built-up town).
-            let c = idx(at.0, at.1);
+            let c = at(spot0.0, spot0.1);
             let spot = round(c).into_iter().find(|&j| w.plan(Tool::Service(s), &[j]).site.is_some());
             let Some(spot) = spot else { return };
             let p = w.apply(Tool::Service(s), &[spot]);
@@ -214,10 +214,10 @@ fn add_services(w: &mut World) {
     if existing.is_empty() && w.money > 2500.0 {
         let spot = (0..N)
             .filter(|&i| w.plan(Tool::Service(SKind::Waterworks), &[i]).note.is_none())
-            .min_by_key(|&i| ((i % W) as i32 - 32).pow(2) + ((i / W) as i32 - 32).pow(2));
+            .min_by_key(|&i| ((i % W) as i32 - (OX + 32) as i32).pow(2) + ((i / W) as i32 - (OY + 32) as i32).pow(2));
         if let Some(i) = spot {
             let p = w.apply(Tool::Service(SKind::Waterworks), &[i]);
-            println!("  {} built Waterworks at ({},{}): ${:.0}", w.date_string(), i % W, i / W, p.cost);
+            println!("  {} built Waterworks at ({},{}): ${:.0}", w.date_string(), (i % W) as i32 - OX as i32, (i / W) as i32 - OY as i32, p.cost);
         }
     }
     for i in existing {
@@ -234,10 +234,10 @@ fn add_services(w: &mut World) {
     if mall.is_none() && w.tool_locked(Tool::Service(SKind::Mall)).is_none() && w.money > 9000.0 && !(0..N).any(|i| w.tiles[i].kind == Kind::Service(SKind::TownCentre)) {
         let spot = (0..N)
             .filter(|&i| w.owns(i) && !w.plan(Tool::Service(SKind::Mall), &[i]).ops.is_empty())
-            .min_by_key(|&i| ((i % W) as i32 - 40).pow(2) + ((i / W) as i32 - 30).pow(2));
+            .min_by_key(|&i| ((i % W) as i32 - (OX + 40) as i32).pow(2) + ((i / W) as i32 - (OY + 30) as i32).pow(2));
         if let Some(i) = spot {
             let p = w.apply(Tool::Service(SKind::Mall), &[i]);
-            println!("  {} built a mall at ({},{}): ${:.0}", w.date_string(), i % W, i / W, p.cost);
+            println!("  {} built a mall at ({},{}): ${:.0}", w.date_string(), (i % W) as i32 - OX as i32, (i / W) as i32 - OY as i32, p.cost);
         }
     }
     if let Some(i) = mall
@@ -261,7 +261,7 @@ fn modernise(w: &mut World, selective: bool) {
             let c = w.modernise_cost(i);
             if c > 0.0 && w.money - c > RESERVE {
                 w.apply(Tool::Service(s), &[i]);
-                println!("  {} modernised {} at ({},{}): ${:.0}", w.date_string(), s.name(), i % W, i / W, c);
+                println!("  {} modernised {} at ({},{}): ${:.0}", w.date_string(), s.name(), (i % W) as i32 - OX as i32, (i / W) as i32 - OY as i32, c);
             }
         }
     }
@@ -346,7 +346,7 @@ fn grow_town(w: &mut World) {
                 let line: Vec<usize> = (1..=12)
                     .map(|k| ((i % W) as i32 + dx * k, (i / W) as i32 + dy * k))
                     .take_while(|&(x, y)| x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H)
-                    .map(|(x, y)| idx(x as usize, y as usize))
+                    .map(|(x, y)| at(x as usize, y as usize))
                     .take_while(|&j| w.tiles[j].kind == Kind::Empty && w.owns(j))
                     .collect();
                 if line.len() >= 10 {

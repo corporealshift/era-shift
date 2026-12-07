@@ -356,6 +356,48 @@ Left as one building per lot, on purpose for now:
 - Depots (stations) are road-and-rail network nodes; a multi-tile station
   would need platforms in the rail network.
 
+## Queue from Kyle (7 Dec 2026)
+
+Kyle: "maybe some kind of reporting screens to see how the city is doing?
+queue the other things too. all of those are good ideas". In order, with a
+commit and report after each: 1) bigger map (done, below), 2) overlays for
+land value, coverage and wear, 3) reporting screens, 4) sewers and river
+water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
+and grain elevators, 7) lot merging.
+
+## Done: bigger map (7 Dec 2026)
+
+- `W`, `H` 128 (`N` 16384). The old 64x64 map is the valley in the middle:
+  `VW`, `VH`, `OX`, `OY`, and `at(x, y)` for valley coordinates. The demo
+  town, `World::new`, mapgen (noise sampled in valley coordinates, so a seed's
+  valley looks as before), the tests and the report mayors are laid out in
+  valley coordinates; the railway, the country road (in from the map edge),
+  the coast and rivers run on to the new edges. Godot's `--view`,
+  `--preview`, `--fire`, `--station`, the tours and the selftest take valley
+  coordinates; the galleries stay where they were.
+- Land: 64 parcels (60 to buy). Price 30% up for the first 12 purchases as
+  before, then 5% each. `World::new` owns the valley (was everything).
+  `town_pays(i)` = in the valley or owned: the county keeps up roads and rail
+  beyond, so the longer country road and railway cost the town nothing.
+- Old saves: `widen_old_map` drops a 4096-tile save into the middle, remaps
+  fire-crew stations, annexes and the offer site, moves parcel ownership, and
+  carries water, rail and road straight on past the old edge.
+- Speed: a headless 1885-1930 run takes 2.6 s (was 1.4 s; worst tick 8 ms).
+  The Godot selftest runs at 142 fps as before. Tests take 20 s (was 2.5 s:
+  fixtures that build hundreds of worlds).
+
+5 seeds to 1941 (before -> after): passive collapses on all 5 (1927-34 ->
+1928-34); the levers strategy survives 5/5 (unchanged); selective + retrofit
+without levers 2/5 (was 3/5); modern and modern + prudent fail on all 5 (a
+little later than before); retrofit + prudent collapses on all 5. The first
+run was worse: the report mayor sited its waterworks "near the middle" by
+absolute coordinates, which put it in the valley's corner.
+
+The offered steel works can land either side of town (an exact tie in
+distance); on the east side it can sit just past the commute limit for the
+jobless, so in 3 of 8 seeds it has no staff in 1912 (1 of 8 before). The
+test now checks it took on staff at some point.
+
 ## Where I stopped, and what's next
 
 All of the above is committed; 59 sim tests pass, both front ends build,

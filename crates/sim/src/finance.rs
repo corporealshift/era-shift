@@ -236,6 +236,7 @@ impl World {
         }
         changed
             .iter()
+            .filter(|(i, _)| self.town_pays(**i))
             .map(|(&i, t)| self.tile_upkeep(t).iter().sum::<f64>() - self.tile_upkeep(&self.tiles[i]).iter().sum::<f64>())
             .sum()
     }
@@ -245,7 +246,7 @@ impl World {
         let wages = 0.4 + 0.6 * self.economy() as f64;
         let rate = (self.tax_pct() / BASE_TAX_PCT) as f64 * self.prosperity() as f64;
         let mut l = Ledger { produce: self.food_income, ..Ledger::default() };
-        for t in &self.tiles {
+        for (i, t) in self.tiles.iter().enumerate() {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
                     Zone::Res => l.homes += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64) * wages * rate,
@@ -262,6 +263,10 @@ impl World {
                     SKind::TownCentre => t.staff as f64 * malls::CENTRE_LEASE,
                     _ => 0.0,
                 };
+            }
+            // The county keeps up its roads and the railway beyond the town.
+            if !self.town_pays(i) {
+                continue;
             }
             l.repairs += self.tile_wear(t).2;
             let [streets, railway, tram, services] = self.tile_upkeep(t);

@@ -12,6 +12,8 @@ pub const PH: usize = H / PARCEL;
 /// The first purchase, and how much dearer each one after it is.
 pub const LAND_BASE_COST: f64 = 1_500.0;
 pub const LAND_COST_GROWTH: f64 = 1.3;
+pub const LAND_STEEP: i32 = 12;
+pub const LAND_COST_LATER: f64 = 1.05;
 
 /// Parcels the town may have bought by the end of each era (None: no cap).
 pub fn purchase_cap(era: Era) -> Option<u32> {
@@ -41,7 +43,29 @@ pub fn all_owned() -> Vec<bool> {
     vec![true; PW * PH]
 }
 
+/// The starting valley (the old 64x64 map) owned, the country round it not.
+pub fn valley_owned() -> Vec<bool> {
+    (0..PW * PH)
+        .map(|p| {
+            let (x, y) = ((p % PW) * PARCEL, (p / PW) * PARCEL);
+            (OX..OX + VW).contains(&x) && (OY..OY + VH).contains(&y)
+        })
+        .collect()
+}
+
+/// Is tile i in the starting valley?
+pub fn in_valley(i: usize) -> bool {
+    let (x, y) = (i % W, i / W);
+    (OX..OX + VW).contains(&x) && (OY..OY + VH).contains(&y)
+}
+
 impl World {
+    /// Does the town pay to keep up what's on this tile (its own land, and
+    /// the valley it started in)?
+    pub fn town_pays(&self, i: usize) -> bool {
+        in_valley(i) || self.owns(i)
+    }
+
     /// Does the town own this tile?
     pub fn owns(&self, i: usize) -> bool {
         self.owned.get(parcel_of(i)).copied().unwrap_or(true)
@@ -70,8 +94,11 @@ impl World {
     }
 
     /// What the next parcel costs.
+    /// 30% dearer for each of the first dozen purchases (the old valley's
+    /// worth of land), then 5% for each one after.
     pub fn land_cost(&self) -> f64 {
-        LAND_BASE_COST * LAND_COST_GROWTH.powi(self.land_bought as i32)
+        let n = self.land_bought as i32;
+        LAND_BASE_COST * LAND_COST_GROWTH.powi(n.min(LAND_STEEP)) * LAND_COST_LATER.powi((n - LAND_STEEP).max(0))
     }
 
     /// Why parcel `p` can't be bought now, if it can't.

@@ -80,31 +80,36 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
     for t in w.tiles.iter_mut() {
         *t = Tile::new(Kind::Empty);
     }
-    let rail_y = r.range(24, 38) as usize;
+    // Laid out in the middle valley (see `OX`, `OY`); noise is sampled in
+    // valley coordinates so a seed's valley looks as it did on the old
+    // 64x64 map.
+    let (ox, oy) = (OX as f32, OY as f32);
+    let rail_y = r.range(24, 38) as usize + OY;
     let coast_north = r.next() < 0.5;
     // Coast: a ragged shore 4-9 tiles deep along the north or south edge.
     let depth = r.range(4, 9) as f32;
     for x in 0..W {
-        let d = depth + 4.0 * (fbm(seed ^ 0xC0A5, x as f32, 0.0, 14.0) - 0.5) * 2.0;
+        let d = depth + 4.0 * (fbm(seed ^ 0xC0A5, x as f32 - ox, 0.0, 14.0) - 0.5) * 2.0;
         let d = d.clamp(2.0, 11.0).round() as usize;
-        for k in 0..d {
-            let y = if coast_north { k } else { H - 1 - k };
+        // The valley's shore, and the open sea beyond it.
+        let sea: Vec<usize> = if coast_north { (0..OY + d).collect() } else { (OY + VH - d..H).collect() };
+        for y in sea {
             w.tiles[idx(x, y)].kind = Kind::Water;
         }
     }
     // A river winding east-west between the railway and the far edge from the
     // sea, at least five tiles from the line.
     let river = r.next() < 0.8;
-    let far_side_lo = if coast_north { rail_y + 6 } else { 12 };
-    let far_side_hi = if coast_north { H - 10 } else { rail_y.saturating_sub(6) };
+    let far_side_lo = if coast_north { rail_y + 6 } else { OY + 12 };
+    let far_side_hi = if coast_north { OY + VH - 10 } else { rail_y.saturating_sub(6) };
     // Or between the railway and the sea when that side is roomier.
-    let (lo, hi) = if far_side_hi > far_side_lo + 4 { (far_side_lo, far_side_hi) } else { (14, rail_y.saturating_sub(6)) };
+    let (lo, hi) = if far_side_hi > far_side_lo + 4 { (far_side_lo, far_side_hi) } else { (OY + 14, rail_y.saturating_sub(6)) };
     if river && hi > lo {
         let mid = (lo + hi) as f32 / 2.0;
         let amp = (hi - lo) as f32 / 2.0 - 1.0;
         let width = if r.next() < 0.5 { 1 } else { 2 };
         for x in 0..W {
-            let wob = (fbm(seed ^ 0x51DE, x as f32, 3.0, 18.0) - 0.5) * 2.4;
+            let wob = (fbm(seed ^ 0x51DE, x as f32 - ox, 3.0, 18.0) - 0.5) * 2.4;
             let y = (mid + amp * wob.clamp(-1.0, 1.0)).round() as i32;
             // Fill to the previous column's y as well, so the river stays joined.
             for k in 0..width {
@@ -127,7 +132,7 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
     // A lake or two on noise lows, away from the railway.
     let mut lakes = 0;
     for _ in 0..r.range(0, 2) {
-        let (cx, cy) = (r.range(8, W as i32 - 9), r.range(8, H as i32 - 9));
+        let (cx, cy) = (r.range(8, VW as i32 - 9) + OX as i32, r.range(8, VH as i32 - 9) + OY as i32);
         if (cy - rail_y as i32).abs() < 7 {
             continue;
         }
@@ -135,7 +140,7 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
         for y in (cy - 5).max(0)..(cy + 6).min(H as i32) {
             for x in (cx - 5).max(0)..(cx + 6).min(W as i32) {
                 let d = (((x - cx) * (x - cx) + (y - cy) * (y - cy)) as f32).sqrt();
-                let edge = rad + 1.2 * (fbm(seed ^ 0x1A4E, x as f32, y as f32, 3.0) - 0.5);
+                let edge = rad + 1.2 * (fbm(seed ^ 0x1A4E, x as f32 - ox, y as f32 - oy, 3.0) - 0.5);
                 if d < edge {
                     w.tiles[idx(x as usize, y as usize)].kind = Kind::Water;
                 }
@@ -157,7 +162,7 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
     // with more room, clearing water as it goes.
     let road_y = if coast_north { rail_y + 3 } else { rail_y - 3 };
     let road_y = if w.tiles[idx(0, road_y)].kind == Kind::Water { if coast_north { rail_y - 3 } else { rail_y + 3 } } else { road_y };
-    for x in 0..14 {
+    for x in 0..OX + 14 {
         w.tiles[idx(x, road_y)].kind = Kind::Road;
     }
     // Hills and forests on the land.
@@ -171,9 +176,9 @@ fn lay_out(w: &mut World, seed: u64) -> MapSummary {
         }
         // Keep the valley floor near the railway and the road flat.
         let flat = ((y - rail_y as f32).abs() - 3.0).max(0.0) / 8.0;
-        let h = fbm(seed ^ 0x4111, x, y, 16.0);
+        let h = fbm(seed ^ 0x4111, x - ox, y - oy, 16.0);
         t.elev = (((h - 0.42) * 2.4).max(0.0) * hill_amp * flat.min(1.0)).min(4.0);
-        let f = fbm(seed ^ 0xF0E5, x, y, 9.0) + 0.15 * t.elev;
+        let f = fbm(seed ^ 0xF0E5, x - ox, y - oy, 9.0) + 0.15 * t.elev;
         t.forest = ((f - forest_cut) * 4.0).clamp(0.0, 1.0);
     }
     // No hills or woods right at the water's edge or the edges of the road.
@@ -230,7 +235,7 @@ fn playable(w: &World) -> bool {
         }
     }
     let water = w.tiles.iter().filter(|t| t.kind == Kind::Water).count();
-    good >= 220 && water < N / 3
+    good >= 220 && water < N / 2
 }
 
 /// A showcase for raised roads on a generated map: a road along the valley,
@@ -247,7 +252,7 @@ pub fn bridge_showcase(w: &mut World) -> Vec<(usize, u8)> {
     // The country road runs the length of the valley.
     w.apply(Tool::Road, &line(0, road_y, W - 1, road_y));
     let mut built = Vec::new();
-    for (k, &x) in [14usize, 30, 46].iter().enumerate() {
+    for (k, &x) in [OX + 14, OX + 30, OX + 46].iter().enumerate() {
         // The river crossing this column, away from the sea.
         let water: Vec<usize> = (2..H - 2)
             .filter(|&y| w.tiles[idx(x, y)].kind == Kind::Water)
@@ -272,21 +277,21 @@ pub fn bridge_showcase(w: &mut World) -> Vec<(usize, u8)> {
         w.apply(Tool::Zone(Zone::Res), &line(x - 1, y0, x - 1, y1));
     }
     // A levee along the river bank near the middle crossing.
-    let bank: Vec<usize> = (24..=36)
+    let bank: Vec<usize> = (OX + 24..=OX + 36)
         .filter_map(|x| (1..H - 1).find(|&y| w.tiles[idx(x, y)].river && w.tiles[idx(x, y + 1)].kind == Kind::Empty).map(|y| idx(x, y + 1)))
         .collect();
     w.apply(Tool::Levee, &bank);
     // An overpass over the railway, and a depot with mills by the line.
     w.month = (1920 - START_YEAR) as u32 * 12;
-    let ox = 22;
+    let ox = OX + 22;
     w.apply(Tool::ElevatedRoad, &line(ox, rail_y - 4, ox, rail_y + 4));
     w.month = start;
     let side = if road_y > rail_y { 1i32 } else { -1 };
     let dy = (rail_y as i32 + side) as usize;
-    w.apply(Tool::Depot, &[idx(36, dy)]);
-    w.apply(Tool::Road, &line(36, dy, 36, road_y));
-    w.apply(Tool::Zone(Zone::Ind), &line(37, dy, 44, dy));
-    w.apply(Tool::Zone(Zone::Res), &line(30, (road_y as i32 + side) as usize, 44, (road_y as i32 + side) as usize));
+    w.apply(Tool::Depot, &[idx(OX + 36, dy)]);
+    w.apply(Tool::Road, &line(OX + 36, dy, OX + 36, road_y));
+    w.apply(Tool::Zone(Zone::Ind), &line(OX + 37, dy, OX + 44, dy));
+    w.apply(Tool::Zone(Zone::Res), &line(OX + 30, (road_y as i32 + side) as usize, OX + 44, (road_y as i32 + side) as usize));
     w.money = 20_000.0;
     built
 }

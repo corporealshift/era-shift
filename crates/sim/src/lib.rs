@@ -21,9 +21,16 @@ pub mod wear;
 pub mod footprint;
 use traffic::*;
 
-pub const W: usize = 64;
-pub const H: usize = 64;
+pub const W: usize = 128;
+pub const H: usize = 128;
 pub const N: usize = W * H;
+/// The valley a town starts in: the middle 64x64 of the map. The demo
+/// town, the starting land and the map generator are laid out in valley
+/// coordinates (see `at`); the rest is country to buy into.
+pub const VW: usize = 64;
+pub const VH: usize = 64;
+pub const OX: usize = (W - VW) / 2;
+pub const OY: usize = (H - VH) / 2;
 
 pub const START_YEAR: i32 = 1885;
 pub const WARN_YEAR: i32 = 1911;
@@ -696,6 +703,11 @@ pub fn idx(x: usize, y: usize) -> usize {
     y * W + x
 }
 
+/// The tile at valley coordinates (x, y).
+pub fn at(x: usize, y: usize) -> usize {
+    idx(x + OX, y + OY)
+}
+
 pub fn on_edge(i: usize) -> bool {
     let (x, y) = (i % W, i / W);
     x == 0 || y == 0 || x == W - 1 || y == H - 1
@@ -728,16 +740,17 @@ impl World {
     pub fn new(seed: u64) -> Self {
         let mut tiles: Vec<Tile> = (0..N).map(|_| Tile::new(Kind::Empty)).collect();
         for x in 0..W {
-            tiles[idx(x, 26)].kind = Kind::Rail;
+            tiles[idx(x, OY + 26)].kind = Kind::Rail;
         }
-        for x in 0..14 {
-            tiles[idx(x, 34)].kind = Kind::Road;
+        for x in 0..OX + 14 {
+            tiles[idx(x, OY + 34)].kind = Kind::Road;
         }
-        // South coast with a harbour inlet.
+        // South coast with a harbour inlet, and the sea beyond.
         for x in 0..W {
-            let shore = (57.0 + 1.5 * (x as f32 / 5.0).sin()).round() as usize;
-            let top = if (49..=55).contains(&x) { 47 } else { shore };
-            for y in top..H {
+            let vx = x as i32 - OX as i32;
+            let shore = (57.0 + 1.5 * (vx as f32 / 5.0).sin()).round() as usize;
+            let top = if (49..=55).contains(&vx) { 47 } else { shore };
+            for y in OY + top..H {
                 tiles[idx(x, y)].kind = Kind::Water;
             }
         }
@@ -775,7 +788,7 @@ impl World {
             floods_total: 0,
             flood_damage_total: 0,
             ledger: finance::Ledger::default(),
-            owned: land::all_owned(),
+            owned: land::valley_owned(),
             founded: 0,
             land_bought: 0,
             tax_felt: BASE_TAX_PCT,
@@ -2490,9 +2503,74 @@ impl World {
     /// Load a town saved with `to_json`.
     pub fn from_json(s: &str) -> Result<World, String> {
         let mut w: World = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if w.tiles.len() == VW * VH {
+            w.widen_old_map();
+        } else if w.tiles.len() != N {
+            return Err(format!("a map of {} tiles isn't one this game knows", w.tiles.len()));
+        }
         w.refresh_network();
         w.build_net();
         Ok(w)
+    }
+
+    /// A save from the 64x64 map: its valley becomes the middle of the
+    /// bigger map. Sea, rivers, the railway and roads that ran off the old
+    /// edge run on to the new one; the hills and woods at the old edge carry
+    /// on outward.
+    fn widen_old_map(&mut self) {
+        let old = std::mem::take(&mut self.tiles);
+        let vat = |x: usize, y: usize| y * VW + x;
+        let remap = |i: usize| idx(i % VW + OX, i / VW + OY);
+        let mut tiles: Vec<Tile> = (0..N).map(|_| Tile::new(Kind::Empty)).collect();
+        for y in 0..H {
+            for x in 0..W {
+                let (vx, vy) = (x as i32 - OX as i32, y as i32 - OY as i32);
+                let inside_x = (0..VW as i32).contains(&vx);
+                let inside_y = (0..VH as i32).contains(&vy);
+                let (cx, cy) = (vx.clamp(0, VW as i32 - 1) as usize, vy.clamp(0, VH as i32 - 1) as usize);
+                let src = &old[vat(cx, cy)];
+                let t = &mut tiles[idx(x, y)];
+                if inside_x && inside_y {
+                    *t = src.clone();
+                    if let Some(b) = t.building.as_mut()
+                        && let Some((st, m)) = b.crew
+                    {
+                        b.crew = Some((remap(st as usize) as u32, m));
+                    }
+                    if let Kind::Annex(a) = t.kind {
+                        t.kind = Kind::Annex(remap(a as usize) as u16);
+                    }
+                    continue;
+                }
+                // Lines carry straight on; corners take only water.
+                let straight = inside_x || inside_y;
+                t.kind = match src.kind {
+                    Kind::Water => Kind::Water,
+                    Kind::Rail | Kind::Crossing | Kind::Depot if straight && src.kind != Kind::Depot => Kind::Rail,
+                    k if straight && k.is_road() && k != Kind::Depot => Kind::Road,
+                    _ => Kind::Empty,
+                };
+                t.river = src.river && t.kind == Kind::Water;
+                if t.kind == Kind::Empty {
+                    t.elev = src.elev;
+                    t.forest = src.forest.max(0.3 * (1.0 - src.elev / 4.0));
+                }
+            }
+        }
+        self.tiles = tiles;
+        if let Some(o) = self.offer.as_mut() {
+            o.site = remap(o.site);
+        }
+        // Parcels: the old 4x4 sit in the middle of the new grid.
+        let old_owned = std::mem::take(&mut self.owned);
+        let (opw, oph) = (VW / land::PARCEL, VH / land::PARCEL);
+        self.owned = vec![false; land::PW * land::PH];
+        for py in 0..oph {
+            for px in 0..opw {
+                let own = old_owned.get(py * opw + px).copied().unwrap_or(true);
+                self.owned[(py + OY / land::PARCEL) * land::PW + px + OX / land::PARCEL] = own;
+            }
+        }
     }
 
     /// One line on a building's era and level, and what it's waiting for.
@@ -2833,14 +2911,14 @@ pub fn demo_town(w: &mut World) {
         let mut v = Vec::new();
         for y in y0.min(y1)..=y0.max(y1) {
             for x in x0.min(x1)..=x0.max(x1) {
-                v.push(idx(x, y));
+                v.push(at(x, y));
             }
         }
         v
     };
     w.money = 1e9; // build freely, then reset
     // Depot north of the mainline, main street running south across the tracks.
-    w.apply(Tool::Depot, &[idx(30, 25)]);
+    w.apply(Tool::Depot, &[at(30, 25)]);
     w.apply(Tool::Road, &cells(30, 24, 30, 24));
     w.apply(Tool::Road, &cells(14, 34, 50, 34)); // extend the country road east
     w.apply(Tool::Road, &cells(30, 18, 30, 45)); // main street (crosses rail)
@@ -2869,10 +2947,10 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Road, &cells(30, 18, 30, 45));
     w.apply(Tool::Road, &cells(18, 41, 46, 41));
     w.apply(Tool::Road, &cells(18, 24, 46, 24));
-    w.apply(Tool::Service(SKind::Police), &[idx(29, 39)]);
+    w.apply(Tool::Service(SKind::Police), &[at(29, 39)]);
     // A small harbour: a lane down to the inlet, a quay, and warehouses.
     w.apply(Tool::Road, &cells(49, 35, 49, 46));
-    w.apply(Tool::Service(SKind::Port), &[idx(50, 46)]);
+    w.apply(Tool::Service(SKind::Port), &[at(50, 46)]);
     w.apply(Tool::Zone(Zone::Ind), &cells(48, 38, 48, 45));
     // A bridge over the inlet mouth to a few streets on the east bank.
     w.apply(Tool::Road, &cells(49, 47, 49, 49));

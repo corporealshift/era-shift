@@ -6,7 +6,7 @@ fn r(x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<usize> {
     let mut v = Vec::new();
     for y in y0.min(y1)..=y0.max(y1) {
         for x in x0.min(x1)..=x0.max(x1) {
-            v.push(idx(x, y));
+            v.push(at(x, y));
         }
     }
     v
@@ -24,9 +24,9 @@ fn eager(w: &mut World) {
     w.apply(Tool::Zone(Zone::Res), &r(18, 52, 46, 53));
     w.apply(Tool::Streetcar, &r(18, 20, 46, 20));
     w.apply(Tool::Road, &r(18, 38, 46, 38));
-    w.apply(Tool::Service(SKind::Waterworks), &[idx(25, 40)]);
-    w.apply(Tool::Service(SKind::Park), &[idx(35, 37)]);
-    w.apply(Tool::Service(SKind::Police), &[idx(31, 21)]);
+    w.apply(Tool::Service(SKind::Waterworks), &[at(25, 40)]);
+    w.apply(Tool::Service(SKind::Park), &[at(35, 37)]);
+    w.apply(Tool::Service(SKind::Police), &[at(31, 21)]);
     w.apply(Tool::Road, &r(2, 26, 2, 45));
     w.apply(Tool::Zone(Zone::Farm), &r(3, 41, 15, 50));
     w.apply(Tool::Zone(Zone::Farm), &r(3, 20, 15, 27));

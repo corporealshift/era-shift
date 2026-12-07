@@ -72,7 +72,7 @@ take a screenshot and quit), which are mainly for testing.
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
 | **F** Farmland | Zone farmland ($1 a tile) along a country road. Farm families settle it: a farmstead every few tiles, fields of wheat and corn, pasture and orchards. Fields work up to three deep from the road. See Farming below. |
-| **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each one after costs 30% more. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, 12 by 1985, 15 by 2000, then no limit but the price (the 64x64 valley has 12 parcels to buy, so in practice the caps stop mattering after 1970). |
+| **J** Buy land | Buy the adjoining 16x16 parcel under the cursor. A new valley starts with the middle four parcels; tools only work on land the town owns (unowned land is shaded, and dimmer on the minimap). The first parcel costs $1,500 and each of the next dozen costs 30% more; after that each costs 5% more than the last. The county allows 3 purchases in the rail era, 6 by the end of the motor age and Depression, 9 by 1970, 12 by 1985, 15 by 2000, then no limit but the price: the 128x128 map has 60 parcels to buy. The town pays upkeep on roads and rail only in its home valley and on land it has bought; the county keeps up the rest. |
 | **K** Mall | A shopping mall ($6,000, from 1956). See Malls below. Use K on a dead mall to redevelop it into a town centre ($5,000). |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
@@ -97,6 +97,12 @@ take a screenshot and quit), which are mainly for testing.
 Hover over any tile to see its numbers in the side panel.
 
 ## Maps
+
+The map is 128x128 tiles. A town starts in the 64x64 valley in the middle
+(the demo town owns all of it, a new game the middle quarter) and can buy
+its way out into the country round it, 16x16 parcels at a time. Saves from
+the old 64x64 map load with their valley in the middle; the sea, rivers, the
+railway and roads that ran off the old edge carry on to the new one.
 
 Every new game generates a new valley from its seed (`crates/sim/src/mapgen.rs`):
 the railway crosses at a random row with a road in from the west edge, the

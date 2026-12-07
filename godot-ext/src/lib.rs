@@ -162,7 +162,7 @@ fn water_policy(w: &mut World) {
     if existing.is_empty() && w.money > 2500.0 {
         let spot = (0..N)
             .filter(|&i| w.plan(Tool::Service(SKind::Waterworks), &[i]).note.is_none())
-            .min_by_key(|&i| ((i % W) as i32 - 32).pow(2) + ((i / W) as i32 - 32).pow(2));
+            .min_by_key(|&i| ((i % W) as i32 - (OX + 32) as i32).pow(2) + ((i / W) as i32 - (OY + 32) as i32).pow(2));
         if let Some(i) = spot {
             w.apply(Tool::Service(SKind::Waterworks), &[i]);
             godot_print!("[water] waterworks at ({},{}) in {}", i % W, i / W, w.year());
@@ -641,7 +641,7 @@ impl INode3D for EraCity {
             demo: false,
             reached_1930: false,
             camera: None,
-            target: Vector3::new(32.0, 0.0, 34.0),
+            target: Vector3::new(OX as f32 + 32.0, 0.0, OY as f32 + 34.0),
             yaw: 0.6,
             pitch: 0.85,
             dist: 40.0,
@@ -761,8 +761,8 @@ impl INode3D for EraCity {
                 // --tool N picks the tool by its place in the toolbar.
                 self.tool = arg("--tool").and_then(|s| s.parse::<usize>().ok()).and_then(|k| Tool::ALL.get(k).copied()).unwrap_or(Tool::Zone(Zone::Res));
                 self.world.turn = args.iter().any(|a| a == "--turn");
-                self.drag = Some((p[0], p[1]));
-                self.hover = Some((p[2], p[3]));
+                self.drag = Some((p[0] + OX, p[1] + OY));
+                self.hover = Some((p[2] + OX, p[3] + OY));
                 self.keep_preview = true;
             }
         }
@@ -787,7 +787,7 @@ impl INode3D for EraCity {
             if v.len() == 2 {
                 self.world.fire_unlocked = true;
                 self.world.money += 5000.0;
-                self.world.apply(Tool::Service(SKind::Fire), &[idx(v[0], v[1])]);
+                self.world.apply(Tool::Service(SKind::Fire), &[at(v[0], v[1])]);
                 for _ in 0..3 {
                     self.world.tick();
                 }
@@ -802,7 +802,7 @@ impl INode3D for EraCity {
             w.money += 1e5;
             w.own_middle();
             let md = |a: usize, b: usize| (a % W).abs_diff(b % W) + (a / W).abs_diff(b / W);
-            let centre = idx(32, 34);
+            let centre = at(32, 34);
             let mut kinds = vec![SKind::School, SKind::Hospital, SKind::Waterworks, SKind::College, SKind::Port];
             if w.year() >= 1956 {
                 kinds.push(SKind::Mall);
@@ -842,7 +842,7 @@ impl INode3D for EraCity {
         if let Some(spec) = arg("--fire") {
             let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             if v.len() >= 2 {
-                let at = idx(v[0].min(W - 1), v[1].min(H - 1));
+                let at = era_sim::at(v[0].min(VW - 1), v[1].min(VH - 1));
                 if let Some(i) = (0..N).filter(|&i| self.world.tiles[i].building.as_ref().is_some_and(|b| !b.ruin)).min_by_key(|&i| (i % W).abs_diff(at % W) + (i / W).abs_diff(at / W)) {
                     self.world.start_fire(i);
                     godot_print!("[fire] lit ({},{}) crew {:?}", i % W, i / W, self.world.tiles[i].building.as_ref().and_then(|b| b.crew));
@@ -879,7 +879,8 @@ impl INode3D for EraCity {
             let p: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
             if p.len() == 5 {
                 (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
-                self.target = Vector3::new(p[3], 0.0, p[4]);
+                // --view yaw,pitch,dist,x,z: x and z in valley coordinates.
+                self.target = Vector3::new(p[3] + OX as f32, 0.0, p[4] + OY as f32);
             }
         }
         if args.iter().any(|a| a == "--bridges") {
@@ -1002,7 +1003,7 @@ impl INode3D for EraCity {
                 MouseButton::RIGHT => self.orbiting = pressed,
                 MouseButton::MIDDLE => self.panning = pressed,
                 MouseButton::WHEEL_UP if pressed => self.dist = (self.dist * 0.9).max(4.0),
-                MouseButton::WHEEL_DOWN if pressed => self.dist = (self.dist / 0.9).min(90.0),
+                MouseButton::WHEEL_DOWN if pressed => self.dist = (self.dist / 0.9).min(150.0),
                 _ => {}
             }
             return;
@@ -1107,7 +1108,8 @@ impl EraCity {
         let u = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
         let u = u * u * (3.0 - 2.0 * u);
         let l = |x: f32, y: f32| x + (y - x) * u;
-        let (tx, tz) = (l(a.1, b.1), l(a.2, b.2));
+        // (The paths are in valley coordinates.)
+        let (tx, tz) = (l(a.1, b.1) + OX as f32, l(a.2, b.2) + OY as f32);
         self.target = Vector3::new(tx, terrain::surface_y(&self.world, tx, tz), tz);
         self.yaw = l(a.3, b.3);
         self.pitch = l(a.4, b.4);
@@ -1315,8 +1317,9 @@ impl EraCity {
         self.camera.as_ref().map(|c| c.unproject_position(Vector3::new(x as f32 + 0.5, 0.0, y as f32 + 0.5))).unwrap_or(Vector2::ZERO)
     }
 
+    /// A mouse drag between two tiles, in valley coordinates.
     fn drag_tiles(&mut self, a: (usize, usize), b: (usize, usize)) {
-        let (pa, pb) = (self.tile_screen(a.0, a.1), self.tile_screen(b.0, b.1));
+        let (pa, pb) = (self.tile_screen(a.0 + OX, a.1 + OY), self.tile_screen(b.0 + OX, b.1 + OY));
         self.push_mouse(pa, true);
         self.push_mouse(pb, false);
     }
@@ -1344,7 +1347,7 @@ impl EraCity {
     fn selftest_step(&mut self) {
         let Some(f) = self.selftest else { return };
         self.selftest = Some(f + 1);
-        self.target = Vector3::new(30.0, 0.0, 28.0);
+        self.target = Vector3::new(OX as f32 + 30.0, 0.0, OY as f32 + 28.0);
         self.dist = 26.0;
         match f {
             10 => self.report("start"),
@@ -1958,7 +1961,7 @@ impl EraCity {
         } else if key == Key::ESCAPE {
             self.drag = None;
         } else if key == Key::HOME {
-            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(32.0, 0.0, 34.0), 0.6, 0.85, 40.0);
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(OX as f32 + 32.0, 0.0, OY as f32 + 34.0), 0.6, 0.85, 40.0);
         } else if key == Key::ENTER && self.world.collapsed.is_some() {
             let demo = self.demo;
             self.new_game(self.world.month as i64 + 1, demo);

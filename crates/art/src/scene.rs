@@ -796,6 +796,10 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
                     0.18,
                 )
             };
+            // Wild flowers bloom from April to September.
+            if kind == PROP_FLOWERS && !(3..9).contains(&(w.month % 12)) {
+                continue;
+            }
             if r < p {
                 let (px, pz) = (
                     c[0] + hash01(i, 340 + k) * 0.9 - 0.45,

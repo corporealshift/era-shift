@@ -84,6 +84,64 @@ const TOOL_LABELS: [&str; 21] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
     "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms",
 ];
+/// Minimap size in pixels.
+const MINIMAP_PX: usize = 192;
+
+/// The minimap's picture of the land and town (RGBA8, MINIMAP_PX square).
+fn minimap_pixels(w: &World) -> Vec<u8> {
+    let mut px = vec![0u8; MINIMAP_PX * MINIMAP_PX * 4];
+    for j in 0..MINIMAP_PX {
+        for i in 0..MINIMAP_PX {
+            let (x, y) = (i * W / MINIMAP_PX, j * H / MINIMAP_PX);
+            let t = &w.tiles[idx(x, y)];
+            let c: [f32; 3] = match t.kind {
+                Kind::Water if !t.bridge => [0.24, 0.45, 0.70],
+                Kind::Rail | Kind::Crossing => [0.30, 0.24, 0.20],
+                Kind::Depot => [0.62, 0.24, 0.18],
+                Kind::Parking => [0.42, 0.42, 0.44],
+                Kind::Service(_) => [0.80, 0.30, 0.28],
+                k if k.is_road() || t.bridge => {
+                    if t.streetcar { [0.78, 0.55, 0.45] } else if t.wide { [0.72, 0.72, 0.70] } else { [0.58, 0.56, 0.52] }
+                }
+                Kind::Lot(z) => {
+                    let base = match z {
+                        Zone::Res => [0.86, 0.78, 0.56],
+                        Zone::Ind => [0.58, 0.46, 0.40],
+                        Zone::Com => [0.46, 0.62, 0.82],
+                        Zone::Farm => [0.78, 0.72, 0.36],
+                    };
+                    if t.building.is_some() { base } else { [base[0] * 0.75 + 0.1, base[1] * 0.75 + 0.1, base[2] * 0.75 + 0.1] }
+                }
+                _ => {
+                    let h = (w.ground(idx(x, y)) / 3.0).clamp(0.0, 1.0);
+                    let f = t.forest.clamp(0.0, 1.0);
+                    let g = [0.46 + 0.2 * h, 0.62 + 0.12 * h, 0.36 + 0.15 * h];
+                    [g[0] * (1.0 - 0.45 * f), g[1] * (1.0 - 0.3 * f), g[2] * (1.0 - 0.45 * f)]
+                }
+            };
+            let o = (j * MINIMAP_PX + i) * 4;
+            for k in 0..3 {
+                px[o + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+            }
+            px[o + 3] = 255;
+        }
+    }
+    px
+}
+
+/// A one-pixel line on the minimap, clipped to it.
+fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
+    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 4000);
+    for k in 0..=n {
+        let t = k as f32 / n as f32;
+        let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        if x >= 0.0 && y >= 0.0 && (x as usize) < MINIMAP_PX && (y as usize) < MINIMAP_PX {
+            let o = (y as usize * MINIMAP_PX + x as usize) * 4;
+            px[o..o + 4].copy_from_slice(&c);
+        }
+    }
+}
+
 /// The toolbar's groups, by index into `Tool::ALL`.
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
     ("Build", &[0, 1, 2, 3, 8, 9, 18]),
@@ -506,6 +564,12 @@ pub struct EraCity {
     /// screenshots don't drift).
     mouse_seen: Option<Vector2>,
     mouse_moved: bool,
+    minimap: Option<Gd<godot::classes::TextureRect>>,
+    minimap_panel: Option<Gd<PanelContainer>>,
+    minimap_tex: Option<Gd<godot::classes::ImageTexture>>,
+    /// The minimap's land and town, before the view outline (RGBA8).
+    minimap_base: Vec<u8>,
+    minimap_key: Option<(u32, usize)>,
     /// Time of day in hours, and whether it runs (K toggles).
     tod: f32,
     day_cycle: bool,
@@ -583,6 +647,11 @@ impl INode3D for EraCity {
             tip_panel: None,
             mouse_seen: None,
             mouse_moved: false,
+            minimap: None,
+            minimap_panel: None,
+            minimap_tex: None,
+            minimap_base: Vec::new(),
+            minimap_key: None,
             tod: 11.0,
             day_cycle: true,
             sun: None,
@@ -953,6 +1022,26 @@ impl EraCity {
     pub fn tax_up(&mut self) {
         self.world.adjust_tax(1.0);
         self.synth.play(sound::Sfx::Click);
+    }
+
+    /// Clicks and drags on the minimap move the camera there.
+    #[func]
+    pub fn minimap_input(&mut self, event: Gd<InputEvent>) {
+        let held = if let Ok(mb) = event.clone().try_cast::<InputEventMouseButton>() {
+            mb.get_button_index() == godot::global::MouseButton::LEFT && mb.is_pressed()
+        } else if let Ok(mm) = event.clone().try_cast::<InputEventMouseMotion>() {
+            mm.get_button_mask().is_set(godot::global::MouseButtonMask::LEFT)
+        } else {
+            false
+        };
+        if !held {
+            return;
+        }
+        let Some(r) = self.minimap.as_ref() else { return };
+        let p = r.get_local_mouse_position();
+        let size = r.get_size();
+        let (x, z) = (p.x / size.x * W as f32, p.y / size.y * H as f32);
+        self.target = Vector3::new(x.clamp(0.0, W as f32), 0.0, z.clamp(0.0, H as f32));
     }
 
     #[func]
@@ -1480,6 +1569,21 @@ impl EraCity {
         offer.set_visible(false);
         root.add_child(&offer);
         self.offer_panel = Some(offer);
+        // Minimap, bottom left above the toolbar: click or drag to look there.
+        let mut mpanel = PanelContainer::new_alloc();
+        mpanel.set_anchors_preset(LayoutPreset::BOTTOM_LEFT);
+        mpanel.set_v_grow_direction(GrowDirection::BEGIN);
+        mpanel.set_offset(godot::builtin::Side::LEFT, 6.0);
+        let mut mrect = godot::classes::TextureRect::new_alloc();
+        mrect.set_custom_minimum_size(Vector2::new(MINIMAP_PX as f32, MINIMAP_PX as f32));
+        mrect.set_stretch_mode(godot::classes::texture_rect::StretchMode::SCALE);
+        mrect.set_mouse_filter(MouseFilter::STOP);
+        mrect.set_tooltip_text("Map: click or drag to look there");
+        mrect.connect("gui_input", &Callable::from_object_method(&self.to_gd(), "minimap_input"));
+        mpanel.add_child(&mrect);
+        root.add_child(&mpanel);
+        self.minimap = Some(mrect);
+        self.minimap_panel = Some(mpanel);
         // The era title card, over a full-screen fade.
         let mut fade = godot::classes::ColorRect::new_alloc();
         fade.set_anchors_preset(LayoutPreset::FULL_RECT);
@@ -1518,6 +1622,46 @@ impl EraCity {
     }
 
     // ------------------------------------------------------------ input
+
+    /// Redraw the minimap: the town when it changes, the view outline always.
+    fn update_minimap(&mut self) {
+        let key = (self.world.month * STEPS_PER_MONTH + self.world.substep, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.building.is_some()).count());
+        if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
+            self.minimap_key = Some(key);
+            self.minimap_base = minimap_pixels(&self.world);
+        }
+        let mut px = self.minimap_base.clone();
+        let s = MINIMAP_PX as f32 / W as f32;
+        // Where the screen's corners meet the ground.
+        if let (Some(cam), Some(vp)) = (self.camera.as_ref(), self.base().get_viewport()) {
+            let size = vp.get_visible_rect().size;
+            let corners: Vec<(f32, f32)> = [Vector2::ZERO, Vector2::new(size.x, 0.0), size, Vector2::new(0.0, size.y)]
+                .iter()
+                .map(|&c| {
+                    let o = cam.project_ray_origin(c);
+                    let d = cam.project_ray_normal(c);
+                    let t = if d.y < -1e-3 { (o.y / -d.y).min(400.0) } else { 400.0 };
+                    let g = o + d * t;
+                    (g.x * s, g.z * s)
+                })
+                .collect();
+            for k in 0..4 {
+                draw_line(&mut px, corners[k], corners[(k + 1) % 4], [255, 255, 255, 255]);
+            }
+        }
+        let img = godot::classes::Image::create_from_data(MINIMAP_PX as i32, MINIMAP_PX as i32, false, godot::classes::image::Format::RGBA8, &PackedByteArray::from(px.as_slice()));
+        let Some(img) = img else { return };
+        match self.minimap_tex.as_mut() {
+            Some(t) => t.update(&img),
+            None => {
+                let t = godot::classes::ImageTexture::create_from_image(&img);
+                if let (Some(r), Some(t)) = (self.minimap.as_mut(), t.as_ref()) {
+                    r.set_texture(t);
+                }
+                self.minimap_tex = t;
+            }
+        }
+    }
 
     /// Put on era `k`'s skin.
     fn apply_theme(&mut self, k: usize) {
@@ -2261,6 +2405,11 @@ impl EraCity {
         if let Some(side) = self.side.as_mut() {
             side.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
         }
+        if let Some(m) = self.minimap_panel.as_mut() {
+            m.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
+            m.set_offset(godot::builtin::Side::TOP, -(bar + 6.0 + MINIMAP_PX as f32 + 16.0));
+        }
+        self.update_minimap();
         self.era_card_step(dt);
     }
 }

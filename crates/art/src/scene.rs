@@ -115,6 +115,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
             let m = match s {
                 SKind::Police => Model::Police,
                 SKind::Fire => Model::FireStation,
+                SKind::School if t.tech >= 3 => Model::SchoolGen((t.tech - 3).min(2)),
                 SKind::School => Model::School,
                 SKind::College => Model::College,
                 SKind::Port => return Some((Model::Port, face(&|t: &Tile| t.kind == Kind::Water))),

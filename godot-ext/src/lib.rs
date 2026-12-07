@@ -819,7 +819,7 @@ impl INode3D for EraCity {
             self.world = World::new(1);
             self.world.month = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(7).clamp(1, 12) - 1;
             self.terrain_key = None;
-            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.5, 0.0, 40.5), 0.25, 0.55, 12.5);
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.5, 0.0, 41.5), 0.2, 0.62, 13.5);
         }
         if args.iter().any(|a| a == "--gallery") {
             // Every building at every level, on open land south of the railway.
@@ -2248,6 +2248,11 @@ impl EraCity {
                         list.push(era_art::Instance::new(f(st, (st + l) % era_art::models::LATER_VARIANTS, l), [x, 0.0, 38.0 + 1.4 * r as f32], 0.0));
                     }
                 }
+            }
+            // In front: schools by generation, then the mall's life.
+            let civic = [Model::School, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2), Model::Mall(0), Model::Mall(1), Model::TownCentre];
+            for (k, m) in civic.into_iter().enumerate() {
+                list.push(era_art::Instance::new(m, [13.6 + 2.3 * k as f32, 0.0, 44.0], 0.0));
             }
         }
         list.extend(self.traffic.instances());

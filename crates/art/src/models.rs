@@ -19,6 +19,8 @@ pub enum Model {
     Mall(u8),
     /// Town centre on a redeveloped mall.
     TownCentre,
+    /// A school of a later generation: 0 1945, 1 1970, 2 1985 on.
+    SchoolGen(u8),
     Block(u8, u8, u8),
     Retail(u8, u8, u8),
     Works(u8, u8, u8),
@@ -103,6 +105,7 @@ impl Model {
                 | Model::House(..)
                 | Model::Mall(_)
                 | Model::TownCentre
+                | Model::SchoolGen(_)
                 | Model::Block(..)
                 | Model::Retail(..)
                 | Model::Works(..)
@@ -191,7 +194,7 @@ impl Model {
                 ]);
             }
         }
-        v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre]);
+        v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2)]);
         for st in 0..LATER_STYLES {
             for k in 0..LATER_VARIANTS {
                 for l in 1..=3 {
@@ -237,6 +240,7 @@ impl Model {
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
             Model::Mall(d) => mall(&mut m, d > 0),
             Model::TownCentre => town_centre(&mut m),
+            Model::SchoolGen(k) => school_gen(&mut m, k),
             Model::Block(s, v, l) => later_block(&mut m, s, v, l),
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
             Model::Works(s, v, l) => later_works(&mut m, s, v, l),
@@ -4198,5 +4202,51 @@ fn town_centre(m: &mut Mesh) {
     for (k, x) in [-0.08, 0.08].into_iter().enumerate() {
         m.block(v(x - 0.004, 0.0, -0.01), v(x + 0.004, 0.07, 0.0), TRIM);
         m.cone(x, -0.005, 0.06, 0.08, 0.04, 8, POP[k * 2]);
+    }
+}
+
+/// Later schools: 0 consolidated brick school with yellow buses (1945),
+/// 1 open-plan concrete school with a gym (1970), 2 glass magnet / STEM
+/// campus with a playing field (1985 on).
+fn school_gen(m: &mut Mesh, k: u8) {
+    let bus = [0.95, 0.72, 0.10, 1.0];
+    match k {
+        0 => {
+            m.cuboid(v(-0.44, 0.0, -0.42), v(0.44, 0.18, -0.08), BRICKS[2], TAR);
+            m.windows(v(-0.44, 0.0, -0.42), v(0.44, 0.18, -0.08), 1, 8, 3, WINDOW);
+            m.cuboid(v(-0.08, 0.0, -0.08), v(0.08, 0.24, 0.0), BRICKS[1], TAR);
+            door(m, 0.0, 0.0, 0.08, 0.13, TRIM);
+            flagpole(m, 0.2, 0.08, 0.36, [0.7, 0.15, 0.15, 1.0]);
+            m.block(v(-0.48, 0.0, 0.1), v(0.1, 0.005, 0.48), LOT);
+            for k in 0..3 {
+                let x = -0.4 + 0.16 * k as f32;
+                m.block(v(x - 0.04, 0.0, 0.18), v(x + 0.04, 0.08, 0.42), bus);
+                m.block(v(x - 0.041, 0.045, 0.2), v(x + 0.041, 0.07, 0.4), WINDOW);
+            }
+        }
+        1 => {
+            m.cuboid(v(-0.46, 0.0, -0.44), v(0.1, 0.16, 0.04), CONCRETE, TAR);
+            m.block(v(-0.46, 0.04, 0.04), v(0.1, 0.12, 0.046), SEVENTIES[2]);
+            m.cuboid(v(0.14, 0.0, -0.44), v(0.46, 0.26, -0.06), SEVENTIES[0], TAR); // gym
+            m.block(v(0.16, 0.18, -0.06), v(0.44, 0.22, -0.054), WINDOW);
+            door(m, -0.18, 0.04, 0.1, 0.11, MIRROR);
+            m.block(v(-0.48, 0.0, 0.12), v(0.48, 0.005, 0.48), LAWN);
+            m.block(v(0.1, 0.005, 0.2), v(0.44, 0.008, 0.44), rgb(0.62, 0.36, 0.26)); // running track
+            m.block(v(0.14, 0.008, 0.24), v(0.4, 0.01, 0.4), LAWN);
+        }
+        _ => {
+            m.cuboid(v(-0.46, 0.0, -0.46), v(-0.04, 0.34, -0.1), GLASS, LAWN);
+            m.cuboid(v(-0.04, 0.0, -0.46), v(0.46, 0.2, -0.16), PANELS[2], TAR);
+            m.windows(v(-0.04, 0.0, -0.46), v(0.46, 0.2, -0.16), 1, 5, 3, WINDOW);
+            m.block(v(-0.2, 0.34, -0.4), v(0.0, 0.35, -0.2), with([0.12, 0.16, 0.28, 1.0], mat::GLASS)); // solar
+            m.block(v(-0.48, 0.0, -0.06), v(0.48, 0.005, 0.48), with([0.24, 0.56, 0.26, 1.0], mat::GRASS)); // field
+            for z in [0.0, 0.42] {
+                m.block(v(-0.02, 0.005, z), v(0.02, 0.06, z + 0.02), TRIM); // goals
+            }
+            m.block(v(-0.4, 0.005, 0.2), v(-0.38, 0.007, 0.22), TRIM);
+            for k in 0..3 {
+                m.block(v(0.3 + 0.04 * k as f32, 0.0, -0.1), v(0.31 + 0.04 * k as f32, 0.05, -0.06), IRON); // bike racks
+            }
+        }
     }
 }

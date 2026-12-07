@@ -327,7 +327,8 @@ impl World {
                 }
                 continue;
             }
-            let limit = s.reach();
+            // School buses (the 1945 generation on) bring pupils from further.
+            let limit = if s == SKind::School && self.tiles[i].tech >= 3 { s.reach() * 1.5 } else { s.reach() };
             let reached = self.response(i, limit);
             // Lots served by each reached road tile.
             let mut lots: Vec<(usize, f32)> = Vec::new();

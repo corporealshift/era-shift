@@ -2109,7 +2109,9 @@ impl World {
             let pollution = poll[i].min(1.0);
             let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * crime;
             // Services: safety, fire protection, schools (once families expect them), a college nearby.
-            let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
+            // From the war on, families choose where to live by the schools.
+            let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0)
+                * (1.0 + 0.6 * ((self.year_f() - POSTWAR_YEAR as f32) / 40.0).clamp(0.0, 1.0));
             d += 0.05 * t.police + 0.03 * t.fire_cov + 0.08 * t.college;
             d += 0.12 * t.park + t.landmark + 0.03 * t.health;
             d -= TAX_DESIRABILITY * (tax_pts - BASE_TAX_PCT); // high taxes drive people off (as they're felt)

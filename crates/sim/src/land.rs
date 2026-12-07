@@ -19,7 +19,9 @@ pub fn purchase_cap(era: Era) -> Option<u32> {
         Era::Rail => Some(3),
         Era::Motor => Some(6),
         Era::Postwar => Some(9),
-        Era::Modern => None,
+        Era::Modern => Some(12),
+        Era::Edge => Some(15),
+        Era::Return => None,
     }
 }
 
@@ -91,7 +93,9 @@ impl World {
             let next = match self.era() {
                 Era::Rail => SHIFT_YEAR,
                 Era::Motor => POSTWAR_YEAR,
-                _ => MODERN_YEAR,
+                Era::Postwar => MODERN_YEAR,
+                Era::Modern => EDGE_YEAR,
+                _ => RETURN_YEAR,
             };
             return Some(format!("The county allows no more annexations until {next}"));
         }

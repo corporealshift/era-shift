@@ -364,7 +364,41 @@ fn palette(k: usize) -> UiPalette {
             border: 1,
             card: ("The Postwar Boom", "Families want houses, cars and highways"),
         },
-        // Modern: clean dark slate with a blue highlight.
+        // 1970s: chocolate brown, harvest gold and avocado, rounded.
+        3 => UiPalette {
+            panel: rgba(0.27, 0.19, 0.13, 0.95),
+            edge: rgba(0.55, 0.52, 0.22, 1.0),
+            button: rgba(0.36, 0.26, 0.17, 1.0),
+            accent: rgba(0.86, 0.62, 0.16, 1.0),
+            ink: rgba(0.16, 0.09, 0.04, 1.0),
+            text: rgba(0.96, 0.90, 0.78, 1.0),
+            warn: rgba(1.0, 0.72, 0.30, 1.0),
+            danger: rgba(1.0, 0.45, 0.35, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.35),
+            fonts: SANS,
+            weight: 600,
+            radius: 9,
+            border: 2,
+            card: ("The Modern City", "Renewal, freeways and the suburbs"),
+        },
+        // 1980s and 1990s: pale grey, teal edges, hot-pink highlight, square.
+        4 => UiPalette {
+            panel: rgba(0.92, 0.92, 0.94, 0.95),
+            edge: rgba(0.05, 0.58, 0.60, 1.0),
+            button: rgba(0.84, 0.85, 0.89, 1.0),
+            accent: rgba(0.88, 0.22, 0.52, 1.0),
+            ink: rgba(1.0, 1.0, 1.0, 1.0),
+            text: rgba(0.13, 0.12, 0.24, 1.0),
+            warn: rgba(0.78, 0.42, 0.0, 1.0),
+            danger: rgba(0.80, 0.06, 0.10, 1.0),
+            shadow: rgba(0.0, 0.0, 0.0, 0.0),
+            fonts: SANS,
+            weight: 700,
+            radius: 0,
+            border: 2,
+            card: ("The Edge City", "Malls, office parks and the bypass"),
+        },
+        // 2000s and 2010s: clean dark slate with a blue highlight.
         _ => UiPalette {
             panel: rgba(0.10, 0.12, 0.15, 0.94),
             edge: rgba(0.22, 0.26, 0.31, 1.0),
@@ -379,7 +413,7 @@ fn palette(k: usize) -> UiPalette {
             weight: 400,
             radius: 6,
             border: 1,
-            card: ("The Modern City", "Renewal, freeways and the suburbs"),
+            card: ("The Return to Town", "Online shopping, dead malls and walkable centres"),
         },
     }
 }
@@ -2065,12 +2099,12 @@ impl EraCity {
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;
                 self.set_speed(0);
-                let msg = format!("1930 reached with {} residents (peak {}). The Depression has begun: play on to 1980.", self.world.stats.pop, self.world.peak_pop);
+                let msg = format!("1930 reached with {} residents (peak {}). The Depression has begun: play on to 2020.", self.world.stats.pop, self.world.peak_pop);
                 self.show_toast(&msg);
             }
             if self.world.month == (END_YEAR + 1 - START_YEAR) as u32 * 12 {
                 self.set_speed(0);
-                let msg = format!("1980: you saw the town through rails, cars, the Depression, the boom and the modern city. {} residents (peak {}), ${:.0} in the bank.", self.world.stats.pop, self.world.peak_pop, self.world.money);
+                let msg = format!("2020: you saw the town through rails, cars, the Depression, the boom, the malls and the return to town. {} residents (peak {}), ${:.0} in the bank.", self.world.stats.pop, self.world.peak_pop, self.world.money);
                 self.show_toast(&msg);
             }
         }

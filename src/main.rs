@@ -532,14 +532,14 @@ impl Game {
                 self.reached_1930 = true;
                 self.speed = 0;
                 self.toast(format!(
-                    "1930 reached with {} residents (peak {}). The Depression has begun: play on to 1980.",
+                    "1930 reached with {} residents (peak {}). The Depression has begun: play on to 2020.",
                     self.world.stats.pop, self.world.peak_pop
                 ));
             }
             if self.world.month == (END_YEAR + 1 - START_YEAR) as u32 * 12 {
                 self.speed = 0;
                 self.toast(format!(
-                    "1980: you saw the town through rails, cars, the Depression, the boom and the modern city. {} residents (peak {}), ${:.0} in the bank.",
+                    "2020: you saw the town through rails, cars, the Depression, the boom, the malls and the return to town. {} residents (peak {}), ${:.0} in the bank.",
                     self.world.stats.pop, self.world.peak_pop, self.world.money
                 ));
             }

@@ -44,8 +44,11 @@ pub const SHIFT_YEAR: i32 = 1915;
 /// The postwar boom and the modern city: new eras after the Depression.
 pub const POSTWAR_YEAR: i32 = 1945;
 pub const MODERN_YEAR: i32 = 1970;
+/// Malls and office parks; then online shopping and the return to town.
+pub const EDGE_YEAR: i32 = 1985;
+pub const RETURN_YEAR: i32 = 2000;
 /// The game runs to the end of this year.
-pub const END_YEAR: i32 = 1979;
+pub const END_YEAR: i32 = 2019;
 /// Maximum one-way commute, minutes.
 pub const COMMUTE_BUDGET: f32 = 40.0;
 /// Extra minutes for a car commuter whose job has no parking nearby (era 2).
@@ -154,6 +157,8 @@ pub enum Era {
     Motor,
     Postwar,
     Modern,
+    Edge,
+    Return,
 }
 
 impl Era {
@@ -163,6 +168,8 @@ impl Era {
             Era::Motor => "motor age",
             Era::Postwar => "postwar boom",
             Era::Modern => "modern city",
+            Era::Edge => "edge city",
+            Era::Return => "return to town",
         }
     }
 }
@@ -811,9 +818,17 @@ impl World {
         } else if y < MODERN_YEAR as f32 {
             // The postwar boom.
             (0.92 + 0.2 * (y - POSTWAR_YEAR as f32) / 3.0).min(1.12)
-        } else {
+        } else if y < EDGE_YEAR as f32 {
             // Stagflation: the boom cools.
             (1.12 - 0.15 * (y - MODERN_YEAR as f32) / 5.0).max(0.97)
+        } else if y < 2008.0 {
+            // The long boom of the 1980s and 1990s.
+            (0.97 + 0.11 * (y - EDGE_YEAR as f32) / 8.0).min(1.08)
+        } else if y < 2010.0 {
+            // The 2008 crash.
+            1.08 - 0.16 * (y - 2008.0) / 2.0
+        } else {
+            (0.92 + 0.12 * (y - 2010.0) / 5.0).min(1.04)
         }
     }
 
@@ -826,7 +841,13 @@ impl World {
 
     /// Name of the era for the HUD.
     pub fn era_name(&self) -> &'static str {
-        if self.year() >= MODERN_YEAR {
+        if self.year_f() >= 2008.0 && self.year() < 2011 {
+            "GREAT RECESSION"
+        } else if self.year() >= RETURN_YEAR {
+            "RETURN TO TOWN"
+        } else if self.year() >= EDGE_YEAR {
+            "EDGE CITY"
+        } else if self.year() >= MODERN_YEAR {
             "MODERN CITY"
         } else if self.year() >= POSTWAR_YEAR {
             "POSTWAR BOOM"
@@ -1640,7 +1661,16 @@ impl World {
             self.say("1945: the postwar boom. Families want houses, cars and wide roads; radio dispatch, school buses and antibiotics make every service of 1915 look old. More land can be annexed.");
         }
         if m == 0 && y == MODERN_YEAR {
-            self.say("1970: the modern city. Computer dispatch, paramedics and container cranes; whatever the town hasn't kept up is a generation further behind. No limit on annexing land but the price.");
+            self.say("1970: the modern city. Computer dispatch, paramedics, open-plan schools and municipal pools; whatever the town hasn't kept up is a generation further behind.");
+        }
+        if m == 0 && y == EDGE_YEAR {
+            self.say("1985: the edge city. Malls and office parks on the bypass; magnet schools with computer labs, regional medical centres and sports complexes. Main street empties if a mall opens nearby.");
+        }
+        if m == 0 && y == RETURN_YEAR {
+            self.say("2000: the return to town. Online shopping hollows out the malls; people want walkable centres, greenways and STEM schools. Dead malls can be redeveloped (use the Mall tool on one). No limit on annexing land but the price.");
+        }
+        if m == 0 && y == 2008 {
+            self.say("2008: the banks fail again. A deep recession: jobs and taxes fall for two years.");
         }
         if m == 0 && y == SHIFT_YEAR {
             self.say("1915: the motor age. Car ownership climbs; trucks replace rail freight. New tools: Widen road, Parking lot, Remove rail.");
@@ -2336,6 +2366,8 @@ impl World {
     /// The world's current era: the motor age from 1915.
     pub fn era(&self) -> Era {
         match self.year() {
+            y if y >= RETURN_YEAR => Era::Return,
+            y if y >= EDGE_YEAR => Era::Edge,
             y if y >= MODERN_YEAR => Era::Modern,
             y if y >= POSTWAR_YEAR => Era::Postwar,
             y if y >= SHIFT_YEAR => Era::Motor,

@@ -19,14 +19,14 @@
 use crate::*;
 
 /// Technology levels and the years they arrive.
-pub const TECH_YEARS: [i32; 5] = [START_YEAR, 1900, 1915, POSTWAR_YEAR, MODERN_YEAR];
+pub const TECH_YEARS: [i32; 7] = [START_YEAR, 1900, 1915, POSTWAR_YEAR, MODERN_YEAR, EDGE_YEAR, RETURN_YEAR];
 /// The highest technology level.
-pub const TOP_TECH: u8 = 4;
+pub const TOP_TECH: u8 = 6;
 /// Share of its normal coverage an outdated service gives, by eras behind.
-pub const BEHIND_EFF: [f32; 5] = [1.0, 0.6, 0.3, 0.2, 0.15];
+pub const BEHIND_EFF: [f32; 7] = [1.0, 0.6, 0.3, 0.2, 0.15, 0.12, 0.1];
 /// Upkeep multiplier by the technology a service runs: each generation
 /// costs more to run.
-pub const TECH_UPKEEP: [f64; 5] = [1.0, 1.1, 1.25, 1.45, 1.7];
+pub const TECH_UPKEEP: [f64; 7] = [1.0, 1.1, 1.25, 1.45, 1.7, 1.95, 2.2];
 /// Refit cost per era caught up, as a share of the build cost.
 pub const MODERNISE_SHARE: f64 = 1.0;
 
@@ -51,18 +51,27 @@ pub const BACKWARD_DESIR: f32 = 0.10;
 
 /// Services that modernise (the waterworks does, by its own rules).
 pub fn modernises(s: SKind) -> bool {
-    matches!(s, SKind::Police | SKind::Fire | SKind::School | SKind::Hospital | SKind::Port)
+    matches!(s, SKind::Police | SKind::Fire | SKind::School | SKind::Hospital | SKind::Port | SKind::Park | SKind::College)
+}
+
+/// The technology a service counts as having at the least: parks and
+/// colleges change little before the war, so they only start falling
+/// behind in 1945.
+pub fn tech_floor(s: SKind) -> u8 {
+    if matches!(s, SKind::Park | SKind::College) { 2 } else { 0 }
 }
 
 /// What a service runs at each technology level.
 pub fn tech_name(s: SKind, tech: u8) -> &'static str {
     let t = tech.min(TOP_TECH) as usize;
     match s {
-        SKind::Fire => ["horse-drawn steam pumper", "fire alarm telegraph and ladder wagon", "motor fire engines", "radio-dispatched engines and ladder trucks", "computer dispatch and paramedics"][t],
-        SKind::Police => ["foot patrols", "telephone call boxes", "motor patrol cars", "two-way radio cars", "computer dispatch and 911"][t],
-        SKind::School => ["one-room schoolhouse", "graded school", "high school with laboratories", "consolidated school with buses", "comprehensive school with a gym and library"][t],
-        SKind::Hospital => ["infirmary", "general hospital", "X-ray rooms and modern wards", "antibiotics and surgical wings", "intensive care and scanners"][t],
-        SKind::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes"][t],
+        SKind::Fire => ["horse-drawn steam pumper", "fire alarm telegraph and ladder wagon", "motor fire engines", "radio-dispatched engines and ladder trucks", "computer dispatch and paramedics", "hazmat units and thermal cameras", "GPS dispatch and community paramedics"][t],
+        SKind::Police => ["foot patrols", "telephone call boxes", "motor patrol cars", "two-way radio cars", "computer dispatch and 911", "community policing and in-car computers", "body cameras and data-led patrols"][t],
+        SKind::School => ["one-room schoolhouse", "graded school", "high school with laboratories", "consolidated school with buses", "open-plan school with a gym and library", "magnet school with computer labs", "STEM academy with a laptop for every pupil"][t],
+        SKind::Hospital => ["infirmary", "general hospital", "X-ray rooms and modern wards", "antibiotics and surgical wings", "intensive care and scanners", "regional medical centre with MRI", "outpatient clinics and telehealth"][t],
+        SKind::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes", "intermodal rail terminal", "automated container terminal"][t],
+        SKind::Park => ["town green", "bandstand and promenade", "playground and ball fields", "playground and ball fields", "municipal pool", "sports complex and jogging trails", "greenway, skate park and splash pad"][t],
+        SKind::College => ["college hall", "college hall", "college quadrangle", "state college with dormitories", "concrete campus and research labs", "computer centre and business school", "online courses and a tech incubator"][t],
         SKind::Waterworks => water::WATER_TECH_NAMES[t.min(2)],
         _ => "",
     }
@@ -88,7 +97,7 @@ impl World {
     /// Eras a service is behind (0 when up to date or not a modernising service).
     pub fn behind(&self, i: usize) -> u8 {
         match self.tiles[i].kind {
-            Kind::Service(s) if modernises(s) || s == SKind::Waterworks => self.tech_for(s).saturating_sub(self.tiles[i].tech),
+            Kind::Service(s) if modernises(s) || s == SKind::Waterworks => self.tech_for(s).saturating_sub(self.tiles[i].tech.max(tech_floor(s))),
             _ => 0,
         }
     }
@@ -97,7 +106,7 @@ impl World {
     pub fn modernise_cost(&self, i: usize) -> f64 {
         let Kind::Service(s) = self.tiles[i].kind else { return 0.0 };
         let now = self.tech_for(s);
-        let tech = self.tiles[i].tech;
+        let tech = self.tiles[i].tech.max(tech_floor(s));
         if tech >= now {
             return 0.0;
         }

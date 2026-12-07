@@ -1607,17 +1607,17 @@ fn each_era_allows_more_land_and_the_last_has_no_cap() {
             }
         }
     };
-    for era in [Era::Rail, Era::Motor, Era::Postwar] {
+    for era in [Era::Rail, Era::Motor, Era::Postwar, Era::Modern, Era::Edge] {
         while w.era() != era {
             w.month += 12;
         }
         buy_all(&mut w);
-        assert_eq!(w.land_bought, land::purchase_cap(era).unwrap(), "{era:?}");
+        assert_eq!(w.land_bought, land::purchase_cap(era).unwrap().min((land::PW * land::PH - 4) as u32), "{era:?}");
     }
-    while w.era() != Era::Modern {
+    while w.era() != Era::Return {
         w.month += 12;
     }
-    assert!(land::purchase_cap(Era::Modern).is_none());
+    assert!(land::purchase_cap(Era::Return).is_none());
     buy_all(&mut w);
     assert!(w.owned.iter().all(|&o| o));
 }

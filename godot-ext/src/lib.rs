@@ -237,6 +237,8 @@ pub struct EraCity {
     gallery: bool,
     /// `--variants L`: every shape variant of every building type at level L.
     variants: Option<u8>,
+    /// `--tour`: seconds into a scripted camera flight (for recording video).
+    tour: Option<f32>,
     ui_root: Option<Gd<Control>>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
@@ -292,6 +294,7 @@ impl INode3D for EraCity {
             selftest: None,
             gallery: false,
             variants: None,
+            tour: None,
             ui_root: None,
             offer_panel: None,
             offer_labels: Vec::new(),
@@ -387,6 +390,9 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3], 0.0, p[4]);
             }
         }
+        if args.iter().any(|a| a == "--tour") {
+            self.tour = Some(0.0);
+        }
         if args.iter().any(|a| a == "--selftest") {
             self.selftest = Some(0);
             self.new_game(42, args.iter().any(|a| a == "--demo"));
@@ -402,6 +408,7 @@ impl INode3D for EraCity {
         self.selftest_step();
         self.poll_ui();
         self.camera_keys(dt);
+        self.tour_step(dt);
         self.step(dt);
         if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() {
             self.traffic.update(&self.world, if self.speed > 0 { dt } else { 0.0 });
@@ -512,6 +519,56 @@ impl EraCity {
     #[func]
     pub fn decline_offer(&mut self) {
         self.world.decline_offer();
+    }
+
+    /// Fly the camera along a scripted path while time runs at 3x: the demo
+    /// town from overview to streets to harbour, or a lap of a new valley.
+    fn tour_step(&mut self, dt: f32) {
+        let Some(t) = self.tour.as_mut() else { return };
+        *t += dt;
+        let t = *t;
+        // (seconds, target x, z, yaw, pitch, distance)
+        let demo_path: [(f32, f32, f32, f32, f32, f32); 7] = [
+            (0.0, 32.0, 32.0, 0.6, 0.95, 48.0),
+            (7.0, 30.0, 27.0, 1.1, 0.62, 15.0),
+            (14.0, 27.0, 34.0, 1.8, 0.5, 9.0),
+            (21.0, 34.0, 31.0, 2.6, 0.55, 12.0),
+            (28.0, 48.0, 42.0, 3.3, 0.5, 13.0),
+            (35.0, 36.0, 30.0, 4.0, 0.7, 22.0),
+            (42.0, 32.0, 32.0, 4.6, 0.95, 46.0),
+        ];
+        let valley_path: [(f32, f32, f32, f32, f32, f32); 7] = [
+            (0.0, 32.0, 32.0, 0.0, 1.0, 60.0),
+            (7.0, 28.0, 30.0, 0.9, 0.55, 34.0),
+            (14.0, 24.0, 26.0, 1.8, 0.45, 26.0),
+            (21.0, 36.0, 34.0, 2.7, 0.42, 28.0),
+            (28.0, 40.0, 30.0, 3.6, 0.5, 30.0),
+            (35.0, 32.0, 32.0, 4.5, 0.7, 44.0),
+            (42.0, 32.0, 32.0, 5.4, 1.0, 60.0),
+        ];
+        let path = if self.demo { &demo_path } else { &valley_path };
+        let k = path.iter().rposition(|p| p.0 <= t).unwrap_or(0).min(path.len() - 2);
+        let (a, b) = (path[k], path[k + 1]);
+        let u = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+        let u = u * u * (3.0 - 2.0 * u);
+        let l = |x: f32, y: f32| x + (y - x) * u;
+        self.target = Vector3::new(l(a.1, b.1), 0.0, l(a.2, b.2));
+        self.yaw = l(a.3, b.3);
+        self.pitch = l(a.4, b.4);
+        self.dist = l(a.5, b.5);
+        // Keep time running through milestones and offers.
+        if self.demo {
+            if self.world.offer.is_some() {
+                self.world.accept_offer();
+                self.terrain_key = None;
+            }
+            if self.speed != 3 {
+                self.set_speed(3);
+            }
+        }
+        if let Some(side) = self.side.as_mut() {
+            side.set_visible(false);
+        }
     }
 
     #[func]

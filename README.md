@@ -16,6 +16,8 @@ cargo run --release -- --demo    # start with a ready-made rail-era town
 cargo test --release             # headless sim tests
 cargo run --release --example report            # headless 1885-1930 run of the demo town
 cargo run --release --example report retrofit   # same, with a scripted 1916 retrofit
+cargo run --release --example report services   # same, building police/fire/school/college
+cargo run --release --example report services retrofit
 ```
 
 The first build takes about a minute. Other flags: `--seed N`, plus
@@ -33,10 +35,12 @@ take a screenshot and quit), which are mainly for testing.
 | **5** Homes, **6** Industry, **7** Shops | Zone empty land |
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
+| **Z** Police, **X** Fire station, **C** School, **V** College | Services (single tile, must face a road). Police and College are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. |
 | **Space** | Pause / play |
 | **[** / **]** (or **Tab**) | 1x speed (2 months/s) / 3x speed (6 months/s) |
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy |
 | **T Y U** | Extra overlays: Traffic, Crime, Pollution |
+| **I O P** | Police coverage, Fire danger, School coverage |
 | **Esc** | Cancel the current drag |
 | **Enter** | Restart after a collapse |
 
@@ -67,7 +71,35 @@ Hover over any tile to see its numbers in the side panel.
     plus a streetcar bonus. After 1915, rowhouses, tenements and shops without
     parking (a lot within 3 tiles, or a wide road out front) lose desirability.
   - *Occupancy*: the share of a building's capacity that is filled.
-- **Crime** comes only from vacancy, unemployment and neglect.
+- **Services.** Each service costs money to build, has monthly upkeep and
+  employs staff, who commute like anyone else. A service works only in
+  proportion to the staff who can reach it. Coverage is a response time over
+  roads: horse-drawn (0.6 min per tile) before 1915, motorised after. Motorised
+  is faster in free flow but slows down in jams.
+  - *Police* (8 min): deters crime. One station can look after about 1,000
+    people; past that its effect is spread thinner.
+  - *Fire* (6 min): puts out fires and stops them spreading.
+  - *School* (10 min, about 300 pupils): matters more and more from 1900 to
+    1915. It lifts desirability for homes and keeps youths out of trouble.
+    After 1915, detached houses without a school nearby lose appeal.
+  - *College*: from 1885. Raises desirability within 7 tiles, and each staffed
+    college draws 3 extra settlers a month.
+- **Crime** is a level that builds up and fades in each building (it moves
+  12% of the way toward its target each month). The target rises with
+  unemployed residents, vacancy, neglect, goods to steal (shops, mills),
+  crowded tenements and crime nearby (it spreads). It falls with occupied
+  buildings watching the street and with school coverage. Police coverage
+  scales the target down, by up to 60%. Crime lowers desirability, vandalises
+  buildings (faster decay) and adds arson risk. Abandoned buildings become
+  crime magnets.
+- **Fire.** Every building has a monthly chance of catching fire. The chance
+  is highest for mills and factories, then tenements, and lowest for detached
+  houses. It rises with neglect, nearby industry and crime. Volunteers put out
+  25% of fires; fire coverage raises that to 95%. A fire that isn't put out
+  destroys the building and can spread to neighbours, especially in dense
+  rows. It can jump a narrow street but never a wide road or rail. Residents
+  who are burned out move to vacancies or leave town. Burned lots stay charred
+  for 18 months before anything regrows.
 - **Vacancy spiral.** Unemployed people and people in undesirable homes leave.
   Others move to better vacancies. Empty buildings decay, which raises crime and
   lowers the desirability of everything around them.
@@ -89,6 +121,7 @@ Hover over any tile to see its numbers in the side panel.
 
 - `src/sim/mod.rs`: world, tools, monthly tick (no rendering, no macroquad)
 - `src/sim/traffic.rs`: multimodal Dijkstra and the congestion curve
+- `src/sim/services.rs`: services, crime and fire
 - `src/sim/tests.rs`: headless unit and scenario tests
 - `src/main.rs`: macroquad front end
 - `examples/report.rs`: headless balance report

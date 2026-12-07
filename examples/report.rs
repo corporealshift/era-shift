@@ -6,6 +6,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let seed = args.iter().find_map(|s| s.parse().ok()).unwrap_or(7);
     let retrofit = args.iter().any(|a| a == "retrofit");
+    let with_services = args.iter().any(|a| a == "services");
     let mut w = World::new(seed);
     if args.iter().any(|a| a == "scratch") {
         scratch_town(&mut w);
@@ -14,21 +15,30 @@ fn main() {
     }
     let t0 = Instant::now();
     let mut worst_ms = 0.0f64;
-    println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp");
+    let (mut fires, mut burned) = (0u32, 0u32);
+    println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp crime fires burned");
     while w.year() < 1931 && w.collapsed.is_none() {
         let t = Instant::now();
         w.tick();
         if retrofit && w.month == 12 * 31 {
             retrofit_town(&mut w);
         }
+        if with_services {
+            add_services(&mut w);
+        }
+        fires += w.stats.fires;
+        burned += w.stats.burned;
+        if w.month % 12 == 0 {
+            // reset yearly counters after printing below
+        }
         worst_ms = worst_ms.max(t.elapsed().as_secs_f64() * 1000.0);
         if w.month % 12 == 0 {
             let s = &w.stats;
             let jam = w.tiles.iter().filter(|t| t.kind.is_road()).map(|t| t.congestion_factor()).fold(1.0, f32::max);
             println!(
-                "{} {:5} {:5} {:5} {:5.1} {:6.1} {:8.0} {:6.0}  {:4}/{:4}/{:4}  {:6.1} {:5} x{:.1} {:5.0} {:5.0}",
+                "{} {:5} {:5} {:5} {:5.1} {:6.1} {:8.0} {:6.0}  {:4}/{:4}/{:4}  {:6.1} {:5} x{:.1} {:5.0} {:5.0} {:5.2} {:5} {:5}",
                 w.year(), s.pop, s.housing, s.jobs, s.vacancy * 100.0, s.unemployment * 100.0, w.money,
-                s.income - s.expenses, s.walk_trips, s.transit_trips, s.car_trips, s.avg_commute, s.abandoned, jam, s.income, s.expenses
+                s.income - s.expenses, s.walk_trips, s.transit_trips, s.car_trips, s.avg_commute, s.abandoned, jam, s.income, s.expenses, s.crime, fires, burned
             );
         }
     }
@@ -100,4 +110,27 @@ fn scratch_town(w: &mut World) {
     w.apply(Tool::Zone(Zone::Res), &r(10, 22, 28, 23));
     w.apply(Tool::Zone(Zone::Com), &r(21, 19, 21, 23));
     println!("  scratch build cost ${:.0}, left ${:.0}", m0 - w.money, w.money);
+}
+
+/// Police and a college early, a fire station once allowed, schools from 1900.
+fn add_services(w: &mut World) {
+    let mut try_build = |w: &mut World, s: SKind, at: (usize, usize)| {
+        if w.tiles[idx(at.0, at.1)].kind != Kind::Service(s) && w.tool_locked(Tool::Service(s)).is_none() {
+            let p = w.apply(Tool::Service(s), &[idx(at.0, at.1)]);
+            if !p.ops.is_empty() {
+                println!("  {} built {}: ${:.0}", w.date_string(), s.name(), p.cost);
+            }
+        }
+    };
+    if w.month == 1 {
+        w.money += 0.0;
+    }
+    try_build(w, SKind::Police, (31, 23));
+    try_build(w, SKind::Police, (29, 39));
+    try_build(w, SKind::Fire, (31, 29));
+    try_build(w, SKind::School, (35, 40));
+    try_build(w, SKind::School, (25, 21));
+    if w.money > 8000.0 {
+        try_build(w, SKind::College, (47, 38));
+    }
 }

@@ -19,10 +19,13 @@ enum Overlay {
     Traffic,
     Crime,
     Pollution,
+    Police,
+    FireDanger,
+    School,
 }
 
 impl Overlay {
-    const LIST: [(Overlay, KeyCode, &'static str); 7] = [
+    const LIST: [(Overlay, KeyCode, &'static str); 10] = [
         (Overlay::Access, KeyCode::Q, "Q Access"),
         (Overlay::Condition, KeyCode::W, "W Condition"),
         (Overlay::Desirability, KeyCode::E, "E Desirability"),
@@ -30,13 +33,16 @@ impl Overlay {
         (Overlay::Traffic, KeyCode::T, "T Traffic"),
         (Overlay::Crime, KeyCode::Y, "Y Crime"),
         (Overlay::Pollution, KeyCode::U, "U Pollution"),
+        (Overlay::Police, KeyCode::I, "I Police"),
+        (Overlay::FireDanger, KeyCode::O, "O Fire danger"),
+        (Overlay::School, KeyCode::P, "P Schools"),
     ];
     fn label(self) -> &'static str {
         Self::LIST.iter().find(|o| o.0 == self).map(|o| o.2).unwrap_or("")
     }
 }
 
-const TOOL_KEYS: [KeyCode; 11] = [
+const TOOL_KEYS: [KeyCode; 15] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -48,10 +54,34 @@ const TOOL_KEYS: [KeyCode; 11] = [
     KeyCode::Key9,
     KeyCode::Key0,
     KeyCode::Minus,
+    KeyCode::Z,
+    KeyCode::X,
+    KeyCode::C,
+    KeyCode::V,
 ];
-const TOOL_KEY_LABELS: [&str; 11] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-"];
-const TOOL_SHORT: [&str; 11] =
-    ["Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail"];
+const TOOL_KEY_LABELS: [&str; 15] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V"];
+const TOOL_SHORT: [&str; 15] = [
+    "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
+    "Police", "Fire", "School", "College",
+];
+
+fn service_color(s: SKind) -> Color {
+    match s {
+        SKind::Police => Color::new(0.20, 0.30, 0.75, 1.0),
+        SKind::Fire => Color::new(0.80, 0.18, 0.12, 1.0),
+        SKind::School => Color::new(0.90, 0.60, 0.15, 1.0),
+        SKind::College => Color::new(0.45, 0.20, 0.50, 1.0),
+    }
+}
+
+fn service_letter(s: SKind) -> &'static str {
+    match s {
+        SKind::Police => "P",
+        SKind::Fire => "F",
+        SKind::School => "S",
+        SKind::College => "U",
+    }
+}
 
 struct Game {
     world: World,
@@ -128,6 +158,7 @@ fn tool_color(t: Tool) -> Color {
         Tool::Zone(z) => zone_color(z),
         Tool::Bulldoze => Color::new(0.70, 0.25, 0.20, 1.0),
         Tool::Parking => Color::new(0.70, 0.70, 0.68, 1.0),
+        Tool::Service(s) => service_color(s),
     }
 }
 
@@ -198,8 +229,8 @@ impl Game {
     }
 
     fn select_tool(&mut self, t: Tool) {
-        if t.era2_only() && !self.world.era2() {
-            self.toast(format!("{} unlocks in {}", t.name(), SHIFT_YEAR));
+        if let Some(why) = self.world.tool_locked(t) {
+            self.toast(why);
             return;
         }
         self.tool = t;
@@ -341,7 +372,7 @@ impl Game {
     fn overlay_rects(&self) -> Vec<Rect> {
         let x = screen_width() - PANEL + 10.0;
         (0..Overlay::LIST.len())
-            .map(|i| Rect::new(x + (i % 2) as f32 * 136.0, 62.0 + (i / 2) as f32 * 24.0, 132.0, 20.0))
+            .map(|i| Rect::new(x + (i % 2) as f32 * 136.0, 62.0 + (i / 2) as f32 * 23.0, 132.0, 20.0))
             .collect()
     }
 
@@ -356,7 +387,11 @@ impl Game {
             self.acc -= 1.0;
             n += 1;
             let era2_before = self.world.era2();
+            let fire_before = self.world.fire_unlocked;
             self.world.tick();
+            if !fire_before && self.world.fire_unlocked {
+                self.toast("Industry brings fire risk. Fire stations unlocked (X). Check O for fire danger.");
+            }
             self.pop_series.push(self.world.stats.pop);
             if !era2_before && self.world.era2() {
                 self.speed = 0;
@@ -394,6 +429,12 @@ impl Game {
             }),
             Overlay::Crime => t.zone().map(|_| 1.0 - (t.crime * 2.0).min(1.0)),
             Overlay::Pollution => Some(1.0 - (t.pollution * 1.5).min(1.0)),
+            Overlay::Police => t.zone().map(|_| t.police),
+            Overlay::School => t.zone().map(|_| t.school),
+            Overlay::FireDanger => b.map(|_| {
+                let danger = self.world.fire_risk(i) * (1.0 - 0.9 * t.fire_cov);
+                1.0 - (danger * 25.0).min(1.0)
+            }),
         }
     }
 
@@ -420,8 +461,22 @@ impl Game {
                 match t.kind {
                     Kind::Empty => draw_rectangle(p.x, p.y, s, s, grass),
                     Kind::Verge => draw_rectangle(p.x, p.y, s, s, Color::new(0.50, 0.56, 0.44, 1.0)),
+                    Kind::Service(sk) => {
+                        draw_rectangle(p.x, p.y, s, s, grass);
+                        let col = if t.connected && t.staff > 0 { service_color(sk) } else { shade(service_color(sk), 0.5) };
+                        draw_rectangle(p.x + s * 0.06, p.y + s * 0.06, s * 0.88, s * 0.88, col);
+                        if s > 10.0 {
+                            draw_text(service_letter(sk), c.x - s * 0.22, c.y + s * 0.28, s * 0.85, WHITE);
+                        }
+                    }
                     Kind::Lot(z) => {
                         draw_rectangle(p.x, p.y, s, s, lerp_color(grass, zone_color(z), 0.45));
+                        if t.building.is_none() && t.burn > 0 {
+                            draw_rectangle(p.x + s * 0.1, p.y + s * 0.1, s * 0.8, s * 0.8, Color::new(0.12, 0.10, 0.09, 1.0));
+                            if t.burn > 12 {
+                                draw_circle(c.x, c.y, s * 0.18, Color::new(1.0, 0.45, 0.1, 0.9));
+                            }
+                        }
                         if let Some(b) = &t.building {
                             let inset = if b.kind == BKind::Detached { s * 0.22 } else { s * 0.08 };
                             let col = if b.abandoned {
@@ -430,6 +485,9 @@ impl Game {
                                 shade(building_color(b.kind), 0.55 + 0.45 * b.condition)
                             };
                             draw_rectangle(p.x + inset, p.y + inset, s - 2.0 * inset, s - 2.0 * inset, col);
+                            if t.crime_level > 0.35 && !b.abandoned && s > 10.0 {
+                                draw_circle(p.x + s * 0.8, p.y + s * 0.2, s * 0.1, Color::new(0.9, 0.1, 0.1, 0.9));
+                            }
                             if b.abandoned {
                                 let k = Color::new(0.5, 0.4, 0.3, 1.0);
                                 draw_line(p.x + inset, p.y + inset, p.x + s - inset, p.y + s - inset, 1.5, k);
@@ -549,9 +607,12 @@ impl Game {
             draw_rectangle(p.x, p.y, s, s, Color::new(col.r, col.g, col.b, 0.45));
             draw_rectangle_lines(p.x, p.y, s, s, 1.0, Color::new(1.0, 1.0, 1.0, 0.6));
         }
-        if start || matches!(self.tool, Tool::Bulldoze | Tool::Widen | Tool::Parking | Tool::Depot) {
+        if start || self.tool.is_single() || matches!(self.tool, Tool::Bulldoze | Tool::Widen | Tool::Parking) {
             let plan = self.world.plan(self.tool, &cells);
             let mut lines = vec![(format!("{}  ${:.0}", self.tool.name(), plan.cost), WHITE)];
+            if let Tool::Service(sk) = self.tool {
+                lines.push((format!("Upkeep ${:.0}/mo, {} staff", sk.upkeep(), sk.staff()), WHITE));
+            }
             if plan.cost > self.world.money {
                 lines.push(("Not enough money".into(), Color::new(1.0, 0.4, 0.4, 1.0)));
             }
@@ -636,7 +697,7 @@ impl Game {
         draw_rectangle(0.0, sh - BOTTOM, sw - PANEL, BOTTOM, Color::new(0.08, 0.08, 0.09, 1.0));
         for (i, r) in self.tool_rects().into_iter().enumerate() {
             let t = Tool::ALL[i];
-            let enabled = !t.era2_only() || w.era2();
+            let enabled = w.tool_locked(t).is_none();
             self.button(r, TOOL_SHORT[i], self.tool == t, enabled, tool_color(t));
             draw_text(TOOL_KEY_LABELS[i], r.x + 9.0, r.y + 13.0, 14.0, Color::new(0.6, 0.6, 0.6, 1.0));
         }
@@ -656,7 +717,7 @@ impl Game {
             let (o, _, l) = Overlay::LIST[i];
             self.button(r, l, self.overlay == o, true, Color::new(0.3, 0.6, 0.3, 1.0));
         }
-        let mut y = 62.0 + 4.0 * 24.0 + 12.0;
+        let mut y = 62.0 + 5.0 * 23.0 + 14.0;
         let line = |y: &mut f32, s: &str, c: Color| {
             draw_text(s, px + 10.0, *y, 18.0, c);
             *y += 19.0;
@@ -666,6 +727,8 @@ impl Game {
             let txt = match self.overlay {
                 Overlay::Traffic => "red = jammed, dots = streetcar riders, blue = rail freight",
                 Overlay::Crime | Overlay::Pollution => "red = high, green = none",
+                Overlay::FireDanger => "chance of losing it to fire: red = high",
+                Overlay::Police | Overlay::School => "coverage: red = none, green = full",
                 _ => "red = low, green = high",
             };
             for part in wrap(&format!("{}: {}", &self.overlay.label()[2..], txt), PANEL - 20.0, 18) {
@@ -692,7 +755,12 @@ impl Game {
         );
         line(&mut y, &format!("Truck freight {:.0}%   Abandoned {}", w.truck_share() * 100.0, st.abandoned), WHITE);
         line(&mut y, &format!("Income ${:.0}  Upkeep ${:.0} /mo", st.income, st.expenses), WHITE);
-        line(&mut y, &format!("Peak population {}", w.peak_pop), WHITE);
+        line(
+            &mut y,
+            &format!("Crime {:.0}%   Fires {} ({} lost)", st.crime * 100.0, w.fires_total, w.burned_total),
+            if st.crime > 0.2 { Color::new(1.0, 0.5, 0.4, 1.0) } else { WHITE },
+        );
+        line(&mut y, &format!("Services ${:.0}/mo   Peak pop {}", st.service_upkeep, w.peak_pop), WHITE);
         // Population sparkline
         y += 4.0;
         let (gw, gh) = (PANEL - 20.0, 54.0);
@@ -749,6 +817,14 @@ impl Game {
             if t.kind == Kind::Rail {
                 line(&mut y, &format!("Freight {:.0}", t.vol), WHITE);
             }
+            if let Kind::Service(sk) = t.kind {
+                line(&mut y, &format!("Staff {} / {}   upkeep ${:.0}/mo", t.staff, sk.staff(), sk.upkeep()), WHITE);
+                if !t.connected {
+                    line(&mut y, "No road access", Color::new(1.0, 0.5, 0.5, 1.0));
+                } else if t.staff == 0 {
+                    line(&mut y, "Nobody can get here to work", Color::new(1.0, 0.5, 0.5, 1.0));
+                }
+            }
             if t.zone().is_some() {
                 if let Some(b) = &t.building {
                     let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };
@@ -770,12 +846,19 @@ impl Game {
                 if !t.connected {
                     line(&mut y, "No road access", Color::new(1.0, 0.5, 0.5, 1.0));
                 }
+                let danger = w.fire_risk(i) * (1.0 - 0.9 * t.fire_cov);
                 for (name, v, good) in [
                     ("Access", t.access, true),
                     ("Desirability", t.desir, true),
-                    ("Crime", t.crime, false),
+                    ("Crime here", t.crime_level, false),
+                    ("Crime around", t.crime, false),
                     ("Pollution", t.pollution, false),
                     ("Congestion", t.congestion / 0.3, false),
+                    ("Police", t.police, true),
+                    ("Fire cover", t.fire_cov, true),
+                    ("Fire danger", (danger * 25.0).min(1.0), false),
+                    ("School", t.school, true),
+                    ("College", t.college, true),
                 ] {
                     let shown = if good { v } else { 1.0 - v };
                     draw_text(name, px + 10.0, y, 18.0, grey);

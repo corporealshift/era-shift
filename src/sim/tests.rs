@@ -163,20 +163,224 @@ fn empty_buildings_decay_and_are_abandoned() {
 }
 
 #[test]
-fn crime_comes_from_vacancy_not_from_density() {
+fn crime_grows_in_empty_neglected_buildings_not_full_ones() {
     let mut w = World::new(2);
-    w.apply(Tool::Zone(Zone::Res), &[idx(5, 33), idx(9, 33)]);
+    w.apply(Tool::Zone(Zone::Res), &[idx(2, 33), idx(12, 33)]);
     let mut full = Building::new(BKind::Tenement);
     full.occ = 32;
-    w.tiles[idx(5, 33)].building = Some(full);
-    w.tiles[idx(5, 33)].employed = 32;
+    w.tiles[idx(2, 33)].building = Some(full);
+    w.tiles[idx(2, 33)].employed = 32;
     let mut empty = Building::new(BKind::Tenement);
     empty.condition = 0.3;
-    w.tiles[idx(9, 33)].building = Some(empty);
+    w.tiles[idx(12, 33)].building = Some(empty);
+    for _ in 0..60 {
+        w.update_crime();
+    }
+    assert!(w.tiles[idx(2, 33)].crime_level < 0.05, "{}", w.tiles[idx(2, 33)].crime_level);
+    assert!(w.tiles[idx(12, 33)].crime_level > 0.3, "{}", w.tiles[idx(12, 33)].crime_level);
+}
+
+/// A street of rowhouses along the country road, all occupied.
+fn street(w: &mut World, x0: usize, x1: usize, employed: bool) {
+    w.apply(Tool::Zone(Zone::Res), &rect(x0, 33, x1, 33));
+    for x in x0..=x1 {
+        let mut b = Building::new(BKind::Tenement);
+        b.occ = 30;
+        w.tiles[idx(x, 33)].building = Some(b);
+        w.tiles[idx(x, 33)].employed = if employed { 30 } else { 0 };
+    }
+}
+
+/// Run the service + crime part of the month with services fully staffed.
+fn services_month(w: &mut World) {
+    w.refresh_network();
     w.build_net();
-    w.lot_numbers();
-    assert!(w.tiles[idx(5, 33)].crime_src < 0.05);
-    assert!(w.tiles[idx(9, 33)].crime_src > 0.4);
+    w.update_workplaces();
+    for t in w.tiles.iter_mut() {
+        if matches!(t.kind, Kind::Service(_)) {
+            t.staff = t.eff_jobs;
+        }
+    }
+    w.compute_services();
+    w.update_crime();
+}
+
+fn avg_crime(w: &World, x0: usize, x1: usize) -> f32 {
+    (x0..=x1).map(|x| w.tiles[idx(x, 33)].crime_level).sum::<f32>() / (x1 - x0 + 1) as f32
+}
+
+#[test]
+fn college_from_the_start_fire_with_industry_schools_later() {
+    let mut w = World::new(1);
+    assert!(w.tool_locked(Tool::Service(SKind::Police)).is_none());
+    assert!(w.tool_locked(Tool::Service(SKind::College)).is_none());
+    assert!(w.tool_locked(Tool::Service(SKind::Fire)).is_some());
+    assert!(w.tool_locked(Tool::Service(SKind::School)).is_some());
+    w.month = (services::SCHOOL_YEAR - START_YEAR) as u32 * 12;
+    assert!(w.tool_locked(Tool::Service(SKind::School)).is_none());
+    // A fire department forms once the mills employ enough people.
+    w.apply(Tool::Zone(Zone::Ind), &rect(2, 35, 5, 35));
+    for x in 2..=5 {
+        let mut b = Building::new(BKind::Mill);
+        b.occ = 40;
+        w.tiles[idx(x, 35)].building = Some(b);
+    }
+    let mut st = Stats::default();
+    w.fires(&mut st);
+    assert!(w.fire_unlocked);
+    assert!(w.tool_locked(Tool::Service(SKind::Fire)).is_none());
+}
+
+#[test]
+fn services_need_a_road_and_cost_upkeep() {
+    let mut w = World::new(1);
+    assert!(w.apply(Tool::Service(SKind::Police), &[idx(5, 40)]).ops.is_empty(), "no road");
+    let m = w.money;
+    assert!(!w.apply(Tool::Service(SKind::Police), &[idx(5, 35)]).ops.is_empty());
+    assert_eq!(w.money, m - SKind::Police.build_cost());
+    let mut st = Stats::default();
+    w.budget(&mut st);
+    assert_eq!(st.service_upkeep, SKind::Police.upkeep());
+    // Unstaffed: no coverage.
+    street(&mut w, 2, 8, true);
+    w.refresh_network();
+    w.build_net();
+    w.update_workplaces();
+    w.compute_services();
+    assert_eq!(w.tiles[idx(5, 33)].police, 0.0);
+    services_month(&mut w);
+    assert!(w.tiles[idx(5, 33)].police > 0.5);
+}
+
+#[test]
+fn police_hold_crime_down_where_they_reach() {
+    let mut w = World::new(3);
+    w.apply(Tool::Road, &rect(14, 34, 60, 34));
+    street(&mut w, 2, 8, false); // unemployed: crime pressure
+    street(&mut w, 50, 56, false);
+    w.apply(Tool::Service(SKind::Police), &[idx(5, 35)]);
+    for _ in 0..48 {
+        services_month(&mut w);
+    }
+    assert_eq!(w.tiles[idx(53, 33)].police, 0.0, "too far for the station");
+    let (near, far) = (avg_crime(&w, 2, 8), avg_crime(&w, 50, 56));
+    assert!(near < far * 0.6, "policed {near} vs unpoliced {far}");
+}
+
+#[test]
+fn overloaded_police_and_schools_are_diluted() {
+    let mut w = World::new(3);
+    w.month = 12 * 20;
+    street(&mut w, 2, 8, true);
+    w.apply(Tool::Service(SKind::Police), &[idx(5, 35)]);
+    w.apply(Tool::Service(SKind::School), &[idx(6, 35)]);
+    services_month(&mut w);
+    let (p0, s0) = (w.tiles[idx(5, 33)].police, w.tiles[idx(5, 33)].school);
+    for x in 2..=8 {
+        w.tiles[idx(x, 33)].building.as_mut().unwrap().occ = 1000; // crowd it
+    }
+    services_month(&mut w);
+    assert!(w.tiles[idx(5, 33)].police < p0 * 0.6);
+    assert!(w.tiles[idx(5, 33)].school < s0 * 0.6);
+}
+
+#[test]
+fn crime_spreads_from_abandoned_buildings() {
+    let mut w = World::new(4);
+    street(&mut w, 2, 12, true);
+    w.tiles[idx(2, 33)].building.as_mut().unwrap().abandoned = true;
+    for _ in 0..60 {
+        w.update_crime();
+    }
+    let next_door = w.tiles[idx(3, 33)].crime_level;
+    let far = w.tiles[idx(12, 33)].crime_level;
+    assert!(next_door > far + 0.05, "next door {next_door} far {far}");
+}
+
+#[test]
+fn motorised_response_covers_more_until_streets_jam() {
+    let mut w = World::new(1);
+    w.money = 1e9;
+    w.apply(Tool::Road, &rect(14, 34, 60, 34));
+    w.apply(Tool::Zone(Zone::Res), &rect(2, 33, 60, 33));
+    w.apply(Tool::Service(SKind::Police), &[idx(5, 35)]);
+    let covered = |w: &mut World| {
+        services_month(w);
+        (0..W).filter(|&x| w.tiles[idx(x, 33)].police > 0.0).count()
+    };
+    let horses = covered(&mut w);
+    w.month = 12 * 45;
+    let motors = covered(&mut w);
+    for t in w.tiles.iter_mut().filter(|t| t.kind.is_road()) {
+        t.vol = 60.0;
+    }
+    let jammed = covered(&mut w);
+    assert!(motors > horses, "{horses} -> {motors}");
+    assert!(jammed < motors, "jams shrink coverage: {jammed}");
+}
+
+/// Two blocks of rowhouses either side of a street at y=34.
+fn blocks(w: &mut World) {
+    for y in [32, 33, 35, 36] {
+        w.apply(Tool::Zone(Zone::Res), &rect(2, y, 10, y));
+        for x in 2..=10 {
+            let mut b = Building::new(BKind::Rowhouse);
+            b.occ = 10;
+            w.tiles[idx(x, y)].building = Some(b);
+        }
+    }
+}
+
+#[test]
+fn fire_stations_contain_fires() {
+    let mut lost = [0u32; 2];
+    for (k, cov) in [0.0f32, 1.0].into_iter().enumerate() {
+        for seed in 0..200 {
+            let mut w = World::new(seed + 1);
+            blocks(&mut w);
+            for t in w.tiles.iter_mut() {
+                t.fire_cov = cov;
+            }
+            lost[k] += w.ignite(idx(6, 33)).0;
+        }
+    }
+    assert!(lost[1] * 4 < lost[0], "uncovered {} vs covered {}", lost[0], lost[1]);
+}
+
+#[test]
+fn wide_roads_are_firebreaks() {
+    let south = |wide: bool| -> u32 {
+        let mut total = 0;
+        for seed in 0..300 {
+            let mut w = World::new(seed + 1);
+            blocks(&mut w);
+            if wide {
+                for x in 0..W {
+                    w.tiles[idx(x, 34)].wide = true;
+                }
+            }
+            w.ignite(idx(6, 33));
+            total += (2..=10).filter(|&x| w.tiles[idx(x, 35)].building.is_none()).count() as u32;
+        }
+        total
+    };
+    assert!(south(false) > 0, "fire jumps a narrow street sometimes");
+    assert_eq!(south(true), 0, "never a wide one");
+}
+
+#[test]
+fn industry_raises_fire_risk() {
+    let mut w = World::new(1);
+    w.apply(Tool::Zone(Zone::Res), &[idx(5, 33), idx(40, 33)]);
+    w.tiles[idx(5, 33)].building = Some(Building::new(BKind::Tenement));
+    w.tiles[idx(40, 33)].building = Some(Building::new(BKind::Tenement));
+    w.apply(Tool::Zone(Zone::Ind), &rect(2, 35, 8, 35));
+    for x in 2..=8 {
+        let mut b = Building::new(BKind::Mill);
+        b.occ = 40;
+        w.tiles[idx(x, 35)].building = Some(b);
+    }
+    assert!(w.fire_risk(idx(5, 33)) > 2.0 * w.fire_risk(idx(40, 33)));
 }
 
 #[test]

@@ -1,0 +1,388 @@
+//! City services (police, fire, schools, college), the crime simulation and fires.
+//!
+//! Services are single-tile buildings that need a connected road and staff
+//! (they are workplaces in the commute model). Their coverage is a response
+//! time over the road network: horse-drawn before 1915, motorised after,
+//! which is faster in free flow but slows down when streets jam.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use super::traffic::neighbors;
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum SKind {
+    Police,
+    Fire,
+    School,
+    College,
+}
+
+impl SKind {
+    pub const ALL: [SKind; 4] = [SKind::Police, SKind::Fire, SKind::School, SKind::College];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SKind::Police => "Police station",
+            SKind::Fire => "Fire station",
+            SKind::School => "School",
+            SKind::College => "College",
+        }
+    }
+    pub fn build_cost(self) -> f64 {
+        match self {
+            SKind::Police => 600.0,
+            SKind::Fire => 900.0,
+            SKind::School => 700.0,
+            SKind::College => 3500.0,
+        }
+    }
+    pub fn upkeep(self) -> f64 {
+        match self {
+            SKind::Police => 18.0,
+            SKind::Fire => 22.0,
+            SKind::School => 16.0,
+            SKind::College => 50.0,
+        }
+    }
+    /// Staff it needs; a service works in proportion to the staff it gets.
+    pub fn staff(self) -> u16 {
+        match self {
+            SKind::Police => 8,
+            SKind::Fire => 12,
+            SKind::School => 10,
+            SKind::College => 40,
+        }
+    }
+    /// Response / catchment time in minutes over the road network.
+    pub fn reach(self) -> f32 {
+        match self {
+            SKind::Police => 8.0,
+            SKind::Fire => 6.0,
+            SKind::School => 10.0,
+            SKind::College => 0.0,
+        }
+    }
+}
+
+/// Minutes per road tile for horse-drawn wagons and foot patrols.
+pub const HORSE_MIN: f32 = 0.6;
+/// People one fully staffed police station can look after.
+pub const POLICE_CAPACITY: f32 = 1000.0;
+/// Pupils one fully staffed school can teach (a fifth of residents are children).
+pub const SCHOOL_CAPACITY: f32 = 300.0;
+/// Year schools start to matter.
+pub const SCHOOL_YEAR: i32 = 1900;
+/// Industrial jobs at which the town forms a fire department.
+pub const FIRE_DEPT_JOBS: u32 = 150;
+/// Radius (tiles) of a college's influence on desirability.
+pub const COLLEGE_RADIUS: i32 = 7;
+
+fn ignition_base(k: BKind) -> f32 {
+    match k {
+        BKind::Mill => 0.0012,
+        BKind::Factory => 0.0008,
+        BKind::Tenement => 0.0005,
+        BKind::Shop => 0.0003,
+        BKind::Rowhouse => 0.00025,
+        BKind::Store => 0.0002,
+        BKind::Detached => 0.0001,
+    }
+}
+
+fn combustible(k: BKind) -> f32 {
+    match k {
+        BKind::Rowhouse | BKind::Tenement => 1.0,
+        BKind::Mill | BKind::Factory => 0.9,
+        BKind::Shop | BKind::Store => 0.8,
+        BKind::Detached => 0.3,
+    }
+}
+
+impl World {
+    /// Whether a service can be built yet, and if not, why.
+    pub fn service_locked(&self, s: SKind) -> Option<String> {
+        match s {
+            SKind::Fire if !self.fire_unlocked => Some(format!(
+                "Fire stations come with industry ({FIRE_DEPT_JOBS} mill jobs) or after the first big fire"
+            )),
+            SKind::School if self.year() < SCHOOL_YEAR => Some(format!("Schools unlock in {SCHOOL_YEAR}")),
+            _ => None,
+        }
+    }
+
+    /// How far the motor age has replaced horses for emergency services.
+    fn motor_share(&self) -> f32 {
+        ((self.year_f() - SHIFT_YEAR as f32) / 8.0).clamp(0.0, 1.0)
+    }
+
+    /// Road tiles reachable from a service within `limit` minutes.
+    fn response(&self, src: usize, limit: f32) -> Vec<(usize, f32)> {
+        let m = self.motor_share();
+        let cost = |i: usize| (HORSE_MIN * (1.0 - m) + self.net.car_cost[i] * m).min(3.0);
+        let mut dist = vec![f32::INFINITY; N];
+        let mut heap = BinaryHeap::new();
+        for j in neighbors(src) {
+            if self.net.road[j] {
+                dist[j] = 0.0;
+                heap.push(Reverse((0u32, j as u32)));
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(Reverse((c, i))) = heap.pop() {
+            let i = i as usize;
+            let d = c as f32 / 100.0;
+            if d > dist[i] + 0.011 {
+                continue;
+            }
+            out.push((i, dist[i]));
+            for j in neighbors(i) {
+                if self.net.road[j] {
+                    let nd = dist[i] + cost(j);
+                    if nd <= limit && nd < dist[j] {
+                        dist[j] = nd;
+                        heap.push(Reverse(((nd * 100.0) as u32, j as u32)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Recompute police, fire, school and college coverage on every lot.
+    pub(crate) fn compute_services(&mut self) {
+        for t in self.tiles.iter_mut() {
+            t.police = 0.0;
+            t.fire_cov = 0.0;
+            t.school = 0.0;
+            t.college = 0.0;
+        }
+        let stations: Vec<(usize, SKind)> = (0..N)
+            .filter_map(|i| match self.tiles[i].kind {
+                Kind::Service(s) if self.tiles[i].connected => Some((i, s)),
+                _ => None,
+            })
+            .collect();
+        for (i, s) in stations {
+            let t = &self.tiles[i];
+            let staffing = if t.eff_jobs > 0 { t.staff as f32 / t.eff_jobs as f32 } else { 0.0 };
+            if staffing <= 0.0 {
+                continue;
+            }
+            if s == SKind::College {
+                for (j, d) in within(i, COLLEGE_RADIUS) {
+                    let v = staffing * (1.0 - d as f32 / (COLLEGE_RADIUS + 1) as f32);
+                    self.tiles[j].college = self.tiles[j].college.max(v);
+                }
+                continue;
+            }
+            let limit = s.reach();
+            let reached = self.response(i, limit);
+            // Lots served by each reached road tile.
+            let mut lots: Vec<(usize, f32)> = Vec::new();
+            for &(r, tm) in &reached {
+                for l in neighbors(r) {
+                    if self.tiles[l].building.is_some() || matches!(self.tiles[l].kind, Kind::Lot(_)) {
+                        lots.push((l, tm));
+                    }
+                }
+            }
+            let load: f32 = {
+                let mut seen = std::collections::HashSet::new();
+                lots.iter()
+                    .filter(|(l, _)| seen.insert(*l))
+                    .filter_map(|(l, _)| self.tiles[*l].building.as_ref())
+                    .map(|b| match (s, b.kind.zone()) {
+                        (SKind::School, Zone::Res) => b.occ as f32 * 0.2,
+                        (SKind::School, _) => 0.0,
+                        _ => b.occ as f32,
+                    })
+                    .sum()
+            };
+            let eff = staffing
+                * match s {
+                    SKind::Police => (POLICE_CAPACITY / load.max(1.0)).min(1.0),
+                    SKind::School => (SCHOOL_CAPACITY / load.max(1.0)).min(1.0),
+                    _ => 1.0,
+                };
+            for (l, tm) in lots {
+                let v = eff * (1.0 - 0.5 * tm / limit);
+                let t = &mut self.tiles[l];
+                let slot = match s {
+                    SKind::Police => &mut t.police,
+                    SKind::Fire => &mut t.fire_cov,
+                    _ => &mut t.school,
+                };
+                *slot = slot.max(v);
+            }
+        }
+    }
+
+    /// Crime is a stock per building that grows from pressure and is held
+    /// down by policing. Pressure: idle (unemployed) residents, empty and
+    /// neglected buildings to hide in, goods to steal, crowding, and crime
+    /// already nearby (it spreads). Relief: occupied buildings watching the
+    /// street, schools keeping youths busy, police deterring.
+    pub(crate) fn update_crime(&mut self) {
+        let school_matters = ((self.year_f() - SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
+        let prev: Vec<f32> = self.tiles.iter().map(|t| t.crime_level).collect();
+        for i in 0..N {
+            let t = &self.tiles[i];
+            let Some(b) = &t.building else {
+                self.tiles[i].crime_level = prev[i] * 0.8;
+                continue;
+            };
+            let (mut w, mut c) = (0.0f32, 0.0f32);
+            for (j, d) in within(i, 2) {
+                if j != i && self.tiles[j].building.is_some() {
+                    let wt = 1.0 / d as f32;
+                    w += wt;
+                    c += wt * prev[j];
+                }
+            }
+            let nearby = if w > 0.0 { c / w } else { 0.0 };
+            let (vac, unemp, neglect, eyes) = if b.abandoned {
+                (1.0, 0.0, 1.0, 0.0)
+            } else {
+                let occ = b.occ as f32 / b.cap.max(1) as f32;
+                let unemp = if b.kind.zone() == Zone::Res && b.occ > 0 {
+                    1.0 - t.employed as f32 / b.occ as f32
+                } else {
+                    0.0
+                };
+                (1.0 - occ, unemp, 1.0 - b.condition, occ)
+            };
+            let targets = match b.kind.zone() {
+                Zone::Com => 0.12,
+                Zone::Ind => 0.05,
+                Zone::Res => 0.0,
+            };
+            let crowding = if b.kind == BKind::Tenement { 0.06 } else { 0.0 };
+            let pressure = 0.45 * unemp + 0.3 * vac * vac + 0.3 * neglect * neglect + targets + crowding
+                + 0.4 * nearby
+                - 0.12 * eyes
+                - 0.12 * t.school * school_matters;
+            let target = (pressure * (1.0 - 0.6 * t.police)).clamp(0.0, 1.0);
+            self.tiles[i].crime_level = prev[i] + 0.12 * (target - prev[i]);
+        }
+    }
+
+    /// Annual chance (0..1) of a fire starting in the building on tile `i`.
+    pub fn fire_risk(&self, i: usize) -> f32 {
+        let monthly = self.ignition(i);
+        1.0 - (1.0 - monthly).powi(12)
+    }
+
+    fn ignition(&self, i: usize) -> f32 {
+        let t = &self.tiles[i];
+        let Some(b) = &t.building else { return 0.0 };
+        if b.abandoned {
+            return 0.001 + 0.003 * t.crime_level; // vagrants and arson
+        }
+        let mut industry = 0.0;
+        for (j, _) in within(i, 4) {
+            if let Some(bj) = &self.tiles[j].building
+                && bj.kind.zone() == Zone::Ind
+            {
+                industry += bj.occ as f32;
+            }
+        }
+        ignition_base(b.kind) * (1.4 - b.condition) * (1.0 + industry / 120.0) + 0.001 * t.crime_level
+    }
+
+    /// Roll for fires. Returns (fires, buildings destroyed).
+    pub(crate) fn fires(&mut self, st: &mut Stats) {
+        let ind_jobs: u32 = self
+            .tiles
+            .iter()
+            .filter(|t| t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Ind))
+            .map(|t| t.building.as_ref().unwrap().occ as u32)
+            .sum();
+        if !self.fire_unlocked && ind_jobs >= FIRE_DEPT_JOBS {
+            self.fire_unlocked = true;
+            self.say("Industry brings fire risk: mills and crowded tenements burn. Fire stations are now available (X).");
+        }
+        for t in self.tiles.iter_mut() {
+            t.burn = t.burn.saturating_sub(1);
+        }
+        for i in 0..N {
+            let p = self.ignition(i);
+            if p > 0.0 && self.rand() < p {
+                let (lost, displaced) = self.ignite(i);
+                st.fires += 1;
+                st.burned += lost;
+                self.fires_total += 1;
+                self.burned_total += lost;
+                let (x, y) = (i % W, i / W);
+                if lost == 0 {
+                    self.say(&format!("Fire at ({x},{y}) put out in time."));
+                } else {
+                    let people = if displaced > 0 { format!("; {displaced} residents burned out") } else { String::new() };
+                    self.say(&format!("Fire at ({x},{y}) destroyed {lost} building(s){people}."));
+                    if !self.fire_unlocked && lost >= 3 {
+                        self.fire_unlocked = true;
+                        self.say("After the blaze the council can fund fire stations (X).");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A fire starts on `i`. Returns (buildings destroyed, residents displaced).
+    pub fn ignite(&mut self, i: usize) -> (u32, u32) {
+        // Volunteers and bucket brigades put out some fires anyway.
+        let contain = 0.25 + 0.7 * self.tiles[i].fire_cov;
+        if self.rand() < contain {
+            if let Some(b) = self.tiles[i].building.as_mut() {
+                b.condition = (b.condition - 0.1).max(0.0);
+            }
+            return (0, 0);
+        }
+        let mut queue = vec![i];
+        let mut seen = std::collections::HashSet::from([i]);
+        let (mut lost, mut displaced) = (0u32, 0u32);
+        while let Some(c) = queue.pop() {
+            let Some(b) = &self.tiles[c].building else { continue };
+            let kind = b.kind;
+            if b.kind.zone() == Zone::Res && !b.abandoned {
+                displaced += b.occ as u32;
+            }
+            self.demolish(c);
+            self.tiles[c].burn = 18;
+            lost += 1;
+            if lost >= 60 {
+                break;
+            }
+            // Spread to touching buildings, and occasionally across a narrow street.
+            let (x, y) = ((c % W) as i32, (c / W) as i32);
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= W as i32 || ny >= H as i32 {
+                    continue;
+                }
+                let j = ny as usize * W + nx as usize;
+                if seen.contains(&j) {
+                    continue;
+                }
+                let Some(bj) = &self.tiles[j].building else { continue };
+                let mut p = 0.4 * combustible(kind).max(0.5) * combustible(bj.kind);
+                if dx.abs() == 2 || dy.abs() == 2 {
+                    // Jumping a street: only a narrow one, never a wide road or rail.
+                    let mid = ((y + dy / 2) as usize) * W + (x + dx / 2) as usize;
+                    let m = &self.tiles[mid];
+                    if m.kind != Kind::Road || m.wide {
+                        continue;
+                    }
+                    p *= 0.25;
+                }
+                p *= 1.0 - 0.85 * self.tiles[j].fire_cov;
+                seen.insert(j);
+                if self.rand() < p {
+                    queue.push(j);
+                }
+            }
+        }
+        (lost, displaced)
+    }
+}

@@ -1,8 +1,10 @@
 //! Era Shift simulation core. No rendering here: everything is headless and
 //! unit-testable. One `tick()` advances the city by one month.
 
+pub mod services;
 pub mod traffic;
 
+pub use services::SKind;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -107,6 +109,7 @@ pub enum Kind {
     Parking,
     /// Land taken by a road widening.
     Verge,
+    Service(SKind),
 }
 
 impl Kind {
@@ -129,10 +132,19 @@ pub struct Tile {
     pub desir: f32,
     pub pollution: f32,
     pub congestion: f32,
-    /// Crime experienced here (neighbourhood average of crime sources).
+    /// Crime experienced here (neighbourhood average of crime levels).
     pub crime: f32,
-    /// This lot's own contribution (vacancy, unemployment, neglect).
-    pub crime_src: f32,
+    /// Crime based at this building: a stock that builds up and decays.
+    pub crime_level: f32,
+    // --- service coverage (0..1) ---
+    pub police: f32,
+    pub fire_cov: f32,
+    pub school: f32,
+    pub college: f32,
+    /// Months a burned-out lot stays charred.
+    pub burn: u8,
+    /// Staff working at a service building.
+    pub staff: u16,
     // --- residential commute results ---
     pub employed: u16,
     pub commute: f32,
@@ -159,7 +171,13 @@ impl Tile {
             pollution: 0.0,
             congestion: 0.0,
             crime: 0.0,
-            crime_src: 0.0,
+            crime_level: 0.0,
+            police: 0.0,
+            fire_cov: 0.0,
+            school: 0.0,
+            college: 0.0,
+            burn: 0,
+            staff: 0,
             employed: 0,
             commute: 0.0,
             car_commuters: 0,
@@ -192,10 +210,11 @@ pub enum Tool {
     Widen,
     Parking,
     RemoveRail,
+    Service(SKind),
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -207,6 +226,10 @@ impl Tool {
         Tool::Widen,
         Tool::Parking,
         Tool::RemoveRail,
+        Tool::Service(SKind::Police),
+        Tool::Service(SKind::Fire),
+        Tool::Service(SKind::School),
+        Tool::Service(SKind::College),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -221,6 +244,7 @@ impl Tool {
             Tool::Widen => "Widen road",
             Tool::Parking => "Parking lot",
             Tool::RemoveRail => "Remove rail",
+            Tool::Service(s) => s.name(),
         }
     }
     pub fn era2_only(self) -> bool {
@@ -229,6 +253,10 @@ impl Tool {
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
         matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail)
+    }
+    /// Single-tile tools.
+    pub fn is_single(self) -> bool {
+        matches!(self, Tool::Depot | Tool::Service(_))
     }
 }
 
@@ -267,6 +295,11 @@ pub struct Stats {
     pub car_trips: u32,
     pub avg_commute: f32,
     pub abandoned: u32,
+    /// Average crime experienced by residents (0..1).
+    pub crime: f32,
+    pub fires: u32,
+    pub burned: u32,
+    pub service_upkeep: f64,
     pub arrivals: u32,
     pub departures: u32,
 }
@@ -283,6 +316,11 @@ pub struct World {
     pub collapsed: Option<String>,
     /// Would-be residents with nowhere to live (drives residential growth).
     pub housing_demand: f32,
+    /// The town has formed a fire department (fire stations can be built).
+    pub fire_unlocked: bool,
+    /// Fires since 1885 and buildings lost to them.
+    pub fires_total: u32,
+    pub burned_total: u32,
     rng: u64,
     search: Search,
     net: Net,
@@ -339,7 +377,16 @@ impl World {
             peak_pop: 0,
             collapsed: None,
             housing_demand: 0.0,
-            rng: seed.max(1),
+            fire_unlocked: false,
+            fires_total: 0,
+            burned_total: 0,
+            rng: {
+                // splitmix64 so small seeds still give well-mixed streams
+                let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                (z ^ (z >> 31)).max(1)
+            },
             search: Search::new(),
             net: Net::new(),
         };
@@ -438,11 +485,20 @@ impl World {
         matches!(t.kind, Kind::Empty | Kind::Verge) || (matches!(t.kind, Kind::Lot(_)) && t.building.is_none())
     }
 
+    /// Why a tool can't be used yet, if it can't.
+    pub fn tool_locked(&self, tool: Tool) -> Option<String> {
+        match tool {
+            t if t.era2_only() && !self.era2() => Some(format!("{} unlocks in {}", t.name(), SHIFT_YEAR)),
+            Tool::Service(s) => self.service_locked(s),
+            _ => None,
+        }
+    }
+
     /// Work out what a tool would do over `cells` without changing anything.
     pub fn plan(&self, tool: Tool, cells: &[usize]) -> Plan {
         let mut p = Plan::default();
-        if tool.era2_only() && !self.era2() {
-            p.note = Some(format!("{} unlocks in {}", tool.name(), SHIFT_YEAR));
+        if let Some(why) = self.tool_locked(tool) {
+            p.note = Some(why);
             return p;
         }
         let mut seen = std::collections::HashSet::new();
@@ -479,6 +535,18 @@ impl World {
                     } else {
                         p.ops.push(Op::Set(i, Kind::Depot));
                         p.cost += 800.0;
+                    }
+                }
+            }
+            Tool::Service(s) => {
+                if let Some(&i) = cells.first() {
+                    if !self.empty_land(i) {
+                        p.note = Some(format!("{} needs clear land", s.name()));
+                    } else if !neighbors(i).any(|j| self.tiles[j].kind.is_road()) {
+                        p.note = Some(format!("{} must face a road", s.name()));
+                    } else {
+                        p.ops.push(Op::Set(i, Kind::Service(s)));
+                        p.cost += s.build_cost();
                     }
                 }
             }
@@ -519,7 +587,7 @@ impl World {
             Tool::Parking => {
                 for &i in &cells {
                     let t = &self.tiles[i];
-                    if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() {
+                    if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() || matches!(t.kind, Kind::Service(_)) {
                         continue;
                     }
                     if t.building.is_some() {
@@ -638,6 +706,8 @@ impl World {
                     let was_road = t.kind.is_road();
                     t.kind = k;
                     t.building = None;
+                    t.eff_jobs = 0;
+                    t.staff = 0;
                     if !k.is_road() || (k == Kind::Depot && !was_road) {
                         t.wide = false;
                         t.streetcar = false;
@@ -734,7 +804,7 @@ impl World {
         for i in 0..N {
             let c = if self.tiles[i].kind.is_road() {
                 seen[i]
-            } else if matches!(self.tiles[i].kind, Kind::Lot(_)) {
+            } else if matches!(self.tiles[i].kind, Kind::Lot(_) | Kind::Service(_)) {
                 neighbors(i).any(|j| seen[j])
             } else {
                 false
@@ -798,10 +868,12 @@ impl World {
         self.update_workplaces();
         self.commute(&mut st);
         self.freight();
+        self.compute_services();
         self.lot_numbers();
         self.migration(&mut st);
         self.growth();
         self.aging();
+        self.fires(&mut st);
         self.budget(&mut st);
         self.finish_stats(&mut st);
         self.check_collapse();
@@ -844,7 +916,14 @@ impl World {
             }
         }
         for i in 0..N {
-            let Some(b) = &self.tiles[i].building else { continue };
+            if let Kind::Service(s) = self.tiles[i].kind {
+                self.tiles[i].eff_jobs = if self.tiles[i].connected { s.staff() } else { 0 };
+                continue;
+            }
+            let Some(b) = &self.tiles[i].building else {
+                self.tiles[i].eff_jobs = 0;
+                continue;
+            };
             if b.abandoned {
                 self.tiles[i].eff_jobs = 0;
                 continue;
@@ -888,7 +967,7 @@ impl World {
         let cs = self.car_share();
         let mut open: Vec<u16> = self.tiles.iter().map(|t| t.eff_jobs).collect();
         let parking: Vec<bool> = (0..N)
-            .map(|i| era2 && self.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() != Zone::Res) && self.has_parking_near(i))
+            .map(|i| era2 && self.tiles[i].eff_jobs > 0 && self.has_parking_near(i))
             .collect();
         let mut homes: Vec<usize> = (0..N)
             .filter(|&i| {
@@ -916,11 +995,10 @@ impl World {
             }
             // (state, count, minutes, used car)
             let mut got: Vec<(usize, u32, f32, bool)> = Vec::new();
-            let tiles = &self.tiles;
             self.search.run(&self.net, &seeds, COMMUTE_BUDGET, |tile, mode, t| {
                 for j in neighbors(tile) {
-                    if open[j] == 0 || tiles[j].building.as_ref().is_none_or(|b| b.kind.zone() == Zone::Res) {
-                        continue;
+                    if open[j] == 0 {
+                        continue; // homes have no open jobs
                     }
                     if mode == CAR {
                         let tt = t + if parking[j] || !era2 { 0.0 } else { PARKING_PENALTY };
@@ -983,6 +1061,9 @@ impl World {
                 && b.kind.zone() != Zone::Res
             {
                 b.occ = t.eff_jobs - open[i];
+            }
+            if matches!(t.kind, Kind::Service(_)) {
+                t.staff = t.eff_jobs - open[i];
             }
         }
         // Trucks: workplaces ship freight by road to the map edge.
@@ -1111,28 +1192,7 @@ impl World {
             }
         }
 
-        // Crime sources: vacancy, unemployment, neglect. Nothing else.
-        for i in 0..N {
-            let t = &self.tiles[i];
-            let src = match &t.building {
-                None => 0.0,
-                Some(b) if b.abandoned => 1.0,
-                Some(b) => {
-                    let vac = match b.kind.zone() {
-                        Zone::Res => 1.0 - b.occupancy(),
-                        _ => 1.0 - (b.occ as f32 / b.cap.max(1) as f32),
-                    };
-                    let unemp = if b.kind.zone() == Zone::Res && b.occ > 0 {
-                        1.0 - t.employed as f32 / b.occ as f32
-                    } else {
-                        0.0
-                    };
-                    let neglect = 1.0 - b.condition;
-                    (0.35 * vac * vac + 0.45 * unemp + 0.4 * neglect * neglect).min(1.0)
-                }
-            };
-            self.tiles[i].crime_src = src;
-        }
+        self.update_crime();
 
         for i in 0..N {
             let Some(zone) = self.tiles[i].zone() else {
@@ -1156,7 +1216,7 @@ impl World {
                 if self.tiles[j].building.is_some() {
                     let wt = 1.0 / (1.0 + d as f32);
                     w += wt;
-                    c += wt * self.tiles[j].crime_src;
+                    c += wt * self.tiles[j].crime_level;
                 }
             }
             let crime = if w > 0.0 { c / w } else { 0.0 };
@@ -1177,6 +1237,15 @@ impl World {
             }
             let pollution = poll[i].min(1.0);
             let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * crime;
+            // Services: safety, fire protection, schools (once families expect them), a college nearby.
+            let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
+            d += 0.05 * t.police + 0.03 * t.fire_cov + 0.08 * t.college;
+            if zone == Zone::Res {
+                d += 0.10 * school_matters * t.school;
+                if t.building.as_ref().is_some_and(|b| b.kind == BKind::Detached) && t.school < 0.3 {
+                    d -= 0.06 * school_matters;
+                }
+            }
             if tram && !era2 {
                 d += 0.08;
             }
@@ -1252,7 +1321,12 @@ impl World {
         let open = jobs - employed;
         let unemployed = pop - employed;
         let pull = ((open - unemployed) * 0.15).max(0.0);
-        let base = if self.year() < 1895 { 8.0 } else { 3.0 };
+        let colleges = self
+            .tiles
+            .iter()
+            .filter(|t| t.kind == Kind::Service(SKind::College) && t.staff > 0)
+            .count() as f32;
+        let base = if self.year() < 1895 { 8.0 } else { 3.0 } + 3.0 * colleges;
         let mut arrivals = self.sround(base + pull);
         st.arrivals = arrivals;
         for (j, _) in vac {
@@ -1274,7 +1348,7 @@ impl World {
         let mut lots: Vec<usize> = (0..N)
             .filter(|&i| {
                 let t = &self.tiles[i];
-                matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.connected
+                matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.connected && t.burn == 0
             })
             .collect();
         if lots.is_empty() {
@@ -1354,13 +1428,14 @@ impl World {
         let mut abandoned = 0;
         for t in self.tiles.iter_mut() {
             let desir = t.desir;
+            let crime = t.crime_level;
             let Some(b) = t.building.as_mut() else { continue };
             if b.abandoned {
                 continue;
             }
             b.age_months += 1;
             let occ = b.occupancy();
-            let mut dc = -0.0012 + 0.0016 * occ * (0.4 + desir);
+            let mut dc = -0.0012 + 0.0016 * occ * (0.4 + desir) - 0.003 * crime; // vandalism
             if b.occ == 0 && b.age_months > 6 {
                 dc -= 0.006;
             }
@@ -1380,8 +1455,8 @@ impl World {
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
-                    Zone::Res => inc += b.occ as f64 * 0.25 * (0.5 + t.desir as f64),
-                    _ => inc += b.occ as f64 * 0.15,
+                    Zone::Res => inc += b.occ as f64 * 0.3 * (0.5 + t.desir as f64),
+                    _ => inc += b.occ as f64 * 0.18,
                 }
             }
             inc += t.riders as f64 * 0.01; // fares (per rider per tile)
@@ -1397,6 +1472,10 @@ impl World {
                 Kind::Crossing => 1.2,
                 Kind::Depot => 20.0,
                 Kind::Parking => 0.5,
+                Kind::Service(s) => {
+                    st.service_upkeep += s.upkeep();
+                    s.upkeep()
+                }
                 _ => 0.0,
             };
             if t.streetcar {
@@ -1424,6 +1503,16 @@ impl World {
                 _ => st.jobs += t.eff_jobs as u32,
             }
         }
+        let (mut cw, mut cs) = (0.0f32, 0.0f32);
+        for t in &self.tiles {
+            if let Some(b) = &t.building
+                && b.kind.zone() == Zone::Res
+            {
+                cw += b.occ as f32;
+                cs += b.occ as f32 * t.crime;
+            }
+        }
+        st.crime = if cw > 0.0 { cs / cw } else { 0.0 };
         st.vacancy = if st.housing > 0 { 1.0 - st.pop as f32 / st.housing as f32 } else { 0.0 };
         st.unemployment = if st.pop > 0 { 1.0 - st.employed as f32 / st.pop as f32 } else { 0.0 };
         self.peak_pop = self.peak_pop.max(st.pop);
@@ -1465,7 +1554,7 @@ pub fn drag_cells(tool: Tool, a: (usize, usize), b: (usize, usize)) -> Vec<usize
             }
         }
     };
-    if tool == Tool::Depot {
+    if tool.is_single() {
         span(b, b);
     } else if tool.is_line() {
         let (dx, dy) = (b.0 as i32 - a.0 as i32, b.1 as i32 - a.1 as i32);
@@ -1516,6 +1605,7 @@ pub fn demo_town(w: &mut World) {
     w.apply(Tool::Zone(Zone::Res), &cells(18, 35, 46, 45));
     w.apply(Tool::Streetcar, &cells(30, 18, 30, 45));
     w.apply(Tool::Streetcar, &cells(18, 41, 46, 41));
+    w.apply(Tool::Service(SKind::Police), &[idx(29, 39)]);
     w.money = START_MONEY;
 }
 

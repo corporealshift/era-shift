@@ -207,6 +207,28 @@ impl Mesh {
     }
 
     /// Low-poly blob (octahedron stretched), for tree crowns, smoke and flames.
+    /// Low-poly ellipsoid: `rings` latitude bands of `seg` facets.
+    pub fn sphere(&mut self, c: V3, r: [f32; 3], color: Rgba, seg: usize, rings: usize) {
+        let pt = |i: usize, j: usize| -> V3 {
+            let th = std::f32::consts::PI * j as f32 / rings as f32;
+            let ph = std::f32::consts::TAU * i as f32 / seg as f32;
+            [c[0] + r[0] * th.sin() * ph.cos(), c[1] + r[1] * th.cos(), c[2] + r[2] * th.sin() * ph.sin()]
+        };
+        for j in 0..rings {
+            for i in 0..seg {
+                let (a, b) = (pt(i, j), pt(i + 1, j));
+                let (d, e) = (pt(i, j + 1), pt(i + 1, j + 1));
+                if j == 0 {
+                    self.tri_out(a, d, e, color, c);
+                } else if j == rings - 1 {
+                    self.tri_out(a, b, d, color, c);
+                } else {
+                    self.quad_out(a, b, e, d, color, c);
+                }
+            }
+        }
+    }
+
     pub fn blob(&mut self, c: V3, r: [f32; 3], color: Rgba) {
         let p = [
             [c[0] + r[0], c[1], c[2]],

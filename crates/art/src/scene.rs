@@ -169,7 +169,7 @@ impl SceneState {
                         let sz = 0.5 + ph * 1.4;
                         p.scale = [sz, sz, sz];
                         let grey = if b.kind == BKind::Mill { 0.72 + 0.22 * ph } else { 0.85 + 0.1 * ph };
-                        p.tint = [grey, grey, grey, 1.0];
+                        p.tint = [grey, grey, grey, 0.85 * (1.0 - ph)];
                         out.push(p);
                     }
                 }
@@ -185,7 +185,7 @@ impl SceneState {
                     let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.2, 0.4 + ph * 1.2, c[2]], 0.0);
                     let sz = 1.0 + ph * 2.0;
                     p.scale = [sz, sz, sz];
-                    p.tint = [0.25, 0.24, 0.24, 1.0];
+                    p.tint = [0.25, 0.24, 0.24, 0.9 * (1.0 - ph * 0.8)];
                     out.push(p);
                 }
             }

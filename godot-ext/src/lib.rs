@@ -86,6 +86,8 @@ fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
 fn vertex_color_material() -> Gd<StandardMaterial3D> {
     let mut mat = StandardMaterial3D::new_gd();
     mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
+    // The art palette is authored in sRGB.
+    mat.set_flag(Flags::SRGB_VERTEX_COLOR, true);
     mat.set_cull_mode(CullMode::DISABLED);
     mat.set_roughness(0.9);
     mat
@@ -353,7 +355,7 @@ impl EraCity {
         env.set_background(BgMode::SKY);
         env.set_sky(&sky);
         env.set_ambient_source(AmbientSource::SKY);
-        env.set_ambient_light_energy(0.9);
+        env.set_ambient_light_energy(0.55);
         env.set_tonemapper(ToneMapper::FILMIC);
         env.set_ssao_enabled(true);
         let mut we = WorldEnvironment::new_alloc();
@@ -362,9 +364,10 @@ impl EraCity {
 
         let mut sun = DirectionalLight3D::new_alloc();
         sun.set_shadow(true);
-        sun.set_param(Param::ENERGY, 1.2);
+        sun.set_param(Param::ENERGY, 1.05);
+        sun.set_color(Color::from_rgb(1.0, 0.95, 0.86));
         sun.set_param(Param::SHADOW_MAX_DISTANCE, 120.0);
-        sun.set_rotation(Vector3::new(-0.9, 0.7, 0.0));
+        sun.set_rotation(Vector3::new(-0.62, 0.7, 0.0));
         self.base_mut().add_child(&sun);
 
         let mut cam = Camera3D::new_alloc();
@@ -380,6 +383,10 @@ impl EraCity {
         terrain.set_material_override(&mat);
         self.base_mut().add_child(&terrain);
         self.terrain_node = Some(terrain);
+        let mut around = MeshInstance3D::new_alloc();
+        around.set_mesh(&to_array_mesh(&terrain::surroundings()));
+        around.set_material_override(&mat);
+        self.base_mut().add_child(&around);
 
         for model in Model::all() {
             let mut mm = MultiMesh::new_gd();
@@ -388,7 +395,22 @@ impl EraCity {
             mm.set_mesh(&to_array_mesh(&model.build()));
             let mut node = MultiMeshInstance3D::new_alloc();
             node.set_multimesh(&mm);
-            node.set_material_override(&mat);
+            match model {
+                Model::Smoke => {
+                    let mut sm = vertex_color_material();
+                    sm.set_transparency(Transparency::ALPHA_DEPTH_PRE_PASS);
+                    sm.set_roughness(1.0);
+                    node.set_material_override(&sm);
+                    node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                }
+                Model::Flame => {
+                    let mut fm = vertex_color_material();
+                    fm.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+                    node.set_material_override(&fm);
+                    node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                }
+                _ => node.set_material_override(&mat),
+            }
             self.base_mut().add_child(&node);
             self.multis.insert(model, mm);
         }

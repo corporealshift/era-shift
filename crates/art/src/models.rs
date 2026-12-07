@@ -96,7 +96,12 @@ impl Model {
             Model::Locomotive => locomotive(&mut m),
             Model::Boxcar(v) => boxcar(&mut m, v),
             Model::Flame => flame(&mut m),
-            Model::Smoke => m.blob([0.0, 0.0, 0.0], [0.09, 0.08, 0.09], rgb(0.55, 0.55, 0.55)),
+            Model::Smoke => {
+                let c = rgb(0.9, 0.9, 0.9);
+                m.sphere([0.0, 0.0, 0.0], [0.08, 0.07, 0.08], c, 7, 4);
+                m.sphere([0.05, 0.02, 0.03], [0.055, 0.05, 0.055], c, 6, 3);
+                m.sphere([-0.04, 0.025, -0.03], [0.05, 0.045, 0.05], c, 6, 3);
+            }
         }
         m
     }

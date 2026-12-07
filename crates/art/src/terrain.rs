@@ -212,3 +212,21 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
     m.flat(0.0, 0.0, W as f32, H as f32, SEABED_Y, [0.18, 0.25, 0.28, 1.0]);
     m
 }
+
+/// Land and sea around the playable map, so the camera never sees past the
+/// edge of the world: fields to the north, east and west, the sea to the south.
+pub fn surroundings() -> Mesh {
+    let mut m = Mesh::new();
+    let (w, h) = (W as f32, H as f32);
+    let far = 260.0;
+    let coast = 57.0;
+    let field = darken(GRASS, 0.93);
+    let sea = darken(WATER, 0.95);
+    m.flat(-far, -far, w + far, 0.0, -0.01, field);
+    m.flat(-far, 0.0, 0.0, coast, -0.01, field);
+    m.flat(w, 0.0, w + far, coast, -0.01, field);
+    m.flat(-far, coast, 0.0, h, WATER_Y, sea);
+    m.flat(w, coast, w + far, h, WATER_Y, sea);
+    m.flat(-far, h, w + far, h + far, WATER_Y, sea);
+    m
+}

@@ -2047,3 +2047,76 @@ fn the_farm_crisis_forecloses_farms_an_elevator_carries_them() {
     }
     assert!(!w.tiles.iter().any(|t| t.connected && t.building.as_ref().is_some_and(|b| b.kind == BKind::Farm && b.abandoned)));
 }
+
+#[test]
+fn busy_neighbouring_lots_merge_into_one_building() {
+    let mut w = World::new(1);
+    w.money = 1e6;
+    w.apply(Tool::Road, &rect(30, 40, 40, 40));
+    w.apply(Tool::Zone(Zone::Com), &rect(31, 41, 34, 41));
+    let (a, b) = (at(32, 41), at(33, 41));
+    for i in [at(31, 41), a, b, at(34, 41)] {
+        let mut s = Building::new(BKind::Store);
+        s.age_months = 60;
+        s.occ = s.cap;
+        w.tiles[i].building = Some(s);
+        w.tiles[i].land_value = 0.4;
+    }
+    for i in [a, b] {
+        w.tiles[i].land_value = 0.8;
+    }
+    for i in [a, b] {
+        w.tiles[i].connected = true;
+    }
+    assert_eq!(w.shared_front(a, b), Some((0, -1)));
+    for _ in 0..400 {
+        w.merge_lots();
+        if w.merged_total > 0 {
+            break;
+        }
+    }
+    assert_eq!(w.merged_total, 1, "the pair on dear land merges, and only it");
+    let m = w.tiles[a].building.as_ref().unwrap();
+    assert_eq!((m.wide, m.partner(a)), (1, Some(b)));
+    assert_eq!(m.name(), "Department store");
+    assert_eq!(m.cap, (BKind::Store.capacity() as f32 * 2.0 * merge::MERGE_BONUS).round() as u16);
+    assert!(m.occ >= 2 * BKind::Store.capacity() - 1, "everyone kept on");
+    assert!(w.tiles[b].building.is_none() && w.tiles[b].joined == Some(a as u16));
+    assert!(w.building_at(b).is_some() && w.built(b) && !w.empty_land(b));
+    // Nothing else grows on the far lot, and it survives save and load.
+    let mut w = World::from_json(&w.to_json()).unwrap();
+    w.fix_joins();
+    assert_eq!(w.tiles[b].joined, Some(a as u16));
+    assert_eq!(w.tiles[a].building.as_ref().unwrap().wide, 1);
+    // Levels keep the bonus.
+    let mut l = w.tiles[a].building.clone().unwrap();
+    l.level = 2;
+    assert!(l.level_cap() > level_capacity(BKind::Store, 2) * 2);
+    // Bulldozing either half takes the whole building down.
+    let p = w.plan(Tool::Bulldoze, &[b]);
+    assert!(p.jobs_lost > 0);
+    w.apply(Tool::Bulldoze, &[b]);
+    assert!(w.tiles[a].building.is_none() && w.tiles[b].joined.is_none());
+    assert!(matches!(w.tiles[b].kind, Kind::Lot(Zone::Com)), "zoning kept");
+}
+
+#[test]
+fn a_merged_building_that_loses_half_its_land_shrinks() {
+    let mut w = World::new(1);
+    let (a, b) = (at(32, 41), at(33, 41));
+    for i in [a, b] {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+    }
+    let mut m = Building::new(BKind::Tenement);
+    m.wide = 1;
+    m.cap = m.level_cap();
+    m.occ = m.cap;
+    w.tiles[a].building = Some(m);
+    w.tiles[b].joined = Some(a as u16);
+    // A freeway takes the far lot.
+    w.tiles[b].kind = Kind::Road;
+    w.fix_joins();
+    let m = w.tiles[a].building.as_ref().unwrap();
+    assert_eq!((m.wide, m.cap), (0, level_capacity(BKind::Tenement, 1)));
+    assert!(w.tiles[b].joined.is_none());
+}

@@ -365,6 +365,26 @@ land value, coverage and wear, 3) reporting screens, 4) sewers and river
 water intakes, 5) streetcar suburbs then raised rail, 6) 1930s farm crisis
 and grain elevators, 7) lot merging.
 
+## Done: lot merging (7 Dec 2026)
+
+- `merge.rs`: two side-by-side lots in one zone, both holding full,
+  well-kept buildings of the same mergeable kind (shop, store, mill,
+  factory, tenement, apartment) at least 4 years old on land worth 0.5+,
+  both fronting the same street, are rebuilt as one building (4% a month,
+  2 a month at most): an emporium, a department store, a mill complex, a
+  factory works, a mansion block, an apartment court. Capacity is 2.5x
+  the one-lot level (`MERGE_BONUS` 1.25 on the pair).
+- Data: `Building::wide` (1 = also the lot east, 2 = south) on the anchor
+  (west or north lot); `Tile::joined` on the far lot. `fix_joins` (after
+  every apply and monthly) drops a link when either side changes, and the
+  building shrinks back to one lot. `built(i)`, `lot_anchor(i)` and
+  `building_at(i)` treat the far lot as built: growth skips it, tools treat
+  it as "something in the way", and bulldozing either half takes the whole
+  building down. Restyling and renewal keep the merge.
+- Art: `Model::Wide(kind, variant, level)`, two tiles along X, centred
+  between the lots, facing the shared street; one plinth on slopes. The
+  mill and factory chimneys sit where `stack_top` expects them.
+
 ## Done: the farm crisis and grain elevators (7 Dec 2026)
 
 - `farms::farm_price(year)`: 1.0, up to 1.25 in the Great War, 0.75

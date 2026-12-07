@@ -32,6 +32,11 @@ pub enum Model {
     Factory(u8, u8),
     Shop(u8, u8),
     Store(u8, u8),
+    /// A building merged across two lots (see `era_sim::merge`): kind (0
+    /// emporium, 1 department store, 2 mill complex, 3 factory works, 4
+    /// mansion block, 5 apartment court), variant (0..2), level. Two tiles
+    /// wide, centred between them, front toward +Z.
+    Wide(u8, u8, u8),
     Depot,
     Police,
     FireStation,
@@ -111,6 +116,7 @@ impl Model {
                 | Model::Factory(..)
                 | Model::Shop(..)
                 | Model::Store(..)
+                | Model::Wide(..)
                 | Model::House(..)
                 | Model::Mall(_)
                 | Model::TownCentre
@@ -209,6 +215,11 @@ impl Model {
                     Model::Store(k, l),
                 ]);
             }
+            for k in 0..6 {
+                for var in 0..2 {
+                    v.push(Model::Wide(k, var, l));
+                }
+            }
         }
         v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2)]);
         v.extend((0..GROUNDS).map(Model::Grounds));
@@ -255,6 +266,7 @@ impl Model {
             Model::Factory(v, l) => factory(&mut m, v, l),
             Model::Shop(v, l) => shop(&mut m, v, l),
             Model::Store(v, l) => store(&mut m, v, l),
+            Model::Wide(k, v, l) => wide(&mut m, k, v, l),
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
             Model::Mall(d) => mall(&mut m, d > 0),
             Model::TownCentre => town_centre(&mut m),
@@ -3831,8 +3843,10 @@ mod tests {
                 continue; // a vessel, not a building on a lot
             }
             let reach = if model == Model::Port { 1.4 } else { 0.5 };
+            // A merged building spans two lots along X.
+            let half = if matches!(model, Model::Wide(..)) { 1.0 } else { 0.5 };
             assert!(
-                lo[0] >= -0.5 && hi[0] <= 0.5,
+                lo[0] >= -half && hi[0] <= half,
                 "{model:?} too wide: {lo:?} {hi:?}"
             );
             assert!(
@@ -4516,6 +4530,148 @@ fn grounds(m: &mut Mesh, k: u8) {
                 m.block(v(x - 0.003, 0.2, z - 0.003), v(x + 0.003, 0.26, z + 0.003), IRON);
                 m.block(v(x, 0.23, z - 0.002), v(x + 0.04, 0.26, z + 0.002), [0.9, 0.8, 0.2, 1.0]);
             }
+        }
+    }
+}
+
+/// A building across two lots (x from -1 to 1), its front toward +Z. The
+/// mill and factory keep their chimney where the one-lot ones have it
+/// (`stack_top`), so the smoke rises from it.
+fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
+    let l = lvl.clamp(1, 3);
+    let e = 0.008;
+    match kind {
+        // Emporium: a brick dry-goods palace, plate glass along the street,
+        // a cornice and a pediment with the owner's name.
+        0 => {
+            let brick = BRICKS[(var as usize * 2 + 1) % 4];
+            let floors = 2 + l as usize;
+            let h = 0.19 * floors as f32;
+            let (x0, z0, x1, z1) = (-0.92, -0.38, 0.92, 0.34);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+            m.windows(v(x0, 0.2, z0), v(x1, h, z1), floors - 1, 10, 4, WINDOW);
+            for k in 0..4 {
+                let cx = -0.69 + 0.46 * k as f32;
+                m.quad_out(v(cx - 0.19, 0.03, z1 + e), v(cx + 0.19, 0.03, z1 + e), v(cx + 0.19, 0.17, z1 + e), v(cx - 0.19, 0.17, z1 + e), GLASS, v(cx, 0.1, 0.0));
+                m.quad_out(v(cx - 0.2, 0.19, z1), v(cx + 0.2, 0.19, z1), v(cx + 0.2, 0.15, z1 + 0.1), v(cx - 0.2, 0.15, z1 + 0.1), AWNINGS[(var as usize + k) % 4], v(cx, 0.0, z1));
+            }
+            door(m, 0.0, z1 + 2.0 * e, 0.12, 0.17, DARK_WOOD);
+            bracket_cornice(m, x0, x1, z1, h, TRIM);
+            m.block(v(-0.3, h, z1 - 0.03), v(0.3, h + 0.12, z1 + 0.01), brick);
+            m.gable(-0.32, z1 - 0.04, 0.32, z1 + 0.02, h + 0.12, 0.08, false, TRIM, TRIM);
+            m.block(v(-0.22, h + 0.03, z1 + 0.01), v(0.22, h + 0.09, z1 + 0.016), RAIL_GREEN);
+        }
+        // Department store: a limestone block with display windows, a deco
+        // band, a blade sign at the corner and a setback upper storey.
+        1 => {
+            let wall = if var == 0 { STONE } else { STUCCO[2] };
+            let accent = if var == 0 { MOTOR_TEAL } else { TERRACOTTA };
+            let h = [0.42, 0.6, 0.8][(l - 1) as usize];
+            let (x0, z0, x1, z1) = (-0.94, -0.4, 0.94, 0.34);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, rgb(0.5, 0.5, 0.48));
+            m.windows(v(x0, 0.24, z0), v(x1, h, z1), (l + 1) as usize, 12, 5, WINDOW);
+            m.quad_out(v(x0 + 0.05, 0.03, z1 + e), v(x1 - 0.05, 0.03, z1 + e), v(x1 - 0.05, 0.19, z1 + e), v(x0 + 0.05, 0.19, z1 + e), GLASS, v(0.0, 0.1, 0.0));
+            m.block(v(x0, 0.2, z1), v(x1, 0.24, z1 + 0.08), accent); // canopy
+            door(m, 0.0, z1 + 2.0 * e, 0.18, 0.17, rgb(0.3, 0.3, 0.32));
+            m.block(v(x0 - 0.01, h - 0.05, z0 - 0.01), v(x1 + 0.01, h, z1 + 0.01), accent);
+            m.block(v(x1 - 0.1, 0.26, z1 + 0.02), v(x1 - 0.07, h + 0.22, z1 + 0.12), accent);
+            m.cuboid(v(-0.5, h, -0.3), v(0.5, h + 0.14, 0.2), wall, rgb(0.5, 0.5, 0.48));
+            m.windows(v(-0.5, h, -0.3), v(0.5, h + 0.14, 0.2), 1, 6, 3, WINDOW);
+        }
+        // Mill complex: a long brick mill with a stair tower and cupola, a
+        // monitor roof and the tall chimney.
+        2 => {
+            let brick = BRICKS[[0, 2][var as usize % 2]];
+            let floors = l as usize + 2;
+            let h = 0.14 + 0.15 * floors as f32;
+            let (x0, z0, x1, z1) = (-0.94, -0.42, 0.94, 0.3);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, brick);
+            m.windows(v(x0, 0.0, z0), v(x1, h, z1), floors, 15, 5, WINDOW);
+            sills(m, x0, x1, z1, 0.03, 15, STONE);
+            m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.1, false, SLATE, brick);
+            m.cuboid(v(x0 + 0.1, h + 0.06, -0.12), v(x1 - 0.1, h + 0.13, 0.0), GLASS, SLATE);
+            // The stair tower, with the bell cupola.
+            let tx = -0.35;
+            m.cuboid(v(tx - 0.11, 0.0, z1 - 0.02), v(tx + 0.11, h + 0.24, z1 + 0.12), brick, brick);
+            m.windows(v(tx - 0.11, 0.0, z1 - 0.02), v(tx + 0.11, h + 0.24, z1 + 0.12), floors + 1, 1, 1, WINDOW);
+            m.cuboid(v(tx - 0.06, h + 0.24, z1 + 0.0), v(tx + 0.06, h + 0.34, z1 + 0.1), TRIM, TRIM);
+            m.gable(tx - 0.08, z1 - 0.02, tx + 0.08, z1 + 0.12, h + 0.34, 0.08, true, SLATE, TRIM);
+            door(m, tx, z1 + 0.12 + e, 0.08, 0.14, DARK_WOOD);
+            let stack = if l == 1 { 0.85 } else { 1.2 };
+            m.cylinder(0.32, -0.34, 0.0, stack, 0.06, 10, darken(brick, 0.9), IRON);
+            m.cylinder(0.32, -0.34, stack - 0.08, stack, 0.07, 10, darken(brick, 0.7), IRON);
+        }
+        // Factory works: a concrete daylight block on the street with a
+        // long sawtooth shed behind, and the chimney.
+        3 => {
+            let wall = if var == 0 { CONCRETE } else { rgb(0.60, 0.36, 0.28) };
+            let band = if var == 0 { MOTOR_TEAL } else { rgb(0.2, 0.3, 0.45) };
+            let h = factory_height(l);
+            let (x0, z0, x1, z1) = (-0.94, -0.44, 0.94, 0.34);
+            m.cuboid(v(x0, 0.0, 0.0), v(x1, h, z1), wall, rgb(0.55, 0.55, 0.53));
+            m.windows(v(x0, 0.0, 0.0), v(x1, h, z1), l as usize + 1, 14, 2, GLASS);
+            m.block(v(x0 - 0.01, h - 0.04, -0.01), v(x1 + 0.01, h, z1 + 0.01), band);
+            let shed = rgb(0.55, 0.56, 0.58);
+            let sh = h * 0.65;
+            m.cuboid(v(x0 + 0.03, 0.0, z0), v(x1 - 0.03, sh, 0.0), shed, shed);
+            for k in 0..8 {
+                let a = x0 + 0.03 + (x1 - x0 - 0.06) * k as f32 / 8.0;
+                let b = a + (x1 - x0 - 0.06) / 8.0;
+                m.quad_out(v(a, sh, z0), v(a, sh, 0.0), v(b, sh + 0.1, 0.0), v(b, sh + 0.1, z0), rgb(0.48, 0.5, 0.52), v(a, sh - 0.1, (z0) / 2.0));
+                m.quad_out(v(b, sh, 0.0), v(b, sh, z0), v(b, sh + 0.1, z0), v(b, sh + 0.1, 0.0), GLASS, v(b - 0.1, sh, z0 / 2.0));
+            }
+            for dx in [-0.5f32, 0.0, 0.5] {
+                door(m, dx, z1 + e, 0.14, 0.14, rgb(0.42, 0.42, 0.44));
+            }
+            let top = h + 0.38;
+            m.cylinder(-0.35, -0.33, 0.0, top, 0.05, 10, rgb(0.5, 0.48, 0.45), IRON);
+        }
+        // Mansion block: a brick apartment house of the better sort, two
+        // stone entrances, bays up the front, a deep cornice.
+        4 => {
+            let brick = darken(BRICKS[(var as usize * 2 + 3) % 4], 0.95);
+            let floors = 3 + l as usize;
+            let h = 0.17 * floors as f32;
+            let (x0, z0, x1, z1) = (-0.92, -0.4, 0.92, 0.32);
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+            m.windows(v(x0, 0.0, z0), v(x1, h, z1), floors, 9, 4, WINDOW);
+            m.block(v(x0 - 0.01, 0.0, z1 - 0.005), v(x1 + 0.01, 0.07, z1 + 0.012), STONE);
+            for bx in [-0.62f32, 0.0, 0.62] {
+                m.cuboid(v(bx - 0.12, 0.17, z1), v(bx + 0.12, h - 0.04, z1 + 0.07), brick, TRIM);
+                m.windows(v(bx - 0.12, 0.17, z1), v(bx + 0.12, h - 0.04, z1 + 0.07), floors - 1, 2, 1, WINDOW);
+            }
+            for dx in [-0.31f32, 0.31] {
+                m.block(v(dx - 0.09, 0.0, z1), v(dx + 0.09, 0.2, z1 + 0.06), STONE);
+                door(m, dx, z1 + 0.06 + e, 0.08, 0.15, DARK_WOOD);
+            }
+            bracket_cornice(m, x0, x1, z1 + 0.07, h, TRIM);
+            for x in [-0.8f32, -0.2, 0.4, 0.8] {
+                chimney(m, x, -0.3, h, h + 0.12, brick);
+            }
+        }
+        // Apartment court: two wings out to the street round a garden
+        // court, the back range joining them.
+        _ => {
+            let wall = STUCCO[(var as usize + 1) % 4];
+            let accent = if var == 0 { TERRACOTTA } else { MOTOR_TEAL };
+            let floors = 2 + l as usize;
+            let h = 0.17 * floors as f32;
+            let roof = rgb(0.5, 0.5, 0.48);
+            let (z0, z1) = (-0.42, 0.34);
+            m.cuboid(v(-0.94, 0.0, z0), v(0.94, h, -0.1), wall, roof);
+            m.windows(v(-0.94, 0.0, z0), v(0.94, h, -0.1), floors, 12, 2, WINDOW);
+            for (a, b) in [(-0.94f32, -0.5f32), (0.5, 0.94)] {
+                m.cuboid(v(a, 0.0, -0.1), v(b, h, z1), wall, roof);
+                m.windows(v(a, 0.0, -0.1), v(b, h, z1), floors, 3, 3, WINDOW);
+                m.block(v(a - 0.01, h - 0.03, z1 - 0.01), v(b + 0.01, h + 0.02, z1 + 0.01), accent);
+            }
+            // The court: lawn, a path and a fountain.
+            m.block(v(-0.5, 0.0, -0.1), v(0.5, 0.01, z1), rgb(0.36, 0.58, 0.3));
+            m.block(v(-0.05, 0.0, -0.1), v(0.05, 0.012, z1), STONE);
+            m.cylinder(0.0, 0.12, 0.0, 0.04, 0.07, 10, STONE, GLASS);
+            m.block(v(-0.14, 0.17, -0.1), v(0.14, 0.2, -0.02), accent); // canopy
+            door(m, 0.0, -0.1 + e, 0.1, 0.15, rgb(0.25, 0.25, 0.27));
+            m.block(v(-0.5, 0.0, z1 - 0.02), v(0.5, 0.06, z1), wall); // low garden wall
         }
     }
 }

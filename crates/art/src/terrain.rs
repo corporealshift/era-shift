@@ -778,7 +778,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
             Kind::Lot(z) => {
                 m.flat(x0, z0, x1, z1, 0.0, tint(base));
-                if t.building.is_none() && t.burn == 0 {
+                if !w.built(i) && t.burn == 0 {
                     // An empty lot: meadow, a trodden patch, the surveyor's
                     // line in the zone's colour and a stake at each corner.
                     let zc = match z {
@@ -798,7 +798,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         m.cuboid([sx - 0.007, 0.0, sz - 0.007], [sx + 0.007, 0.045, sz + 0.007], tint(with([0.62, 0.50, 0.34, 1.0], mat::PLANKS)), tint(zc));
                     }
                 } else {
-                    let pad = match (z, &t.building) {
+                    let pad = match (z, w.building_at(i)) {
                         (_, None) => with([0.14, 0.12, 0.10, 1.0], mat::DIRT),
                         (Zone::Res, _) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
                         (Zone::Ind, _) => with([0.52, 0.48, 0.42, 1.0], mat::MACADAM),

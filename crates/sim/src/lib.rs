@@ -21,6 +21,7 @@ pub mod wear;
 pub mod footprint;
 pub mod reports;
 pub mod sewers;
+pub mod merge;
 use traffic::*;
 
 pub const W: usize = 128;
@@ -226,16 +227,26 @@ pub struct Building {
     /// A streetcar-suburb house: see `density::suburb_site`.
     #[serde(default)]
     pub suburb: bool,
+    /// Merged across two lots (see `merge`): 1 the lot to the east, 2 the
+    /// lot to the south; 0 a one-lot building.
+    #[serde(default)]
+    pub wide: u8,
 }
 
 impl Building {
     pub fn new(kind: BKind) -> Self {
-        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false }
+        Building { kind, level: 1, streak: 0, cap: kind.capacity(), occ: 0, condition: 1.0, age_months: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, wide: 0 }
     }
     /// Capacity at its level (a suburb house is roomier than a cottage).
     pub fn level_cap(&self) -> u16 {
         let c = level_capacity(self.kind, self.level);
-        if self.suburb { (c as f32 * density::SUBURB_CAP as f32 / self.kind.capacity() as f32).round() as u16 } else { c }
+        if self.suburb {
+            (c as f32 * density::SUBURB_CAP as f32 / self.kind.capacity() as f32).round() as u16
+        } else if self.wide > 0 {
+            (c as f32 * 2.0 * merge::MERGE_BONUS).round() as u16
+        } else {
+            c
+        }
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -298,6 +309,10 @@ pub struct Tile {
     /// (raised rail); a road beneath crosses with no level crossing.
     #[serde(default)]
     pub rail_deck: Option<f32>,
+    /// The far lot of a merged building: the anchor lot it stands on (see
+    /// `merge`).
+    #[serde(default)]
+    pub joined: Option<u16>,
     /// On a street: a sewer runs under it (see `sewers`).
     #[serde(default)]
     pub sewer: bool,
@@ -402,6 +417,7 @@ impl Tile {
             sewer: false,
             sewered: false,
             rail_deck: None,
+            joined: None,
             flooded: 0,
             fouled: 0,
             crop_lost: false,
@@ -688,6 +704,9 @@ pub struct World {
     /// Homes replaced by denser ones.
     #[serde(default)]
     pub infill_total: u32,
+    /// Pairs of lots merged into one building (see `merge`).
+    #[serde(default)]
+    pub merged_total: u32,
     /// A special offer waiting for the player's answer.
     #[serde(default)]
     pub offer: Option<events::Offer>,
@@ -843,6 +862,7 @@ impl World {
             farm_released: 0,
             food_income: 0.0,
             infill_total: 0,
+            merged_total: 0,
             offer: None,
             offers_made: Vec::new(),
             offers_taken: Vec::new(),
@@ -1094,7 +1114,7 @@ impl World {
 
     fn empty_land(&self, i: usize) -> bool {
         let t = &self.tiles[i];
-        matches!(t.kind, Kind::Empty | Kind::Verge) || (matches!(t.kind, Kind::Lot(_)) && t.building.is_none())
+        matches!(t.kind, Kind::Empty | Kind::Verge) || (matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.joined.is_none())
     }
 
     /// Why a tool can't be used yet, if it can't.
@@ -1151,6 +1171,11 @@ impl World {
         let mut seen = std::collections::HashSet::new();
         let cells: Vec<usize> = cells.iter().copied().filter(|c| seen.insert(*c)).collect();
         let demolish = |p: &mut Plan, i: usize| {
+            // Half a merged building comes down with the rest of it.
+            let i = self.lot_anchor(i);
+            if p.ops.contains(&Op::Demolish(i)) {
+                return;
+            }
             let (c, d, j) = self.demolish_cost(i);
             p.ops.push(Op::Demolish(i));
             p.cost += c;
@@ -1181,7 +1206,7 @@ impl World {
                     } else if (road && k == Kind::Rail) || (!road && k == Kind::Road && !self.tiles[i].bridge) {
                         p.ops.push(Op::Set(i, Kind::Crossing));
                         p.cost += 60.0;
-                    } else if matches!(k, Kind::Lot(_)) && self.tiles[i].building.is_some() {
+                    } else if matches!(k, Kind::Lot(_)) && self.built(i) {
                         p.note = Some("Buildings in the way: bulldoze first".into());
                     }
                 }
@@ -1229,7 +1254,7 @@ impl World {
                     let deck = (ha + (hb - ha) * along + ramp).max(g + if k == 0 || k == n - 1 { 0.0 } else { 0.2 });
                     let raised = deck - g >= DECK_MIN || t.kind == Kind::Water;
                     let ok_kind = matches!(t.kind, Kind::Water | Kind::Road | Kind::Rail | Kind::Crossing) || self.empty_land(i);
-                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
+                    if matches!(t.kind, Kind::Lot(_)) && self.built(i) || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
                         p.note = Some("Something in the way: bulldoze it first".into());
                         continue;
                     }
@@ -1263,7 +1288,7 @@ impl World {
                     let g = self.ground(i);
                     let deck = (ha + (hb - ha) * along + ramp).max(g + if k == 0 || k == n - 1 { 0.0 } else { 0.2 });
                     let raised = deck - g >= DECK_MIN || t.kind == Kind::Water;
-                    if matches!(t.kind, Kind::Lot(_)) && t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
+                    if matches!(t.kind, Kind::Lot(_)) && self.built(i) || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot | Kind::Parking) {
                         p.note = Some("Something in the way: bulldoze it first".into());
                         continue;
                     }
@@ -1350,7 +1375,7 @@ impl World {
                 for &i in &cells {
                     let t = &self.tiles[i];
                     let ok = t.kind == Kind::Empty
-                        || (matches!(t.kind, Kind::Lot(zz) if zz != z) && t.building.is_none());
+                        || (matches!(t.kind, Kind::Lot(zz) if zz != z) && !self.built(i));
                     if ok && self.slope(i) > MAX_BUILD_SLOPE {
                         p.note = Some("Too steep to build on".into());
                         continue;
@@ -1373,7 +1398,7 @@ impl World {
                             p.cost += 10.0 * ops.len() as f64;
                             p.ops.extend(ops);
                         }
-                    } else if t.building.is_some() {
+                    } else if self.built(i) {
                         demolish(&mut p, i); // lot keeps its zoning
                     } else if t.bridge {
                         p.ops.push(Op::Set(i, Kind::Water));
@@ -1390,7 +1415,7 @@ impl World {
                     if t.kind == Kind::Parking || t.kind.is_road() || t.kind.is_rail() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_)) {
                         continue;
                     }
-                    if t.building.is_some() {
+                    if self.built(i) {
                         demolish(&mut p, i);
                     }
                     p.ops.push(Op::Set(i, Kind::Parking));
@@ -1470,7 +1495,7 @@ impl World {
                         continue;
                     }
                     if !(k.is_road() || k == Kind::Verge) {
-                        if self.tiles[j].building.is_some() {
+                        if self.built(j) {
                             demolish(&mut p, j);
                         }
                         p.ops.push(Op::Set(j, Kind::Verge));
@@ -1625,6 +1650,7 @@ impl World {
                 p.cost
             ));
         }
+        self.fix_joins();
         self.refresh_network();
         p
     }
@@ -1867,6 +1893,8 @@ impl World {
         self.levels();
         self.renewal();
         self.densify();
+        self.fix_joins();
+        self.merge_lots();
         self.fires(&mut st);
         self.floods();
         self.water_month();
@@ -2492,7 +2520,7 @@ impl World {
         let mut lots: Vec<usize> = (0..N)
             .filter(|&i| {
                 let t = &self.tiles[i];
-                matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.connected && t.burn == 0
+                matches!(t.kind, Kind::Lot(_)) && t.building.is_none() && t.joined.is_none() && t.connected && t.burn == 0
             })
             .collect();
         if lots.is_empty() {
@@ -2928,6 +2956,8 @@ impl World {
             let old = self.tiles[i].building.take().unwrap();
             let mut nb = Building::new(old.kind);
             nb.style = now;
+            nb.wide = old.wide;
+            nb.cap = nb.level_cap();
             nb.occ = old.occ.min(nb.cap);
             self.tiles[i].building = Some(nb);
             n += 1;
@@ -2953,6 +2983,8 @@ impl World {
             let kind = old.kind.successor().unwrap();
             let mut nb = Building::new(kind);
             nb.style = style;
+            nb.wide = old.wide;
+            nb.cap = nb.level_cap();
             nb.occ = old.occ.min(nb.cap);
             if kind.zone() == Zone::Res {
                 self.housing_demand += old.occ.saturating_sub(nb.occ) as f32;

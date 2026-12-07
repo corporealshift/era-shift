@@ -151,7 +151,7 @@ impl World {
             if b.kind.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin {
                 continue;
             }
-            if b.suburb || b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || t.desir < 0.4 {
+            if b.suburb || b.wide > 0 || b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || t.desir < 0.4 {
                 continue;
             }
             let want = self.home_for(i, motor);

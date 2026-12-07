@@ -399,6 +399,13 @@ tax (clerks and their families), and are never replaced by rowhouses (deed
 restrictions). Running a line out into open country and zoning along it
 grows a suburb; in the motor age the detached house takes over.
 
+**Lot merging.** Where two busy neighbours stand side by side on dear land,
+fronting the same street (two full shops, two mills, two tenements), a
+builder buys them both out and puts up one building across both lots: an
+emporium or department store, a mill complex or factory works, a mansion
+block or apartment court. It holds a quarter more than the two did.
+Bulldozing either half takes down the whole building.
+
 ## Farming
 
 The early town lives on the farms around it. Zone farmland (F) along a

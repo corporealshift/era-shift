@@ -48,6 +48,14 @@ fn variant(i: usize) -> u8 {
     (hash(i, 7) % BUILDING_VARIANTS as u32) as u8
 }
 
+/// Which way a building merged across two lots faces: the street both
+/// lots front, else across the pair.
+fn wide_yaw(w: &World, a: usize) -> f32 {
+    let Some(p) = w.tiles[a].building.as_ref().and_then(|b| b.partner(a)) else { return 0.0 };
+    let (dx, dz) = w.shared_front(a, p).unwrap_or(if p == a + 1 { (0, 1) } else { (1, 0) });
+    (dx as f32).atan2(dz as f32)
+}
+
 /// The model that represents tile i's structure, if any, and which way it faces.
 pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     let t = &w.tiles[i];
@@ -76,6 +84,17 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 _ => 0,
             };
             Model::Ruin(k)
+        }
+        (Some(b), _) if b.wide > 0 => {
+            let k = match b.kind {
+                BKind::Shop => 0,
+                BKind::Store => 1,
+                BKind::Mill => 2,
+                BKind::Factory => 3,
+                BKind::Tenement => 4,
+                _ => 5,
+            };
+            return Some((Model::Wide(k, variant(i) % 2, b.level.clamp(1, 3)), wide_yaw(w, i)));
         }
         (Some(b), _) if b.style >= 2 && matches!(b.kind, BKind::Detached | BKind::Apartment | BKind::Store | BKind::Factory) => {
             let (st, l) = ((b.style - 2).min(crate::models::LATER_STYLES - 1), b.level.clamp(1, 3));
@@ -158,6 +177,13 @@ pub struct Layout {
 /// The layout of the building anchored at a, if it covers more than a tile.
 pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
     use crate::models::*;
+    // A building merged across two lots stands between them.
+    if let Some(p) = w.tiles[a].building.as_ref().and_then(|b| b.partner(a))
+        && matches!(model, Model::Wide(..))
+    {
+        let (ca, cp) = (tile_centre(a), tile_centre(p));
+        return Some(Layout { centre: scale(add(ca, cp), 0.5), size: 1.0, yaw, extras: Vec::new() });
+    }
     let Kind::Service(s) = w.tiles[a].kind else { return None };
     let site = w.site_of(a);
     if site.w * site.h <= 1 {
@@ -637,7 +663,7 @@ impl SceneState {
             let tree_p = match t.kind {
                 Kind::Empty => 0.13f32.max(t.forest * 1.2),
                 Kind::Verge => 0.5,
-                Kind::Lot(_) if t.building.is_none() && t.burn == 0 => 0.06,
+                Kind::Lot(_) if !w.built(i) && t.burn == 0 => 0.06,
                 _ => 0.0,
             };
             if tree_p > 0.0 && hash01(i, 11) < tree_p {
@@ -981,9 +1007,26 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
         }
         let i = (z as usize) * W + x as usize;
         let t = &w.tiles[i];
-        let on_lot = t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot);
+        let on_lot = w.built(i) || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot);
         let pad_model = inst.model.is_structure()
             || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
+        // A building merged across two lots stands level on both.
+        let la = w.lot_anchor(i);
+        if pad_model
+            && let Some(p) = w.tiles[la].building.as_ref().and_then(|b| b.partner(la))
+        {
+            let ((ha, la_), (hp, lp)) = (tile_corners(w, la), tile_corners(w, p));
+            let (hi, lo) = (ha.max(hp), la_.min(lp));
+            inst.pos[1] += hi;
+            if inst.model.is_structure() && hi - lo > 0.02 && !footed.contains(&la) {
+                footed.push(la);
+                let c = scale(add(tile_centre(la), tile_centre(p)), 0.5);
+                let mut pl = Instance::new(Model::Plinth, [c[0], lo, c[2]], 0.0);
+                pl.scale = if p == la + 1 { [2.0, hi - lo, 1.0] } else { [1.0, hi - lo, 2.0] };
+                plinths.push(pl);
+            }
+            continue;
+        }
         // A multi-tile building stands level across its whole footprint,
         // on one plinth.
         let a = w.anchor(i);

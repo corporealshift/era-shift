@@ -2808,10 +2808,14 @@ fn tile_text(w: &World, i: usize) -> String {
     if let Kind::Annex(a) = w.tiles[i].kind {
         return tile_text(w, a as usize);
     }
+    if let Some(a) = w.tiles[i].joined {
+        return tile_text(w, a as usize);
+    }
     let t = &w.tiles[i];
     let (x, y) = (i % W, i / W);
     let head = match (&t.building, t.kind) {
-        (Some(b), _) if b.abandoned => format!("Abandoned {}", b.kind.name()),
+        (Some(b), _) if b.abandoned => format!("Abandoned {}", b.name()),
+        (Some(b), _) if b.wide > 0 => format!("{} (across two lots)", b.name()),
         (Some(b), _) if b.suburb => "Streetcar-suburb house (deed-restricted: stays a house; its people ride the cars to work)".to_string(),
         (Some(b), _) => b.kind.name().to_string(),
         (None, Kind::Lot(z)) => format!("{z:?} zone (empty)"),

@@ -17,10 +17,12 @@ pub enum SKind {
     Fire,
     School,
     College,
+    /// Harbour on the waterfront: freight, trade and an entrance to the town.
+    Port,
 }
 
 impl SKind {
-    pub const ALL: [SKind; 4] = [SKind::Police, SKind::Fire, SKind::School, SKind::College];
+    pub const ALL: [SKind; 5] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -28,6 +30,7 @@ impl SKind {
             SKind::Fire => "Fire station",
             SKind::School => "School",
             SKind::College => "College",
+            SKind::Port => "Port",
         }
     }
     pub fn build_cost(self) -> f64 {
@@ -36,6 +39,7 @@ impl SKind {
             SKind::Fire => 900.0,
             SKind::School => 700.0,
             SKind::College => 3500.0,
+            SKind::Port => 1500.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -44,6 +48,7 @@ impl SKind {
             SKind::Fire => 22.0,
             SKind::School => 16.0,
             SKind::College => 50.0,
+            SKind::Port => 15.0,
         }
     }
     /// Staff it needs; a service works in proportion to the staff it gets.
@@ -53,6 +58,7 @@ impl SKind {
             SKind::Fire => 12,
             SKind::School => 10,
             SKind::College => 40,
+            SKind::Port => 20,
         }
     }
     /// Response / catchment time in minutes over the road network.
@@ -61,7 +67,7 @@ impl SKind {
             SKind::Police => 8.0,
             SKind::Fire => 6.0,
             SKind::School => 10.0,
-            SKind::College => 0.0,
+            SKind::College | SKind::Port => 0.0,
         }
     }
 }
@@ -76,6 +82,12 @@ pub const SCHOOL_CAPACITY: f32 = 300.0;
 pub const SCHOOL_YEAR: i32 = 1900;
 /// Industrial jobs at which the town forms a fire department.
 pub const FIRE_DEPT_JOBS: u32 = 150;
+/// College endowment: the town must keep this many residents...
+pub const COLLEGE_POP: u32 = 500;
+/// ...with resident crime below this...
+pub const COLLEGE_MAX_CRIME: f32 = 0.06;
+/// ...for this many consecutive months.
+pub const COLLEGE_MONTHS: u32 = 24;
 /// Radius (tiles) of a college's influence on desirability.
 pub const COLLEGE_RADIUS: i32 = 7;
 
@@ -108,7 +120,35 @@ impl World {
                 "Fire stations come with industry ({FIRE_DEPT_JOBS} mill jobs) or after the first big fire"
             )),
             SKind::School if self.year() < SCHOOL_YEAR => Some(format!("Schools unlock in {SCHOOL_YEAR}")),
+            SKind::College if !self.college_unlocked => Some(format!(
+                "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_MONTHS} months (now {} residents, {:.0}% crime, {}/{COLLEGE_MONTHS} months)",
+                COLLEGE_MAX_CRIME * 100.0,
+                self.stats.pop,
+                self.stats.crime * 100.0,
+                self.college_streak
+            )),
             _ => None,
+        }
+    }
+
+    /// Staffed or not, ports on the network (freight and trade hubs).
+    pub(crate) fn ports(&self) -> Vec<usize> {
+        (0..N).filter(|&i| self.tiles[i].kind == Kind::Service(SKind::Port) && self.tiles[i].connected).collect()
+    }
+
+    /// Track the college endowment condition; called with each month's stats.
+    pub(crate) fn college_progress(&mut self, st: &Stats) {
+        if self.college_unlocked {
+            return;
+        }
+        if st.pop >= COLLEGE_POP && st.crime < COLLEGE_MAX_CRIME {
+            self.college_streak += 1;
+        } else {
+            self.college_streak = 0;
+        }
+        if self.college_streak >= COLLEGE_MONTHS {
+            self.college_unlocked = true;
+            self.say("A wealthy benefactor, impressed by this orderly, prosperous town, offers to endow a college. College unlocked (V).");
         }
     }
 
@@ -168,6 +208,9 @@ impl World {
             let t = &self.tiles[i];
             let staffing = if t.eff_jobs > 0 { t.staff as f32 / t.eff_jobs as f32 } else { 0.0 };
             if staffing <= 0.0 {
+                continue;
+            }
+            if s == SKind::Port {
                 continue;
             }
             if s == SKind::College {

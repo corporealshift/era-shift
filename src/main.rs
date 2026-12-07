@@ -42,7 +42,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 15] = [
+const TOOL_KEYS: [KeyCode; 16] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -58,11 +58,12 @@ const TOOL_KEYS: [KeyCode; 15] = [
     KeyCode::X,
     KeyCode::C,
     KeyCode::V,
+    KeyCode::B,
 ];
-const TOOL_KEY_LABELS: [&str; 15] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V"];
-const TOOL_SHORT: [&str; 15] = [
+const TOOL_KEY_LABELS: [&str; 16] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B"];
+const TOOL_SHORT: [&str; 16] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College",
+    "Police", "Fire", "School", "College", "Port",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -71,6 +72,7 @@ fn service_color(s: SKind) -> Color {
         SKind::Fire => Color::new(0.80, 0.18, 0.12, 1.0),
         SKind::School => Color::new(0.90, 0.60, 0.15, 1.0),
         SKind::College => Color::new(0.45, 0.20, 0.50, 1.0),
+        SKind::Port => Color::new(0.10, 0.50, 0.55, 1.0),
     }
 }
 
@@ -80,6 +82,7 @@ fn service_letter(s: SKind) -> &'static str {
         SKind::Fire => "F",
         SKind::School => "S",
         SKind::College => "U",
+        SKind::Port => "H",
     }
 }
 
@@ -461,6 +464,10 @@ impl Game {
                 match t.kind {
                     Kind::Empty => draw_rectangle(p.x, p.y, s, s, grass),
                     Kind::Verge => draw_rectangle(p.x, p.y, s, s, Color::new(0.50, 0.56, 0.44, 1.0)),
+                    Kind::Water => {
+                        let shade_k = if (x * 7 + y * 3) % 5 == 0 { 0.95 } else { 1.0 };
+                        draw_rectangle(p.x, p.y, s, s, shade(Color::new(0.22, 0.42, 0.62, 1.0), shade_k));
+                    }
                     Kind::Service(sk) => {
                         draw_rectangle(p.x, p.y, s, s, grass);
                         let col = if t.connected && t.staff > 0 { service_color(sk) } else { shade(service_color(sk), 0.5) };
@@ -957,7 +964,7 @@ async fn main() {
     let shot = arg("--shot");
     let mut frames = 0;
     if !demo {
-        g.toast("1885. Build a depot on the railway (3), streets to it (1), then zone homes (5), mills near the depot (6) and shops (7). Space to start time.");
+        g.toast("1885. Build a depot on the railway (3) or a port on the harbour (B), streets to it (1), then zone homes (5), mills near it (6) and shops (7). Space to start time.");
     }
     loop {
         clear_background(Color::new(0.16, 0.2, 0.14, 1.0));

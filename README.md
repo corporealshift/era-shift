@@ -35,7 +35,7 @@ take a screenshot and quit), which are mainly for testing.
 | **5** Homes, **6** Industry, **7** Shops | Zone empty land |
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
-| **Z** Police, **X** Fire station, **C** School, **V** College | Services (single tile, must face a road). Police and College are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. |
+| **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **Space** | Pause / play |
 | **[** / **]** (or **Tab**) | 1x speed (2 months/s) / 3x speed (6 months/s) |
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy |
@@ -82,8 +82,17 @@ Hover over any tile to see its numbers in the side panel.
   - *School* (10 min, about 300 pupils): matters more and more from 1900 to
     1915. It lifts desirability for homes and keeps youths out of trouble.
     After 1915, detached houses without a school nearby lose appeal.
-  - *College*: from 1885. Raises desirability within 7 tiles, and each staffed
-    college draws 3 extra settlers a month.
+  - *College*: earned, not bought. A benefactor endows one once the town keeps
+    500+ residents with resident crime under 6% for 24 consecutive months; a
+    bad month resets the count. The tooltip shows your progress. In practice
+    that means police coverage, jobs for everyone and no derelict blocks. Once
+    built, it raises desirability within 7 tiles, and each staffed college
+    draws 3 extra settlers a month.
+  - *Port* ($1,500, $15/mo, 20 dockworkers): from 1885, on the waterfront of
+    the south coast or the harbour inlet. It connects its streets to the
+    outside world (as a depot does) and gives mills within 6 tiles freight
+    access. Shipping freight declines only slightly once trucks arrive, much
+    less than rail. Shops within 8 tiles get extra customers.
 - **Crime** is a level that builds up and fades in each building (it moves
   12% of the way toward its target each month). The target rises with
   unemployed residents, vacancy, neglect, goods to steal (shops, mills),
@@ -121,7 +130,8 @@ Hover over any tile to see its numbers in the side panel.
 
 - `src/sim/mod.rs`: world, tools, monthly tick (no rendering, no macroquad)
 - `src/sim/traffic.rs`: multimodal Dijkstra and the congestion curve
-- `src/sim/services.rs`: services, crime and fire
+- `src/sim/services.rs`: services, ports, crime and fire
+- `DESIGN_NOTES.md`: backlog of ideas for later rounds
 - `src/sim/tests.rs`: headless unit and scenario tests
 - `src/main.rs`: macroquad front end
 - `examples/report.rs`: headless balance report

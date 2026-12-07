@@ -210,10 +210,11 @@ fn avg_crime(w: &World, x0: usize, x1: usize) -> f32 {
 }
 
 #[test]
-fn college_from_the_start_fire_with_industry_schools_later() {
+fn ports_from_the_start_fire_with_industry_schools_later() {
     let mut w = World::new(1);
     assert!(w.tool_locked(Tool::Service(SKind::Police)).is_none());
-    assert!(w.tool_locked(Tool::Service(SKind::College)).is_none());
+    assert!(w.tool_locked(Tool::Service(SKind::Port)).is_none());
+    assert!(w.tool_locked(Tool::Service(SKind::College)).is_some(), "college must be earned");
     assert!(w.tool_locked(Tool::Service(SKind::Fire)).is_some());
     assert!(w.tool_locked(Tool::Service(SKind::School)).is_some());
     w.month = (services::SCHOOL_YEAR - START_YEAR) as u32 * 12;
@@ -434,4 +435,77 @@ fn full_game_from_scratch_runs_to_1930() {
     assert!(w.collapsed.is_none(), "{:?}", w.collapsed);
     assert!(w.peak_pop > 300);
     assert!(w.stats.pop < w.peak_pop, "a passive player loses people to the motor age");
+}
+
+#[test]
+fn a_college_is_earned_by_a_large_orderly_town() {
+    let mut w = World::new(1);
+    let good = Stats { pop: 600, crime: 0.02, ..Stats::default() };
+    let rough = Stats { pop: 600, crime: 0.2, ..Stats::default() };
+    for _ in 0..20 {
+        w.college_progress(&good);
+    }
+    w.college_progress(&rough); // a bad month resets the clock
+    assert_eq!(w.college_streak, 0);
+    for _ in 0..services::COLLEGE_MONTHS - 1 {
+        w.college_progress(&good);
+    }
+    assert!(!w.college_unlocked);
+    w.college_progress(&good);
+    assert!(w.college_unlocked);
+    assert!(w.tool_locked(Tool::Service(SKind::College)).is_none());
+    let small = Stats { pop: 100, crime: 0.0, ..Stats::default() };
+    let mut w2 = World::new(1);
+    for _ in 0..100 {
+        w2.college_progress(&small);
+    }
+    assert!(!w2.college_unlocked, "too small a town");
+}
+
+/// A street running down to the harbour inlet (water from y=47 at x 49..55).
+fn harbour_street(w: &mut World) {
+    w.money = 1e6;
+    w.apply(Tool::Road, &rect(48, 30, 48, 46));
+}
+
+#[test]
+fn ports_need_water() {
+    let mut w = World::new(1);
+    harbour_street(&mut w);
+    assert_eq!(w.tiles[idx(52, 50)].kind, Kind::Water);
+    assert!(w.apply(Tool::Service(SKind::Port), &[idx(47, 35)]).ops.is_empty(), "inland");
+    assert!(!w.apply(Tool::Service(SKind::Port), &[idx(49, 46)]).ops.is_empty(), "waterfront");
+    assert!(w.apply(Tool::Road, &[idx(52, 50)]).ops.is_empty(), "no building on water");
+}
+
+#[test]
+fn a_port_connects_the_town_and_serves_mills() {
+    let mut w = World::new(1);
+    harbour_street(&mut w);
+    w.apply(Tool::Zone(Zone::Ind), &rect(47, 42, 47, 45));
+    w.refresh_network();
+    assert!(!w.tiles[idx(47, 44)].connected, "street reaches nowhere yet");
+    w.apply(Tool::Service(SKind::Port), &[idx(49, 46)]);
+    assert!(w.tiles[idx(47, 44)].connected, "ships connect it to the world");
+    w.tiles[idx(47, 44)].building = Some(Building::new(BKind::Mill));
+    w.refresh_network();
+    w.build_net();
+    w.update_workplaces();
+    assert!(w.tiles[idx(47, 44)].eff_jobs > 30, "port freight keeps the mill working");
+    assert_eq!(w.tiles[idx(49, 46)].eff_jobs, SKind::Port.staff(), "dockworkers");
+}
+
+#[test]
+fn port_freight_outlasts_rail_freight() {
+    let mut w = World::new(1);
+    harbour_street(&mut w);
+    w.apply(Tool::Service(SKind::Port), &[idx(49, 46)]);
+    w.apply(Tool::Zone(Zone::Ind), &[idx(47, 44)]);
+    w.tiles[idx(47, 44)].building = Some(Building::new(BKind::Mill));
+    w.month = 12 * 45;
+    w.refresh_network();
+    w.build_net();
+    w.update_workplaces();
+    // Rail-only mills fall to ~57% freight by 1930; the port keeps ~83%.
+    assert!(w.tiles[idx(47, 44)].freight > 0.8);
 }

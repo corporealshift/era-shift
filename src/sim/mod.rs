@@ -110,6 +110,7 @@ pub enum Kind {
     /// Land taken by a road widening.
     Verge,
     Service(SKind),
+    Water,
 }
 
 impl Kind {
@@ -214,7 +215,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -230,6 +231,7 @@ impl Tool {
         Tool::Service(SKind::Fire),
         Tool::Service(SKind::School),
         Tool::Service(SKind::College),
+        Tool::Service(SKind::Port),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -318,6 +320,10 @@ pub struct World {
     pub housing_demand: f32,
     /// The town has formed a fire department (fire stations can be built).
     pub fire_unlocked: bool,
+    /// A benefactor has endowed a college (see `services::COLLEGE_*`).
+    pub college_unlocked: bool,
+    /// Consecutive months the town has met the college conditions.
+    pub college_streak: u32,
     /// Fires since 1885 and buildings lost to them.
     pub fires_total: u32,
     pub burned_total: u32,
@@ -367,6 +373,14 @@ impl World {
         for x in 0..14 {
             tiles[idx(x, 34)].kind = Kind::Road;
         }
+        // South coast with a harbour inlet.
+        for x in 0..W {
+            let shore = (57.0 + 1.5 * (x as f32 / 5.0).sin()).round() as usize;
+            let top = if (49..=55).contains(&x) { 47 } else { shore };
+            for y in top..H {
+                tiles[idx(x, y)].kind = Kind::Water;
+            }
+        }
         let mut w = World {
             tiles,
             month: 0,
@@ -378,6 +392,8 @@ impl World {
             collapsed: None,
             housing_demand: 0.0,
             fire_unlocked: false,
+            college_unlocked: false,
+            college_streak: 0,
             fires_total: 0,
             burned_total: 0,
             rng: {
@@ -544,6 +560,8 @@ impl World {
                         p.note = Some(format!("{} needs clear land", s.name()));
                     } else if !neighbors(i).any(|j| self.tiles[j].kind.is_road()) {
                         p.note = Some(format!("{} must face a road", s.name()));
+                    } else if s == SKind::Port && !neighbors(i).any(|j| self.tiles[j].kind == Kind::Water) {
+                        p.note = Some("A port must be on the waterfront".into());
                     } else {
                         p.ops.push(Op::Set(i, Kind::Service(s)));
                         p.cost += s.build_cost();
@@ -787,7 +805,9 @@ impl World {
         let mut q: Vec<usize> = (0..N)
             .filter(|&i| {
                 let k = self.tiles[i].kind;
-                (k.is_road() && on_edge(i)) || (k == Kind::Depot && rail[i].is_some())
+                (k.is_road() && on_edge(i))
+                    || (k == Kind::Depot && rail[i].is_some())
+                    || (k.is_road() && neighbors(i).any(|j| self.tiles[j].kind == Kind::Service(SKind::Port)))
             })
             .collect();
         for &i in &q {
@@ -901,6 +921,7 @@ impl World {
         let rail = self.rail_reach();
         let depots: Vec<usize> =
             (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some() && self.tiles[i].connected).collect();
+        let ports = self.ports();
         // Truck exits: road tiles connected to a road on the map edge.
         let mut edge_road = vec![false; N];
         let mut q: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind.is_road() && on_edge(i)).collect();
@@ -932,8 +953,12 @@ impl World {
                 Zone::Ind => {
                     let connected = self.tiles[i].connected;
                     let rail_ok = connected && depots.iter().any(|&d| manhattan(d, i) <= 6);
+                    let port_ok = connected && ports.iter().any(|&d| manhattan(d, i) <= 6);
                     let road_ok = connected && self.frontage(i).any(|j| edge_road[j]);
-                    let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
+                    // Shipping holds up better than rail freight once trucks arrive.
+                    let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 })
+                        .max(if port_ok { 1.0 - 0.2 * ts } else { 0.0 })
+                        .max(if road_ok { ts } else { 0.0 });
                     let b = self.tiles[i].building.as_ref().unwrap();
                     let jobs = b.cap as f32 * f * (0.5 + 0.5 * b.condition);
                     self.tiles[i].freight = f;
@@ -949,6 +974,9 @@ impl World {
                                 _ => {}
                             }
                         }
+                    }
+                    if ports.iter().any(|&d| manhattan(d, i) <= 8) {
+                        people += 150.0; // sailors, travellers and trade
                     }
                     let b = self.tiles[i].building.as_ref().unwrap();
                     let demand = (people / (shops * 5.0).max(1.0)).min(1.0);
@@ -1381,6 +1409,7 @@ impl World {
         let ts = self.truck_share();
         let rail = self.rail_reach();
         let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
+        let ports = self.ports();
 
         for i in lots {
             let zone = self.tiles[i].zone().unwrap();
@@ -1402,7 +1431,7 @@ impl World {
                     }
                 }
                 Zone::Ind if ind_n > 0 => {
-                    let rail_ok = depots.iter().any(|&d| manhattan(d, i) <= 6);
+                    let rail_ok = depots.iter().chain(ports.iter()).any(|&d| manhattan(d, i) <= 6);
                     if !rail_ok && ts < 0.3 {
                         continue; // mills need the railway
                     }
@@ -1516,6 +1545,7 @@ impl World {
         st.vacancy = if st.housing > 0 { 1.0 - st.pop as f32 / st.housing as f32 } else { 0.0 };
         st.unemployment = if st.pop > 0 { 1.0 - st.employed as f32 / st.pop as f32 } else { 0.0 };
         self.peak_pop = self.peak_pop.max(st.pop);
+        self.college_progress(st);
         self.stats = st.clone();
         if self.month % 12 == 0 {
             self.history.push(st.clone());

@@ -66,6 +66,7 @@ take a screenshot and quit), which are mainly for testing.
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
 | **N** Park, **M** Hospital | Park ($250): nicer, safer streets nearby. Hospital (1900+, $2,200): contains epidemics in crowded districts. |
+| **F8** | Sound on/off. All sound is synthesised: wind and birds, horses on the setts, train whistles, the town's bustle, motor hum and horns, fire roar and bell, and effects for building, bulldozing, offers and the new era. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
 | **[** / **]** (or **Tab**) | 1x speed (2 months/s) / 3x speed (6 months/s) |

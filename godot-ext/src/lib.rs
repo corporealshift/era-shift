@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, SceneState, Traffic, terrain};
 use era_sim::*;
+mod sound;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
 use godot::classes::environment::{AmbientSource, BgMode, ToneMapper};
@@ -17,7 +18,7 @@ use godot::classes::light_3d::Param;
 use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
-    ArrayMesh, Button, ButtonGroup, Camera3D, CanvasLayer, Control, DirectionalLight3D, Environment, GridContainer,
+    ArrayMesh, AudioStreamGenerator, AudioStreamGeneratorPlayback, AudioStreamPlayer, Button, ButtonGroup, Camera3D, CanvasLayer, Control, DirectionalLight3D, Environment, GridContainer,
     HBoxContainer, INode3D, InputEvent, InputEventKey, InputEventMouseButton, InputEventMouseMotion, Label,
     MeshInstance3D, MultiMesh, MultiMeshInstance3D, Os, PanelContainer, ProceduralSkyMaterial, Sky, StandardMaterial3D,
     VBoxContainer, WorldEnvironment,
@@ -237,6 +238,10 @@ pub struct EraCity {
     ui_root: Option<Gd<Control>>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
+    synth: sound::Synth,
+    audio: Option<Gd<AudioStreamGeneratorPlayback>>,
+    muted: bool,
+    burning_before: usize,
     ui_motor: bool,
 }
 
@@ -286,6 +291,10 @@ impl INode3D for EraCity {
             ui_root: None,
             offer_panel: None,
             offer_labels: Vec::new(),
+            synth: sound::Synth::new(),
+            audio: None,
+            muted: false,
+            burning_before: 0,
             ui_motor: false,
         }
     }
@@ -294,6 +303,7 @@ impl INode3D for EraCity {
         self.build_environment();
         self.build_scene_nodes();
         self.build_ui();
+        self.build_audio();
         // Command line after `--`: --demo, --seed N, --skip-to YEAR, --overlay N, --shot file.png, --view yaw,pitch,dist,x,z
         let args: Vec<String> = Os::singleton().get_cmdline_user_args().as_slice().iter().map(|s| s.to_string()).collect();
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -365,6 +375,7 @@ impl INode3D for EraCity {
         self.update_hover();
         self.render();
         self.update_ui(dt);
+        self.update_audio();
         if let Some((n, path)) = self.shot.clone() {
             if n == 0 {
                 if let Some(vp) = self.base().get_viewport()
@@ -398,6 +409,11 @@ impl INode3D for EraCity {
                         let b = self.pick(mb.get_position()).unwrap_or(a);
                         let cells = drag_cells(self.tool, a, b);
                         let p = self.world.apply(self.tool, &cells);
+                        self.synth.play(match (self.tool, p.ops.is_empty()) {
+                            (_, true) => sound::Sfx::Denied,
+                            (Tool::Bulldoze, _) => sound::Sfx::Bulldoze,
+                            _ => sound::Sfx::Build,
+                        });
                         if let Some(n) = p.note {
                             self.show_toast(&n);
                         }
@@ -449,6 +465,7 @@ impl EraCity {
 
     #[func]
     pub fn accept_offer(&mut self) {
+        self.synth.play(sound::Sfx::Cash);
         self.world.accept_offer();
         self.terrain_key = None;
     }
@@ -496,6 +513,52 @@ impl EraCity {
 }
 
 impl EraCity {
+    // ------------------------------------------------------------ sound
+
+    fn build_audio(&mut self) {
+        let mut stream = AudioStreamGenerator::new_gd();
+        stream.set_mix_rate(sound::RATE);
+        stream.set_buffer_length(0.2);
+        let mut player = AudioStreamPlayer::new_alloc();
+        player.set_stream(&stream);
+        player.set_volume_db(-4.0);
+        self.base_mut().add_child(&player);
+        player.play();
+        self.audio = player.get_stream_playback().and_then(|p| p.try_cast::<AudioStreamGeneratorPlayback>().ok());
+    }
+
+    fn update_audio(&mut self) {
+        let w = &self.world;
+        let pop = w.stats.pop as f32;
+        let era2 = w.era2();
+        let trains = if w.tiles.iter().any(|t| t.kind == Kind::Depot) { if era2 { 0.4 } else { 1.0 } } else { 0.0 };
+        self.synth.amb = sound::Ambience {
+            town: (pop / 1500.0).min(1.0),
+            cars: if era2 { w.car_share().min(1.0) } else { 0.0 },
+            horses: if era2 { (0.6 - w.car_share()).max(0.0) } else { (pop / 600.0).min(1.0) },
+            fires: w.burning().count() as f32,
+            trains,
+            height: ((self.dist - 8.0) / 50.0).clamp(0.0, 1.0),
+            paused: self.speed == 0,
+        };
+        self.synth.master = if self.muted { 0.0 } else { 0.8 };
+        let Some(pb) = self.audio.as_mut() else { return };
+        let n = pb.get_frames_available();
+        if n <= 0 {
+            return;
+        }
+        let mut buf = PackedVector2Array::new();
+        buf.resize(n as usize);
+        {
+            let frames = buf.as_mut_slice();
+            for f in frames.iter_mut() {
+                let (l, r) = self.synth.frame();
+                *f = Vector2::new(l, r);
+            }
+        }
+        pb.push_buffer(&buf);
+    }
+
     // ------------------------------------------------------------ self test
 
     /// Queue an input event through the viewport, as if from the OS. Deferred,
@@ -601,6 +664,8 @@ impl EraCity {
             250 => {
                 self.report("end");
                 godot_print!("[selftest] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
+                let playing = self.audio.as_ref().map(|p| p.is_playing()).unwrap_or(false);
+                godot_print!("[selftest] audio stream playing: {playing}, frames free {}", self.audio.as_ref().map(|p| p.get_frames_available()).unwrap_or(-1));
             }
             _ => {}
         }
@@ -835,6 +900,7 @@ impl EraCity {
     // ------------------------------------------------------------ input
 
     fn select_tool(&mut self, k: usize) {
+        self.synth.play(sound::Sfx::Click);
         let t = Tool::ALL[k];
         if let Some(why) = self.world.tool_locked(t) {
             self.show_toast(&why);
@@ -875,6 +941,10 @@ impl EraCity {
             self.accept_offer();
         } else if key == Key::BACKSPACE && self.world.offer.is_some() {
             self.decline_offer();
+        } else if key == Key::F8 {
+            self.muted = !self.muted;
+            let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
+            self.show_toast(msg);
         } else if key == Key::F5 {
             self.save_game();
         } else if key == Key::F9 {
@@ -986,8 +1056,15 @@ impl EraCity {
             self.world.tick();
             if !had_offer && self.world.offer.is_some() {
                 self.set_speed(0);
+                self.synth.play(sound::Sfx::Offer);
             }
+            let burning = self.world.burning().count();
+            if burning > self.burning_before {
+                self.synth.play(sound::Sfx::FireBell);
+            }
+            self.burning_before = burning;
             if !era2_before && self.world.era2() {
+                self.synth.play(sound::Sfx::EraChime);
                 self.set_speed(0);
                 self.show_toast("1915: the motor age has arrived. Paused. New tools: 9 Widen, 0 Parking, - Unrail.");
             }

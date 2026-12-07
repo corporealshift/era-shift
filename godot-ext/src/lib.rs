@@ -332,12 +332,27 @@ impl INode3D for EraCity {
             self.clock = c;
         }
         // Stage a fire for screenshots: --fire x,y[,months]
+        if let Some(spec) = arg("--station") {
+            let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if v.len() == 2 {
+                self.world.fire_unlocked = true;
+                self.world.money += 5000.0;
+                self.world.apply(Tool::Service(SKind::Fire), &[idx(v[0], v[1])]);
+                for _ in 0..3 {
+                    self.world.tick();
+                }
+            }
+        }
+        if let Some(f) = arg("--frac").and_then(|s| s.parse::<f32>().ok()) {
+            self.acc = f;
+        }
         if let Some(spec) = arg("--fire") {
             let v: Vec<usize> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             if v.len() >= 2 {
                 let at = idx(v[0].min(W - 1), v[1].min(H - 1));
                 if let Some(i) = (0..N).filter(|&i| self.world.tiles[i].building.as_ref().is_some_and(|b| !b.ruin)).min_by_key(|&i| (i % W).abs_diff(at % W) + (i / W).abs_diff(at / W)) {
                     self.world.start_fire(i);
+                    godot_print!("[fire] lit ({},{}) crew {:?}", i % W, i / W, self.world.tiles[i].building.as_ref().and_then(|b| b.crew));
                     for _ in 0..v.get(2).copied().unwrap_or(1) {
                         self.world.tick();
                     }
@@ -1101,6 +1116,10 @@ impl EraCity {
             let burning = self.world.burning().count();
             if burning > self.burning_before {
                 self.synth.play(sound::Sfx::FireBell);
+                // Ease off fast-forward so the crew's run can be seen.
+                if self.speed == 3 {
+                    self.set_speed(1);
+                }
             }
             self.burning_before = burning;
             if !era2_before && self.world.era2() {

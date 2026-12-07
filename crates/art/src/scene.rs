@@ -352,19 +352,34 @@ impl SceneState {
                     } else {
                         dir[0].atan2(dir[2])
                     };
-                    out.push(Instance::new(model, [pos[0], 0.006, pos[2]], yaw));
+                    let mut eng = Instance::new(model, [pos[0], 0.006, pos[2]], yaw);
+                    eng.scale = [1.4; 3]; // a touch large, so it reads at town scale
+                    out.push(eng);
                     if fighting {
                         // Hose streams arcing onto the building.
                         let h = building_height(b.kind, b.level).max(0.4);
-                        for q in 0..6 {
-                            let ph = (time * 1.6 + q as f32 / 6.0).fract();
-                            let p0 = add(pos, scale(sub(c, pos), ph));
-                            let y = 0.15 + (h * 0.8) * (ph * (2.0 - ph));
-                            let mut wtr = Instance::new(Model::Smoke, [p0[0], y, p0[2]], 0.0);
-                            let sz = 0.35 + 0.5 * ph;
-                            wtr.scale = [sz, sz, sz];
-                            wtr.tint = [0.75, 0.85, 1.0, 0.8];
-                            out.push(wtr);
+                        let across = [-(c[2] - pos[2]) * 0.35, 0.0, (c[0] - pos[0]) * 0.35];
+                        for hose in [-1.0f32, 1.0] {
+                            for q in 0..10 {
+                                let ph = (time * 1.4 + q as f32 / 10.0 + 0.37 * hose).fract();
+                                let aim = add(c, scale(across, hose));
+                                let p0 = add(pos, scale(sub(aim, pos), ph));
+                                let y = 0.2 + (h * 0.95) * (ph * (2.0 - ph));
+                                let mut wtr = Instance::new(Model::Smoke, [p0[0], y, p0[2]], 0.0);
+                                let sz = 0.45 + 1.1 * ph;
+                                wtr.scale = [sz, sz, sz];
+                                wtr.tint = [0.82, 0.92, 1.0, 0.9 - 0.4 * ph];
+                                out.push(wtr);
+                            }
+                        }
+                        // Steam where the water meets the fire.
+                        for q in 0..3 {
+                            let ph = (time * 0.6 + q as f32 / 3.0).fract();
+                            let mut st = Instance::new(Model::Smoke, [c[0] - 0.1 + ph * 0.3, h + ph * 1.2, c[2]], 0.0);
+                            let sz = 1.0 + ph * 2.5;
+                            st.scale = [sz, sz, sz];
+                            st.tint = [0.95, 0.95, 0.95, 0.7 * (1.0 - ph)];
+                            out.push(st);
                         }
                     }
                 }

@@ -471,7 +471,10 @@ impl EraCity {
             70 => self.report("after clicking 3x"),
             72 => self.push_key(Key::T),
             76 => self.report("after T"),
-            250 => self.report("end"),
+            250 => {
+                self.report("end");
+                godot_print!("[selftest] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
+            }
             _ => {}
         }
     }

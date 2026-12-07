@@ -235,6 +235,8 @@ pub struct EraCity {
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
     gallery: bool,
+    /// `--variants L`: every shape variant of every building type at level L.
+    variants: Option<u8>,
     ui_root: Option<Gd<Control>>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
@@ -289,6 +291,7 @@ impl INode3D for EraCity {
             shot: None,
             selftest: None,
             gallery: false,
+            variants: None,
             ui_root: None,
             offer_panel: None,
             offer_labels: Vec::new(),
@@ -311,7 +314,9 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // A new valley every game unless a seed is given.
         let clock_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885);
-        let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(clock_seed);
+        let demo = args.iter().any(|a| a == "--demo");
+        // The demo is the scripted classic town: same every time.
+        let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(if demo { 1885 } else { clock_seed });
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
         if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
             let policy = arg("--offers").unwrap_or_else(|| "decline".into());
@@ -363,6 +368,12 @@ impl INode3D for EraCity {
         }
         if let Some(o) = arg("--overlay").and_then(|s| s.parse::<i32>().ok()) {
             self.set_overlay(o);
+        }
+        if let Some(l) = arg("--variants").and_then(|s| s.parse::<u8>().ok()) {
+            self.variants = Some(l.clamp(1, 3));
+            self.world = World::new(1); // plain classic ground behind the models
+            self.terrain_key = None;
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.0, 0.0, 43.0), 0.0, 0.7, 14.5);
         }
         if args.iter().any(|a| a == "--gallery") {
             // Every building at every level, on open land south of the railway.
@@ -1167,6 +1178,9 @@ impl EraCity {
         }
         self.scene.month_frac = self.acc;
         let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
+        if let Some(l) = self.variants {
+            list.extend(variant_instances(l));
+        }
         if self.gallery {
             list.extend(gallery_instances());
         }
@@ -1343,10 +1357,32 @@ impl EraCity {
 
 /// Rows of building models at levels 1, 2, 3: rail era on the left,
 /// motor age on the right.
+/// Rows of building types, columns of shape variants, at one level.
+fn variant_instances(l: u8) -> Vec<era_art::Instance> {
+    use era_art::models::{BUILDING_VARIANTS, WORKS_VARIANTS};
+    let rows: [(fn(u8, u8) -> Model, u8); 8] = [
+        (Model::Mill, WORKS_VARIANTS),
+        (Model::Factory, WORKS_VARIANTS),
+        (Model::Tenement, BUILDING_VARIANTS),
+        (Model::Apartment, BUILDING_VARIANTS),
+        (Model::Shop, BUILDING_VARIANTS),
+        (Model::Store, BUILDING_VARIANTS),
+        (Model::Rowhouse, BUILDING_VARIANTS),
+        (Model::Detached, BUILDING_VARIANTS),
+    ];
+    let mut out = Vec::new();
+    for (r, (f, n)) in rows.iter().enumerate() {
+        for k in 0..*n {
+            out.push(era_art::Instance::new(f(k, l), [15.5 + 1.3 * k as f32, 0.0, 38.5 + 1.3 * r as f32], 0.0));
+        }
+    }
+    out
+}
+
 fn gallery_instances() -> Vec<era_art::Instance> {
     // Tallest at the back (low z) so nothing hides the small houses.
-    let rail: [fn(u8) -> Model; 4] = [|l| Model::Tenement(1, l), Model::Mill, |l| Model::Shop(2, l), |l| Model::Rowhouse(0, l)];
-    let motor: [fn(u8) -> Model; 4] = [|l| Model::Apartment(1, l), Model::Factory, |l| Model::Store(2, l), |l| Model::Detached(0, l)];
+    let rail: [fn(u8) -> Model; 4] = [|l| Model::Tenement(1, l), |l| Model::Mill(0, l), |l| Model::Shop(2, l), |l| Model::Rowhouse(0, l)];
+    let motor: [fn(u8) -> Model; 4] = [|l| Model::Apartment(1, l), |l| Model::Factory(0, l), |l| Model::Store(2, l), |l| Model::Detached(0, l)];
     let mut out = Vec::new();
     for (side, list) in [(0.0, rail), (6.0, motor)] {
         for (row, f) in list.iter().enumerate() {

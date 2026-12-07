@@ -3,7 +3,7 @@
 //! state so new buildings rise out of the ground.
 
 use crate::mesh::*;
-use crate::models::{Model, VARIANTS};
+use crate::models::{BUILDING_VARIANTS, Model, WORKS_VARIANTS};
 use crate::overlay::{self, Overlay};
 use crate::terrain::{hash, hash01};
 use era_sim::traffic::neighbors;
@@ -39,7 +39,7 @@ pub fn yaw_toward(i: usize, j: usize) -> f32 {
 }
 
 fn variant(i: usize) -> u8 {
-    (hash(i, 7) % VARIANTS as u32) as u8
+    (hash(i, 7) % BUILDING_VARIANTS as u32) as u8
 }
 
 /// The model that represents tile i's structure, if any, and which way it faces.
@@ -78,8 +78,8 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Tenement => Model::Tenement(variant(i), l),
                 BKind::Detached => Model::Detached(variant(i), l),
                 BKind::Apartment => Model::Apartment(variant(i), l),
-                BKind::Mill => Model::Mill(l),
-                BKind::Factory => Model::Factory(l),
+                BKind::Mill => Model::Mill(variant(i) % WORKS_VARIANTS, l),
+                BKind::Factory => Model::Factory(variant(i) % WORKS_VARIANTS, l),
                 BKind::Shop => Model::Shop(variant(i), l),
                 BKind::Store => Model::Store(variant(i), l),
             }
@@ -178,6 +178,10 @@ impl SceneState {
                 inst.scale = [1.0, grow, 1.0];
                 if let Some(b) = &t.building {
                     inst.tint = weathered(b.condition, b.abandoned && b.fire == 0, b.occ == 0);
+                    // No two neighbours quite alike: a little brightness and warmth.
+                    let j = 0.92 + 0.12 * hash01(i, 301);
+                    let warm = 0.04 * (hash01(i, 302) - 0.5);
+                    inst.tint = [inst.tint[0] * j * (1.0 + warm), inst.tint[1] * j, inst.tint[2] * j * (1.0 - warm), inst.tint[3]];
                     if b.abandoned && !b.ruin && b.fire == 0 {
                         inst.scale[1] *= 0.92;
                     }
@@ -414,6 +418,10 @@ impl SceneState {
                     out.push(p);
                 }
             }
+            // Street furniture along built-up streets, poles along the line.
+            if ov == Overlay::None {
+                props(w, i, &mut out, era2);
+            }
             // Trees on open land and verges
             let tree_p = match t.kind {
                 Kind::Empty => 0.13f32.max(t.forest * 1.2),
@@ -506,4 +514,81 @@ fn crew_route(w: &World, st: usize, lot: usize) -> Option<Vec<usize>> {
         }
     }
     None
+}
+
+/// Lamps, hydrants and benches on streets with buildings beside them;
+/// telegraph poles along the railway; bushes, flowers and rocks in the
+/// country.
+fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
+    use crate::models::*;
+    let t = &w.tiles[i];
+    let c = tile_centre(i);
+    let built = |j: usize| w.tiles[j].building.is_some() || matches!(w.tiles[j].kind, Kind::Service(_));
+    if t.kind == Kind::Road && !t.bridge {
+        if let Some(j) = neighbors(i).find(|&j| built(j)) {
+            let d = sub(tile_centre(j), c);
+            let side = [d[2], 0.0, -d[0]];
+            let kerb = add(c, scale(d, 0.42));
+            // A lamp on every other tile, a hydrant or a bench now and then.
+            if (i % W + i / W) % 2 == 0 {
+                let (k, yaw) = if era2 { (PROP_STREET_LIGHT, d[0].atan2(d[2]) + std::f32::consts::PI) } else { (PROP_GAS_LAMP, 0.0) };
+                out.push(Instance::new(Model::Prop(k), add(kerb, scale(side, 0.38)), yaw));
+            }
+            let r = hash01(i, 310);
+            if r < 0.15 && w.year() >= 1890 {
+                out.push(Instance::new(Model::Prop(PROP_HYDRANT), add(kerb, scale(side, -0.3)), 0.0));
+            } else if r > 0.88 {
+                let yaw = d[0].atan2(d[2]);
+                out.push(Instance::new(Model::Prop(PROP_BENCH), add(kerb, scale(side, -0.1)), yaw));
+            }
+        }
+    }
+    if t.kind == Kind::Rail && (i % W) % 2 == 0 {
+        // Poles along the north side of the line.
+        let side = if neighbors(i).any(|j| w.tiles[j].kind == Kind::Rail && (j / W) != (i / W)) { [0.42, 0.0, 0.0] } else { [0.0, 0.0, -0.42] };
+        out.push(Instance::new(Model::Prop(PROP_POLE), add(c, side), if side[0] != 0.0 { 0.0 } else { std::f32::consts::FRAC_PI_2 }));
+    }
+    if t.kind == Kind::Empty {
+        for k in 0..3u32 {
+            let r = hash01(i, 320 + k);
+            let (kind, p) = if t.elev > 0.8 {
+                (PROP_ROCK, 0.25)
+            } else if t.forest > 0.2 {
+                (PROP_BUSH, 0.4)
+            } else {
+                ([PROP_BUSH, PROP_FLOWERS, PROP_ROCK][(hash(i, 330 + k) % 3) as usize], 0.18)
+            };
+            if r < p {
+                let (px, pz) = (c[0] + hash01(i, 340 + k) * 0.9 - 0.45, c[2] + hash01(i, 350 + k) * 0.9 - 0.45);
+                let y = crate::terrain::ground_y(w, px, pz);
+                let mut inst = Instance::new(Model::Prop(kind), [px, y, pz], hash01(i, 360 + k) * 6.0);
+                let s = 0.8 + 0.8 * hash01(i, 370 + k);
+                inst.scale = [s, s, s];
+                out.push(inst);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+
+    #[test]
+    fn built_streets_get_lamps_and_the_country_gets_props() {
+        let mut w = World::new(4);
+        demo_town(&mut w);
+        for _ in 0..60 {
+            w.tick();
+        }
+        let mut sc = SceneState::new();
+        let list = sc.instances(&w, Overlay::None, 0.0);
+        let count = |k: u8| list.iter().filter(|i| i.model == Model::Prop(k)).count();
+        let lamps = count(crate::models::PROP_GAS_LAMP);
+        let poles = count(crate::models::PROP_POLE);
+        let country = count(crate::models::PROP_BUSH) + count(crate::models::PROP_ROCK) + count(crate::models::PROP_FLOWERS);
+        assert!(lamps > 20, "lamps {lamps}");
+        assert!(poles > 20, "poles {poles}");
+        assert!(country > 100, "country props {country}");
+    }
 }

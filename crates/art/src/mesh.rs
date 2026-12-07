@@ -26,11 +26,19 @@ pub fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 pub fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 pub fn normalize(a: V3) -> V3 {
     let l = dot(a, a).sqrt();
-    if l > 1e-9 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] }
+    if l > 1e-9 {
+        scale(a, 1.0 / l)
+    } else {
+        [0.0, 1.0, 0.0]
+    }
 }
 
 /// Rotate around +Y: (0,0,1) turns toward +X for positive angles
@@ -44,9 +52,68 @@ pub fn rgb(r: f32, g: f32, b: f32) -> Rgba {
     [r, g, b, 1.0]
 }
 
+/// Blend two colours. The alpha channel carries a material code (see
+/// `mat`): a plain colour takes the other's material, otherwise the
+/// dominant colour's material wins.
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        if a[3] == 1.0 {
+            b[3]
+        } else if b[3] == 1.0 || t < 0.5 {
+            a[3]
+        } else {
+            b[3]
+        },
+    ]
+}
+
+/// Surface materials, carried in a colour's alpha as `1 - code / 64` and
+/// turned into procedural texture by the Godot surface shader (the
+/// macroquad build ignores them). Plain colour is alpha 1.
+pub mod mat {
+    pub const PLAIN: u8 = 0;
+    pub const GRASS: u8 = 1;
+    pub const DIRT: u8 = 2;
+    pub const SAND: u8 = 3;
+    pub const ROCK: u8 = 4;
+    pub const SETTS: u8 = 5;
+    pub const MACADAM: u8 = 6;
+    pub const ASPHALT: u8 = 7;
+    pub const PAVING: u8 = 8;
+    pub const PLANKS: u8 = 9;
+    pub const BRICK: u8 = 10;
+    pub const SIDING: u8 = 11;
+    pub const STONE: u8 = 12;
+    pub const STUCCO: u8 = 13;
+    pub const SHINGLE: u8 = 14;
+    pub const SLATE: u8 = 15;
+    pub const TILE: u8 = 16;
+    pub const GLASS: u8 = 17;
+    pub const METAL: u8 = 18;
+    pub const PAINT: u8 = 19;
+    pub const CONCRETE: u8 = 20;
+    pub const BALLAST: u8 = 21;
+    pub const TARROOF: u8 = 22;
+    pub const FOLIAGE: u8 = 23;
+    pub const BARK: u8 = 24;
+
+    pub const fn alpha(code: u8) -> f32 {
+        1.0 - code as f32 / 64.0
+    }
+}
+
+/// A colour with a surface material.
+pub const fn with(c: Rgba, code: u8) -> Rgba {
+    [c[0], c[1], c[2], mat::alpha(code)]
+}
+
+/// The material code a colour carries.
+pub fn code_of(c: Rgba) -> u8 {
+    ((1.0 - c[3]) * 64.0).round() as u8
 }
 
 pub fn darken(c: Rgba, k: f32) -> Rgba {
@@ -102,16 +169,24 @@ impl Mesh {
             self.normals.push(n);
             self.colors.push(color);
         }
-        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     /// Horizontal quad facing up.
     /// Recompute flat normals for the triangles from index `from` on (after
     /// their vertices were moved), keeping each face's outward side.
     pub fn renormal(&mut self, from: usize) {
-        for tri in self.indices[from..].chunks(3).map(|c| [c[0] as usize, c[1] as usize, c[2] as usize]).collect::<Vec<_>>() {
+        for tri in self.indices[from..]
+            .chunks(3)
+            .map(|c| [c[0] as usize, c[1] as usize, c[2] as usize])
+            .collect::<Vec<_>>()
+        {
             let [a, b, c] = tri;
-            let mut n = cross(sub(self.positions[b], self.positions[a]), sub(self.positions[c], self.positions[a]));
+            let mut n = cross(
+                sub(self.positions[b], self.positions[a]),
+                sub(self.positions[c], self.positions[a]),
+            );
             if dot(n, n) < 1e-14 {
                 continue;
             }
@@ -126,8 +201,29 @@ impl Mesh {
         }
     }
 
+    /// A square-section beam from a to b (struts, spokes, legs, rails).
+    pub fn beam(&mut self, a: V3, b: V3, r: f32, color: Rgba) {
+        let d = normalize(sub(b, a));
+        let up = if d[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let s1 = scale(normalize(cross(d, up)), r);
+        let s2 = scale(normalize(cross(d, s1)), r);
+        let c = scale(add(a, b), 0.5);
+        let corners = [add(s1, s2), sub(s1, s2), scale(add(s1, s2), -1.0), sub(s2, s1)];
+        for k in 0..4 {
+            let (p, q) = (corners[k], corners[(k + 1) % 4]);
+            self.quad_out(add(a, p), add(a, q), add(b, q), add(b, p), color, c);
+        }
+    }
+
     pub fn flat(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
-        self.quad_out([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], color, [0.5 * (x0 + x1), y - 1.0, 0.5 * (z0 + z1)]);
+        self.quad_out(
+            [x0, y, z0],
+            [x1, y, z0],
+            [x1, y, z1],
+            [x0, y, z1],
+            color,
+            [0.5 * (x0 + x1), y - 1.0, 0.5 * (z0 + z1)],
+        );
     }
 
     /// Axis-aligned box without a bottom face.
@@ -135,11 +231,46 @@ impl Mesh {
         let [x0, y0, z0] = min;
         let [x1, y1, z1] = max;
         let c = scale(add(min, max), 0.5);
-        self.quad_out([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], top, c);
-        self.quad_out([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], side, c);
-        self.quad_out([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], side, c);
-        self.quad_out([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], side, c);
-        self.quad_out([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], side, c);
+        self.quad_out(
+            [x0, y1, z0],
+            [x1, y1, z0],
+            [x1, y1, z1],
+            [x0, y1, z1],
+            top,
+            c,
+        );
+        self.quad_out(
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+            side,
+            c,
+        );
+        self.quad_out(
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            side,
+            c,
+        );
+        self.quad_out(
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x1, y1, z0],
+            side,
+            c,
+        );
+        self.quad_out(
+            [x0, y0, z0],
+            [x0, y0, z1],
+            [x0, y1, z1],
+            [x0, y1, z0],
+            side,
+            c,
+        );
     }
 
     pub fn block(&mut self, min: V3, max: V3, color: Rgba) {
@@ -148,18 +279,57 @@ impl Mesh {
 
     /// Gable roof over the rectangle (x0,z0)-(x1,z1) at eave height `y`,
     /// ridge running along X (or Z if `along_z`).
-    pub fn gable(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, along_z: bool, roof: Rgba, wall: Rgba) {
+    pub fn gable(
+        &mut self,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+        y: f32,
+        h: f32,
+        along_z: bool,
+        roof: Rgba,
+        wall: Rgba,
+    ) {
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
         if !along_z {
             let zm = 0.5 * (z0 + z1);
-            self.quad_out([x0, y, z1], [x1, y, z1], [x1, y + h, zm], [x0, y + h, zm], roof, inside);
-            self.quad_out([x0, y, z0], [x1, y, z0], [x1, y + h, zm], [x0, y + h, zm], roof, inside);
+            self.quad_out(
+                [x0, y, z1],
+                [x1, y, z1],
+                [x1, y + h, zm],
+                [x0, y + h, zm],
+                roof,
+                inside,
+            );
+            self.quad_out(
+                [x0, y, z0],
+                [x1, y, z0],
+                [x1, y + h, zm],
+                [x0, y + h, zm],
+                roof,
+                inside,
+            );
             self.tri_out([x0, y, z0], [x0, y, z1], [x0, y + h, zm], wall, inside);
             self.tri_out([x1, y, z0], [x1, y, z1], [x1, y + h, zm], wall, inside);
         } else {
             let xm = 0.5 * (x0 + x1);
-            self.quad_out([x1, y, z0], [x1, y, z1], [xm, y + h, z1], [xm, y + h, z0], roof, inside);
-            self.quad_out([x0, y, z0], [x0, y, z1], [xm, y + h, z1], [xm, y + h, z0], roof, inside);
+            self.quad_out(
+                [x1, y, z0],
+                [x1, y, z1],
+                [xm, y + h, z1],
+                [xm, y + h, z0],
+                roof,
+                inside,
+            );
+            self.quad_out(
+                [x0, y, z0],
+                [x0, y, z1],
+                [xm, y + h, z1],
+                [xm, y + h, z0],
+                roof,
+                inside,
+            );
             self.tri_out([x0, y, z0], [x1, y, z0], [xm, y + h, z0], wall, inside);
             self.tri_out([x0, y, z1], [x1, y, z1], [xm, y + h, z1], wall, inside);
         }
@@ -190,29 +360,81 @@ impl Mesh {
     }
 
     /// Vertical cylinder (open bottom) with a flat cap.
-    pub fn cylinder(&mut self, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, segs: usize, side: Rgba, cap: Rgba) {
+    pub fn cylinder(
+        &mut self,
+        cx: f32,
+        cz: f32,
+        y0: f32,
+        y1: f32,
+        r: f32,
+        segs: usize,
+        side: Rgba,
+        cap: Rgba,
+    ) {
         let inside = [cx, 0.5 * (y0 + y1), cz];
         let pt = |k: usize, y: f32| {
             let a = k as f32 / segs as f32 * std::f32::consts::TAU;
             [cx + r * a.cos(), y, cz + r * a.sin()]
         };
         for k in 0..segs {
-            self.quad_out(pt(k, y0), pt(k + 1, y0), pt(k + 1, y1), pt(k, y1), side, inside);
-            self.tri_out([cx, y1, cz], pt(k, y1), pt(k + 1, y1), cap, [cx, y1 - 1.0, cz]);
+            self.quad_out(
+                pt(k, y0),
+                pt(k + 1, y0),
+                pt(k + 1, y1),
+                pt(k, y1),
+                side,
+                inside,
+            );
+            self.tri_out(
+                [cx, y1, cz],
+                pt(k, y1),
+                pt(k + 1, y1),
+                cap,
+                [cx, y1 - 1.0, cz],
+            );
         }
     }
 
     /// Cylinder lying along X, from x0 to x1 (boilers, tanks).
-    pub fn cylinder_x(&mut self, x0: f32, x1: f32, cy: f32, cz: f32, r: f32, segs: usize, side: Rgba, cap: Rgba) {
+    pub fn cylinder_x(
+        &mut self,
+        x0: f32,
+        x1: f32,
+        cy: f32,
+        cz: f32,
+        r: f32,
+        segs: usize,
+        side: Rgba,
+        cap: Rgba,
+    ) {
         let pt = |k: usize, x: f32| {
             let a = k as f32 / segs as f32 * std::f32::consts::TAU;
             [x, cy + r * a.cos(), cz + r * a.sin()]
         };
         let inside = [0.5 * (x0 + x1), cy, cz];
         for k in 0..segs {
-            self.quad_out(pt(k, x0), pt(k + 1, x0), pt(k + 1, x1), pt(k, x1), side, inside);
-            self.tri_out([x1, cy, cz], pt(k, x1), pt(k + 1, x1), cap, [x1 - 1.0, cy, cz]);
-            self.tri_out([x0, cy, cz], pt(k, x0), pt(k + 1, x0), cap, [x0 + 1.0, cy, cz]);
+            self.quad_out(
+                pt(k, x0),
+                pt(k + 1, x0),
+                pt(k + 1, x1),
+                pt(k, x1),
+                side,
+                inside,
+            );
+            self.tri_out(
+                [x1, cy, cz],
+                pt(k, x1),
+                pt(k + 1, x1),
+                cap,
+                [x1 - 1.0, cy, cz],
+            );
+            self.tri_out(
+                [x0, cy, cz],
+                pt(k, x0),
+                pt(k + 1, x0),
+                cap,
+                [x0 + 1.0, cy, cz],
+            );
         }
     }
 
@@ -222,7 +444,13 @@ impl Mesh {
         for k in 0..segs {
             let a0 = k as f32 / segs as f32 * std::f32::consts::TAU;
             let a1 = (k + 1) as f32 / segs as f32 * std::f32::consts::TAU;
-            self.tri_out([cx + r * a0.cos(), y0, cz + r * a0.sin()], [cx + r * a1.cos(), y0, cz + r * a1.sin()], apex, color, inside);
+            self.tri_out(
+                [cx + r * a0.cos(), y0, cz + r * a0.sin()],
+                [cx + r * a1.cos(), y0, cz + r * a1.sin()],
+                apex,
+                color,
+                inside,
+            );
         }
     }
 
@@ -232,7 +460,11 @@ impl Mesh {
         let pt = |i: usize, j: usize| -> V3 {
             let th = std::f32::consts::PI * j as f32 / rings as f32;
             let ph = std::f32::consts::TAU * i as f32 / seg as f32;
-            [c[0] + r[0] * th.sin() * ph.cos(), c[1] + r[1] * th.cos(), c[2] + r[2] * th.sin() * ph.sin()]
+            [
+                c[0] + r[0] * th.sin() * ph.cos(),
+                c[1] + r[1] * th.cos(),
+                c[2] + r[2] * th.sin() * ph.sin(),
+            ]
         };
         for j in 0..rings {
             for i in 0..seg {
@@ -267,7 +499,15 @@ impl Mesh {
 
     /// A row of windows on the four walls of a box: `floors` storeys,
     /// `cols` windows per storey along X sides and `cols_z` along Z sides.
-    pub fn windows(&mut self, min: V3, max: V3, floors: usize, cols: usize, cols_z: usize, color: Rgba) {
+    pub fn windows(
+        &mut self,
+        min: V3,
+        max: V3,
+        floors: usize,
+        cols: usize,
+        cols_z: usize,
+        color: Rgba,
+    ) {
         let [x0, y0, z0] = min;
         let [x1, y1, z1] = max;
         let fh = (y1 - y0) / floors as f32;
@@ -287,11 +527,25 @@ impl Mesh {
                     let u1 = a0 + w * (i as f32 + 0.75);
                     if along_x {
                         for z in [z0 - e, z1 + e] {
-                            self.quad_out([u0, wy0, z], [u1, wy0, z], [u1, wy1, z], [u0, wy1, z], color, inside);
+                            self.quad_out(
+                                [u0, wy0, z],
+                                [u1, wy0, z],
+                                [u1, wy1, z],
+                                [u0, wy1, z],
+                                color,
+                                inside,
+                            );
                         }
                     } else {
                         for x in [x0 - e, x1 + e] {
-                            self.quad_out([x, wy0, u0], [x, wy0, u1], [x, wy1, u1], [x, wy1, u0], color, inside);
+                            self.quad_out(
+                                [x, wy0, u0],
+                                [x, wy0, u1],
+                                [x, wy1, u1],
+                                [x, wy1, u0],
+                                color,
+                                inside,
+                            );
                         }
                     }
                 }

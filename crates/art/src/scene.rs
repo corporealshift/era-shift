@@ -20,7 +20,13 @@ pub struct Instance {
 
 impl Instance {
     pub fn new(model: Model, pos: V3, yaw: f32) -> Self {
-        Instance { model, pos, yaw, scale: [1.0; 3], tint: [1.0; 4] }
+        Instance {
+            model,
+            pos,
+            yaw,
+            scale: [1.0; 3],
+            tint: [1.0; 4],
+        }
     }
 }
 
@@ -84,7 +90,12 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Store => Model::Store(variant(i), l),
             }
         }
-        (None, Kind::Depot) => return Some((Model::Depot, face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing))),
+        (None, Kind::Depot) => {
+            return Some((
+                Model::Depot,
+                face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing),
+            ));
+        }
         (None, Kind::Service(s)) => {
             let m = match s {
                 SKind::Police => Model::Police,
@@ -95,7 +106,12 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::Park => Model::Park,
                 SKind::Hospital => Model::Hospital,
                 SKind::SteelWorks => Model::SteelWorks,
-                SKind::RailYard => return Some((Model::RailYard, face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing))),
+                SKind::RailYard => {
+                    return Some((
+                        Model::RailYard,
+                        face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing),
+                    ));
+                }
                 SKind::Fairground => Model::Fairground,
                 SKind::Asylum => Model::Asylum,
             };
@@ -144,7 +160,10 @@ pub struct SceneState {
 
 impl SceneState {
     pub fn new() -> Self {
-        SceneState { seen: Vec::new(), month_frac: 0.0 }
+        SceneState {
+            seen: Vec::new(),
+            month_frac: 0.0,
+        }
     }
 
     /// Everything to draw this frame. `time` is a running clock in seconds.
@@ -181,7 +200,12 @@ impl SceneState {
                     // No two neighbours quite alike: a little brightness and warmth.
                     let j = 0.92 + 0.12 * hash01(i, 301);
                     let warm = 0.04 * (hash01(i, 302) - 0.5);
-                    inst.tint = [inst.tint[0] * j * (1.0 + warm), inst.tint[1] * j, inst.tint[2] * j * (1.0 - warm), inst.tint[3]];
+                    inst.tint = [
+                        inst.tint[0] * j * (1.0 + warm),
+                        inst.tint[1] * j,
+                        inst.tint[2] * j * (1.0 - warm),
+                        inst.tint[3],
+                    ];
                     if b.abandoned && !b.ruin && b.fire == 0 {
                         inst.scale[1] *= 0.92;
                     }
@@ -189,7 +213,11 @@ impl SceneState {
                         // Glowing and blackening as it burns.
                         let flick = 0.5 + 0.5 * (time * 7.0 + i as f32).sin();
                         let char = (b.fire as f32 * 0.25).min(0.7);
-                        inst.tint = mix(darken(inst.tint, 1.0 - char), [1.0, 0.45, 0.15, 1.0], 0.25 + 0.15 * flick);
+                        inst.tint = mix(
+                            darken(inst.tint, 1.0 - char),
+                            [1.0, 0.45, 0.15, 1.0],
+                            0.25 + 0.15 * flick,
+                        );
                     } else if !b.ruin && t.burn > 0 {
                         inst.tint = darken(inst.tint, 1.0 - 0.04 * t.burn as f32); // scorched
                     }
@@ -209,7 +237,11 @@ impl SceneState {
                         let base = add(c, rot_y([st[0], 0.0, st[2]], yaw));
                         for q in 0..3 {
                             let ph = (time * 0.3 + q as f32 / 3.0 + k as f32 * 0.21).fract();
-                            let mut p = Instance::new(Model::Smoke, [base[0] + ph * 0.4, st[1] + ph * 0.8, base[2] + ph * 0.15], 0.0);
+                            let mut p = Instance::new(
+                                Model::Smoke,
+                                [base[0] + ph * 0.4, st[1] + ph * 0.8, base[2] + ph * 0.15],
+                                0.0,
+                            );
                             let sz = 0.7 + ph * 2.0;
                             p.scale = [sz, sz, sz];
                             let g = 0.45 + 0.3 * ph;
@@ -238,7 +270,11 @@ impl SceneState {
                         run += 1.0;
                     }
                     let open_sea = !(x >= 0 && y >= 0 && x < W as i32 && y < H as i32);
-                    let far = if open_sea { run + 14.0 } else { (run - 2.0).max(0.0) };
+                    let far = if open_sea {
+                        run + 14.0
+                    } else {
+                        (run - 2.0).max(0.0)
+                    };
                     let period = 70.0;
                     let ph = ((time + hash01(i, 13) * period) % period) / period;
                     // 0-0.25 moored, 0.25-0.55 out, 0.55-0.7 away, 0.7-1 back in
@@ -256,13 +292,29 @@ impl SceneState {
                         // Alongside the pier (which runs out along d), then straight out.
                         let side = [d[2] * 0.45, 0.0, -d[0] * 0.45];
                         let pos = add(add(c, scale(d, 1.25 + along)), side);
-                        let yaw = if outbound { yaw_toward(i, wj) } else { yaw_toward(wj, i) };
+                        let yaw = if outbound {
+                            yaw_toward(i, wj)
+                        } else {
+                            yaw_toward(wj, i)
+                        };
                         let bob = 0.008 * (time * 1.3 + i as f32).sin();
-                        out.push(Instance::new(Model::Ship, [pos[0], crate::terrain::WATER_Y + 0.05 + bob, pos[2]], yaw));
+                        out.push(Instance::new(
+                            Model::Ship,
+                            [pos[0], crate::terrain::WATER_Y + 0.05 + bob, pos[2]],
+                            yaw,
+                        ));
                         let f = add(pos, rot_y(crate::models::SHIP_FUNNEL, yaw));
                         for k in 0..3 {
                             let q = (time * 0.4 + k as f32 / 3.0).fract();
-                            let mut p = Instance::new(Model::Smoke, [f[0] - d[0] * q * 0.3, crate::terrain::WATER_Y + 0.5 + q * 0.7, f[2] - d[2] * q * 0.3], 0.0);
+                            let mut p = Instance::new(
+                                Model::Smoke,
+                                [
+                                    f[0] - d[0] * q * 0.3,
+                                    crate::terrain::WATER_Y + 0.5 + q * 0.7,
+                                    f[2] - d[2] * q * 0.3,
+                                ],
+                                0.0,
+                            );
                             let sz = 0.4 + q * 1.2;
                             p.scale = [sz, sz, sz];
                             p.tint = [0.3, 0.3, 0.3, 0.8 * (1.0 - q)];
@@ -280,10 +332,18 @@ impl SceneState {
                     let base = add(c, rot_y(stack, yaw));
                     for k in 0..4 {
                         let ph = (time * 0.25 + k as f32 / 4.0 + hash01(i, 3)).fract();
-                        let mut p = Instance::new(Model::Smoke, [base[0] + ph * 0.35, top + ph * 0.7, base[2] + ph * 0.12], 0.0);
+                        let mut p = Instance::new(
+                            Model::Smoke,
+                            [base[0] + ph * 0.35, top + ph * 0.7, base[2] + ph * 0.12],
+                            0.0,
+                        );
                         let sz = 0.5 + ph * 1.4;
                         p.scale = [sz, sz, sz];
-                        let grey = if b.kind == BKind::Mill { 0.72 + 0.22 * ph } else { 0.85 + 0.1 * ph };
+                        let grey = if b.kind == BKind::Mill {
+                            0.72 + 0.22 * ph
+                        } else {
+                            0.85 + 0.1 * ph
+                        };
                         p.tint = [grey, grey, grey, 0.85 * (1.0 - ph)];
                         out.push(p);
                     }
@@ -300,14 +360,22 @@ impl SceneState {
                     let r = 0.12 + 0.12 * hash01(i, 200 + k as u32);
                     let y = h * (0.45 + 0.55 * ((k % 3) as f32 / 2.0));
                     let f = 0.8 + 0.3 * (time * (8.0 + k as f32) + a).sin();
-                    let mut fl = Instance::new(Model::Flame, [c[0] + r * a.cos(), y, c[2] + r * a.sin()], time * 0.9 + a);
+                    let mut fl = Instance::new(
+                        Model::Flame,
+                        [c[0] + r * a.cos(), y, c[2] + r * a.sin()],
+                        time * 0.9 + a,
+                    );
                     let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32);
                     fl.scale = [sz, sz * 1.3, sz];
                     out.push(fl);
                 }
                 for k in 0..6 {
                     let ph = (time * 0.35 + k as f32 / 6.0 + hash01(i, 7)).fract();
-                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
+                    let mut p = Instance::new(
+                        Model::Smoke,
+                        [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2],
+                        0.0,
+                    );
                     let sz = 1.2 + ph * 3.5;
                     p.scale = [sz, sz, sz];
                     let g = 0.12 + 0.2 * ph;
@@ -338,7 +406,11 @@ impl SceneState {
                 if prog >= 0.0
                     && let Some(route) = crew_route(w, st as usize, i)
                 {
-                    let model = if w.era2() { Model::FireEngine } else { Model::FireWagon };
+                    let model = if w.era2() {
+                        Model::FireEngine
+                    } else {
+                        Model::FireWagon
+                    };
                     let pts: Vec<V3> = route.iter().map(|&r| tile_centre(r)).collect();
                     let kerb = *pts.last().unwrap();
                     let park = add(kerb, scale(sub(c, kerb), 0.25));
@@ -379,7 +451,11 @@ impl SceneState {
                         // Steam where the water meets the fire.
                         for q in 0..3 {
                             let ph = (time * 0.6 + q as f32 / 3.0).fract();
-                            let mut st = Instance::new(Model::Smoke, [c[0] - 0.1 + ph * 0.3, h + ph * 1.2, c[2]], 0.0);
+                            let mut st = Instance::new(
+                                Model::Smoke,
+                                [c[0] - 0.1 + ph * 0.3, h + ph * 1.2, c[2]],
+                                0.0,
+                            );
                             let sz = 1.0 + ph * 2.5;
                             st.scale = [sz, sz, sz];
                             st.tint = [0.95, 0.95, 0.95, 0.7 * (1.0 - ph)];
@@ -395,7 +471,8 @@ impl SceneState {
             {
                 for k in 0..3 {
                     let ph = (time * 0.25 + k as f32 / 3.0 + hash01(i, 9)).fract();
-                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.3, 0.2 + ph * 1.2, c[2]], 0.0);
+                    let mut p =
+                        Instance::new(Model::Smoke, [c[0] + ph * 0.3, 0.2 + ph * 1.2, c[2]], 0.0);
                     let sz = 0.6 + ph * 1.6;
                     p.scale = [sz, sz, sz];
                     let g = 0.35 + 0.25 * ph;
@@ -411,7 +488,8 @@ impl SceneState {
                 out.push(fl);
                 for k in 0..3 {
                     let ph = (time * 0.4 + k as f32 / 3.0).fract();
-                    let mut p = Instance::new(Model::Smoke, [c[0] + ph * 0.2, 0.4 + ph * 1.2, c[2]], 0.0);
+                    let mut p =
+                        Instance::new(Model::Smoke, [c[0] + ph * 0.2, 0.4 + ph * 1.2, c[2]], 0.0);
                     let sz = 1.0 + ph * 2.0;
                     p.scale = [sz, sz, sz];
                     p.tint = [0.25, 0.24, 0.24, 0.9 * (1.0 - ph * 0.8)];
@@ -437,14 +515,19 @@ impl SceneState {
                     let jz = hash01(i, 30 + k as u32) * 0.84 - 0.42;
                     let (px, pz) = (c[0] + jx, c[2] + jz);
                     let y = 0.0; // set on the ground by `lift`
-                    let variety = if t.forest > 0.3 && (t.elev > 0.6 || hash01(i, 80 + k as u32) < 0.4) {
-                        crate::models::CONIFERS[(hash(i, 90 + k as u32) % 2) as usize] as u32
-                    } else if t.kind == Kind::Verge && hash01(i, 85) < 0.6 {
-                        7 // poplars line the widened roads
-                    } else {
-                        hash(i, 40 + k as u32) % crate::models::TREE_VARIANTS as u32
-                    };
-                    let mut tr = Instance::new(Model::Tree(variety as u8), [px, y, pz], hash01(i, 50 + k as u32) * 6.0);
+                    let variety =
+                        if t.forest > 0.3 && (t.elev > 0.6 || hash01(i, 80 + k as u32) < 0.4) {
+                            crate::models::CONIFERS[(hash(i, 90 + k as u32) % 2) as usize] as u32
+                        } else if t.kind == Kind::Verge && hash01(i, 85) < 0.6 {
+                            7 // poplars line the widened roads
+                        } else {
+                            hash(i, 40 + k as u32) % crate::models::TREE_VARIANTS as u32
+                        };
+                    let mut tr = Instance::new(
+                        Model::Tree(variety as u8),
+                        [px, y, pz],
+                        hash01(i, 50 + k as u32) * 6.0,
+                    );
                     let s = 0.8 + 0.6 * hash01(i, 60 + k as u32) + 0.3 * t.forest;
                     tr.scale = [s, s, s];
                     if ov != Overlay::None {
@@ -464,7 +547,11 @@ impl SceneState {
                     }
                     let x = c[0] - 0.4 + 0.2 * col as f32;
                     let z = c[2] + if row == 0 { -0.27 } else { 0.27 };
-                    out.push(Instance::new(Model::ParkedCar((hash(i, 80 + k as u32) % 4) as u8), [x, 0.0, z], 0.0));
+                    out.push(Instance::new(
+                        Model::ParkedCar((hash(i, 80 + k as u32) % 4) as u8),
+                        [x, 0.0, z],
+                        0.0,
+                    ));
                 }
             }
             // A motorcar in some detached-house driveways
@@ -523,7 +610,8 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
     use crate::models::*;
     let t = &w.tiles[i];
     let c = tile_centre(i);
-    let built = |j: usize| w.tiles[j].building.is_some() || matches!(w.tiles[j].kind, Kind::Service(_));
+    let built =
+        |j: usize| w.tiles[j].building.is_some() || matches!(w.tiles[j].kind, Kind::Service(_));
     if t.kind == Kind::Road && !t.bridge {
         if let Some(j) = neighbors(i).find(|&j| built(j)) {
             let d = sub(tile_centre(j), c);
@@ -531,22 +619,50 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
             let kerb = add(c, scale(d, 0.42));
             // A lamp on every other tile, a hydrant or a bench now and then.
             if (i % W + i / W) % 2 == 0 {
-                let (k, yaw) = if era2 { (PROP_STREET_LIGHT, d[0].atan2(d[2]) + std::f32::consts::PI) } else { (PROP_GAS_LAMP, 0.0) };
-                out.push(Instance::new(Model::Prop(k), add(kerb, scale(side, 0.38)), yaw));
+                let (k, yaw) = if era2 {
+                    (PROP_STREET_LIGHT, d[0].atan2(d[2]) + std::f32::consts::PI)
+                } else {
+                    (PROP_GAS_LAMP, 0.0)
+                };
+                out.push(Instance::new(
+                    Model::Prop(k),
+                    add(kerb, scale(side, 0.38)),
+                    yaw,
+                ));
             }
             let r = hash01(i, 310);
             if r < 0.15 && w.year() >= 1890 {
-                out.push(Instance::new(Model::Prop(PROP_HYDRANT), add(kerb, scale(side, -0.3)), 0.0));
+                out.push(Instance::new(
+                    Model::Prop(PROP_HYDRANT),
+                    add(kerb, scale(side, -0.3)),
+                    0.0,
+                ));
             } else if r > 0.88 {
                 let yaw = d[0].atan2(d[2]);
-                out.push(Instance::new(Model::Prop(PROP_BENCH), add(kerb, scale(side, -0.1)), yaw));
+                out.push(Instance::new(
+                    Model::Prop(PROP_BENCH),
+                    add(kerb, scale(side, -0.1)),
+                    yaw,
+                ));
             }
         }
     }
     if t.kind == Kind::Rail && (i % W) % 2 == 0 {
         // Poles along the north side of the line.
-        let side = if neighbors(i).any(|j| w.tiles[j].kind == Kind::Rail && (j / W) != (i / W)) { [0.42, 0.0, 0.0] } else { [0.0, 0.0, -0.42] };
-        out.push(Instance::new(Model::Prop(PROP_POLE), add(c, side), if side[0] != 0.0 { 0.0 } else { std::f32::consts::FRAC_PI_2 }));
+        let side = if neighbors(i).any(|j| w.tiles[j].kind == Kind::Rail && (j / W) != (i / W)) {
+            [0.42, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, -0.42]
+        };
+        out.push(Instance::new(
+            Model::Prop(PROP_POLE),
+            add(c, side),
+            if side[0] != 0.0 {
+                0.0
+            } else {
+                std::f32::consts::FRAC_PI_2
+            },
+        ));
     }
     if t.kind == Kind::Empty {
         for k in 0..3u32 {
@@ -556,11 +672,18 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
             } else if t.forest > 0.2 {
                 (PROP_BUSH, 0.4)
             } else {
-                ([PROP_BUSH, PROP_FLOWERS, PROP_ROCK][(hash(i, 330 + k) % 3) as usize], 0.18)
+                (
+                    [PROP_BUSH, PROP_FLOWERS, PROP_ROCK][(hash(i, 330 + k) % 3) as usize],
+                    0.18,
+                )
             };
             if r < p {
-                let (px, pz) = (c[0] + hash01(i, 340 + k) * 0.9 - 0.45, c[2] + hash01(i, 350 + k) * 0.9 - 0.45);
-                let mut inst = Instance::new(Model::Prop(kind), [px, 0.0, pz], hash01(i, 360 + k) * 6.0);
+                let (px, pz) = (
+                    c[0] + hash01(i, 340 + k) * 0.9 - 0.45,
+                    c[2] + hash01(i, 350 + k) * 0.9 - 0.45,
+                );
+                let mut inst =
+                    Instance::new(Model::Prop(kind), [px, 0.0, pz], hash01(i, 360 + k) * 6.0);
                 let s = 0.8 + 0.8 * hash01(i, 370 + k);
                 inst.scale = [s, s, s];
                 out.push(inst);
@@ -585,7 +708,9 @@ mod prop_tests {
         let count = |k: u8| list.iter().filter(|i| i.model == Model::Prop(k)).count();
         let lamps = count(crate::models::PROP_GAS_LAMP);
         let poles = count(crate::models::PROP_POLE);
-        let country = count(crate::models::PROP_BUSH) + count(crate::models::PROP_ROCK) + count(crate::models::PROP_FLOWERS);
+        let country = count(crate::models::PROP_BUSH)
+            + count(crate::models::PROP_ROCK)
+            + count(crate::models::PROP_FLOWERS);
         assert!(lamps > 20, "lamps {lamps}");
         assert!(poles > 20, "poles {poles}");
         assert!(country > 100, "country props {country}");
@@ -607,7 +732,8 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
         let i = (z as usize) * W + x as usize;
         let t = &w.tiles[i];
         let on_lot = t.building.is_some() || matches!(t.kind, Kind::Service(_) | Kind::Depot);
-        let pad_model = inst.model.is_structure() || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
+        let pad_model = inst.model.is_structure()
+            || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
         if pad_model && !t.kind.is_road() {
             let (hi, lo) = tile_corners(w, i);
             inst.pos[1] += hi;

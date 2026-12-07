@@ -23,16 +23,16 @@ pub fn hash01(i: usize, salt: u32) -> f32 {
     (hash(i, salt) & 0xFFFF) as f32 / 65535.0
 }
 
-const GRASS: Rgba = [0.42, 0.58, 0.30, 1.0];
-const SAND: Rgba = [0.80, 0.74, 0.55, 1.0];
+const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
+const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
-const COBBLE: Rgba = [0.50, 0.47, 0.43, 1.0];
-const SETTS: Rgba = [0.52, 0.36, 0.30, 1.0];
-const DIRT: Rgba = [0.56, 0.47, 0.34, 1.0];
-const RUT: Rgba = [0.44, 0.36, 0.26, 1.0];
-const MACADAM: Rgba = [0.38, 0.37, 0.36, 1.0];
-const BOARDWALK: Rgba = [0.52, 0.42, 0.32, 1.0];
-const CLEARED: Rgba = [0.60, 0.56, 0.40, 1.0];
+const COBBLE: Rgba = with([0.50, 0.47, 0.43, 1.0], mat::SETTS);
+const SETTS: Rgba = with([0.52, 0.36, 0.30, 1.0], mat::SETTS);
+const DIRT: Rgba = with([0.56, 0.47, 0.34, 1.0], mat::DIRT);
+const RUT: Rgba = with([0.44, 0.36, 0.26, 1.0], mat::DIRT);
+const MACADAM: Rgba = with([0.38, 0.37, 0.36, 1.0], mat::MACADAM);
+const BOARDWALK: Rgba = with([0.52, 0.42, 0.32, 1.0], mat::PLANKS);
+const CLEARED: Rgba = with([0.60, 0.56, 0.40, 1.0], mat::DIRT);
 
 /// What a street is surfaced with. Rail-era side streets are dirt; main
 /// streets (trams, shops, the depot) are laid with brick setts; the motor
@@ -54,7 +54,10 @@ pub fn surface(w: &World, i: usize) -> Surface {
     let main = t.streetcar
         || neighbors(i).any(|j| {
             let u = &w.tiles[j];
-            matches!(u.kind, Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_)) || u.streetcar && u.kind.is_road()
+            matches!(
+                u.kind,
+                Kind::Depot | Kind::Lot(Zone::Com) | Kind::Service(_)
+            ) || u.streetcar && u.kind.is_road()
         });
     if main {
         return Surface::Setts;
@@ -62,13 +65,17 @@ pub fn surface(w: &World, i: usize) -> Surface {
     // Paving spreads street by street: rows pave together.
     let paved = ((w.year_f() - SHIFT_YEAR as f32) / 7.0).clamp(0.0, 1.0);
     let street = (i / W) as u32 * 31 + (i % W) as u32 / 6;
-    if paved > 0.0 && hash01(street as usize, 77) < paved { Surface::Macadam } else { Surface::Dirt }
+    if paved > 0.0 && hash01(street as usize, 77) < paved {
+        Surface::Macadam
+    } else {
+        Surface::Dirt
+    }
 }
-const ASPHALT: Rgba = [0.26, 0.26, 0.28, 1.0];
-const SIDEWALK: Rgba = [0.70, 0.68, 0.64, 1.0];
-const BALLAST: Rgba = [0.46, 0.42, 0.38, 1.0];
-const TIE: Rgba = [0.30, 0.22, 0.16, 1.0];
-const STEEL: Rgba = [0.55, 0.55, 0.58, 1.0];
+const ASPHALT: Rgba = with([0.26, 0.26, 0.28, 1.0], mat::ASPHALT);
+const SIDEWALK: Rgba = with([0.70, 0.68, 0.64, 1.0], mat::PAVING);
+const BALLAST: Rgba = with([0.46, 0.42, 0.38, 1.0], mat::BALLAST);
+const TIE: Rgba = with([0.30, 0.22, 0.16, 1.0], mat::PLANKS);
+const STEEL: Rgba = with([0.55, 0.55, 0.58, 1.0], mat::METAL);
 
 /// Unit direction from tile i to neighbour j, as (dx, dz).
 fn dir(i: usize, j: usize) -> (f32, f32) {
@@ -80,8 +87,16 @@ fn dir(i: usize, j: usize) -> (f32, f32) {
 /// A strip from the tile centre to its edge in direction d, half-width w.
 fn arm(m: &mut Mesh, cx: f32, cz: f32, d: (f32, f32), w: f32, y: f32, color: Rgba) {
     let (ex, ez) = (cx + d.0 * 0.5, cz + d.1 * 0.5);
-    let (x0, x1) = if d.0 != 0.0 { (cx.min(ex), cx.max(ex)) } else { (cx - w, cx + w) };
-    let (z0, z1) = if d.1 != 0.0 { (cz.min(ez), cz.max(ez)) } else { (cz - w, cz + w) };
+    let (x0, x1) = if d.0 != 0.0 {
+        (cx.min(ex), cx.max(ex))
+    } else {
+        (cx - w, cx + w)
+    };
+    let (z0, z1) = if d.1 != 0.0 {
+        (cz.min(ez), cz.max(ez))
+    } else {
+        (cz - w, cz + w)
+    };
     m.flat(x0, z0, x1, z1, y, color);
 }
 
@@ -92,7 +107,11 @@ fn rails(m: &mut Mesh, cx: f32, cz: f32, arms: &[(f32, f32)], ties: bool) {
             for k in 0..4 {
                 let s = 0.06 + 0.12 * k as f32;
                 let (tx, tz) = (cx + d.0 * s, cz + d.1 * s);
-                let (hx, hz) = if d.0 != 0.0 { (0.025, 0.13) } else { (0.13, 0.025) };
+                let (hx, hz) = if d.0 != 0.0 {
+                    (0.025, 0.13)
+                } else {
+                    (0.13, 0.025)
+                };
                 m.block([tx - hx, 0.006, tz - hz], [tx + hx, 0.018, tz + hz], TIE);
             }
         }
@@ -100,8 +119,16 @@ fn rails(m: &mut Mesh, cx: f32, cz: f32, arms: &[(f32, f32)], ties: bool) {
             let (ox, oz) = if d.0 != 0.0 { (0.0, g) } else { (g, 0.0) };
             let (ex, ez) = (cx + d.0 * 0.5 + ox, cz + d.1 * 0.5 + oz);
             let (sx, sz) = (cx + ox - d.0 * 0.0, cz + oz);
-            let (x0, x1) = if d.0 != 0.0 { (sx.min(ex), sx.max(ex)) } else { (sx - 0.009, sx + 0.009) };
-            let (z0, z1) = if d.1 != 0.0 { (sz.min(ez), sz.max(ez)) } else { (sz - 0.009, sz + 0.009) };
+            let (x0, x1) = if d.0 != 0.0 {
+                (sx.min(ex), sx.max(ex))
+            } else {
+                (sx - 0.009, sx + 0.009)
+            };
+            let (z0, z1) = if d.1 != 0.0 {
+                (sz.min(ez), sz.max(ez))
+            } else {
+                (sz - 0.009, sz + 0.009)
+            };
             m.block([x0, 0.018, z0], [x1, 0.03, z1], STEEL);
         }
     }
@@ -119,8 +146,16 @@ fn streetcar_rails(m: &mut Mesh, cx: f32, cz: f32, arms: &[(f32, f32)]) {
             let (ox, oz) = if d.0 != 0.0 { (0.0, g) } else { (g, 0.0) };
             let (ex, ez) = (cx + d.0 * 0.5 + ox, cz + d.1 * 0.5 + oz);
             let (sx, sz) = (cx + ox, cz + oz);
-            let (x0, x1) = if d.0 != 0.0 { (sx.min(ex), sx.max(ex)) } else { (sx - 0.007, sx + 0.007) };
-            let (z0, z1) = if d.1 != 0.0 { (sz.min(ez), sz.max(ez)) } else { (sz - 0.007, sz + 0.007) };
+            let (x0, x1) = if d.0 != 0.0 {
+                (sx.min(ex), sx.max(ex))
+            } else {
+                (sx - 0.007, sx + 0.007)
+            };
+            let (z0, z1) = if d.1 != 0.0 {
+                (sz.min(ez), sz.max(ez))
+            } else {
+                (sz - 0.007, sz + 0.007)
+            };
             m.flat(x0, z0, x1, z1, 0.014, [0.2, 0.2, 0.22, 1.0]);
         }
     }
@@ -140,7 +175,9 @@ pub fn cut_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
         return false;
     }
     let (x, y) = ((i % W) as i32, (i / W) as i32);
-    is_water(w, x + dx, y) == Some(true) && is_water(w, x, y + dz) == Some(true) && is_water(w, x + dx, y + dz) == Some(true)
+    is_water(w, x + dx, y) == Some(true)
+        && is_water(w, x, y + dz) == Some(true)
+        && is_water(w, x + dx, y + dz) == Some(true)
 }
 
 /// A corner (dx, dz) of a water tile tucked between two land tiles: filled
@@ -177,8 +214,16 @@ pub fn corner_h(w: &World, x: usize, z: usize) -> f32 {
 /// Highest and lowest corner of a tile (building pads and foundations).
 pub fn tile_corners(w: &World, i: usize) -> (f32, f32) {
     let (x, z) = (i % W, i / W);
-    let hs = [corner_h(w, x, z), corner_h(w, x + 1, z), corner_h(w, x, z + 1), corner_h(w, x + 1, z + 1)];
-    (hs.iter().copied().fold(f32::MIN, f32::max), hs.iter().copied().fold(f32::MAX, f32::min))
+    let hs = [
+        corner_h(w, x, z),
+        corner_h(w, x + 1, z),
+        corner_h(w, x, z + 1),
+        corner_h(w, x + 1, z + 1),
+    ];
+    (
+        hs.iter().copied().fold(f32::MIN, f32::max),
+        hs.iter().copied().fold(f32::MAX, f32::min),
+    )
 }
 
 /// Height of a raised road's surface at (x, z) on deck tile i: level with
@@ -211,19 +256,35 @@ pub fn deck_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
 /// Height a vehicle, lamp or person stands at: a raised deck where there is
 /// one, else the ground.
 pub fn surface_y(w: &World, x: f32, z: f32) -> f32 {
-    let (tx, tz) = (x.clamp(0.0, W as f32 - 0.001) as usize, z.clamp(0.0, H as f32 - 0.001) as usize);
+    let (tx, tz) = (
+        x.clamp(0.0, W as f32 - 0.001) as usize,
+        z.clamp(0.0, H as f32 - 0.001) as usize,
+    );
     let i = tz * W + tx;
-    if w.tiles[i].deck.is_some() && w.tiles[i].kind.is_road() { deck_y(w, i, x, z) } else { ground_y(w, x, z) }
+    if w.tiles[i].deck.is_some() && w.tiles[i].kind.is_road() {
+        deck_y(w, i, x, z)
+    } else {
+        ground_y(w, x, z)
+    }
 }
 
 /// A square-section beam from a to b (for trusses and bracing).
 fn beam(m: &mut Mesh, a: V3, b: V3, r: f32, color: Rgba) {
     let d = normalize(sub(b, a));
-    let up = if d[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let up = if d[1].abs() > 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let s1 = scale(normalize(cross(d, up)), r);
     let s2 = scale(normalize(cross(d, s1)), r);
     let c = scale(add(a, b), 0.5);
-    let corners = [add(s1, s2), sub(s1, s2), scale(add(s1, s2), -1.0), sub(s2, s1)];
+    let corners = [
+        add(s1, s2),
+        sub(s1, s2),
+        scale(add(s1, s2), -1.0),
+        sub(s2, s1),
+    ];
     for k in 0..4 {
         let (p, q) = (corners[k], corners[(k + 1) % 4]);
         m.quad_out(add(a, p), add(a, q), add(b, q), add(b, p), color, c);
@@ -237,15 +298,29 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     let (x0, z0) = ((i % W) as f32, (i / W) as f32);
     let (cx, cz) = (x0 + 0.5, z0 + 0.5);
     let over_water = t.bridge;
-    let base = if over_water { SEABED_Y } else { ground_y(w, cx, cz) };
-    let along_x = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).any(|j| dir(i, j).1 == 0.0);
+    let base = if over_water {
+        SEABED_Y
+    } else {
+        ground_y(w, cx, cz)
+    };
+    let along_x = neighbors(i)
+        .filter(|&j| w.tiles[j].kind.is_road())
+        .any(|j| dir(i, j).1 == 0.0);
     // Point on the deck centreline at offset s along the road, o across it.
     let at = |s: f32, o: f32, dy: f32| -> V3 {
-        let (x, z) = if along_x { (cx + s, cz + o) } else { (cx + o, cz + s) };
+        let (x, z) = if along_x {
+            (cx + s, cz + o)
+        } else {
+            (cx + o, cz + s)
+        };
         [x, deck_y(w, i, x, z) + dy, z]
     };
     let hc = deck_y(w, i, cx, cz);
-    let (timber, iron, concrete) = (tint([0.40, 0.29, 0.19, 1.0]), tint([0.30, 0.20, 0.17, 1.0]), tint([0.72, 0.70, 0.66, 1.0]));
+    let (timber, iron, concrete) = (
+        tint([0.40, 0.29, 0.19, 1.0]),
+        tint([0.30, 0.20, 0.17, 1.0]),
+        tint([0.72, 0.70, 0.66, 1.0]),
+    );
     // Slab: the underside of the deck, and its edges.
     let slab = match t.deck_style {
         DeckStyle::TIMBER => darken(timber, 0.85),
@@ -254,8 +329,20 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     };
     for k in 0..4 {
         let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
-        let (a, b, c, d) = (at(s0, -0.46, -0.07), at(s1, -0.46, -0.07), at(s1, 0.46, -0.07), at(s0, 0.46, -0.07));
-        m.quad_out(a, b, c, d, slab, add(scale(add(a, c), 0.5), [0.0, 1.0, 0.0]));
+        let (a, b, c, d) = (
+            at(s0, -0.46, -0.07),
+            at(s1, -0.46, -0.07),
+            at(s1, 0.46, -0.07),
+            at(s0, 0.46, -0.07),
+        );
+        m.quad_out(
+            a,
+            b,
+            c,
+            d,
+            slab,
+            add(scale(add(a, c), 0.5), [0.0, 1.0, 0.0]),
+        );
         for o in [-0.46f32, 0.46] {
             let (p, q) = (at(s0, o, -0.07), at(s1, o, -0.07));
             let (pt, qt) = (at(s0, o, 0.0), at(s1, o, 0.0));
@@ -275,16 +362,42 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                 }
                 for o in [-0.32f32, -0.1, 0.1, 0.32] {
                     let p = at(s, o, 0.0);
-                    let spread = if o.abs() > 0.3 { o.signum() * 0.06 * (top - base) } else { 0.0 };
-                    beam(m, [p[0] + if along_x { 0.0 } else { spread }, base, p[2] + if along_x { spread } else { 0.0 }], [p[0], top, p[2]], 0.018, timber);
+                    let spread = if o.abs() > 0.3 {
+                        o.signum() * 0.06 * (top - base)
+                    } else {
+                        0.0
+                    };
+                    beam(
+                        m,
+                        [
+                            p[0] + if along_x { 0.0 } else { spread },
+                            base,
+                            p[2] + if along_x { spread } else { 0.0 },
+                        ],
+                        [p[0], top, p[2]],
+                        0.018,
+                        timber,
+                    );
                 }
                 let (l, r) = (at(s, -0.38, -0.07), at(s, 0.38, -0.07));
                 beam(m, l, r, 0.02, timber);
                 let mut y = base;
                 while y + 0.2 < top {
                     let (a, b) = (at(s, -0.32, 0.0), at(s, 0.32, 0.0));
-                    beam(m, [a[0], y, a[2]], [b[0], (y + 0.3).min(top), b[2]], 0.01, timber);
-                    beam(m, [b[0], y, b[2]], [a[0], (y + 0.3).min(top), a[2]], 0.01, timber);
+                    beam(
+                        m,
+                        [a[0], y, a[2]],
+                        [b[0], (y + 0.3).min(top), b[2]],
+                        0.01,
+                        timber,
+                    );
+                    beam(
+                        m,
+                        [b[0], y, b[2]],
+                        [a[0], (y + 0.3).min(top), a[2]],
+                        0.01,
+                        timber,
+                    );
                     y += 0.3;
                 }
             }
@@ -302,7 +415,12 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
             if top > base + 0.02 {
                 let stone = tint([0.62, 0.58, 0.52, 1.0]);
                 let (a, b) = (at(-0.07, -0.4, 0.0), at(0.07, 0.4, 0.0));
-                m.cuboid([a[0].min(b[0]), base, a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], stone, stone);
+                m.cuboid(
+                    [a[0].min(b[0]), base, a[2].min(b[2])],
+                    [a[0].max(b[0]), top, a[2].max(b[2])],
+                    stone,
+                    stone,
+                );
             }
             for o in [-0.45f32, 0.45] {
                 let h = 0.24;
@@ -313,7 +431,11 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                     beam(m, at(s, o, 0.0), at(s, o, h), 0.009, iron);
                     if k < 4 {
                         let s2 = s + 0.25;
-                        let (lo, hi) = if s < 0.0 { (at(s2, o, 0.0), at(s, o, h)) } else { (at(s, o, 0.0), at(s2, o, h)) };
+                        let (lo, hi) = if s < 0.0 {
+                            (at(s2, o, 0.0), at(s, o, h))
+                        } else {
+                            (at(s, o, 0.0), at(s2, o, h))
+                        };
                         beam(m, lo, hi, 0.007, iron);
                     }
                 }
@@ -328,7 +450,12 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
             if top > base + 0.02 {
                 m.cylinder(cx, cz, base, top - 0.05, 0.09, 12, concrete, concrete);
                 let (a, b) = (at(-0.1, -0.42, -0.12), at(0.1, 0.42, -0.07));
-                m.cuboid([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])], [a[0].max(b[0]), top, a[2].max(b[2])], concrete, concrete);
+                m.cuboid(
+                    [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
+                    [a[0].max(b[0]), top, a[2].max(b[2])],
+                    concrete,
+                    concrete,
+                );
             }
             for o in [-0.46f32, 0.46] {
                 for k in 0..4 {
@@ -336,7 +463,14 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                     let (p, q) = (at(s0, o, 0.0), at(s1, o, 0.0));
                     let (pt, qt) = (at(s0, o, 0.07), at(s1, o, 0.07));
                     m.quad_out(p, q, qt, pt, concrete, at(0.5 * (s0 + s1), 0.0, 0.03));
-                    m.quad_out(pt, qt, at(s1, o * 0.95, 0.07), at(s0, o * 0.95, 0.07), concrete, at(0.5 * (s0 + s1), o, -0.5));
+                    m.quad_out(
+                        pt,
+                        qt,
+                        at(s1, o * 0.95, 0.07),
+                        at(s0, o * 0.95, 0.07),
+                        concrete,
+                        at(0.5 * (s0 + s1), o, -0.5),
+                    );
                 }
             }
         }
@@ -345,7 +479,10 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
 
 /// Ground height under any point (bilinear across its tile).
 pub fn ground_y(w: &World, x: f32, z: f32) -> f32 {
-    let (x, z) = (x.clamp(0.0, W as f32 - 0.001), z.clamp(0.0, H as f32 - 0.001));
+    let (x, z) = (
+        x.clamp(0.0, W as f32 - 0.001),
+        z.clamp(0.0, H as f32 - 0.001),
+    );
     let (tx, tz) = (x.floor() as usize, z.floor() as usize);
     let (u, v) = (x - tx as f32, z - tz as f32);
     let h00 = corner_h(w, tx, tz);
@@ -357,7 +494,8 @@ pub fn ground_y(w: &World, x: f32, z: f32) -> f32 {
 
 pub fn grass_color(i: usize) -> Rgba {
     let n = hash01(i, 1);
-    mix(GRASS, [0.50, 0.62, 0.32, 1.0], n * 0.6)
+    // A touch of per-tile variety; the surface shader does the rest.
+    mix(GRASS, [0.50, 0.62, 0.32, 1.0], n * 0.15)
 }
 
 /// Build the ground mesh for the whole map.
@@ -378,13 +516,24 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                 (_, None) => darken(c, 0.55),
             }
         };
-        let base = if near_water(i) { mix(grass_color(i), SAND, 0.75) } else { grass_color(i) };
+        let base = if near_water(i) {
+            mix(grass_color(i), SAND, 0.75)
+        } else {
+            grass_color(i)
+        };
         let v0 = m.positions.len();
         let i0 = m.indices.len();
         let mut road_range: Option<(usize, usize)> = None;
         if t.deck.is_some() && !t.bridge {
             // Ground under a viaduct or overpass, worn and in its shade.
-            m.flat(x0, z0, x1, z1, 0.0, tint(darken(mix(base, [0.45, 0.42, 0.34, 1.0], 0.3), 0.85)));
+            m.flat(
+                x0,
+                z0,
+                x1,
+                z1,
+                0.0,
+                tint(darken(mix(base, [0.45, 0.42, 0.34, 1.0], 0.3), 0.85)),
+            );
         }
         match t.kind {
             Kind::Water => {
@@ -399,7 +548,11 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     }
                     let (dx, dz) = dir(i, j);
                     let (ex, ez) = (cx + dx * 0.5, cz + dz * 0.5);
-                    let (mut a, mut b) = if dx != 0.0 { ([ex, 0.0, z0], [ex, 0.0, z1]) } else { ([x0, 0.0, ez], [x1, 0.0, ez]) };
+                    let (mut a, mut b) = if dx != 0.0 {
+                        ([ex, 0.0, z0], [ex, 0.0, z1])
+                    } else {
+                        ([x0, 0.0, ez], [x1, 0.0, ez])
+                    };
                     // Corners of j along this edge, as seen from j.
                     let (jdx, jdz) = (-dx as i32, -dz as i32);
                     if jdx != 0 {
@@ -418,7 +571,14 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         }
                     }
                     if (b[0] - a[0]).abs() + (b[2] - a[2]).abs() > 0.01 {
-                        m.quad_out(a, b, [b[0], SEABED_Y, b[2]], [a[0], SEABED_Y, a[2]], bank, [ex + dx, -0.1, ez + dz]);
+                        m.quad_out(
+                            a,
+                            b,
+                            [b[0], SEABED_Y, b[2]],
+                            [a[0], SEABED_Y, a[2]],
+                            bank,
+                            [ex + dx, -0.1, ez + dz],
+                        );
                     }
                 }
                 // Sandy fill in corners tucked between two land tiles, with a
@@ -434,23 +594,52 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     m.tri_out(c0, p1, p2, sand, [c0[0], -1.0, c0[2]]);
                     let inward = [-(dx as f32) * 0.1, 0.0, -(dz as f32) * 0.1];
                     let (q1, q2) = (add(p1, inward), add(p2, inward));
-                    m.quad_out(p1, p2, [q2[0], SEABED_Y, q2[2]], [q1[0], SEABED_Y, q1[2]], tint(bank), [c0[0], -1.0, c0[2]]);
+                    m.quad_out(
+                        p1,
+                        p2,
+                        [q2[0], SEABED_Y, q2[2]],
+                        [q1[0], SEABED_Y, q1[2]],
+                        tint(bank),
+                        [c0[0], -1.0, c0[2]],
+                    );
                 }
             }
             Kind::Empty | Kind::Verge => {
-                let col = tint(if t.kind == Kind::Verge { mix(base, [0.55, 0.65, 0.40, 1.0], 0.4) } else { base });
-                let cuts: Vec<(i32, i32)> = CORNERS.iter().copied().filter(|&(dx, dz)| cut_corner(w, i, dx, dz)).collect();
+                let col = tint(if t.kind == Kind::Verge {
+                    mix(base, [0.55, 0.65, 0.40, 1.0], 0.4)
+                } else {
+                    base
+                });
+                let cuts: Vec<(i32, i32)> = CORNERS
+                    .iter()
+                    .copied()
+                    .filter(|&(dx, dz)| cut_corner(w, i, dx, dz))
+                    .collect();
                 let (tx, tz) = (i % W, i / W);
-                let hs = [corner_h(w, tx, tz), corner_h(w, tx + 1, tz), corner_h(w, tx + 1, tz + 1), corner_h(w, tx, tz + 1)];
+                let hs = [
+                    corner_h(w, tx, tz),
+                    corner_h(w, tx + 1, tz),
+                    corner_h(w, tx + 1, tz + 1),
+                    corner_h(w, tx, tz + 1),
+                ];
                 if cuts.is_empty() && hs.iter().any(|&h| h > 0.0) {
                     // Hillside: split into four triangles round a raised centre,
                     // greener on the slopes, rocky toward the tops.
                     let hc = 0.25 * hs.iter().sum::<f32>();
                     let hill = |h: f32| -> Rgba {
                         let c = mix(col, tint([0.42, 0.54, 0.30, 1.0]), (h * 0.35).min(0.6));
-                        mix(c, tint([0.55, 0.52, 0.45, 1.0]), ((h - 1.5) * 0.8).clamp(0.0, 0.7))
+                        mix(
+                            c,
+                            tint([0.55, 0.52, 0.45, 1.0]),
+                            ((h - 1.5) * 0.8).clamp(0.0, 0.7),
+                        )
                     };
-                    let p = [[x0, hs[0], z0], [x1, hs[1], z0], [x1, hs[2], z1], [x0, hs[3], z1]];
+                    let p = [
+                        [x0, hs[0], z0],
+                        [x1, hs[1], z0],
+                        [x1, hs[2], z1],
+                        [x0, hs[3], z1],
+                    ];
                     let centre = [cx, hc, cz];
                     for k in 0..4 {
                         let (a, b) = (p[k], p[(k + 1) % 4]);
@@ -468,7 +657,11 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             // Entering along one edge, leaving along the other (clockwise order).
                             let a = [cx + dx as f32 * 0.5, 0.0, cz];
                             let b = [cx, 0.0, cz + dz as f32 * 0.5];
-                            let (first, second) = if (dx == dz) == (dx < 0) { (a, b) } else { (b, a) };
+                            let (first, second) = if (dx == dz) == (dx < 0) {
+                                (a, b)
+                            } else {
+                                (b, a)
+                            };
                             let _ = corner;
                             ring.push(first);
                             ring.push(second);
@@ -476,13 +669,24 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             let out = [dx as f32 * 0.12, 0.0, dz as f32 * 0.12];
                             let (fa, fb) = (add(first, out), add(second, out));
                             let sand = tint(mix(base, SAND, 0.4));
-                            m.quad_out(first, second, [fb[0], SEABED_Y, fb[2]], [fa[0], SEABED_Y, fa[2]], sand, [cx, -1.0, cz]);
+                            m.quad_out(
+                                first,
+                                second,
+                                [fb[0], SEABED_Y, fb[2]],
+                                [fa[0], SEABED_Y, fa[2]],
+                                sand,
+                                [cx, -1.0, cz],
+                            );
                         } else {
                             ring.push(corner);
                         }
                     }
                     let c = [cx, 0.0, cz];
-                    ring.sort_by(|p, q| (p[2] - cz).atan2(p[0] - cx).total_cmp(&(q[2] - cz).atan2(q[0] - cx)));
+                    ring.sort_by(|p, q| {
+                        (p[2] - cz)
+                            .atan2(p[0] - cx)
+                            .total_cmp(&(q[2] - cz).atan2(q[0] - cx))
+                    });
                     for k in 0..ring.len() {
                         let (p, q) = (ring[k], ring[(k + 1) % ring.len()]);
                         m.tri_out(c, p, q, col, [cx, -1.0, cz]);
@@ -490,43 +694,105 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                 }
             }
             Kind::Lot(z) => {
-                let pad = match (z, &t.building) {
-                    (_, None) if t.burn > 0 => [0.12, 0.10, 0.09, 1.0],
-                    (Zone::Res, Some(_)) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
-                    (Zone::Res, None) => mix(base, CLEARED, 0.55),
-                    (Zone::Ind, Some(_)) => [0.52, 0.48, 0.42, 1.0],
-                    (Zone::Com, Some(_)) => [0.66, 0.64, 0.60, 1.0],
-                    (Zone::Ind, None) => mix(base, [0.75, 0.65, 0.35, 1.0], 0.35),
-                    (Zone::Com, None) => mix(base, [0.45, 0.60, 0.85, 1.0], 0.35),
-                };
                 m.flat(x0, z0, x1, z1, 0.0, tint(base));
-                m.flat(x0 + 0.04, z0 + 0.04, x1 - 0.04, z1 - 0.04, 0.002, tint(pad));
+                if t.building.is_none() && t.burn == 0 {
+                    // An empty lot: meadow, a trodden patch, the surveyor's
+                    // line in the zone's colour and a stake at each corner.
+                    let zc = match z {
+                        Zone::Res => [0.45, 0.78, 0.35, 1.0],
+                        Zone::Ind => [0.90, 0.72, 0.25, 1.0],
+                        Zone::Com => [0.40, 0.62, 0.95, 1.0],
+                    };
+                    let (a, b) = (0.12 + 0.1 * hash01(i, 11), 0.12 + 0.1 * hash01(i, 12));
+                    m.flat(x0 + a, z0 + b, x0 + a + 0.45, z0 + b + 0.4, 0.001, tint(mix(base, CLEARED, 0.35)));
+                    let (e, y) = (0.06, 0.003);
+                    let zc = mix(base, zc, 0.55);
+                    for (ax, az, bx, bz) in [(x0 + e, z0 + e, x1 - e, z0 + e + 0.012), (x0 + e, z1 - e - 0.012, x1 - e, z1 - e), (x0 + e, z0 + e, x0 + e + 0.012, z1 - e), (x1 - e - 0.012, z0 + e, x1 - e, z1 - e)] {
+                        m.flat(ax, az, bx, bz, y, tint(zc));
+                    }
+                    for (sx, sz) in [(x0 + e, z0 + e), (x1 - e, z0 + e), (x0 + e, z1 - e), (x1 - e, z1 - e)] {
+                        m.cuboid([sx - 0.007, 0.0, sz - 0.007], [sx + 0.007, 0.045, sz + 0.007], tint(with([0.62, 0.50, 0.34, 1.0], mat::PLANKS)), tint(zc));
+                    }
+                } else {
+                    let pad = match (z, &t.building) {
+                        (_, None) => with([0.14, 0.12, 0.10, 1.0], mat::DIRT),
+                        (Zone::Res, _) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
+                        (Zone::Ind, _) => with([0.52, 0.48, 0.42, 1.0], mat::MACADAM),
+                        (Zone::Com, _) => with([0.66, 0.64, 0.60, 1.0], mat::PAVING),
+                    };
+                    m.flat(x0 + 0.04, z0 + 0.04, x1 - 0.04, z1 - 0.04, 0.002, tint(pad));
+                }
             }
             Kind::Parking => {
-                m.flat(x0, z0, x1, z1, 0.004, tint([0.36, 0.36, 0.38, 1.0]));
+                m.flat(x0, z0, x1, z1, 0.004, tint(with([0.36, 0.36, 0.38, 1.0], mat::ASPHALT)));
                 for k in 0..5 {
                     let x = x0 + 0.1 + 0.2 * k as f32;
-                    m.flat(x - 0.006, z0 + 0.08, x + 0.006, z0 + 0.38, 0.006, [0.9, 0.9, 0.88, 1.0]);
-                    m.flat(x - 0.006, z1 - 0.38, x + 0.006, z1 - 0.08, 0.006, [0.9, 0.9, 0.88, 1.0]);
+                    m.flat(
+                        x - 0.006,
+                        z0 + 0.08,
+                        x + 0.006,
+                        z0 + 0.38,
+                        0.006,
+                        [0.9, 0.9, 0.88, 1.0],
+                    );
+                    m.flat(
+                        x - 0.006,
+                        z1 - 0.38,
+                        x + 0.006,
+                        z1 - 0.08,
+                        0.006,
+                        [0.9, 0.9, 0.88, 1.0],
+                    );
                 }
             }
             Kind::Service(_) => {
                 m.flat(x0, z0, x1, z1, 0.0, tint(base));
-                m.flat(x0 + 0.03, z0 + 0.03, x1 - 0.03, z1 - 0.03, 0.002, tint([0.66, 0.64, 0.60, 1.0]));
+                m.flat(
+                    x0 + 0.03,
+                    z0 + 0.03,
+                    x1 - 0.03,
+                    z1 - 0.03,
+                    0.002,
+                    tint([0.66, 0.64, 0.60, 1.0]),
+                );
             }
             Kind::Road | Kind::Crossing | Kind::Depot | Kind::Rail => {
                 let road_like = t.kind.is_road() && t.kind != Kind::Depot;
                 if t.bridge && t.deck.is_none() {
                     // Water below, piers, a deck with sides; railings where the deck meets water.
                     let era2 = w.era2();
-                    let (struct_col, rail_col) = if era2 { ([0.62, 0.60, 0.56, 1.0], [0.70, 0.68, 0.64, 1.0]) } else { ([0.36, 0.26, 0.18, 1.0], [0.30, 0.22, 0.15, 1.0]) };
+                    let (struct_col, rail_col) = if era2 {
+                        ([0.62, 0.60, 0.56, 1.0], [0.70, 0.68, 0.64, 1.0])
+                    } else {
+                        ([0.36, 0.26, 0.18, 1.0], [0.30, 0.22, 0.15, 1.0])
+                    };
                     m.flat(x0, z0, x1, z1, WATER_Y, tint(WATER));
-                    let horizontal = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).any(|j| dir(i, j).1 == 0.0);
+                    let horizontal = neighbors(i)
+                        .filter(|&j| w.tiles[j].kind.is_road())
+                        .any(|j| dir(i, j).1 == 0.0);
                     for k in [-0.3f32, 0.3] {
-                        let (px, pz) = if horizontal { (cx, cz + k) } else { (cx + k, cz) };
-                        m.cylinder(px, pz, SEABED_Y, -0.05, 0.05, 8, tint(struct_col), tint(struct_col));
+                        let (px, pz) = if horizontal {
+                            (cx, cz + k)
+                        } else {
+                            (cx + k, cz)
+                        };
+                        m.cylinder(
+                            px,
+                            pz,
+                            SEABED_Y,
+                            -0.05,
+                            0.05,
+                            8,
+                            tint(struct_col),
+                            tint(struct_col),
+                        );
                     }
-                    m.cuboid([x0, -0.06, z0], [x1, 0.0, z1], tint(darken(struct_col, 0.85)), tint(struct_col));
+                    m.cuboid(
+                        [x0, -0.06, z0],
+                        [x1, 0.0, z1],
+                        tint(darken(struct_col, 0.85)),
+                        tint(struct_col),
+                    );
                     for j in neighbors(i) {
                         let u = &w.tiles[j];
                         if u.kind.is_road() {
@@ -543,7 +809,18 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     }
                 }
                 if t.kind == Kind::Rail || t.kind == Kind::Depot {
-                    m.flat(x0, z0, x1, z1, 0.0, tint(if t.kind == Kind::Depot { [0.62, 0.60, 0.56, 1.0] } else { base }));
+                    m.flat(
+                        x0,
+                        z0,
+                        x1,
+                        z1,
+                        0.0,
+                        tint(if t.kind == Kind::Depot {
+                            [0.62, 0.60, 0.56, 1.0]
+                        } else {
+                            base
+                        }),
+                    );
                 }
                 let rv0 = m.positions.len();
                 if road_like {
@@ -556,11 +833,17 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         Surface::Asphalt => ASPHALT,
                     };
                     let traffic = ov == Overlay::Traffic;
-                    let col = if traffic { overlay::heat(overlay::value(w, i, ov).unwrap_or(1.0)) } else { tint(col) };
+                    let col = if traffic {
+                        overlay::heat(overlay::value(w, i, ov).unwrap_or(1.0))
+                    } else {
+                        tint(col)
+                    };
                     m.flat(x0, z0, x1, z1, 0.004, col);
                     // Along the street: wheel ruts in the dirt, courses of setts.
                     let horizontal = {
-                        let mut h = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).map(|j| dir(i, j).1 == 0.0);
+                        let mut h = neighbors(i)
+                            .filter(|&j| w.tiles[j].kind.is_road())
+                            .map(|j| dir(i, j).1 == 0.0);
                         let first = h.next();
                         first.unwrap_or(true)
                     };
@@ -588,7 +871,11 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     // Sidewalks along edges that don't continue as road:
                     // plank boardwalks on dirt streets, stone kerbs elsewhere.
                     let sw = if t.wide { 0.06 } else { 0.1 };
-                    let walk = if kind == Surface::Dirt { BOARDWALK } else { SIDEWALK };
+                    let walk = if kind == Surface::Dirt {
+                        BOARDWALK
+                    } else {
+                        SIDEWALK
+                    };
                     for j in neighbors(i) {
                         if w.tiles[j].kind.is_road() || w.tiles[j].kind == Kind::Verge {
                             continue;
@@ -601,47 +888,85 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             (_, 1) => (x0 + a0, z1 - sw, x0 + a1, z1),
                             _ => (x0 + a0, z0, x0 + a1, z0 + sw),
                         };
-                        m.block([sx0, 0.0, sz0], [sx1, if kind == Surface::Dirt { 0.01 } else { 0.016 }, sz1], tint(walk));
+                        m.block(
+                            [sx0, 0.0, sz0],
+                            [sx1, if kind == Surface::Dirt { 0.01 } else { 0.016 }, sz1],
+                            tint(walk),
+                        );
                     }
                     if t.wide {
                         // Dashed centre line along the street
-                        let horizontal = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).any(|j| dir(i, j).1 == 0.0);
+                        let horizontal = neighbors(i)
+                            .filter(|&j| w.tiles[j].kind.is_road())
+                            .any(|j| dir(i, j).1 == 0.0);
                         for k in 0..2 {
                             let s = 0.12 + 0.5 * k as f32;
                             if horizontal {
-                                m.flat(x0 + s, cz - 0.01, x0 + s + 0.25, cz + 0.01, 0.007, [0.95, 0.85, 0.35, 1.0]);
+                                m.flat(
+                                    x0 + s,
+                                    cz - 0.01,
+                                    x0 + s + 0.25,
+                                    cz + 0.01,
+                                    0.007,
+                                    [0.95, 0.85, 0.35, 1.0],
+                                );
                             } else {
-                                m.flat(cx - 0.01, z0 + s, cx + 0.01, z0 + s + 0.25, 0.007, [0.95, 0.85, 0.35, 1.0]);
+                                m.flat(
+                                    cx - 0.01,
+                                    z0 + s,
+                                    cx + 0.01,
+                                    z0 + s + 0.25,
+                                    0.007,
+                                    [0.95, 0.85, 0.35, 1.0],
+                                );
                             }
                         }
                     }
                     if t.streetcar {
-                        let arms: Vec<(f32, f32)> = neighbors(i).filter(|&j| w.tiles[j].streetcar).map(|j| dir(i, j)).collect();
+                        let arms: Vec<(f32, f32)> = neighbors(i)
+                            .filter(|&j| w.tiles[j].streetcar)
+                            .map(|j| dir(i, j))
+                            .collect();
                         streetcar_rails(&mut m, cx, cz, &arms);
                     }
                 }
                 road_range = Some((rv0, m.positions.len()));
                 if t.kind.is_rail() {
-                    let arms: Vec<(f32, f32)> = neighbors(i).filter(|&j| w.tiles[j].kind.is_rail()).map(|j| dir(i, j)).collect();
+                    let arms: Vec<(f32, f32)> = neighbors(i)
+                        .filter(|&j| w.tiles[j].kind.is_rail())
+                        .map(|j| dir(i, j))
+                        .collect();
                     rails(&mut m, cx, cz, &arms, t.kind == Kind::Rail);
                 }
             }
         }
         // Lay this tile's geometry over the hills: roads, rails, lots and
         // pads follow the ground; a raised road rides its deck instead.
-        let draped = !matches!(t.kind, Kind::Water | Kind::Empty) && !(t.bridge && t.deck.is_none());
+        let draped =
+            !matches!(t.kind, Kind::Water | Kind::Empty) && !(t.bridge && t.deck.is_none());
         if draped {
             for v in v0..m.positions.len() {
                 let p = m.positions[v];
                 let on_deck = t.deck.is_some() && road_range.is_some_and(|(a, b)| v >= a && v < b);
-                m.positions[v][1] += if on_deck { deck_y(w, i, p[0], p[2]) } else { ground_y(w, p[0], p[2]) };
+                m.positions[v][1] += if on_deck {
+                    deck_y(w, i, p[0], p[2])
+                } else {
+                    ground_y(w, p[0], p[2])
+                };
             }
             m.renormal(i0);
         }
         deck_structure(&mut m, w, i, &tint);
     }
     // Seabed under the water so the coast has depth
-    m.flat(0.0, 0.0, W as f32, H as f32, SEABED_Y, [0.18, 0.25, 0.28, 1.0]);
+    m.flat(
+        0.0,
+        0.0,
+        W as f32,
+        H as f32,
+        SEABED_Y,
+        [0.18, 0.25, 0.28, 1.0],
+    );
     m
 }
 
@@ -658,7 +983,10 @@ pub fn surroundings(world: &World) -> Mesh {
     let depth = |y_of: &dyn Fn(usize) -> usize| -> f32 {
         let mut d = 0;
         for k in 0..H / 2 {
-            if [0, W - 1].iter().all(|&x| world.tiles[idx(x, y_of(k))].kind == Kind::Water) {
+            if [0, W - 1]
+                .iter()
+                .all(|&x| world.tiles[idx(x, y_of(k))].kind == Kind::Water)
+            {
                 d = k + 1;
             } else {
                 break;
@@ -670,9 +998,23 @@ pub fn surroundings(world: &World) -> Mesh {
     let north = depth(&|k| k);
     let (n_land, s_land) = (north, h - south);
     // North beyond the edge.
-    m.flat(-far, -far, w + far, 0.0, if north > 0.0 { WATER_Y } else { -0.01 }, if north > 0.0 { sea } else { field });
+    m.flat(
+        -far,
+        -far,
+        w + far,
+        0.0,
+        if north > 0.0 { WATER_Y } else { -0.01 },
+        if north > 0.0 { sea } else { field },
+    );
     // South beyond the edge.
-    m.flat(-far, h, w + far, h + far, if south > 0.0 { WATER_Y } else { -0.01 }, if south > 0.0 { sea } else { field });
+    m.flat(
+        -far,
+        h,
+        w + far,
+        h + far,
+        if south > 0.0 { WATER_Y } else { -0.01 },
+        if south > 0.0 { sea } else { field },
+    );
     // East and west: sea alongside the coastal strips, fields alongside the land.
     for (a, b) in [(-far, 0.0), (w, w + far)] {
         if north > 0.0 {

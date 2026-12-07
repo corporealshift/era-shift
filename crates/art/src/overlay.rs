@@ -34,7 +34,14 @@ impl Overlay {
     ];
 
     pub fn from_index(i: i32) -> Overlay {
-        if i < 0 { Overlay::None } else { Self::LIST.get(i as usize).map(|o| o.0).unwrap_or(Overlay::None) }
+        if i < 0 {
+            Overlay::None
+        } else {
+            Self::LIST
+                .get(i as usize)
+                .map(|o| o.0)
+                .unwrap_or(Overlay::None)
+        }
     }
 
     pub fn legend(self) -> &'static str {
@@ -56,7 +63,10 @@ pub fn value(w: &World, i: usize, o: Overlay) -> Option<f32> {
     let b = t.building.as_ref();
     match o {
         Overlay::None => None,
-        Overlay::Traffic => t.kind.is_road().then(|| 1.0 - ((t.congestion_factor() - 1.0) / 2.0).clamp(0.0, 1.0)),
+        Overlay::Traffic => t
+            .kind
+            .is_road()
+            .then(|| 1.0 - ((t.congestion_factor() - 1.0) / 2.0).clamp(0.0, 1.0)),
         Overlay::Access => t.zone().map(|_| t.access),
         Overlay::Desirability => t.zone().map(|_| t.desir),
         Overlay::Condition => b.map(|b| if b.abandoned { 0.0 } else { b.condition }),
@@ -65,7 +75,9 @@ pub fn value(w: &World, i: usize, o: Overlay) -> Option<f32> {
         Overlay::Pollution => Some(1.0 - (t.pollution * 1.5).min(1.0)),
         Overlay::Police => t.zone().map(|_| t.police),
         Overlay::School => t.zone().map(|_| t.school),
-        Overlay::FireDanger => b.map(|_| 1.0 - (w.fire_risk(i) * (1.0 - 0.9 * t.fire_cov) * 25.0).min(1.0)),
+        Overlay::FireDanger => {
+            b.map(|_| 1.0 - (w.fire_risk(i) * (1.0 - 0.9 * t.fire_cov) * 25.0).min(1.0))
+        }
     }
 }
 
@@ -75,5 +87,9 @@ pub fn heat(v: f32) -> Rgba {
     let red = [0.80, 0.15, 0.12, 1.0];
     let yellow = [0.95, 0.80, 0.20, 1.0];
     let green = [0.20, 0.70, 0.25, 1.0];
-    if v < 0.5 { mix(red, yellow, v * 2.0) } else { mix(yellow, green, (v - 0.5) * 2.0) }
+    if v < 0.5 {
+        mix(red, yellow, v * 2.0)
+    } else {
+        mix(yellow, green, (v - 0.5) * 2.0)
+    }
 }

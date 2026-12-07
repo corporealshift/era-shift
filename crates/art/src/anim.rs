@@ -54,7 +54,10 @@ fn on_rail(w: &World, i: usize) -> bool {
 
 impl Traffic {
     pub fn new(seed: u64) -> Self {
-        Traffic { vehicles: Vec::new(), rng: seed.max(1) }
+        Traffic {
+            vehicles: Vec::new(),
+            rng: seed.max(1),
+        }
     }
 
     fn rand(&mut self) -> f32 {
@@ -86,12 +89,21 @@ impl Traffic {
     }
 
     /// Next tile from `cur` coming from `prev`, preferring busy links.
-    fn choose_next(&mut self, w: &World, prev: usize, cur: usize, ok: &dyn Fn(usize) -> bool) -> usize {
+    fn choose_next(
+        &mut self,
+        w: &World,
+        prev: usize,
+        cur: usize,
+        ok: &dyn Fn(usize) -> bool,
+    ) -> usize {
         let opts: Vec<usize> = neighbors(cur).filter(|&j| ok(j) && j != prev).collect();
         if opts.is_empty() {
             return if ok(prev) { prev } else { cur };
         }
-        let weights: Vec<f32> = opts.iter().map(|&j| 0.4 + w.tiles[j].vol.min(60.0) / 10.0).collect();
+        let weights: Vec<f32> = opts
+            .iter()
+            .map(|&j| 0.4 + w.tiles[j].vol.min(60.0) / 10.0)
+            .collect();
         let total: f32 = weights.iter().sum();
         let mut r = self.rand() * total;
         for (k, &j) in opts.iter().enumerate() {
@@ -105,7 +117,10 @@ impl Traffic {
 
     /// How many of each kind should be on the map now.
     pub fn targets(w: &World) -> [(VKind, usize); 5] {
-        let road_vol: f32 = (0..N).filter(|&i| on_road(w, i)).map(|i| w.tiles[i].vol).sum();
+        let road_vol: f32 = (0..N)
+            .filter(|&i| on_road(w, i))
+            .map(|i| w.tiles[i].vol)
+            .sum();
         let busy = (road_vol / 5.0 + w.stats.pop as f32 / 120.0).min(260.0);
         let cars = w.car_share() / 0.7;
         let trucks = w.truck_share() * 0.35;
@@ -114,10 +129,21 @@ impl Traffic {
         let n_wagon = (busy * (1.0 - cars).max(0.0) * 0.6) as usize;
         let tram_tiles = (0..N).filter(|&i| on_tram(w, i)).count();
         let riders: f32 = (0..N).map(|i| w.tiles[i].riders).sum();
-        let n_tram = if tram_tiles > 1 { (tram_tiles / 10).max(1) + (riders / 400.0) as usize } else { 0 };
-        let freight: f32 = (0..N).filter(|&i| w.tiles[i].kind == Kind::Rail).map(|i| w.tiles[i].vol).sum();
+        let n_tram = if tram_tiles > 1 {
+            (tram_tiles / 10).max(1) + (riders / 400.0) as usize
+        } else {
+            0
+        };
+        let freight: f32 = (0..N)
+            .filter(|&i| w.tiles[i].kind == Kind::Rail)
+            .map(|i| w.tiles[i].vol)
+            .sum();
         let rail_tiles = (0..N).filter(|&i| on_rail(w, i)).count();
-        let n_train = if rail_tiles > 4 { (1 + (freight / 300.0) as usize).min(4) } else { 0 };
+        let n_train = if rail_tiles > 4 {
+            (1 + (freight / 300.0) as usize).min(4)
+        } else {
+            0
+        };
         [
             (VKind::Car(0), n_car),
             (VKind::Truck, n_truck),
@@ -144,7 +170,8 @@ impl Traffic {
         self.vehicles = vs;
         // Match target counts.
         for (kind, target) in Self::targets(w) {
-            let same = |v: &Vehicle| std::mem::discriminant(&v.kind) == std::mem::discriminant(&kind);
+            let same =
+                |v: &Vehicle| std::mem::discriminant(&v.kind) == std::mem::discriminant(&kind);
             let have = self.vehicles.iter().filter(|v| same(v)).count();
             if have > target {
                 let mut extra = have - target;
@@ -168,9 +195,13 @@ impl Traffic {
             VKind::Streetcar => 1,
             _ => 0,
         };
-        let mut lanes: std::collections::HashMap<(u8, usize, usize), Vec<f32>> = std::collections::HashMap::new();
+        let mut lanes: std::collections::HashMap<(u8, usize, usize), Vec<f32>> =
+            std::collections::HashMap::new();
         for v in &self.vehicles {
-            lanes.entry((lane_of(v.kind), v.cur, v.next)).or_default().push(v.t);
+            lanes
+                .entry((lane_of(v.kind), v.cur, v.next))
+                .or_default()
+                .push(v.t);
         }
         // Distance (in tiles) to the vehicle ahead in the same lane.
         let gap_ahead = |v: &Vehicle| -> f32 {
@@ -204,7 +235,11 @@ impl Traffic {
                 VKind::Streetcar => 0.8,
                 VKind::Train => 1.6,
             };
-            let slow = if matches!(v.kind, VKind::Train) { 1.0 } else { tile.congestion_factor().min(6.0) };
+            let slow = if matches!(v.kind, VKind::Train) {
+                1.0
+            } else {
+                tile.congestion_factor().min(6.0)
+            };
             let mut nv = v.clone();
             let mut step = dt * base / slow;
             if !matches!(v.kind, VKind::Train) {
@@ -247,20 +282,43 @@ impl Traffic {
         let start = match kind {
             // Trains enter from the map edge.
             VKind::Train => self.pick(|i| if ok(i) && on_edge(i) { 1.0 } else { 0.0 }),
-            _ => self.pick(|i| if ok(i) { 0.3 + w.tiles[i].vol.min(60.0) } else { 0.0 }),
+            _ => self.pick(|i| {
+                if ok(i) {
+                    0.3 + w.tiles[i].vol.min(60.0)
+                } else {
+                    0.0
+                }
+            }),
         };
         let Some(cur) = start else { return };
         let prev = cur;
         let next = self.choose_next(w, prev, cur, &*ok);
-        let kind = if let VKind::Car(_) = kind { VKind::Car((self.rand() * 4.0) as u8 % 4) } else { kind };
+        let kind = if let VKind::Car(_) = kind {
+            VKind::Car((self.rand() * 4.0) as u8 % 4)
+        } else {
+            kind
+        };
         let life = match kind {
             VKind::Train => 60.0,
             VKind::Streetcar => 40.0,
             _ => 6.0 + self.rand() * 14.0,
         };
-        let cars = if kind == VKind::Train { 3 + (self.rand() * 5.0) as u8 } else { 0 };
+        let cars = if kind == VKind::Train {
+            3 + (self.rand() * 5.0) as u8
+        } else {
+            0
+        };
         let t = self.rand();
-        self.vehicles.push(Vehicle { kind, prev, cur, next, t, life, trail: Vec::new(), cars });
+        self.vehicles.push(Vehicle {
+            kind,
+            prev,
+            cur,
+            next,
+            t,
+            life,
+            trail: Vec::new(),
+            cars,
+        });
     }
 
     /// Position and heading on a smooth curve through tile `cur`.
@@ -268,8 +326,16 @@ impl Traffic {
         let c = tile_centre(cur);
         let a = scale(add(tile_centre(prev), c), 0.5);
         let b = scale(add(tile_centre(next), c), 0.5);
-        let a = if prev == cur { sub(scale(c, 2.0), b) } else { a };
-        let b = if next == cur { sub(scale(c, 2.0), a) } else { b };
+        let a = if prev == cur {
+            sub(scale(c, 2.0), b)
+        } else {
+            a
+        };
+        let b = if next == cur {
+            sub(scale(c, 2.0), a)
+        } else {
+            b
+        };
         let u = 1.0 - t;
         let p = add(add(scale(a, u * u), scale(c, 2.0 * u * t)), scale(b, t * t));
         let d = add(scale(sub(c, a), 2.0 * u), scale(sub(b, c), 2.0 * t));
@@ -303,7 +369,8 @@ impl Traffic {
                 path.push(v.next);
                 let n = path.len();
                 for k in 1..=v.cars as usize {
-                    let back = v.t - 0.5 * k as f32;
+                    // (The first car leaves room for the tender.)
+                    let back = v.t - 0.5 * k as f32 - 0.2;
                     let steps = (-back).ceil().max(0.0) as usize;
                     let tt = back + steps as f32;
                     if n < steps + 3 {
@@ -312,7 +379,11 @@ impl Traffic {
                     let ci = n - 2 - steps;
                     let (prev, cur, next) = (path[ci.saturating_sub(1)], path[ci], path[ci + 1]);
                     let (q, qy) = Self::pose(prev, cur, next, tt, 0.0);
-                    out.push(Instance::new(Model::Boxcar((k % 4) as u8), [q[0], 0.03, q[2]], qy));
+                    out.push(Instance::new(
+                        Model::Boxcar((k % 4) as u8),
+                        [q[0], 0.03, q[2]],
+                        qy,
+                    ));
                 }
             }
         }
@@ -349,7 +420,10 @@ mod tests {
             }
         }
         let kinds: Vec<VKind> = tr.vehicles.iter().map(|v| v.kind).collect();
-        assert!(kinds.iter().any(|k| matches!(k, VKind::Car(_))), "cars by 1918");
+        assert!(
+            kinds.iter().any(|k| matches!(k, VKind::Car(_))),
+            "cars by 1918"
+        );
         assert!(kinds.contains(&VKind::Streetcar));
         assert!(kinds.contains(&VKind::Train));
         assert!(!tr.instances().is_empty());
@@ -366,7 +440,11 @@ mod tests {
         for _ in 0..1200 {
             tr.update(&w, 1.0 / 30.0);
         }
-        let road: Vec<&Vehicle> = tr.vehicles.iter().filter(|v| matches!(v.kind, VKind::Car(_) | VKind::Truck | VKind::Wagon)).collect();
+        let road: Vec<&Vehicle> = tr
+            .vehicles
+            .iter()
+            .filter(|v| matches!(v.kind, VKind::Car(_) | VKind::Truck | VKind::Wagon))
+            .collect();
         assert!(road.len() > 10, "some traffic: {}", road.len());
         let mut close = 0;
         for (a, va) in road.iter().enumerate() {
@@ -377,7 +455,11 @@ mod tests {
             }
         }
         // Freshly spawned vehicles may sit close for a moment; queued ones don't.
-        assert!(close * 10 <= road.len(), "{close} overlapping pairs among {}", road.len());
+        assert!(
+            close * 10 <= road.len(),
+            "{close} overlapping pairs among {}",
+            road.len()
+        );
     }
 
     #[test]

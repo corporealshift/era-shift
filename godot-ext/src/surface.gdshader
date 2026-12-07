@@ -1,0 +1,277 @@
+// Era Shift surface shader: vertex colours from the art crate, with a
+// procedural, world-space texture chosen by a material code carried in the
+// vertex alpha (alpha = 1 - code / 64; plain colour has alpha 1). Patterns
+// fade out with distance, so far views stay calm and nothing shimmers.
+shader_type spatial;
+render_mode cull_disabled;
+
+varying vec3 wp;
+varying vec3 wn;
+varying flat float code;
+
+const float PLAIN = 0.0;
+const float GRASS = 1.0;
+const float DIRT = 2.0;
+const float SAND = 3.0;
+const float ROCK = 4.0;
+const float SETTS = 5.0;
+const float MACADAM = 6.0;
+const float ASPHALT = 7.0;
+const float PAVING = 8.0;
+const float PLANKS = 9.0;
+const float BRICK = 10.0;
+const float SIDING = 11.0;
+const float STONE = 12.0;
+const float STUCCO = 13.0;
+const float SHINGLE = 14.0;
+const float SLATE = 15.0;
+const float TILE = 16.0;
+const float GLASS = 17.0;
+const float METAL = 18.0;
+const float PAINT = 19.0;
+const float CONCRETE = 20.0;
+const float BALLAST = 21.0;
+const float TARROOF = 22.0;
+const float FOLIAGE = 23.0;
+const float BARK = 24.0;
+
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+}
+
+float hash2(vec2 p) {
+	vec3 q = fract(vec3(p.xyx) * 0.1031);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
+}
+
+float hash3(vec3 p) {
+	return hash2(p.xy + p.z * 17.17);
+}
+
+float noise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash2(i), b = hash2(i + vec2(1.0, 0.0));
+	float c = hash2(i + vec2(0.0, 1.0)), d = hash2(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float noise3(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float n0 = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y);
+	float n1 = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y);
+	return mix(n0, n1, f.z);
+}
+
+// Octaves rotated against each other, so no grid shows through.
+float fbm2(vec2 p) {
+	float s = 0.0, a = 0.5;
+	mat2 r = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8));
+	for (int k = 0; k < 4; k++) {
+		s += a * noise2(p);
+		p = r * p * 2.03 + 7.1;
+		a *= 0.5;
+	}
+	return s / 0.9375;
+}
+
+// How much of a pattern with this period survives at this pixel's footprint.
+float detail(float period) {
+	float fw = length(fwidth(wp));
+	return 1.0 - smoothstep(period * 0.25, period * 0.9, fw);
+}
+
+// Surface coordinates: across and up a wall, or over the ground for flat faces.
+vec2 wall_uv() {
+	if (abs(wn.y) > 0.7) {
+		return wp.xz;
+	}
+	vec2 t = normalize(vec2(-wn.z, wn.x));
+	return vec2(dot(wp.xz, t), wp.y);
+}
+
+// Running-bond blocks: returns (mortar mask 0..1, per-block random).
+vec2 bond(vec2 uv, vec2 size, float mortar) {
+	float row = floor(uv.y / size.y);
+	float ux = uv.x / size.x + 0.5 * mod(row, 2.0);
+	vec2 cell = vec2(floor(ux), row);
+	vec2 f = vec2(fract(ux) * size.x, fract(uv.y / size.y) * size.y);
+	vec2 aa = fwidth(uv) * 0.75;
+	float mx = smoothstep(0.0, mortar + aa.x, f.x) * smoothstep(0.0, mortar + aa.x, size.x - f.x);
+	float my = smoothstep(0.0, mortar + aa.y, f.y) * smoothstep(0.0, mortar + aa.y, size.y - f.y);
+	return vec2(1.0 - mx * my, hash2(cell + 3.1));
+}
+
+vec3 to_linear(vec3 c) {
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+void fragment() {
+	vec3 c = to_linear(COLOR.rgb);
+	float rough = 0.9;
+	float metal = 0.0;
+	float spec = 0.5;
+	vec2 xz = wp.xz;
+	if (code == GRASS) {
+		float patch = fbm2(xz * 0.22);
+		vec2 rx = mat2(vec2(0.82, -0.57), vec2(0.57, 0.82)) * xz;
+		float mid = noise2(rx * 3.1);
+		float fine = noise2(rx.yx * 31.0);
+		float blade = noise2(vec2(xz.x * 140.0, xz.y * 40.0)) * noise2(vec2(xz.x * 40.0, xz.y * 140.0));
+		vec3 g = c * (0.7 + 0.55 * patch);
+		// Dry, yellower meadow in patches, lush dark green in hollows,
+		// clumps, and blades up close.
+		g = mix(g, g * vec3(1.3, 1.12, 0.55), smoothstep(0.5, 0.8, patch) * 0.75);
+		g = mix(g, g * vec3(0.7, 0.95, 0.75), smoothstep(0.4, 0.15, patch) * 0.6);
+		g *= mix(1.0, 0.72 + 0.5 * mid, detail(0.4));
+		g *= mix(1.0, 0.75 + 0.5 * fine, detail(0.04));
+		g *= mix(1.0, 0.8 + 0.6 * blade, detail(0.008));
+		// Bare rock on steep ground and toward the hilltops.
+		float slope = 1.0 - wn.y;
+		float r = smoothstep(0.22, 0.42, slope + (mid - 0.5) * 0.25) + smoothstep(1.7, 2.6, wp.y + mid * 0.5) * 0.6;
+		vec3 rock = vec3(0.21, 0.20, 0.17) * (0.7 + 0.6 * fbm2(xz * 2.0 + wp.y));
+		c = mix(g, rock, clamp(r, 0.0, 0.85));
+	} else if (code == DIRT) {
+		float n = fbm2(xz * 2.5);
+		c *= 0.82 + 0.34 * n;
+		float peb = noise2(xz * 55.0);
+		c = mix(c, c * 1.35, smoothstep(0.78, 0.9, peb) * detail(0.02));
+		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 14.0), detail(0.07));
+	} else if (code == SAND) {
+		float rip = sin(dot(xz, vec2(0.8, 0.6)) * 38.0 + noise2(xz * 3.0) * 6.0);
+		c *= 0.94 + 0.1 * noise2(xz * 9.0) + 0.04 * rip * detail(0.15);
+		c *= mix(1.0, 0.92 + 0.16 * noise2(xz * 70.0), detail(0.015));
+	} else if (code == ROCK) {
+		float n = fbm2(xz * 3.0 + wp.y * 2.0);
+		c *= 0.7 + 0.6 * n;
+		float crack = smoothstep(0.03, 0.0, abs(noise3(wp * 9.0) - 0.5));
+		c *= 1.0 - 0.35 * crack * detail(0.05);
+	} else if (code == SETTS) {
+		vec2 b = bond(xz.yx, vec2(0.05, 0.034), 0.005);
+		float d = detail(0.035);
+		c *= mix(1.0, 0.85 + 0.3 * b.y, d);
+		c = mix(c, c * 0.55, b.x * d);
+		rough = 0.75;
+	} else if (code == MACADAM) {
+		c *= 0.86 + 0.24 * fbm2(xz * 4.0);
+		float g = noise2(xz * 80.0);
+		c *= mix(1.0, 0.8 + 0.4 * g, detail(0.012));
+	} else if (code == ASPHALT) {
+		c *= 0.88 + 0.2 * fbm2(xz * 1.7);
+		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 90.0), detail(0.01));
+		// Oil-darkened wheel paths.
+		rough = 0.7;
+	} else if (code == PAVING) {
+		vec2 b = bond(xz, vec2(0.12, 0.12), 0.006);
+		float d = detail(0.08);
+		c *= mix(1.0, 0.92 + 0.16 * b.y, d);
+		c = mix(c, c * 0.7, b.x * d);
+		c *= 0.94 + 0.12 * noise2(xz * 20.0);
+	} else if (code == PLANKS) {
+		vec2 uv = wall_uv();
+		float along = abs(wn.y) > 0.7 ? xz.x : uv.y;
+		float p = along / 0.035;
+		float id = floor(p);
+		float d = detail(0.03);
+		c *= mix(1.0, 0.82 + 0.3 * hash2(vec2(id, 1.7)), d);
+		c *= mix(1.0, smoothstep(0.0, 0.12, fract(p)) * 0.35 + 0.65, d);
+		c *= 0.9 + 0.2 * noise2(vec2(along * 6.0, (abs(wn.y) > 0.7 ? xz.y : uv.x) * 90.0));
+	} else if (code == BRICK) {
+		vec2 uv = wall_uv();
+		vec2 b = bond(uv, vec2(0.05, 0.017), 0.0035);
+		float d = detail(0.017);
+		c *= mix(1.0, 0.8 + 0.4 * b.y, d);
+		c = mix(c, vec3(0.42, 0.40, 0.36) * 0.55, b.x * d * 0.8);
+		c *= 0.9 + 0.2 * fbm2(uv * 3.0);
+	} else if (code == SIDING) {
+		vec2 uv = wall_uv();
+		float p = fract(uv.y / 0.02);
+		float d = detail(0.02);
+		c *= mix(1.0, 0.72 + 0.28 * smoothstep(0.0, 0.25, p) + 0.06 * p, d);
+		c *= 0.95 + 0.08 * noise2(uv * vec2(4.0, 50.0));
+	} else if (code == STONE) {
+		vec2 uv = wall_uv();
+		vec2 b = bond(uv, vec2(0.08, 0.04), 0.004);
+		float d = detail(0.04);
+		c *= mix(1.0, 0.82 + 0.34 * b.y, d);
+		c = mix(c, c * 0.62, b.x * d);
+		c *= 0.9 + 0.2 * noise2(uv * 30.0);
+	} else if (code == STUCCO) {
+		vec2 uv = wall_uv();
+		c *= 0.92 + 0.12 * fbm2(uv * 9.0) + 0.04 * noise2(uv * 60.0) * detail(0.02);
+		// Weathering streaks below the eaves.
+		c *= 1.0 - 0.08 * smoothstep(0.3, 0.9, noise2(vec2(uv.x * 25.0, uv.y * 2.0)));
+	} else if (code == SHINGLE || code == SLATE || code == TILE) {
+		vec2 t = length(wn.xz) > 0.05 ? normalize(vec2(-wn.z, wn.x)) : vec2(1.0, 0.0);
+		vec2 uv = vec2(dot(xz, t), wp.y / max(length(wn.xz), 0.3));
+		bool slate = code == SLATE;
+		vec2 size = code == TILE ? vec2(0.025, 0.022) : (slate ? vec2(0.04, 0.02) : vec2(0.028, 0.016));
+		vec2 b = bond(uv, size, 0.002);
+		float row = fract(uv.y / size.y);
+		float d = detail(size.y);
+		c *= mix(1.0, (slate ? 0.82 : 0.75) + 0.4 * b.y, d);
+		// Each course's lower edge casts a thin shadow on the one below.
+		c *= mix(1.0, 0.6 + 0.4 * smoothstep(0.0, 0.3, row), d);
+		if (code == TILE) {
+			c *= mix(1.0, 0.75 + 0.25 * abs(sin(uv.x / size.x * 3.14159)), d);
+		}
+		c *= 0.88 + 0.24 * fbm2(uv * 2.5);
+		rough = slate ? 0.55 : 0.85;
+	} else if (code == GLASS) {
+		// Dark interior with the sky reflected toward grazing angles, a soft
+		// gradient down the pane and a diagonal glint.
+		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		float fres = pow(1.0 - abs(dot(v, wn)), 2.5);
+		vec2 uv = wall_uv();
+		vec3 sky = vec3(0.30, 0.40, 0.52);
+		vec3 inside = c * 0.35;
+		float grad = 0.75 + 0.25 * fract(uv.y / 0.12);
+		c = mix(inside, sky * grad, 0.25 + 0.55 * fres);
+		float glint = smoothstep(0.47, 0.5, fract(uv.x * 4.0 - uv.y * 3.0)) * smoothstep(0.53, 0.5, fract(uv.x * 4.0 - uv.y * 3.0));
+		c += vec3(0.08) * glint * detail(0.05);
+		rough = 0.08;
+		spec = 1.0;
+	} else if (code == METAL) {
+		c *= 0.9 + 0.15 * noise2(xz * 20.0 + wp.y * 20.0);
+		rough = 0.38;
+		metal = 0.65;
+	} else if (code == PAINT) {
+		rough = 0.28;
+		spec = 0.7;
+		CLEARCOAT = 0.7;
+		CLEARCOAT_ROUGHNESS = 0.15;
+	} else if (code == CONCRETE) {
+		vec2 uv = wall_uv();
+		c *= 0.9 + 0.14 * fbm2(uv * 4.0) + 0.05 * noise2(uv * 50.0) * detail(0.02);
+		vec2 f = abs(fract(uv / vec2(0.25, 0.2)) - 0.5);
+		float seam = smoothstep(0.495, 0.5, max(f.x, f.y));
+		c *= 1.0 - 0.18 * seam * detail(0.1);
+	} else if (code == BALLAST) {
+		float g = noise2(xz * 70.0);
+		c *= mix(1.0, 0.7 + 0.6 * g, detail(0.012));
+		c *= 0.9 + 0.2 * noise2(xz * 6.0);
+	} else if (code == TARROOF) {
+		c *= 0.9 + 0.2 * fbm2(xz * 6.0);
+		c *= mix(1.0, 0.85 + 0.3 * noise2(xz * 80.0), detail(0.012));
+	} else if (code == FOLIAGE) {
+		// Leaf clumps: lighter crowns, darker hollows.
+		float n = noise3(wp * 22.0);
+		float m = noise3(wp * 7.0);
+		c *= mix(1.0, 0.72 + 0.5 * n, detail(0.04)) * (0.85 + 0.3 * m);
+		c *= 0.9 + 0.25 * clamp(wn.y, 0.0, 1.0);
+		rough = 0.95;
+	} else if (code == BARK) {
+		vec2 t = normalize(vec2(-wn.z, wn.x) + 1e-4);
+		c *= 0.8 + 0.35 * noise2(vec2(dot(xz, t) * 120.0, wp.y * 12.0));
+	}
+	ALBEDO = c;
+	ROUGHNESS = rough;
+	METALLIC = metal;
+	SPECULAR = spec;
+}

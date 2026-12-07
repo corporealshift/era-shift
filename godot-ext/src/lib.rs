@@ -159,6 +159,15 @@ fn era_theme(motor: bool) -> Gd<godot::classes::Theme> {
     theme
 }
 
+/// The textured surface shader shared by the ground and every model.
+fn surface_material() -> Gd<godot::classes::ShaderMaterial> {
+    let mut shader = godot::classes::Shader::new_gd();
+    shader.set_code(include_str!("surface.gdshader"));
+    let mut mat = godot::classes::ShaderMaterial::new_gd();
+    mat.set_shader(&shader);
+    mat
+}
+
 fn vertex_color_material() -> Gd<StandardMaterial3D> {
     let mut mat = StandardMaterial3D::new_gd();
     mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
@@ -210,7 +219,7 @@ pub struct EraCity {
     orbiting: bool,
     panning: bool,
     // scene nodes
-    material: Option<Gd<StandardMaterial3D>>,
+    material: Option<Gd<godot::classes::ShaderMaterial>>,
     terrain_node: Option<Gd<MeshInstance3D>>,
     terrain_key: Option<(u32, Overlay, usize)>,
     highlight: Option<Gd<MeshInstance3D>>,
@@ -840,7 +849,7 @@ impl EraCity {
     }
 
     fn build_scene_nodes(&mut self) {
-        let mat = vertex_color_material();
+        let mat = surface_material();
         let mut terrain = MeshInstance3D::new_alloc();
         terrain.set_material_override(&mat);
         self.base_mut().add_child(&terrain);
@@ -1515,6 +1524,13 @@ fn gallery_instances() -> Vec<era_art::Instance> {
     let civic = [Model::Park, Model::Hospital, Model::SteelWorks, Model::RailYard, Model::Fairground, Model::Asylum, Model::Police, Model::FireStation, Model::School, Model::College];
     for (k, m) in civic.into_iter().enumerate() {
         out.push(era_art::Instance::new(m, [15.5 + 1.6 * k as f32, 0.0, 47.0], 0.0));
+    }
+    // Vehicles, side on, a row in front.
+    let vehicles = [Model::Wagon, Model::FireWagon, Model::Car(0), Model::Car(1), Model::Car(2), Model::Car(3), Model::Truck, Model::FireEngine, Model::Streetcar, Model::Locomotive, Model::Boxcar(0), Model::Boxcar(2), Model::Boxcar(3)];
+    for (k, m) in vehicles.into_iter().enumerate() {
+        let mut inst = era_art::Instance::new(m, [15.5 + 0.8 * k as f32, 0.0, 49.5], std::f32::consts::FRAC_PI_2);
+        inst.scale = [2.0, 2.0, 2.0];
+        out.push(inst);
     }
     out
 }

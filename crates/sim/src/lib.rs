@@ -9,6 +9,7 @@ pub mod traffic;
 pub use services::SKind;
 pub mod events;
 pub mod floods;
+pub mod water;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -230,6 +231,19 @@ pub struct Tile {
     /// Months a flood still lies on this tile.
     #[serde(default)]
     pub flooded: u8,
+    /// Months a well here stays fouled by floodwater (or, on a waterworks,
+    /// its reservoir).
+    #[serde(default)]
+    pub fouled: u8,
+    /// Piped water supply (0..1) and how safe it is (0..1); on roads, the
+    /// mains.
+    #[serde(default)]
+    pub water: f32,
+    #[serde(default)]
+    pub water_q: f32,
+    /// On a waterworks: its technology (see `water::WATER_TECH_NAMES`).
+    #[serde(default)]
+    pub water_tech: u8,
     pub building: Option<Building>,
     // --- per-lot numbers (0..1) ---
     pub access: f32,
@@ -294,6 +308,10 @@ impl Tile {
             river: false,
             levee: false,
             flooded: 0,
+            fouled: 0,
+            water: 0.0,
+            water_q: 0.0,
+            water_tech: 0,
             building: None,
             access: 0.0,
             desir: 0.0,
@@ -354,7 +372,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 19] = [
+    pub const ALL: [Tool; 20] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -374,6 +392,7 @@ impl Tool {
         Tool::Service(SKind::Park),
         Tool::Service(SKind::Hospital),
         Tool::Levee,
+        Tool::Service(SKind::Waterworks),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -419,6 +438,8 @@ pub enum Op {
     Deck(usize, f32),
     /// Raise an earthen levee on open land.
     Levee(usize),
+    /// Bring a waterworks up to this year's technology.
+    UpgradeWater(usize),
 }
 
 /// Bridge and viaduct construction, by era: timber trestles in the early
@@ -499,6 +520,9 @@ pub struct World {
     pub levelups_total: u32,
     #[serde(default)]
     pub epidemics_total: u32,
+    /// Of those, typhoid and cholera (bad water).
+    #[serde(default)]
+    pub epidemics_water: u32,
     /// A special offer waiting for the player's answer.
     #[serde(default)]
     pub offer: Option<events::Offer>,
@@ -600,6 +624,7 @@ impl World {
             burned_total: 0,
             levelups_total: 0,
             epidemics_total: 0,
+            epidemics_water: 0,
             offer: None,
             offers_made: Vec::new(),
             offers_taken: Vec::new(),
@@ -908,6 +933,16 @@ impl World {
                     }
                 }
             }
+            Tool::Service(SKind::Waterworks) if cells.first().is_some_and(|&i| self.tiles[i].kind == Kind::Service(SKind::Waterworks)) => {
+                let i = cells[0];
+                let now = self.water_tech_now();
+                if self.tiles[i].water_tech < now {
+                    p.ops.push(Op::UpgradeWater(i));
+                    p.cost += water::WATER_UPGRADE_COST[now as usize];
+                } else {
+                    p.note = Some(format!("Already up to date: {}", water::WATER_TECH_NAMES[now as usize]));
+                }
+            }
             Tool::Service(s) => {
                 if let Some(&i) = cells.first() {
                     if !self.empty_land(i) {
@@ -1083,7 +1118,9 @@ impl World {
             match op {
                 Op::Demolish(i) => left += self.demolish(i),
                 Op::Set(i, k) => {
+                    let tech = self.water_tech_now();
                     let t = &mut self.tiles[i];
+                    t.water_tech = if k == Kind::Service(SKind::Waterworks) { tech } else { 0 };
                     let was_road = t.kind.is_road();
                     t.kind = k;
                     t.levee = false;
@@ -1101,6 +1138,9 @@ impl World {
                     }
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
+                Op::UpgradeWater(i) => {
+                    self.tiles[i].water_tech = self.water_tech_now();
+                }
                 Op::Levee(i) => {
                     self.tiles[i].levee = true;
                     self.tiles[i].forest = 0.0;
@@ -1294,6 +1334,7 @@ impl World {
         self.commute(&mut st);
         self.freight();
         self.compute_services();
+        self.compute_water();
         self.lot_numbers();
         self.migration(&mut st);
         self.growth();
@@ -1302,6 +1343,7 @@ impl World {
         self.renewal();
         self.fires(&mut st);
         self.floods();
+        self.water_month();
         self.bridges_age();
         self.epidemics(&mut st);
         self.budget(&mut st);
@@ -1766,6 +1808,11 @@ impl World {
                     d += floods::VIEW_WATER;
                 }
             }
+            // Piped water sells a house; by the motor age people expect it.
+            d += 0.05 * t.water;
+            if era2 && zone == Zone::Res {
+                d -= 0.05 * (1.0 - t.water);
+            }
             if plain[i] > 0 && self.floods_total > 0 {
                 // Once the river has risen, people remember where it went.
                 d -= floods::FLOODPLAIN_PENALTY;
@@ -2190,7 +2237,7 @@ impl World {
         const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
         let wages = 0.4 + 0.6 * self.economy() as f64;
         let rate = (self.tax_pct() / BASE_TAX_PCT) as f64;
-        let (mut inc, mut exp) = (0.0f64, self.deck_upkeep());
+        let (mut inc, mut exp) = (0.0f64, self.deck_upkeep() + self.water_upkeep_extra());
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {

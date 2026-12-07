@@ -49,6 +49,7 @@ const float FOLIAGE = 23.0;
 const float BARK = 24.0;
 const float FLOOD = 25.0;
 const float LAMP = 26.0;
+const float WATER = 27.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -270,6 +271,18 @@ void fragment() {
 			emit = window_tint * window_tint * k * 1.6;
 			c = mix(c, window_tint * 0.3, 0.6);
 		}
+	} else if (code == WATER) {
+		// A reservoir or basin: deep blue-green, the sky toward grazing
+		// angles, slow ripples; skinned with grey ice in deep winter.
+		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		float fres = pow(1.0 - abs(dot(v, vec3(0.0, 1.0, 0.0))), 3.0);
+		float rip = noise2(xz * 14.0 + vec2(TIME * 0.3, -TIME * 0.2));
+		c = mix(c * 0.8, vec3(0.42, 0.52, 0.62), 0.15 + 0.55 * fres) * (0.94 + 0.12 * rip);
+		rough = 0.05;
+		spec = 0.7;
+		float ice = smoothstep(0.75, 0.95, snow);
+		c = mix(c, vec3(0.62, 0.66, 0.70) * (0.9 + 0.1 * noise2(xz * 30.0)), ice);
+		rough = mix(rough, 0.35, ice);
 	} else if (code == LAMP) {
 		emit = lamp_tint * lamp_tint * lamps * 4.0;
 		rough = 0.3;
@@ -325,7 +338,7 @@ void fragment() {
 	}
 	// Snow on everything facing the sky; roads and paving are cleared to
 	// slush, water and glass stay clear.
-	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != FLOOD && code != PAINT && code != METAL) {
+	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != FLOOD && code != WATER && code != PAINT && code != METAL) {
 		float cover = snow * smoothstep(0.35, 0.8, wn.y);
 		bool street = code == SETTS || code == ASPHALT || code == MACADAM || code == PAVING || code == DIRT || code == BALLAST;
 		if (street) {

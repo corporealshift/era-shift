@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 19] = [
+const TOOL_KEYS: [KeyCode; 20] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -64,6 +64,7 @@ const TOOL_KEYS: [KeyCode; 19] = [
     KeyCode::N,
     KeyCode::M,
     KeyCode::L,
+    KeyCode::G,
 ];
 const TOOL_KEY_LABELS: [&str; 18] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M"];
 const TOOL_SHORT: [&str; 18] = [
@@ -80,6 +81,7 @@ fn service_color(s: SKind) -> Color {
         SKind::Port => Color::new(0.10, 0.50, 0.55, 1.0),
         SKind::Park => Color::new(0.25, 0.60, 0.25, 1.0),
         SKind::Hospital => Color::new(0.92, 0.92, 0.92, 1.0),
+        SKind::Waterworks => Color::new(0.30, 0.55, 0.85, 1.0),
         SKind::SteelWorks => Color::new(0.35, 0.25, 0.22, 1.0),
         SKind::RailYard => Color::new(0.45, 0.40, 0.35, 1.0),
         SKind::Fairground => Color::new(0.95, 0.80, 0.40, 1.0),
@@ -96,6 +98,7 @@ fn service_letter(s: SKind) -> &'static str {
         SKind::Port => "H",
         SKind::Park => "*",
         SKind::Hospital => "+",
+        SKind::Waterworks => "~",
         SKind::SteelWorks => "W",
         SKind::RailYard => "Y",
         SKind::Fairground => "E",

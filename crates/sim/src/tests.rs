@@ -1137,3 +1137,81 @@ fn timber_trestles_wear_out_and_cost_upkeep() {
     assert!(w.bridge_age_years(span) > floods::TIMBER_LIFE_YEARS || w.tiles[span].kind == Kind::Water);
     assert!(w.log.iter().any(|m| m.contains("trestle")));
 }
+
+/// A street along the foot of the hill in `river_world`, joined to the
+/// rest of the map, with a staffed waterworks at (22,53).
+fn water_town() -> (World, usize) {
+    let mut w = river_world();
+    // Out to the map edge (the town's entrance).
+    let road: Vec<usize> = (0..=45).map(|x| idx(x, 54)).collect();
+    w.apply(Tool::Road, &road);
+    let works = idx(22, 53);
+    let p = w.apply(Tool::Service(SKind::Waterworks), &[works]);
+    assert!(p.note.is_none(), "{:?}", p.note);
+    for x in [28, 34] {
+        for y in [53, 55] {
+            let i = idx(x, y);
+            w.tiles[i].kind = Kind::Lot(Zone::Res);
+            w.tiles[i].building = Some(Building::new(BKind::Tenement));
+            w.tiles[i].building.as_mut().unwrap().occ = 40;
+        }
+    }
+    w.tick();
+    w.tiles[works].eff_jobs = 10;
+    w.tiles[works].staff = 10;
+    w.compute_water();
+    (w, works)
+}
+
+#[test]
+fn waterworks_pipe_water_along_the_mains_up_to_their_head() {
+    let (mut w, works) = water_town();
+    assert_eq!(w.tiles[works].water_tech, 0, "1885: a pumping station and reservoir");
+    let (near_low, near_high, far_low) = (idx(28, 53), idx(28, 55), idx(34, 53));
+    assert!(w.tiles[near_low].water > 0.9, "piped along the street");
+    assert!((w.tiles[near_low].water_q - water::WATER_QUALITY[0]).abs() < 1e-6);
+    assert_eq!(w.tiles[near_high].water, 0.0, "up the hill, past the pumps' head");
+    assert_eq!(w.tiles[far_low].water, 0.0, "beyond the mains' reach");
+    assert!(w.tiles[idx(25, 54)].water > 0.0, "the main runs under the street");
+    // Upgrading too early does nothing.
+    let p = w.plan(Tool::Service(SKind::Waterworks), &[works]);
+    assert!(p.ops.is_empty() && p.note.is_some());
+    // In 1900 the filters and tower come; the upgrade reaches higher and further.
+    w.month = ((1900 - START_YEAR) * 12) as u32;
+    let p = w.apply(Tool::Service(SKind::Waterworks), &[works]);
+    assert_eq!(p.ops, vec![Op::UpgradeWater(works)]);
+    assert_eq!(p.cost, water::WATER_UPGRADE_COST[1]);
+    assert_eq!(w.tiles[works].water_tech, 1);
+    w.compute_water();
+    assert!(w.tiles[near_high].water > 0.9, "the tower pushes water up the hill");
+    assert!(w.tiles[far_low].water > 0.9, "longer mains");
+    assert!((w.tiles[near_low].water_q - water::WATER_QUALITY[1]).abs() < 1e-6);
+    assert!(w.water_upkeep_extra() > 0.0);
+}
+
+#[test]
+fn clean_water_cuts_typhoid_and_floods_foul_wells_and_reservoirs() {
+    let (mut w, works) = water_town();
+    let piped = idx(28, 53);
+    let well = idx(34, 53);
+    // Same building, same crowding: the piped one is safer.
+    let (rp, rw) = (w.epidemic_risk(piped), w.epidemic_risk(well));
+    assert!(rp < rw * 0.8, "{rp} vs {rw}");
+    // Treated water leaves only the diseases water doesn't carry.
+    w.tiles[piped].water_q = water::WATER_QUALITY[2];
+    assert!(w.epidemic_risk(piped) < rw * 0.45);
+    // A great flood reaches the low street: wells go foul, the open reservoir too.
+    w.flood_now(true);
+    assert!(w.tiles[well].fouled > 0 && w.tiles[works].fouled > 0);
+    // Floodwater in the well triples its danger; the flood also drove
+    // residents out of the street, so the crowding is less.
+    assert!(w.water_risk(well) >= 3.0, "floodwater in the well");
+    assert!(w.epidemic_risk(well) > rw * 1.15);
+    w.compute_water();
+    assert!(w.tiles[piped].water_q < 0.2, "a fouled reservoir pipes foul water");
+    // It clears after some months.
+    for _ in 0..water::FOUL_MONTHS {
+        w.water_month();
+    }
+    assert_eq!(w.tiles[well].fouled, 0);
+}

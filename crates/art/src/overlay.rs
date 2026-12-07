@@ -16,11 +16,12 @@ pub enum Overlay {
     Police,
     FireDanger,
     School,
+    Water,
 }
 
 impl Overlay {
     /// (overlay, key letter, label) in toolbar order.
-    pub const LIST: [(Overlay, char, &'static str); 10] = [
+    pub const LIST: [(Overlay, char, &'static str); 11] = [
         (Overlay::Access, 'Q', "Access"),
         (Overlay::Condition, 'W', "Condition"),
         (Overlay::Desirability, 'E', "Desirability"),
@@ -31,6 +32,7 @@ impl Overlay {
         (Overlay::Police, 'I', "Police"),
         (Overlay::FireDanger, 'O', "Fire danger"),
         (Overlay::School, 'P', "Schools"),
+        (Overlay::Water, 'A', "Water"),
     ];
 
     pub fn from_index(i: i32) -> Overlay {
@@ -51,6 +53,7 @@ impl Overlay {
             Overlay::Crime | Overlay::Pollution => "red = high",
             Overlay::FireDanger => "red = likely to burn",
             Overlay::Police | Overlay::School => "red = no coverage",
+            Overlay::Water => "green = safe piped water, red = wells (worst if fouled)",
             _ => "red = low, green = high",
         }
     }
@@ -75,6 +78,15 @@ pub fn value(w: &World, i: usize, o: Overlay) -> Option<f32> {
         Overlay::Pollution => Some(1.0 - (t.pollution * 1.5).min(1.0)),
         Overlay::Police => t.zone().map(|_| t.police),
         Overlay::School => t.zone().map(|_| t.school),
+        Overlay::Water => {
+            if t.zone().is_some() {
+                Some((1.0 - w.water_risk(i)).clamp(0.0, 1.0) * 0.8 + 0.2 * t.water.min(1.0) - if t.fouled > 0 { 0.2 } else { 0.0 })
+            } else if t.kind.is_road() && t.water > 0.0 {
+                Some(0.5 + 0.5 * t.water_q)
+            } else {
+                None
+            }
+        }
         Overlay::FireDanger => {
             b.map(|_| 1.0 - (w.fire_risk(i) * (1.0 - 0.9 * t.fire_cov) * 25.0).min(1.0))
         }

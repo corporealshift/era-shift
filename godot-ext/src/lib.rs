@@ -56,7 +56,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 19] = [
+const TOOL_KEYS: [Key; 20] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -76,12 +76,34 @@ const TOOL_KEYS: [Key; 19] = [
     Key::N,
     Key::M,
     Key::L,
+    Key::G,
 ];
-const TOOL_LABELS: [&str; 19] = [
+const TOOL_LABELS: [&str; 20] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water",
 ];
-const OVERLAY_KEYS: [Key; 10] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P];
+const OVERLAY_KEYS: [Key; 11] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P, Key::A];
+
+/// `--water` (screenshots): build a waterworks near the middle of town once
+/// it can be afforded, and bring it up to date as new technology arrives.
+fn water_policy(w: &mut World) {
+    let existing: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Service(SKind::Waterworks)).collect();
+    if existing.is_empty() && w.money > 2500.0 {
+        let spot = (0..N)
+            .filter(|&i| w.plan(Tool::Service(SKind::Waterworks), &[i]).note.is_none())
+            .min_by_key(|&i| ((i % W) as i32 - 32).pow(2) + ((i / W) as i32 - 32).pow(2));
+        if let Some(i) = spot {
+            w.apply(Tool::Service(SKind::Waterworks), &[i]);
+            godot_print!("[water] waterworks at ({},{}) in {}", i % W, i / W, w.year());
+        }
+    }
+    for i in existing {
+        if w.tiles[i].water_tech < w.water_tech_now() && w.money > 3000.0 {
+            w.apply(Tool::Service(SKind::Waterworks), &[i]);
+            godot_print!("[water] upgraded to tech {} in {}", w.tiles[i].water_tech, w.year());
+        }
+    }
+}
 
 fn v3(p: [f32; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
@@ -371,7 +393,11 @@ impl INode3D for EraCity {
             let policy = arg("--offers").unwrap_or_else(|| "decline".into());
             // `--month M` (1-12) goes on into that month of the year.
             let month = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 12) - 1;
+            let water = args.iter().any(|a| a == "--water");
             while (self.world.year() < y || self.world.month % 12 < month) && self.world.collapsed.is_none() {
+                if water {
+                    water_policy(&mut self.world);
+                }
                 self.world.tick();
                 if self.world.offer.is_some() {
                     match policy.as_str() {
@@ -447,7 +473,11 @@ impl INode3D for EraCity {
                 godot_print!("[bridges] column {x}: deck rows {:?}..{:?}, top {top:.2}", ys.first(), ys.last());
             }
             let months = arg("--grow").and_then(|s| s.parse::<u32>().ok()).unwrap_or(48);
+            let water = args.iter().any(|a| a == "--water");
             for _ in 0..months {
+                if water {
+                    water_policy(&mut self.world);
+                }
                 self.world.tick();
                 if self.world.offer.is_some() {
                     self.world.decline_offer();
@@ -1754,6 +1784,31 @@ fn tile_text(w: &World, i: usize) -> String {
     }
     if let Kind::Service(sk) = t.kind {
         s += &format!("Staff {} / {}   upkeep ${:.0}/mo\n", t.staff, sk.staff(), sk.upkeep());
+        if sk == SKind::Waterworks {
+            use era_sim::water::*;
+            let tech = t.water_tech.min(2) as usize;
+            s += &format!("{} (built to {} standards)\n", WATER_TECH_NAMES[tech], WATER_TECH_YEARS[tech]);
+            s += &format!("Mains reach {} tiles; pushes water {:.1} up\n", WATER_REACH[tech], WATER_HEAD[tech]);
+            let now = w.water_tech_now() as usize;
+            if now > tech {
+                s += &format!("Upgrade available: {} (${:.0}, G)\n", WATER_TECH_NAMES[now], WATER_UPGRADE_COST[now]);
+            }
+            if t.fouled > 0 {
+                s += "Flooded: the supply is fouled\n";
+            }
+        }
+    }
+    if t.building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res) {
+        if t.water > 0.05 {
+            let q = if t.water_q >= 0.9 { "treated" } else if t.water_q >= 0.75 { "filtered" } else if t.water_q >= 0.4 { "unfiltered" } else { "fouled" };
+            s += &format!("Piped water: {:.0}% supplied, {q}\n", t.water.min(1.0) * 100.0);
+        } else if t.fouled > 0 {
+            s += "Drinks from a well fouled by the flood\n";
+        } else {
+            s += "Drinks from a yard well\n";
+        }
+    } else if t.kind.is_road() && t.water > 0.0 {
+        s += "Water main under the street\n";
     }
     if let Some(b) = &t.building {
         let what = if b.kind.zone() == Zone::Res { "residents" } else { "workers" };

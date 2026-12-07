@@ -105,6 +105,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::Port => return Some((Model::Port, face(&|t: &Tile| t.kind == Kind::Water))),
                 SKind::Park => Model::Park,
                 SKind::Hospital => Model::Hospital,
+                SKind::Waterworks => Model::Waterworks(t.water_tech.min(2)),
                 SKind::SteelWorks => Model::SteelWorks,
                 SKind::RailYard => {
                     return Some((
@@ -631,7 +632,7 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
                 ));
             }
             let r = hash01(i, 310);
-            if r < 0.15 && w.year() >= 1890 {
+            if r < 0.3 && t.water > 0.2 {
                 out.push(Instance::new(
                     Model::Prop(PROP_HYDRANT),
                     add(kerb, scale(side, -0.3)),
@@ -645,6 +646,22 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
                     yaw,
                 ));
             }
+        }
+    }
+    // A hand pump over the well of homes without piped water.
+    if let Some(b) = &t.building
+        && b.kind.zone() == Zone::Res
+        && !b.ruin
+        && t.water < 0.25
+        && !matches!(b.kind, BKind::Apartment)
+    {
+        if let Some(j) = neighbors(i).find(|&j| w.tiles[j].kind.is_road()) {
+            let d = sub(tile_centre(j), c);
+            let side = [d[2], 0.0, -d[0]];
+            let s = if hash01(i, 390) < 0.5 { 1.0 } else { -1.0 };
+            // At the front corner of the lot, clear of the house.
+            let p = add(add(c, scale(d, 0.43)), scale(side, 0.42 * s));
+            out.push(Instance::new(Model::Prop(PROP_PUMP), p, hash01(i, 391) * 6.0));
         }
     }
     if t.kind == Kind::Rail && (i % W) % 2 == 0 {

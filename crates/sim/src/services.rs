@@ -23,6 +23,8 @@ pub enum SKind {
     Park,
     /// Contains epidemics in crowded districts (from 1900).
     Hospital,
+    /// Piped water along the streets: see `water`.
+    Waterworks,
     // Landmarks: these only arrive through special offers.
     SteelWorks,
     RailYard,
@@ -32,7 +34,7 @@ pub enum SKind {
 
 impl SKind {
     /// Services the player can build.
-    pub const ALL: [SKind; 7] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital];
+    pub const ALL: [SKind; 8] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital, SKind::Waterworks];
 
     /// Built only by accepting a special offer.
     pub fn landmark(self) -> bool {
@@ -59,6 +61,7 @@ impl SKind {
             SKind::Port => "Port",
             SKind::Park => "Park",
             SKind::Hospital => "Hospital",
+            SKind::Waterworks => "Waterworks",
             SKind::SteelWorks => "Steel works",
             SKind::RailYard => "Rail yard",
             SKind::Fairground => "Fairground",
@@ -74,6 +77,7 @@ impl SKind {
             SKind::Port => 1500.0,
             SKind::Park => 250.0,
             SKind::Hospital => 2200.0,
+            SKind::Waterworks => 1600.0,
             _ => 0.0,
         }
     }
@@ -86,6 +90,7 @@ impl SKind {
             SKind::Port => 15.0,
             SKind::Park => 4.0,
             SKind::Hospital => 35.0,
+            SKind::Waterworks => 20.0,
             _ => 0.0,
         }
     }
@@ -99,6 +104,7 @@ impl SKind {
             SKind::Port => 20,
             SKind::Park => 2,
             SKind::Hospital => 25,
+            SKind::Waterworks => 10,
             SKind::SteelWorks => 160,
             SKind::RailYard => 60,
             SKind::Fairground => 30,
@@ -279,7 +285,7 @@ impl World {
             if staffing <= 0.0 {
                 continue;
             }
-            if s == SKind::Port || s.landmark() {
+            if s == SKind::Port || s == SKind::Waterworks || s.landmark() {
                 continue;
             }
             if s == SKind::Park {
@@ -688,7 +694,8 @@ impl World {
         let y = self.year_f();
         let medicine = if y < 1900.0 { 1.0 } else if y < SHIFT_YEAR as f32 { 0.6 } else { 0.35 };
         let crowd = within(i, 2).filter(|(j, _)| self.tiles[*j].building.as_ref().is_some_and(|b| b.kind == BKind::Tenement && b.occupancy() > 0.8)).count();
-        base * b.occupancy() * medicine * (1.0 + 0.25 * crowd as f32) * (1.0 - 0.85 * t.health)
+        let water = water::NOT_WATERBORNE + (1.0 - water::NOT_WATERBORNE) * self.water_risk(i);
+        base * b.occupancy() * medicine * (1.0 + 0.25 * crowd as f32) * (1.0 - 0.85 * t.health) * water
     }
 
     /// Typhoid, cholera, influenza: outbreaks in crowded districts kill or
@@ -718,8 +725,29 @@ impl World {
                 }
             }
             self.epidemics_total += 1;
-            let name = if self.year() < 1918 { ["Typhoid", "Cholera", "Diphtheria"][(i % 3) as usize] } else { "Influenza" };
-            let hint = if self.tiles[i].health < 0.2 { " A hospital (M) would contain the next one." } else { "" };
+            // Bad water makes it typhoid or cholera; otherwise the
+            // diphtheria or influenza that clean water can't stop.
+            let wr = self.water_risk(i);
+            let waterborne = wr * (1.0 - water::NOT_WATERBORNE) > water::NOT_WATERBORNE * 0.9;
+            let name = if waterborne {
+                ["Typhoid", "Cholera"][(i % 2) as usize]
+            } else if self.year() < 1918 {
+                "Diphtheria"
+            } else {
+                "Influenza"
+            };
+            self.epidemics_water += waterborne as u32;
+            let hint = if waterborne && self.tiles[i].fouled > 0 {
+                " Floodwater fouled the wells. A waterworks (G) would pipe clean water in."
+            } else if waterborne && self.tiles[i].water < 0.3 {
+                " The wells are to blame: a waterworks (G) would pipe clean water in."
+            } else if waterborne {
+                " The town's water is unsafe: upgrade the waterworks (G) when filtration comes."
+            } else if self.tiles[i].health < 0.2 {
+                " A hospital (M) would contain the next one."
+            } else {
+                ""
+            };
             let (x, y) = (i % W, i / W);
             self.say(&format!("{name} outbreak near ({x},{y}): {lost} residents died or fled.{hint}"));
         }

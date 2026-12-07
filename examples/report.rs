@@ -171,6 +171,24 @@ fn add_services(w: &mut World) {
     try_build(w, SKind::Fire, (31, 29));
     try_build(w, SKind::School, (35, 40));
     try_build(w, SKind::School, (25, 21));
+    // A waterworks on clear land by a road near the middle of town, brought
+    // up to date as filtration and chlorination arrive.
+    let existing: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Service(SKind::Waterworks)).collect();
+    if existing.is_empty() && w.money > 2500.0 {
+        let spot = (0..N)
+            .filter(|&i| w.plan(Tool::Service(SKind::Waterworks), &[i]).note.is_none())
+            .min_by_key(|&i| ((i % W) as i32 - 32).pow(2) + ((i / W) as i32 - 32).pow(2));
+        if let Some(i) = spot {
+            let p = w.apply(Tool::Service(SKind::Waterworks), &[i]);
+            println!("  {} built Waterworks at ({},{}): ${:.0}", w.date_string(), i % W, i / W, p.cost);
+        }
+    }
+    for i in existing {
+        if w.tiles[i].water_tech < w.water_tech_now() && w.money > 3000.0 {
+            let p = w.apply(Tool::Service(SKind::Waterworks), &[i]);
+            println!("  {} upgraded the waterworks: ${:.0}", w.date_string(), p.cost);
+        }
+    }
     if w.money > 8000.0 {
         try_build(w, SKind::College, (47, 38));
     }

@@ -33,6 +33,9 @@ pub enum Model {
     RailYard,
     Fairground,
     Asylum,
+    /// Waterworks by technology: 0 pumping station and reservoir (1885),
+    /// 1 sand filters and iron water tower (1900), 2 treatment plant (1915).
+    Waterworks(u8),
     Tree(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
@@ -83,6 +86,7 @@ impl Model {
                 | Model::RailYard
                 | Model::Fairground
                 | Model::Asylum
+                | Model::Waterworks(_)
         )
     }
 
@@ -100,6 +104,9 @@ impl Model {
             Model::RailYard,
             Model::Fairground,
             Model::Asylum,
+            Model::Waterworks(0),
+            Model::Waterworks(1),
+            Model::Waterworks(2),
             Model::Truck,
             Model::Wagon,
             Model::Streetcar,
@@ -174,6 +181,7 @@ impl Model {
             Model::RailYard => rail_yard(&mut m),
             Model::Fairground => fairground(&mut m),
             Model::Asylum => asylum(&mut m),
+            Model::Waterworks(t) => waterworks(&mut m, t),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Prop(k) => prop(&mut m, k),
             Model::Plinth => {
@@ -3013,7 +3021,7 @@ pub const LAMP_GLOW: Rgba = with([1.0, 0.95, 0.75, 1.0], mat::LAMP);
 
 /// Props: 0 gas lamp, 1 electric street light (arm toward +Z), 2 telegraph
 /// pole, 3 hydrant, 4 bench, 5 bush, 6 flowers, 7 rock.
-pub const PROPS: u8 = 8;
+pub const PROPS: u8 = 9;
 pub const PROP_GAS_LAMP: u8 = 0;
 pub const PROP_STREET_LIGHT: u8 = 1;
 pub const PROP_POLE: u8 = 2;
@@ -3022,6 +3030,8 @@ pub const PROP_BENCH: u8 = 4;
 pub const PROP_BUSH: u8 = 5;
 pub const PROP_FLOWERS: u8 = 6;
 pub const PROP_ROCK: u8 = 7;
+/// Cast-iron hand pump over a yard well (homes without piped water).
+pub const PROP_PUMP: u8 = 8;
 
 fn prop(m: &mut Mesh, k: u8) {
     match k {
@@ -3111,10 +3121,109 @@ fn prop(m: &mut Mesh, k: u8) {
                 );
             }
         }
+        PROP_PUMP => {
+            let iron = with(rgb(0.16, 0.22, 0.18), mat::PAINT);
+            // Stone well cover, the pump barrel, spout, handle and a bucket.
+            m.cylinder(0.0, 0.0, 0.0, 0.012, 0.035, 8, STONE, STONE);
+            m.cylinder(0.0, 0.0, 0.012, 0.1, 0.009, 8, iron, iron);
+            m.cylinder(0.0, 0.0, 0.1, 0.108, 0.012, 8, iron, iron);
+            m.beam(v(0.0, 0.075, 0.0), v(0.0, 0.07, 0.032), 0.004, iron);
+            m.beam(v(0.0, 0.1, -0.004), v(0.0, 0.135, -0.05), 0.0035, iron);
+            m.cylinder(0.0, 0.045, 0.012, 0.035, 0.012, 8, with(rgb(0.45, 0.33, 0.2), mat::PLANKS), rgb(0.2, 0.3, 0.38));
+        }
         _ => {
             let r = with(rgb(0.56, 0.54, 0.50), mat::ROCK);
             m.blob(v(0.0, 0.02, 0.0), [0.06, 0.035, 0.045], r);
             m.blob(v(0.045, 0.012, 0.02), [0.03, 0.02, 0.03], darken(r, 0.9));
+        }
+    }
+}
+
+/// The town's waterworks in three generations; front (the road) toward +Z.
+fn waterworks(m: &mut Mesh, tech: u8) {
+    let brick = with(rgb(0.58, 0.30, 0.22), mat::BRICK);
+    let water = with(rgb(0.16, 0.30, 0.40), mat::WATER);
+    let concrete = CONCRETE;
+    match tech {
+        0 => {
+            // Brick engine house with tall arched windows and a slate roof,
+            // the boiler chimney behind, and an open reservoir in a stone rim.
+            m.cuboid(v(-0.46, 0.0, 0.02), v(0.02, 0.3, 0.4), brick, brick);
+            m.windows(v(-0.46, 0.0, 0.02), v(0.02, 0.3, 0.4), 1, 4, 3, WINDOW);
+            m.gable(-0.48, 0.0, 0.04, 0.42, 0.3, 0.12, false, SLATE, brick);
+            door(m, -0.22, 0.4, 0.07, 0.15, DARK_WOOD);
+            m.cylinder(-0.36, -0.1, 0.0, 0.86, 0.04, 10, brick, darken(brick, 0.5));
+            m.cylinder(-0.36, -0.1, 0.8, 0.86, 0.05, 10, STONE, darken(STONE, 0.5));
+            m.block(v(-0.42, 0.0, -0.16), v(-0.3, 0.12, -0.04), brick); // boiler house
+            // Reservoir.
+            let (x0, z0, x1, z1) = (0.08, -0.46, 0.47, 0.36);
+            m.block(v(x0, 0.0, z0), v(x1, 0.025, z1), STONE);
+            m.flat(x0 + 0.02, z0 + 0.02, x1 - 0.02, z1 - 0.02, 0.03, water);
+            for (a, b) in [((x0, z0), (x1, z0 + 0.02)), ((x0, z1 - 0.02), (x1, z1)), ((x0, z0), (x0 + 0.02, z1)), ((x1 - 0.02, z0), (x1, z1))] {
+                m.block(v(a.0, 0.0, a.1), v(b.0, 0.045, b.1), STONE);
+            }
+            // Iron railing posts along the front.
+            for k in 0..6 {
+                let x = x0 + 0.03 + k as f32 * (x1 - x0 - 0.06) / 5.0;
+                m.block(v(x - 0.003, 0.045, z1 - 0.013), v(x + 0.003, 0.085, z1 - 0.007), IRON);
+            }
+            m.block(v(x0, 0.08, z1 - 0.013), v(x1, 0.085, z1 - 0.007), IRON);
+        }
+        1 => {
+            // Slow sand filter beds, a brick filter house and an iron
+            // water tower on braced legs.
+            let sand = with(rgb(0.78, 0.70, 0.52), mat::SAND);
+            for (z0, z1, wet) in [(-0.46, -0.2, true), (-0.16, 0.1, false)] {
+                m.block(v(-0.47, 0.0, z0), v(-0.03, 0.05, z1), concrete);
+                m.flat(-0.45, z0 + 0.02, -0.05, z1 - 0.02, 0.052, if wet { water } else { sand });
+            }
+            m.cuboid(v(-0.46, 0.0, 0.18), v(-0.06, 0.22, 0.42), brick, brick);
+            m.windows(v(-0.46, 0.0, 0.18), v(-0.06, 0.22, 0.42), 1, 3, 2, WINDOW);
+            m.gable(-0.48, 0.16, -0.04, 0.44, 0.22, 0.09, false, SLATE, brick);
+            door(m, -0.26, 0.42, 0.06, 0.13, DARK_WOOD);
+            let (cx, cz) = (0.24, -0.12);
+            let iron = with(rgb(0.28, 0.32, 0.30), mat::METAL);
+            let tank = with(rgb(0.34, 0.42, 0.38), mat::PAINT);
+            let legs = [(-0.12, -0.12), (0.12, -0.12), (0.12, 0.12), (-0.12, 0.12)];
+            for (k, &(dx, dz)) in legs.iter().enumerate() {
+                m.block(v(cx + dx * 1.2 - 0.02, 0.0, cz + dz * 1.2 - 0.02), v(cx + dx * 1.2 + 0.02, 0.03, cz + dz * 1.2 + 0.02), concrete);
+                m.beam(v(cx + dx * 1.2, 0.0, cz + dz * 1.2), v(cx + dx, 0.72, cz + dz), 0.011, iron);
+                let (ex, ez) = legs[(k + 1) % 4];
+                for (ya, yb) in [(0.05, 0.38), (0.38, 0.7)] {
+                    let fa = 1.2 - 0.2 * ya / 0.72;
+                    let fb = 1.2 - 0.2 * yb / 0.72;
+                    m.beam(v(cx + dx * fa, ya, cz + dz * fa), v(cx + ex * fb, yb, cz + ez * fb), 0.004, iron);
+                    m.beam(v(cx + ex * fa, ya, cz + ez * fa), v(cx + dx * fb, yb, cz + dz * fb), 0.004, iron);
+                }
+            }
+            m.cylinder(cx, cz, 0.0, 0.72, 0.015, 6, iron, iron); // riser pipe
+            m.cylinder(cx, cz, 0.7, 0.72, 0.17, 16, iron, iron); // balcony
+            m.cylinder(cx, cz, 0.72, 0.93, 0.15, 16, tank, tank);
+            m.cone(cx, cz, 0.93, 1.03, 0.16, 16, tank);
+            m.cylinder(cx, cz, 1.03, 1.06, 0.012, 6, iron, iron);
+        }
+        _ => {
+            // Concrete filtration and chlorination plant, round settling
+            // basins, and a tall concrete standpipe.
+            m.cuboid(v(-0.47, 0.0, 0.1), v(0.12, 0.28, 0.44), concrete, darken(concrete, 0.8));
+            m.windows(v(-0.47, 0.0, 0.1), v(0.12, 0.28, 0.44), 2, 6, 3, WINDOW);
+            m.block(v(-0.48, 0.28, 0.09), v(0.13, 0.3, 0.45), darken(concrete, 0.92)); // parapet
+            m.block(v(-0.25, 0.0, 0.44), v(-0.11, 0.2, 0.47), darken(concrete, 0.85));
+            door(m, -0.18, 0.47, 0.08, 0.15, DARK_WOOD);
+            for (bx, bz) in [(-0.33, -0.25), (-0.03, -0.25)] {
+                m.cylinder(bx, bz, 0.0, 0.07, 0.14, 18, concrete, concrete);
+                m.cylinder(bx, bz, 0.07, 0.072, 0.125, 18, water, water);
+                m.beam(v(bx - 0.14, 0.08, bz), v(bx + 0.14, 0.08, bz), 0.006, IRON); // sweep bridge
+            }
+            let (cx, cz) = (0.3, -0.18);
+            m.cylinder(cx, cz, 0.0, 1.08, 0.1, 18, concrete, concrete);
+            for y in [0.3, 0.6, 0.9] {
+                m.cylinder(cx, cz, y, y + 0.015, 0.104, 18, darken(concrete, 0.88), darken(concrete, 0.88));
+            }
+            m.cylinder(cx, cz, 1.02, 1.1, 0.115, 18, darken(concrete, 0.9), darken(concrete, 0.9));
+            m.cone(cx, cz, 1.1, 1.17, 0.11, 18, darken(concrete, 0.8));
+            m.cuboid(v(0.22, 0.0, 0.2), v(0.42, 0.14, 0.4), concrete, darken(concrete, 0.8)); // chlorine house
+            m.windows(v(0.22, 0.0, 0.2), v(0.42, 0.14, 0.4), 1, 2, 2, WINDOW);
         }
     }
 }

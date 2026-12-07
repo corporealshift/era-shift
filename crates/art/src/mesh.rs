@@ -103,6 +103,8 @@ pub mod mat {
     pub const FLOOD: u8 = 25;
     /// Lamp glass: glows when the lamps are lit.
     pub const LAMP: u8 = 26;
+    /// Open clear water in basins and reservoirs.
+    pub const WATER: u8 = 27;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

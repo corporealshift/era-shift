@@ -67,6 +67,7 @@ take a screenshot and quit), which are mainly for testing.
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
 | **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
+| **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |
 | **L** Levee | An earthen bank on open land ($60 a tile, small upkeep). Spring floods can't pass a levee: build them along the river to keep low ground dry. |
 | **Page Up** / **Page Down** | Road tool: elevated / ground level (Godot build). An elevated road is dragged from one end to the other. Its deck ramps up from both ends and holds its height across rivers, valleys and the railway. Cost depends on height. Bridges are timber trestles before 1900, iron trusses until the motor age, then concrete. Lots don't front a raised road. An overpass has no level-crossing delay. |
 | **Z** Police, **X** Fire station, **C** School, **V** College, **B** Port | Services (single tile, must face a road). Police and Port are available from 1885. Fire stations unlock when the mills employ 150 people (or after a big fire). Schools unlock in 1900. A college has to be earned (see below). |
@@ -117,6 +118,36 @@ electric light whiter. Motor cars, streetcars and locomotives light the road
 ahead. **K** switches between day and night and always day. The clock shows
 in the top bar. For screenshots: `--hour 21.5` or `--night` (22:00); other
 shots stay at midday.
+
+## Water and disease
+
+Until the town builds a waterworks, every home draws from a yard well with a
+hand pump (you'll see the pumps by the walk). Typhoid and cholera come from
+the wells. They are worse where mills foul the ground water and much worse
+after a flood, when floodwater gets into the wells for six months.
+
+A **waterworks** (G) pipes water along the streets: the mains run under the
+roads, so a lot is served if it fronts a street within reach of the works
+and isn't higher than the works can push water. Build it on high ground to
+serve the hillsides. Each works supplies a limited number of people, and
+each generation does more:
+
+| From | Works | Water | Reach (road tiles) | Head | Supplies |
+|---|---|---|---|---|---|
+| 1885 | Steam pumping station and open reservoir | unfiltered: removes half the risk | 10 | 0.7 | 2,000 |
+| 1900 | Slow sand filters and an iron water tower | filtered: 80% | 14 | 1.3 | 3,500 |
+| 1915 | Filtration and chlorination plant with a concrete standpipe | treated: 95% | 18 | 1.7 | 6,000 |
+
+An old works keeps its technology until you upgrade it (G on the works:
+$1,400 to filters, $2,200 to treatment; upkeep rises a little). A flood over
+an open reservoir fouls the town's water; filters cope better, and
+chlorination nearly always does. Clean water can't stop diphtheria or
+influenza: about a third of the epidemic risk is left for hospitals.
+
+Piped water also makes homes more desirable, and by the motor age people
+expect it. Hydrants on streets with mains help the fire brigade. The **A**
+overlay shows who drinks what. `--water` (screenshots) builds and upgrades a
+waterworks as the town grows.
 
 ## Seasons
 

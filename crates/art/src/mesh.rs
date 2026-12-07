@@ -296,7 +296,9 @@ impl Mesh {
     ) {
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
         // Eaves and verges overhang the walls; a ridge cap runs along the top.
-        let o = 0.022;
+        // (Models are built around their tile's centre: keep the overhang on
+        // the lot.)
+        let o = 0.022f32.min(0.5 - x0.abs().max(x1.abs()).max(z0.abs()).max(z1.abs())).max(0.0);
         let ridge = darken(roof, 0.72);
         if !along_z {
             let zm = 0.5 * (z0 + z1);

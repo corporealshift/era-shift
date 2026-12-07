@@ -1,4 +1,5 @@
 //! Era Shift simulation core (crate `era-sim`).
+//! No rendering here: everything is headless and
 //! unit-testable. One `tick()` advances the city by one month.
 
 pub mod services;

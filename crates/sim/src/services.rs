@@ -19,10 +19,36 @@ pub enum SKind {
     College,
     /// Harbour on the waterfront: freight, trade and an entrance to the town.
     Port,
+    /// A small park: nicer streets, a little less crime.
+    Park,
+    /// Contains epidemics in crowded districts (from 1900).
+    Hospital,
+    // Landmarks: these only arrive through special offers.
+    SteelWorks,
+    RailYard,
+    Fairground,
+    Asylum,
 }
 
 impl SKind {
-    pub const ALL: [SKind; 5] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port];
+    /// Services the player can build.
+    pub const ALL: [SKind; 7] = [SKind::Police, SKind::Fire, SKind::School, SKind::College, SKind::Port, SKind::Park, SKind::Hospital];
+
+    /// Built only by accepting a special offer.
+    pub fn landmark(self) -> bool {
+        matches!(self, SKind::SteelWorks | SKind::RailYard | SKind::Fairground | SKind::Asylum)
+    }
+
+    /// Monthly income it brings the town (landmarks pay; services don't).
+    pub fn income(self, staff: u16, fair_open: bool) -> f64 {
+        match self {
+            SKind::SteelWorks => staff as f64 * 0.3,
+            SKind::RailYard => staff as f64 * 0.2,
+            SKind::Asylum => 160.0,
+            SKind::Fairground if fair_open => 450.0,
+            _ => 0.0,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -31,6 +57,12 @@ impl SKind {
             SKind::School => "School",
             SKind::College => "College",
             SKind::Port => "Port",
+            SKind::Park => "Park",
+            SKind::Hospital => "Hospital",
+            SKind::SteelWorks => "Steel works",
+            SKind::RailYard => "Rail yard",
+            SKind::Fairground => "Fairground",
+            SKind::Asylum => "State asylum",
         }
     }
     pub fn build_cost(self) -> f64 {
@@ -40,6 +72,9 @@ impl SKind {
             SKind::School => 700.0,
             SKind::College => 3500.0,
             SKind::Port => 1500.0,
+            SKind::Park => 250.0,
+            SKind::Hospital => 2200.0,
+            _ => 0.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -49,6 +84,9 @@ impl SKind {
             SKind::School => 16.0,
             SKind::College => 50.0,
             SKind::Port => 15.0,
+            SKind::Park => 4.0,
+            SKind::Hospital => 35.0,
+            _ => 0.0,
         }
     }
     /// Staff it needs; a service works in proportion to the staff it gets.
@@ -59,6 +97,12 @@ impl SKind {
             SKind::School => 10,
             SKind::College => 40,
             SKind::Port => 20,
+            SKind::Park => 2,
+            SKind::Hospital => 25,
+            SKind::SteelWorks => 160,
+            SKind::RailYard => 60,
+            SKind::Fairground => 30,
+            SKind::Asylum => 50,
         }
     }
     /// Response / catchment time in minutes over the road network.
@@ -67,10 +111,16 @@ impl SKind {
             SKind::Police => 8.0,
             SKind::Fire => 6.0,
             SKind::School => 10.0,
-            SKind::College | SKind::Port => 0.0,
+            SKind::Hospital => 12.0,
+            _ => 0.0,
         }
     }
 }
+
+/// Year hospitals can be built.
+pub const HOSPITAL_YEAR: i32 = 1900;
+/// Residents one fully staffed hospital can look after.
+pub const HOSPITAL_CAPACITY: f32 = 1500.0;
 
 /// Minutes per road tile for horse-drawn wagons and foot patrols.
 pub const HORSE_MIN: f32 = 0.6;
@@ -122,6 +172,8 @@ impl World {
                 "Fire stations come with industry ({FIRE_DEPT_JOBS} mill jobs) or after the first big fire"
             )),
             SKind::School if self.year() < SCHOOL_YEAR => Some(format!("Schools unlock in {SCHOOL_YEAR}")),
+            SKind::Hospital if self.year() < HOSPITAL_YEAR => Some(format!("Hospitals unlock in {HOSPITAL_YEAR}")),
+            s if s.landmark() => Some("Landmarks only come through special offers".into()),
             SKind::College if !self.college_unlocked => Some(format!(
                 "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_MONTHS} months (now {} residents, {:.0}% crime, {}/{COLLEGE_MONTHS} months)",
                 COLLEGE_MAX_CRIME * 100.0,
@@ -199,7 +251,11 @@ impl World {
             t.fire_cov = 0.0;
             t.school = 0.0;
             t.college = 0.0;
+            t.park = 0.0;
+            t.health = 0.0;
+            t.landmark = 0.0;
         }
+        self.landmark_effects();
         let stations: Vec<(usize, SKind)> = (0..N)
             .filter_map(|i| match self.tiles[i].kind {
                 Kind::Service(s) if self.tiles[i].connected => Some((i, s)),
@@ -212,7 +268,14 @@ impl World {
             if staffing <= 0.0 {
                 continue;
             }
-            if s == SKind::Port {
+            if s == SKind::Port || s.landmark() {
+                continue;
+            }
+            if s == SKind::Park {
+                for (j, d) in within(i, 3) {
+                    let v = staffing * (1.0 - d as f32 / 4.0);
+                    self.tiles[j].park = self.tiles[j].park.max(v);
+                }
                 continue;
             }
             if s == SKind::College {
@@ -241,6 +304,8 @@ impl World {
                     .map(|b| match (s, b.kind.zone()) {
                         (SKind::School, Zone::Res) => b.occ as f32 * 0.2,
                         (SKind::School, _) => 0.0,
+                    (SKind::Hospital, Zone::Res) => b.occ as f32,
+                    (SKind::Hospital, _) => 0.0,
                         _ => b.occ as f32,
                     })
                     .sum()
@@ -249,6 +314,7 @@ impl World {
                 * match s {
                     SKind::Police => (POLICE_CAPACITY / load.max(1.0)).min(1.0),
                     SKind::School => (SCHOOL_CAPACITY / load.max(1.0)).min(1.0),
+                    SKind::Hospital => (HOSPITAL_CAPACITY / load.max(1.0)).min(1.0),
                     _ => 1.0,
                 };
             for (l, tm) in lots {
@@ -257,6 +323,7 @@ impl World {
                 let slot = match s {
                     SKind::Police => &mut t.police,
                     SKind::Fire => &mut t.fire_cov,
+                    SKind::Hospital => &mut t.health,
                     _ => &mut t.school,
                 };
                 *slot = slot.max(v);
@@ -307,7 +374,8 @@ impl World {
             let pressure = 0.45 * unemp + 0.3 * vac * vac + 0.3 * neglect * neglect + targets + crowding
                 + 0.4 * nearby
                 - 0.12 * eyes
-                - 0.12 * t.school * school_matters;
+                - 0.12 * t.school * school_matters
+                - 0.06 * t.park;
             let target = (pressure * (1.0 - 0.6 * t.police)).clamp(0.0, 1.0);
             self.tiles[i].crime_level = prev[i] + 0.12 * (target - prev[i]);
         }
@@ -331,6 +399,11 @@ impl World {
                 && bj.kind.zone() == Zone::Ind
             {
                 industry += bj.occ as f32;
+            }
+        }
+        for (j, _) in within(i, 5) {
+            if self.tiles[j].kind == Kind::Service(SKind::SteelWorks) {
+                industry += self.tiles[j].staff as f32 * 1.5;
             }
         }
         ignition_base(b.kind) * (1.4 - b.condition) * (1.0 + industry / 120.0) + 0.001 * t.crime_level
@@ -429,5 +502,81 @@ impl World {
             }
         }
         (lost, displaced)
+    }
+}
+
+impl World {
+    /// Desirability that landmarks add or take away around them.
+    fn landmark_effects(&mut self) {
+        let era2 = self.era2();
+        let fair_open = self.fair_until.is_some();
+        for i in 0..N {
+            let Kind::Service(s) = self.tiles[i].kind else { continue };
+            let (r, amount) = match s {
+                // Once cars come, the yard is a barrier and an eyesore.
+                SKind::RailYard if era2 => (2, -0.15),
+                SKind::Fairground if fair_open => (6, 0.12),
+                SKind::Fairground => (3, -0.12), // the derelict fairground
+                SKind::Asylum => (4, -0.25),
+                _ => continue,
+            };
+            for (j, d) in within(i, r) {
+                self.tiles[j].landmark += amount * (1.0 - d as f32 / (r + 1) as f32);
+            }
+        }
+    }
+
+    /// Monthly chance of an epidemic starting in this home.
+    pub fn epidemic_risk(&self, i: usize) -> f32 {
+        let t = &self.tiles[i];
+        let Some(b) = &t.building else { return 0.0 };
+        if b.abandoned || b.kind.zone() != Zone::Res || b.occ == 0 {
+            return 0.0;
+        }
+        let base = match b.kind {
+            BKind::Tenement => 0.0010,
+            BKind::Rowhouse => 0.00025,
+            BKind::Apartment => 0.0002,
+            _ => 0.00005,
+        };
+        // Medicine and sanitation improve over the years.
+        let y = self.year_f();
+        let medicine = if y < 1900.0 { 1.0 } else if y < SHIFT_YEAR as f32 { 0.6 } else { 0.35 };
+        let crowd = within(i, 2).filter(|(j, _)| self.tiles[*j].building.as_ref().is_some_and(|b| b.kind == BKind::Tenement && b.occupancy() > 0.8)).count();
+        base * b.occupancy() * medicine * (1.0 + 0.25 * crowd as f32) * (1.0 - 0.85 * t.health)
+    }
+
+    /// Typhoid, cholera, influenza: outbreaks in crowded districts kill or
+    /// drive out residents and leave a stigma for a year. Hospitals contain them.
+    pub(crate) fn epidemics(&mut self, st: &mut Stats) {
+        for t in self.tiles.iter_mut() {
+            t.sick = t.sick.saturating_sub(1);
+        }
+        let _ = st;
+        for i in 0..N {
+            let p = self.epidemic_risk(i);
+            if p <= 0.0 || self.rand() >= p {
+                continue;
+            }
+            let mut lost = 0u32;
+            for (j, d) in within(i, 3) {
+                let health = self.tiles[j].health;
+                let t = &mut self.tiles[j];
+                t.sick = 12;
+                if let Some(b) = t.building.as_mut()
+                    && b.kind.zone() == Zone::Res
+                {
+                    let f = 0.3 * (1.0 - 0.8 * health) * (1.0 - d as f32 / 4.0);
+                    let gone = (b.occ as f32 * f).round() as u16;
+                    b.occ -= gone;
+                    lost += gone as u32;
+                }
+            }
+            self.epidemics_total += 1;
+            let name = if self.year() < 1918 { ["Typhoid", "Cholera", "Diphtheria"][(i % 3) as usize] } else { "Influenza" };
+            let hint = if self.tiles[i].health < 0.2 { " A hospital (M) would contain the next one." } else { "" };
+            let (x, y) = (i % W, i / W);
+            self.say(&format!("{name} outbreak near ({x},{y}): {lost} residents died or fled.{hint}"));
+        }
     }
 }

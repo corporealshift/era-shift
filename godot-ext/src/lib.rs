@@ -55,7 +55,7 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
-const TOOL_KEYS: [Key; 16] = [
+const TOOL_KEYS: [Key; 18] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -72,10 +72,12 @@ const TOOL_KEYS: [Key; 16] = [
     Key::C,
     Key::V,
     Key::B,
+    Key::N,
+    Key::M,
 ];
-const TOOL_LABELS: [&str; 16] = [
+const TOOL_LABELS: [&str; 18] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital",
 ];
 const OVERLAY_KEYS: [Key; 10] = [Key::Q, Key::W, Key::E, Key::R, Key::T, Key::Y, Key::U, Key::I, Key::O, Key::P];
 
@@ -233,6 +235,8 @@ pub struct EraCity {
     selftest: Option<u32>,
     gallery: bool,
     ui_root: Option<Gd<Control>>,
+    offer_panel: Option<Gd<PanelContainer>>,
+    offer_labels: Vec<Gd<Label>>,
     ui_motor: bool,
 }
 
@@ -280,6 +284,8 @@ impl INode3D for EraCity {
             selftest: None,
             gallery: false,
             ui_root: None,
+            offer_panel: None,
+            offer_labels: Vec::new(),
             ui_motor: false,
         }
     }
@@ -294,8 +300,16 @@ impl INode3D for EraCity {
         let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(1885);
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
         if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
+            let policy = arg("--offers").unwrap_or_else(|| "decline".into());
             while self.world.year() < y && self.world.collapsed.is_none() {
                 self.world.tick();
+                if self.world.offer.is_some() {
+                    match policy.as_str() {
+                        "accept" => self.world.accept_offer(),
+                        "ask" => break,
+                        _ => self.world.decline_offer(),
+                    }
+                }
             }
             for _ in 0..300 {
                 self.traffic.update(&self.world, 1.0 / 30.0);
@@ -418,6 +432,17 @@ impl EraCity {
         self.terrain_key = None;
         self.reached_1930 = false;
         self.set_speed(0);
+    }
+
+    #[func]
+    pub fn accept_offer(&mut self) {
+        self.world.accept_offer();
+        self.terrain_key = None;
+    }
+
+    #[func]
+    pub fn decline_offer(&mut self) {
+        self.world.decline_offer();
     }
 
     #[func]
@@ -754,6 +779,32 @@ impl EraCity {
         root.add_child(&toast_panel);
         self.toast_panel = Some(toast_panel);
 
+        // Special offer dialog
+        let mut offer = PanelContainer::new_alloc();
+        offer.set_custom_minimum_size(Vector2::new(560.0, 0.0));
+        let mut ocol = VBoxContainer::new_alloc();
+        for size in [21, 15, 15] {
+            let mut l = label("", size);
+            l.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+            l.set_custom_minimum_size(Vector2::new(540.0, 0.0));
+            ocol.add_child(&l);
+            self.offer_labels.push(l);
+        }
+        let mut obuttons = HBoxContainer::new_alloc();
+        obuttons.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        for (text, method) in [("Accept  (Enter)", "accept_offer"), ("Decline  (Backspace)", "decline_offer")] {
+            let mut b = Button::new_alloc();
+            b.set_text(text);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.set_custom_minimum_size(Vector2::new(200.0, 34.0));
+            b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            obuttons.add_child(&b);
+        }
+        ocol.add_child(&obuttons);
+        offer.add_child(&ocol);
+        offer.set_visible(false);
+        root.add_child(&offer);
+        self.offer_panel = Some(offer);
         root.set_theme(&era_theme(false));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -807,6 +858,10 @@ impl EraCity {
             self.set_speed(1);
         } else if key == Key::BRACKETRIGHT {
             self.set_speed(3);
+        } else if key == Key::ENTER && self.world.offer.is_some() {
+            self.accept_offer();
+        } else if key == Key::BACKSPACE && self.world.offer.is_some() {
+            self.decline_offer();
         } else if key == Key::F5 {
             self.save_game();
         } else if key == Key::F9 {
@@ -914,7 +969,11 @@ impl EraCity {
             let era2_before = self.world.era2();
             let fire_before = self.world.fire_unlocked;
             let college_before = self.world.college_unlocked;
+            let had_offer = self.world.offer.is_some();
             self.world.tick();
+            if !had_offer && self.world.offer.is_some() {
+                self.set_speed(0);
+            }
             if !era2_before && self.world.era2() {
                 self.set_speed(0);
                 self.show_toast("1915: the motor age has arrived. Paused. New tools: 9 Widen, 0 Parking, - Unrail.");
@@ -1091,6 +1150,20 @@ impl EraCity {
         }
         self.toast_left -= dt;
         let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
+        let offer = self.world.offer.clone();
+        if let Some(p) = self.offer_panel.as_mut() {
+            p.set_visible(offer.is_some());
+            if let Some(o) = &offer {
+                let (now, later) = o.kind.terms();
+                let (x, y) = (o.site % W, o.site / W);
+                let texts = [format!("{}", o.kind.title()), format!("Now: {now}  (site {x},{y})"), format!("Later: {later}")];
+                for (l, t) in self.offer_labels.iter_mut().zip(texts) {
+                    l.set_text(&t);
+                }
+                p.reset_size();
+                p.set_position(Vector2::new(((vw - 300.0 - 560.0) / 2.0).max(0.0), 150.0));
+            }
+        }
         if let Some(p) = self.toast_panel.as_mut() {
             p.reset_size();
             p.set_position(Vector2::new(((vw - 300.0 - 640.0) / 2.0).max(0.0), 46.0));

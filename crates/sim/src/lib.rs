@@ -6,6 +6,7 @@ pub mod services;
 pub mod traffic;
 
 pub use services::SKind;
+pub mod events;
 use traffic::*;
 
 pub const W: usize = 64;
@@ -195,6 +196,18 @@ pub struct Tile {
     pub fire_cov: f32,
     pub school: f32,
     pub college: f32,
+    /// Park nearby (0..1).
+    #[serde(default)]
+    pub park: f32,
+    /// Hospital coverage (0..1).
+    #[serde(default)]
+    pub health: f32,
+    /// Desirability added (or, if negative, taken) by nearby landmarks.
+    #[serde(default)]
+    pub landmark: f32,
+    /// Months an epidemic district stays stigmatised.
+    #[serde(default)]
+    pub sick: u8,
     /// Months a burned-out lot stays charred.
     pub burn: u8,
     /// Staff working at a service building.
@@ -230,6 +243,10 @@ impl Tile {
             fire_cov: 0.0,
             school: 0.0,
             college: 0.0,
+            park: 0.0,
+            health: 0.0,
+            landmark: 0.0,
+            sick: 0,
             burn: 0,
             staff: 0,
             employed: 0,
@@ -268,7 +285,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 18] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -285,6 +302,8 @@ impl Tool {
         Tool::Service(SKind::School),
         Tool::Service(SKind::College),
         Tool::Service(SKind::Port),
+        Tool::Service(SKind::Park),
+        Tool::Service(SKind::Hospital),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -382,6 +401,23 @@ pub struct World {
     pub fires_total: u32,
     pub burned_total: u32,
     pub levelups_total: u32,
+    #[serde(default)]
+    pub epidemics_total: u32,
+    /// A special offer waiting for the player's answer.
+    #[serde(default)]
+    pub offer: Option<events::Offer>,
+    /// Offers already made (each comes once).
+    #[serde(default)]
+    pub offers_made: Vec<events::OfferKind>,
+    /// Offers the player accepted.
+    #[serde(default)]
+    pub offers_taken: Vec<events::OfferKind>,
+    /// A private company runs (and keeps the fares of) the streetcars.
+    #[serde(default)]
+    pub franchise: bool,
+    /// Month the world's fair closes, while it's open.
+    #[serde(default)]
+    pub fair_until: Option<u32>,
     /// Buildings rebuilt in a newer era's style.
     pub renewed_total: u32,
     rng: u64,
@@ -456,6 +492,12 @@ impl World {
             fires_total: 0,
             burned_total: 0,
             levelups_total: 0,
+            epidemics_total: 0,
+            offer: None,
+            offers_made: Vec::new(),
+            offers_taken: Vec::new(),
+            franchise: false,
+            fair_until: None,
             renewed_total: 0,
             rng: {
                 // splitmix64 so small seeds still give well-mixed streams
@@ -957,7 +999,9 @@ impl World {
         self.levels();
         self.renewal();
         self.fires(&mut st);
+        self.epidemics(&mut st);
         self.budget(&mut st);
+        self.offers();
         self.finish_stats(&mut st);
         self.check_collapse();
     }
@@ -1200,7 +1244,9 @@ impl World {
         for t in self.tiles.iter_mut().filter(|t| t.kind == Kind::Rail) {
             t.vol *= 0.5;
         }
-        let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
+        let depots: Vec<usize> = (0..N)
+            .filter(|&i| (self.tiles[i].kind == Kind::Depot && rail[i].is_some()) || self.tiles[i].kind == Kind::Service(SKind::RailYard))
+            .collect();
         for i in 0..N {
             let Some(b) = &self.tiles[i].building else { continue };
             if b.kind.zone() != Zone::Ind || b.occ == 0 {
@@ -1270,6 +1316,12 @@ impl World {
                     poll[j] += s * (1.0 - d as f32 / 6.0);
                 }
             }
+            if t.kind == Kind::Service(SKind::SteelWorks) && t.staff > 0 {
+                let s = 1.1 * t.staff as f32 / SKind::SteelWorks.staff() as f32;
+                for (j, d) in within(i, 7) {
+                    poll[j] += s * (1.0 - d as f32 / 8.0);
+                }
+            }
             if t.kind == Kind::Rail && t.vol > 0.5 {
                 for j in neighbors(i) {
                     poll[j] += 0.05;
@@ -1331,6 +1383,10 @@ impl World {
             // Services: safety, fire protection, schools (once families expect them), a college nearby.
             let school_matters = ((self.year_f() - services::SCHOOL_YEAR as f32) / 15.0).clamp(0.0, 1.0);
             d += 0.05 * t.police + 0.03 * t.fire_cov + 0.08 * t.college;
+            d += 0.12 * t.park + t.landmark + 0.03 * t.health;
+            if t.sick > 0 {
+                d -= 0.15;
+            }
             if zone == Zone::Res {
                 d += 0.10 * school_matters * t.school;
                 if t.building.as_ref().is_some_and(|b| b.kind == BKind::Detached) && t.school < 0.3 {
@@ -1472,7 +1528,9 @@ impl World {
         let mut com_n = ((pop * 0.12 - com_cap) / 10.0).ceil() as i32;
         let ts = self.truck_share();
         let rail = self.rail_reach();
-        let depots: Vec<usize> = (0..N).filter(|&i| self.tiles[i].kind == Kind::Depot && rail[i].is_some()).collect();
+        let depots: Vec<usize> = (0..N)
+            .filter(|&i| (self.tiles[i].kind == Kind::Depot && rail[i].is_some()) || self.tiles[i].kind == Kind::Service(SKind::RailYard))
+            .collect();
         let ports = self.ports();
 
         for i in lots {
@@ -1768,11 +1826,16 @@ impl World {
         for t in &self.tiles {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
-                    Zone::Res => inc += b.occ as f64 * 0.3 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64),
-                    _ => inc += b.occ as f64 * 0.18 * (0.9 + 0.1 * b.level as f64),
+                    Zone::Res => inc += b.occ as f64 * 0.24 * (0.5 + t.desir as f64) * (0.9 + 0.1 * b.level as f64),
+                    _ => inc += b.occ as f64 * 0.15 * (0.9 + 0.1 * b.level as f64),
                 }
             }
-            inc += t.riders as f64 * 0.01; // fares (per rider per tile)
+            if !self.franchise {
+                inc += t.riders as f64 * 0.01; // fares (per rider per tile)
+            }
+            if let Kind::Service(sk) = t.kind {
+                inc += sk.income(t.staff, self.fair_until.is_some());
+            }
             exp += match t.kind {
                 Kind::Road => {
                     if t.wide {
@@ -1791,7 +1854,7 @@ impl World {
                 }
                 _ => 0.0,
             };
-            if t.streetcar {
+            if t.streetcar && !self.franchise {
                 exp += 1.5;
             }
         }

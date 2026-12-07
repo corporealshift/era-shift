@@ -20,6 +20,12 @@ pub enum Model {
     School,
     College,
     Port,
+    Park,
+    Hospital,
+    SteelWorks,
+    RailYard,
+    Fairground,
+    Asylum,
     Tree(u8),
     Car(u8),
     Truck,
@@ -44,6 +50,12 @@ impl Model {
             Model::School,
             Model::College,
             Model::Port,
+            Model::Park,
+            Model::Hospital,
+            Model::SteelWorks,
+            Model::RailYard,
+            Model::Fairground,
+            Model::Asylum,
             Model::Truck,
             Model::Wagon,
             Model::Streetcar,
@@ -97,6 +109,12 @@ impl Model {
             Model::School => school(&mut m),
             Model::College => college(&mut m),
             Model::Port => port(&mut m),
+            Model::Park => park(&mut m),
+            Model::Hospital => hospital(&mut m),
+            Model::SteelWorks => steel_works(&mut m),
+            Model::RailYard => rail_yard(&mut m),
+            Model::Fairground => fairground(&mut m),
+            Model::Asylum => asylum(&mut m),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck => truck(&mut m),
@@ -518,6 +536,169 @@ fn store(m: &mut Mesh, var: u8, lvl: u8) {
 }
 
 // ---------------------------------------------------------------- civic
+
+fn park(m: &mut Mesh) {
+    let lawn = rgb(0.36, 0.60, 0.28);
+    let path = rgb(0.80, 0.74, 0.58);
+    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.012, 0.48), lawn);
+    m.block(v(-0.05, 0.012, -0.48), v(0.05, 0.016, 0.48), path);
+    m.block(v(-0.48, 0.012, -0.05), v(0.48, 0.016, 0.05), path);
+    // Octagonal bandstand in the middle
+    m.cylinder(0.0, 0.0, 0.0, 0.04, 0.13, 8, STONE, STONE);
+    for k in 0..8 {
+        let a = std::f32::consts::TAU * k as f32 / 8.0;
+        let (x, z) = (0.11 * a.cos(), 0.11 * a.sin());
+        m.block(v(x - 0.006, 0.04, z - 0.006), v(x + 0.006, 0.15, z + 0.006), TRIM);
+    }
+    m.cone(0.0, 0.0, 0.15, 0.25, 0.15, 8, RAIL_GREEN);
+    for (x, z, k) in [(-0.3, -0.3, 0u8), (0.3, -0.3, 1), (-0.3, 0.3, 2), (0.3, 0.3, 3)] {
+        tree(m, k, x, z, 1.1);
+    }
+    for (x, z) in [(-0.16, 0.08), (0.16, -0.08)] {
+        m.block(v(x - 0.05, 0.02, z - 0.012), v(x + 0.05, 0.035, z + 0.012), WOOD); // benches
+    }
+}
+
+fn hospital(m: &mut Mesh) {
+    let wall = rgb(0.90, 0.88, 0.82);
+    let roof = rgb(0.40, 0.42, 0.45);
+    // Central block and two wings
+    m.cuboid(v(-0.16, 0.0, -0.3), v(0.16, 0.5, 0.26), wall, roof);
+    m.windows(v(-0.16, 0.0, -0.3), v(0.16, 0.5, 0.26), 3, 3, 4, WINDOW);
+    for x0 in [-0.46, 0.16] {
+        m.cuboid(v(x0, 0.0, -0.22), v(x0 + 0.3, 0.36, 0.18), wall, roof);
+        m.windows(v(x0, 0.0, -0.22), v(x0 + 0.3, 0.36, 0.18), 2, 3, 3, WINDOW);
+    }
+    // Pedimented entrance and a red cross
+    m.block(v(-0.1, 0.0, 0.26), v(0.1, 0.2, 0.32), STONE);
+    m.gable(-0.12, 0.25, 0.12, 0.34, 0.2, 0.07, true, wall, wall);
+    door(m, 0.0, 0.32, 0.08, 0.14, DARK_WOOD);
+    let red = rgb(0.80, 0.12, 0.12);
+    m.block(v(-0.06, 0.37, 0.261), v(0.06, 0.4, 0.27), red);
+    m.block(v(-0.015, 0.325, 0.261), v(0.015, 0.445, 0.27), red);
+    flagpole(m, 0.0, -0.05, 0.75, red);
+    // Ambulance bay
+    m.block(v(0.2, 0.0, 0.18), v(0.44, 0.006, 0.46), rgb(0.6, 0.6, 0.58));
+}
+
+fn steel_works(m: &mut Mesh) {
+    let shed = rgb(0.38, 0.32, 0.28);
+    let rust = rgb(0.55, 0.28, 0.16);
+    // Long shed with a clerestory
+    m.cuboid(v(-0.48, 0.0, -0.1), v(0.2, 0.32, 0.46), shed, rgb(0.28, 0.27, 0.27));
+    m.cuboid(v(-0.4, 0.32, 0.1), v(0.12, 0.42, 0.26), shed, rgb(0.28, 0.27, 0.27));
+    m.windows(v(-0.4, 0.32, 0.1), v(0.12, 0.42, 0.26), 1, 6, 0, rgb(0.9, 0.55, 0.2)); // furnace glow
+    door(m, -0.1, 0.46, 0.18, 0.2, rgb(0.2, 0.2, 0.2));
+    // Blast furnace: tapering stack on a base, with hot-blast stoves
+    m.cylinder(0.33, -0.25, 0.0, 0.15, 0.13, 10, rust, rust);
+    m.cylinder(0.33, -0.25, 0.15, 0.62, 0.09, 10, rust, IRON);
+    m.cone(0.33, -0.25, 0.62, 0.7, 0.07, 10, IRON);
+    for (x, z) in [(0.12, -0.38), (0.22, -0.42), (0.42, -0.02)] {
+        m.cylinder(x, z, 0.0, 0.46, 0.05, 8, rgb(0.45, 0.43, 0.42), IRON);
+        m.sphere(v(x, 0.46, z), [0.05, 0.03, 0.05], rgb(0.45, 0.43, 0.42), 8, 3);
+    }
+    // Stacks
+    for (x, z, h) in [(-0.4, -0.38, 1.35), (-0.22, -0.38, 1.25), (-0.04, -0.38, 1.15)] {
+        m.cylinder(x, z, 0.0, h, 0.045, 10, rgb(0.32, 0.30, 0.30), IRON);
+    }
+    // Ore pile and a skip incline
+    m.cone(0.36, 0.3, 0.0, 0.12, 0.13, 8, rgb(0.42, 0.18, 0.12));
+    m.quad_out(v(0.3, 0.02, 0.12), v(0.36, 0.02, 0.12), v(0.36, 0.55, -0.18), v(0.3, 0.55, -0.18), IRON, v(0.33, 0.0, 0.0));
+}
+
+/// Smoke stack tops for the steel works (for smoke puffs).
+pub const STEEL_STACKS: [[f32; 4]; 3] = [[-0.4, 1.35, -0.38, 0.0], [-0.22, 1.25, -0.38, 0.0], [-0.04, 1.15, -0.38, 0.0]];
+
+fn rail_yard(m: &mut Mesh) {
+    let ballast = rgb(0.46, 0.42, 0.38);
+    m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.015, 0.5), ballast);
+    // Sidings: parallel tracks along X
+    for k in 0..5 {
+        let z = -0.4 + 0.2 * k as f32;
+        for t in 0..10 {
+            let x = -0.47 + 0.1 * t as f32;
+            m.block(v(x, 0.015, z - 0.045), v(x + 0.03, 0.025, z + 0.045), TIE_WOOD);
+        }
+        for dz in [-0.03, 0.03] {
+            m.block(v(-0.5, 0.025, z + dz - 0.006), v(0.5, 0.035, z + dz + 0.006), rgb(0.55, 0.55, 0.58));
+        }
+    }
+    // Waiting freight cars, a switch tower and a coal stage
+    for (x, z, c) in [(-0.3, -0.4, 0usize), (0.05, -0.4, 1), (-0.1, 0.0, 2), (0.25, 0.2, 3)] {
+        m.cuboid(v(x - 0.14, 0.05, z - 0.05), v(x + 0.14, 0.15, z + 0.05), BOXCAR_PAINT[c], darken(BOXCAR_PAINT[c], 0.7));
+    }
+    m.cuboid(v(0.34, 0.0, 0.34), v(0.46, 0.22, 0.46), rgb(0.72, 0.55, 0.38), RAIL_GREEN);
+    m.hip(0.33, 0.33, 0.47, 0.47, 0.22, 0.06, SLATE);
+    m.cuboid(v(-0.48, 0.0, 0.3), v(-0.24, 0.18, 0.46), DARK_WOOD, rgb(0.12, 0.12, 0.12));
+}
+
+const TIE_WOOD: Rgba = [0.30, 0.22, 0.16, 1.0];
+const BOXCAR_PAINT: [Rgba; 4] = [
+    [0.50, 0.20, 0.14, 1.0],
+    [0.38, 0.30, 0.22, 1.0],
+    [0.24, 0.28, 0.34, 1.0],
+    [0.55, 0.42, 0.22, 1.0],
+];
+
+fn fairground(m: &mut Mesh) {
+    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.01, 0.48), rgb(0.78, 0.72, 0.56));
+    // Exhibition palace with a dome
+    let white = rgb(0.95, 0.93, 0.88);
+    m.cuboid(v(-0.44, 0.0, -0.1), v(0.06, 0.2, 0.44), white, white);
+    m.windows(v(-0.44, 0.0, -0.1), v(0.06, 0.2, 0.44), 1, 5, 4, GLASS);
+    m.cylinder(-0.19, 0.17, 0.2, 0.26, 0.11, 12, white, white);
+    m.sphere(v(-0.19, 0.26, 0.17), [0.11, 0.1, 0.11], rgb(0.55, 0.72, 0.66), 12, 4);
+    flagpole(m, -0.19, 0.17, 0.46, AWNINGS[0]);
+    // Ferris wheel: a ring of spokes and cars in the X-Y plane
+    let (cx, cy, cz, r) = (0.19, 0.38, -0.25, 0.26);
+    m.block(v(cx - 0.12, 0.0, cz - 0.02), v(cx - 0.1, cy, cz + 0.02), IRON);
+    m.block(v(cx + 0.1, 0.0, cz - 0.02), v(cx + 0.12, cy, cz + 0.02), IRON);
+    let n = 12;
+    for k in 0..n {
+        let a = std::f32::consts::TAU * k as f32 / n as f32;
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        let a2 = std::f32::consts::TAU * (k + 1) as f32 / n as f32;
+        let (x2, y2) = (cx + r * a2.cos(), cy + r * a2.sin());
+        let inside = v(cx, cy, cz);
+        // rim segment (thin quad facing +Z and -Z)
+        for dz in [-0.012, 0.012] {
+            m.quad_out(v(x, y, cz + dz), v(x2, y2, cz + dz), v(x2 + 0.0, y2 + 0.015, cz + dz), v(x, y + 0.015, cz + dz), AWNINGS[2], v(inside[0], inside[1], cz));
+        }
+        // spoke
+        m.quad_out(v(cx, cy, cz + 0.013), v(x, y, cz + 0.013), v(x + 0.008, y + 0.008, cz + 0.013), v(cx + 0.008, cy + 0.008, cz + 0.013), TRIM, v(cx, cy, cz - 1.0));
+        m.cuboid(v(x - 0.025, y - 0.05, cz - 0.03), v(x + 0.025, y - 0.01, cz + 0.03), AWNINGS[k % 4], AWNINGS[(k + 1) % 4]);
+    }
+    // Tents
+    for (x, z, c) in [(0.32, 0.25, 0usize), (0.18, 0.38, 3)] {
+        m.cylinder(x, z, 0.0, 0.07, 0.07, 8, TRIM, TRIM);
+        m.cone(x, z, 0.07, 0.17, 0.08, 8, AWNINGS[c]);
+    }
+}
+
+fn asylum(m: &mut Mesh) {
+    let stone = rgb(0.58, 0.55, 0.50);
+    let roof = SLATE;
+    // Kirkbride plan: central tower block with stepped wings, behind a wall
+    m.cuboid(v(-0.12, 0.0, -0.3), v(0.12, 0.46, 0.1), stone, roof);
+    m.hip(-0.13, -0.31, 0.13, 0.11, 0.46, 0.12, roof);
+    m.cuboid(v(-0.05, 0.46, -0.15), v(0.05, 0.66, -0.05), stone, roof);
+    m.cone(0.0, -0.1, 0.66, 0.78, 0.07, 4, roof);
+    m.windows(v(-0.12, 0.0, -0.3), v(0.12, 0.46, 0.1), 3, 2, 3, WINDOW);
+    for (x0, x1, z0, z1) in [(-0.44, -0.12, -0.24, 0.04), (0.12, 0.44, -0.24, 0.04), (-0.48, -0.36, -0.42, -0.24), (0.36, 0.48, -0.42, -0.24)] {
+        m.cuboid(v(x0, 0.0, z0), v(x1, 0.32, z1), stone, roof);
+        m.gable(x0 - 0.01, z0 - 0.01, x1 + 0.01, z1 + 0.01, 0.32, 0.08, false, roof, stone);
+        m.windows(v(x0, 0.0, z0), v(x1, 0.32, z1), 2, 3, 1, WINDOW);
+    }
+    door(m, 0.0, 0.1, 0.07, 0.12, DARK_WOOD);
+    // Perimeter wall with a gate
+    let wall = darken(stone, 0.85);
+    m.block(v(-0.49, 0.0, 0.38), v(-0.07, 0.1, 0.42), wall);
+    m.block(v(0.07, 0.0, 0.38), v(0.49, 0.1, 0.42), wall);
+    m.block(v(-0.49, 0.0, -0.49), v(-0.46, 0.1, 0.42), wall);
+    m.block(v(0.46, 0.0, -0.49), v(0.49, 0.1, 0.42), wall);
+    m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.008, 0.38), rgb(0.40, 0.55, 0.32));
+}
+
 
 fn depot(m: &mut Mesh) {
     let wall = rgb(0.72, 0.55, 0.38);

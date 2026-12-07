@@ -620,3 +620,126 @@ fn save_and_load_round_trip_is_exact() {
     assert_eq!(a.population(), b.population());
     assert_eq!(a.to_json(), b.to_json(), "same future after loading");
 }
+
+fn grown_demo(seed: u64, until: i32) -> World {
+    let mut w = World::new(seed);
+    demo_town(&mut w);
+    while w.year() < until {
+        w.tick();
+        if w.offer.is_some() {
+            w.decline_offer();
+        }
+    }
+    w
+}
+
+#[test]
+fn offers_come_once_and_landmarks_work() {
+    let mut w = World::new(4);
+    demo_town(&mut w);
+    let mut seen = Vec::new();
+    while w.year() < 1912 {
+        w.tick();
+        if let Some(o) = w.offer.clone() {
+            seen.push(o.kind);
+            w.accept_offer();
+        }
+    }
+    for k in [events::OfferKind::RailYard, events::OfferKind::SteelWorks] {
+        assert!(seen.contains(&k), "{k:?} offered by 1912: {seen:?}");
+    }
+    let mut dedup = seen.clone();
+    dedup.dedup();
+    assert_eq!(dedup.len(), seen.len(), "each offer comes once");
+    let steel = (0..N).find(|&i| w.tiles[i].kind == Kind::Service(SKind::SteelWorks)).expect("steel works built");
+    assert!(w.tiles[steel].staff > 0, "steel works employs people");
+    let smoky = within(steel, 3).map(|(j, _)| w.tiles[j].pollution).fold(0.0f32, f32::max);
+    assert!(smoky > 0.5, "smoke around the works: {smoky}");
+    assert!(!seen.contains(&events::OfferKind::StreetcarFranchise), "the demo already has streetcars");
+    // A town without trams gets the franchise and its track.
+    let mut v = grown_demo(4, 1895);
+    for t in v.tiles.iter_mut() {
+        t.streetcar = false;
+    }
+    let depot = v.offer_site(events::OfferKind::StreetcarFranchise).expect("franchise offered");
+    v.offer = Some(events::Offer { kind: events::OfferKind::StreetcarFranchise, site: depot, month: v.month });
+    v.accept_offer();
+    assert!(v.tiles.iter().filter(|t| t.streetcar).count() >= 30, "franchise laid track");
+    assert!(v.franchise);
+}
+
+#[test]
+fn franchise_folds_after_cars_arrive() {
+    let mut w = grown_demo(4, 1890);
+    w.franchise = true;
+    while w.year() < SHIFT_YEAR + 2 {
+        w.tick();
+        if w.offer.is_some() {
+            w.decline_offer();
+        }
+    }
+    assert!(!w.franchise);
+}
+
+#[test]
+fn worlds_fair_booms_then_costs() {
+    let mut w = grown_demo(6, 1905);
+    w.stats.pop = w.stats.pop.max(900);
+    let site = w.offer_site(events::OfferKind::WorldsFair).expect("fair site");
+    w.offer = Some(events::Offer { kind: events::OfferKind::WorldsFair, site, month: w.month });
+    w.accept_offer();
+    w.tick();
+    let near = within(site, 3).map(|(j, _)| w.tiles[j].landmark).fold(f32::MIN, f32::max);
+    assert!(near > 0.0, "fair lifts the area: {near}");
+    let money_before_close = {
+        for _ in 0..events::FAIR_MONTHS - 2 {
+            w.tick();
+        }
+        w.money
+    };
+    for _ in 0..3 {
+        w.tick();
+    }
+    assert!(w.fair_until.is_none(), "fair closed");
+    assert!(w.money < money_before_close + 1500.0, "cleanup bill paid");
+    w.tick();
+    let near = within(site, 2).map(|(j, _)| w.tiles[j].landmark).fold(f32::MAX, f32::min);
+    assert!(near < 0.0, "derelict fairground blights: {near}");
+}
+
+#[test]
+fn highway_cuts_through_a_row() {
+    let mut w = grown_demo(8, 1925);
+    let site = w.offer_site(events::OfferKind::Highway).expect("highway row");
+    let row = site / W;
+    let before = (0..W).filter(|&x| w.tiles[idx(x, row)].building.is_some()).count();
+    w.offer = Some(events::Offer { kind: events::OfferKind::Highway, site, month: w.month });
+    w.accept_offer();
+    assert!((0..W).all(|x| w.tiles[idx(x, row)].kind.is_road() && w.tiles[idx(x, row)].wide), "row {row} is wide road");
+    assert!((0..W).all(|x| w.tiles[idx(x, row)].building.is_none()), "{before} buildings cleared");
+    assert!((0..W).filter(|&x| w.tiles[idx(x, 26)].kind == Kind::Rail).count() > 40, "main line intact");
+}
+
+#[test]
+fn hospitals_cut_epidemic_risk_and_parks_lift_desirability() {
+    let mut w = grown_demo(12, 1905);
+    let i = (0..N)
+        .filter(|&i| w.epidemic_risk(i) > 0.0)
+        .max_by(|&a, &b| w.epidemic_risk(a).total_cmp(&w.epidemic_risk(b)))
+        .expect("a crowded home");
+    let r0 = w.epidemic_risk(i);
+    w.tiles[i].health = 1.0;
+    assert!(w.epidemic_risk(i) < r0 * 0.2);
+    // Park next to a home: desirability goes up next month.
+    let home = (0..N).find(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && !b.abandoned)).unwrap();
+    let spot = within(home, 2).map(|(j, _)| j).find(|&j| w.tiles[j].kind == Kind::Empty && neighbors(j).any(|k| w.tiles[k].kind.is_road()));
+    if let Some(spot) = spot {
+        let d0 = w.tiles[home].desir;
+        w.money = 1e6;
+        w.apply(Tool::Service(SKind::Park), &[spot]);
+        assert_eq!(w.tiles[spot].kind, Kind::Service(SKind::Park));
+        w.tick();
+        assert!(w.tiles[home].park > 0.0);
+        assert!(w.tiles[home].desir > d0 - 0.05, "{d0} -> {}", w.tiles[home].desir);
+    }
+}

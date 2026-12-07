@@ -84,6 +84,12 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 SKind::School => Model::School,
                 SKind::College => Model::College,
                 SKind::Port => return Some((Model::Port, face(&|t: &Tile| t.kind == Kind::Water))),
+                SKind::Park => Model::Park,
+                SKind::Hospital => Model::Hospital,
+                SKind::SteelWorks => Model::SteelWorks,
+                SKind::RailYard => return Some((Model::RailYard, face(&|t: &Tile| t.kind == Kind::Rail || t.kind == Kind::Crossing))),
+                SKind::Fairground => Model::Fairground,
+                SKind::Asylum => Model::Asylum,
             };
             m
         }
@@ -158,7 +164,24 @@ impl SceneState {
                 } else {
                     inst.tint = darken(inst.tint, 0.6);
                 }
+                if model == Model::Fairground && w.fair_until.is_none() {
+                    inst.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
+                }
                 out.push(inst);
+                if model == Model::SteelWorks && t.staff > 0 && grow > 0.99 {
+                    for (k, st) in crate::models::STEEL_STACKS.iter().enumerate() {
+                        let base = add(c, rot_y([st[0], 0.0, st[2]], yaw));
+                        for q in 0..3 {
+                            let ph = (time * 0.3 + q as f32 / 3.0 + k as f32 * 0.21).fract();
+                            let mut p = Instance::new(Model::Smoke, [base[0] + ph * 0.4, st[1] + ph * 0.8, base[2] + ph * 0.15], 0.0);
+                            let sz = 0.7 + ph * 2.0;
+                            p.scale = [sz, sz, sz];
+                            let g = 0.45 + 0.3 * ph;
+                            p.tint = [g, g * 0.95, g * 0.9, 0.9 * (1.0 - ph)];
+                            out.push(p);
+                        }
+                    }
+                }
                 // Smoke from working mills and factories
                 if let Some(b) = &t.building
                     && b.occ > 0

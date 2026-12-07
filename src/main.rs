@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 16] = [
+const TOOL_KEYS: [KeyCode; 18] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -61,11 +61,13 @@ const TOOL_KEYS: [KeyCode; 16] = [
     KeyCode::C,
     KeyCode::V,
     KeyCode::B,
+    KeyCode::N,
+    KeyCode::M,
 ];
-const TOOL_KEY_LABELS: [&str; 16] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B"];
-const TOOL_SHORT: [&str; 16] = [
+const TOOL_KEY_LABELS: [&str; 18] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M"];
+const TOOL_SHORT: [&str; 18] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College", "Port",
+    "Police", "Fire", "School", "College", "Port", "Park", "Hospital",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -75,6 +77,12 @@ fn service_color(s: SKind) -> Color {
         SKind::School => Color::new(0.90, 0.60, 0.15, 1.0),
         SKind::College => Color::new(0.45, 0.20, 0.50, 1.0),
         SKind::Port => Color::new(0.10, 0.50, 0.55, 1.0),
+        SKind::Park => Color::new(0.25, 0.60, 0.25, 1.0),
+        SKind::Hospital => Color::new(0.92, 0.92, 0.92, 1.0),
+        SKind::SteelWorks => Color::new(0.35, 0.25, 0.22, 1.0),
+        SKind::RailYard => Color::new(0.45, 0.40, 0.35, 1.0),
+        SKind::Fairground => Color::new(0.95, 0.80, 0.40, 1.0),
+        SKind::Asylum => Color::new(0.50, 0.48, 0.45, 1.0),
     }
 }
 
@@ -85,6 +93,12 @@ fn service_letter(s: SKind) -> &'static str {
         SKind::School => "S",
         SKind::College => "U",
         SKind::Port => "H",
+        SKind::Park => "*",
+        SKind::Hospital => "+",
+        SKind::SteelWorks => "W",
+        SKind::RailYard => "Y",
+        SKind::Fairground => "E",
+        SKind::Asylum => "A",
     }
 }
 
@@ -288,6 +302,16 @@ impl Game {
             self.fit_view();
             self.v3d.reset();
         }
+        if self.world.offer.is_some() {
+            if is_key_pressed(KeyCode::Enter) {
+                self.world.accept_offer();
+                return;
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                self.world.decline_offer();
+                return;
+            }
+        }
         if is_key_pressed(KeyCode::F5) {
             let msg = self.world.save();
             self.toast(msg);
@@ -441,7 +465,11 @@ impl Game {
             n += 1;
             let era2_before = self.world.era2();
             let fire_before = self.world.fire_unlocked;
+            let had_offer = self.world.offer.is_some();
             self.world.tick();
+            if !had_offer && self.world.offer.is_some() {
+                self.speed = 0; // let the player read the offer
+            }
             if !fire_before && self.world.fire_unlocked {
                 self.toast("Industry brings fire risk. Fire stations unlocked (X). Check O for fire danger.");
             }
@@ -729,6 +757,28 @@ impl Game {
             dim = measure_text(label, None, fs as u16, 1.0);
         }
         draw_text(label, r.x + 8.0 + (r.w - 8.0 - dim.width).max(0.0) / 2.0, r.y + r.h / 2.0 + 5.0, fs, fg);
+    }
+
+    fn draw_offer(&self) {
+        let Some(o) = &self.world.offer else { return };
+        let v = self.view_rect();
+        let (w, x) = (620.0f32.min(v.w - 40.0), v.x + v.w / 2.0);
+        let (now, later) = o.kind.terms();
+        let mut lines: Vec<(String, Color)> = vec![(o.kind.title().to_string(), Color::new(1.0, 0.85, 0.45, 1.0))];
+        for l in wrap(&format!("Now: {now}"), w - 30.0, 18) {
+            lines.push((l, WHITE));
+        }
+        for l in wrap(&format!("Later: {later}"), w - 30.0, 18) {
+            lines.push((l, Color::new(1.0, 0.7, 0.55, 1.0)));
+        }
+        lines.push(("[Enter] Accept      [Backspace] Decline".into(), Color::new(0.7, 1.0, 0.7, 1.0)));
+        let h = lines.len() as f32 * 24.0 + 24.0;
+        let y = v.y + 70.0;
+        draw_rectangle(x - w / 2.0, y, w, h, Color::new(0.12, 0.08, 0.05, 0.95));
+        draw_rectangle_lines(x - w / 2.0, y, w, h, 2.0, Color::new(0.75, 0.6, 0.3, 1.0));
+        for (k, (l, c)) in lines.iter().enumerate() {
+            draw_text(l, x - w / 2.0 + 15.0, y + 30.0 + 24.0 * k as f32, 20.0, *c);
+        }
     }
 
     fn draw_ui(&self) {
@@ -1086,6 +1136,7 @@ async fn main() {
         }
         g.draw_preview();
         g.draw_ui();
+        g.draw_offer();
         frames += 1;
         if let Some(path) = &shot
             && frames == 20

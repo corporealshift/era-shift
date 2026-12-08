@@ -3,7 +3,7 @@
 //! reverb. Plain Rust with no Godot types, so it can be tested; `lib.rs`
 //! pushes its frames into an `AudioStreamGenerator`.
 //!
-//! The bed: wind in gusts, louder over an empty valley; birdsong by day and
+//! The bed: birdsong by day and
 //! crickets on summer nights (neither in winter); the murmur of a crowd as
 //! the town grows; carriages trotting past in the rail era and cars passing
 //! later, with a low traffic rumble and the odd horn (a klaxon before
@@ -91,11 +91,6 @@ pub struct Synth {
     pub amb: Ambience,
     smooth: Ambience,
     voices: Vec<Voice>,
-    wind: [Svf; 2],
-    whistle_wind: Svf,
-    gust: f32,
-    gust_target: f32,
-    wind_lfo: f32,
     murmur: [(Svf, f32, f32, f32); 3], // (filter, formant, syllable env, syllable phase)
     rumble: Svf,
     roar: Lp,
@@ -134,11 +129,6 @@ impl Synth {
             amb: Ambience::default(),
             smooth: Ambience::default(),
             voices: Vec::new(),
-            wind: [Svf::default(); 2],
-            whistle_wind: Svf::default(),
-            gust: 0.5,
-            gust_target: 0.5,
-            wind_lfo: 0.0,
             murmur: [(Svf::default(), 600.0, 0.0, 0.0), (Svf::default(), 900.0, 0.0, 0.3), (Svf::default(), 1300.0, 0.0, 0.6)],
             rumble: Svf::default(),
             roar: Lp::default(),
@@ -264,27 +254,6 @@ impl Synth {
 
         let (mut l, mut r) = (0.0f32, 0.0f32);
         let mut send = 0.0f32;
-
-        // Wind: gusts of band-passed noise, the band rising as it blows
-        // harder, with a faint whistle at the height of a gust.
-        self.wind_lfo += dt * 0.07;
-        if self.rand01() < dt * 0.25 {
-            self.gust_target = self.rand01();
-        }
-        self.gust += (self.gust_target - self.gust) * dt * 0.4;
-        let swell = (0.35 + 0.65 * self.gust) * (0.85 + 0.15 * sin1(self.wind_lfo));
-        let fc = 260.0 + 420.0 * swell;
-        let (n0, n1) = (self.noise(), self.noise());
-        let wl = self.wind[0].run(n0, fc, 0.8).1;
-        let wr = self.wind[1].run(n1, fc * 1.07, 0.8).1;
-        let wind_gain = (0.9 - 0.5 * s.town).max(0.3) * swell * (0.55 + 0.45 * s.height) * (1.0 + 0.3 * s.winter);
-        l += wl * wind_gain * 0.55;
-        r += wr * wind_gain * 0.55;
-        let n = self.noise();
-        let whistle = self.whistle_wind.run(n, 1400.0 + 900.0 * swell, 9.0).1;
-        let wh = whistle * ((swell - 0.7).max(0.0) * 3.0).powi(2) * 0.05;
-        l += wh * 0.6;
-        r += wh;
 
         // Crowd murmur: three far-off voices, each a formant of noise that
         // comes and goes in syllables; quieter at night.

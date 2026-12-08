@@ -801,6 +801,24 @@ fn redirected_saves_stay_out_of_the_players_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn remove_track_lifts_tram_lines_off_streets() {
+    let mut w = World::new(5);
+    demo_town(&mut w);
+    w.month = ((1930 - START_YEAR) * 12) as u32;
+    let tram: Vec<usize> = (0..N).filter(|&i| w.tiles[i].streetcar && w.tiles[i].kind == Kind::Road).collect();
+    assert!(tram.len() > 10, "the demo town has tram lines");
+    let before = w.ledger().tramways;
+    let money = w.money;
+    let p = w.apply(Tool::RemoveRail, &tram);
+    assert_eq!(p.ops.len(), tram.len());
+    assert!((money - w.money - TRAM_LIFT_COST * tram.len() as f64).abs() < 1.0);
+    for &i in &tram {
+        assert!(!w.tiles[i].streetcar && w.tiles[i].kind == Kind::Road, "the street stays, the track goes");
+    }
+    assert!(w.ledger().tramways < before * 0.1, "tram upkeep {before} -> {}", w.ledger().tramways);
+}
+
 fn grown_demo(seed: u64, until: i32) -> World {
     let mut w = World::new(seed);
     demo_town(&mut w);

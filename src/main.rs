@@ -547,7 +547,7 @@ impl Game {
             self.pop_series.push(self.world.stats.pop);
             if !era2_before && self.world.era2() {
                 self.speed = 0;
-                self.toast("1915: the motor age has arrived. Paused. New tools unlocked: 9 Widen, 0 Parking, - Remove rail.");
+                self.toast("1915: the motor age has arrived. Paused. New tools unlocked: 9 Widen, 0 Parking, - Remove track (railway or streetcar).");
             }
             if self.world.year() >= 1930 && !self.reached_1930 {
                 self.reached_1930 = true;

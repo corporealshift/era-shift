@@ -29,6 +29,8 @@ cargo run --release --example report            # headless 1885-1930 run of the 
 cargo run --release --example report retrofit   # same, with a scripted 1916 retrofit
 cargo run --release --example report services   # same, building police/fire/school/college
 cargo run --release --example report services retrofit
+cargo run --release --example report 3 steward long  # seed 3, the careful mayor, to 2020
+scripts/seed-check.sh            # every scripted mayor on 5 seeds, to 2020
 ```
 
 ### Godot build
@@ -67,7 +69,7 @@ take a screenshot and quit), which are mainly for testing.
 | **1** Road, **2** Rail, **3** Depot, **4** Streetcar | Infrastructure (streetcar track goes on existing roads) |
 | **5** Homes, **6** Industry, **7** Shops | Zone empty land |
 | **8** Bulldoze | Demolishes the building but keeps the zoning. Use it again on the empty lot to clear the zoning. |
-| **9** Widen road, **0** Parking lot, **-** Remove rail | Unlocked in 1915 |
+| **9** Widen road, **0** Parking lot, **-** Remove track | Unlocked in 1915. Remove track takes up railway, or, dragged along a street, its streetcar track ($10 a tile): the street stays and the line's upkeep ($1.50 a tile a month) stops. Once cars take the riders, a tram line can cost several times its fares. |
 | (Road over a street) | Paves it: setts or macadam ($60 a tile) any time, asphalt ($90) from 1915. See Keeping up below. |
 | (Road over water) | Builds a bridge: $350 a tile. Bulldozing a bridge leaves water. |
 | **G** Waterworks | Pipes water along the streets ($1,600, 10 staff). What it can do depends on the year it's built or upgraded: see Water and disease below. Use G on an existing waterworks to upgrade it. |

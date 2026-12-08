@@ -205,7 +205,7 @@ impl World {
             }
             let i = match *op {
                 Op::Buy(_) => unreachable!(),
-                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::RailDeck(i, _) | Op::Modernise(i) | Op::Pave(i, _) => i,
+                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::LiftTram(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::RailDeck(i, _) | Op::Modernise(i) | Op::Pave(i, _) => i,
             };
             let t = changed.entry(i).or_insert_with(|| self.tiles[i].clone());
             match *op {
@@ -218,6 +218,7 @@ impl World {
                     t.tech = if let Kind::Service(s) = k { self.tech_for(s) } else { 0 };
                 }
                 Op::Streetcar(_) => t.streetcar = true,
+                Op::LiftTram(_) => t.streetcar = false,
                 Op::Widen(_) => {
                     t.wide = true;
                     t.paved = modern::ASPHALT;

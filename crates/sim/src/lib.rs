@@ -29,6 +29,8 @@ use traffic::*;
 static SAVE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 pub const W: usize = 128;
+/// Taking up a tile of streetcar track.
+pub const TRAM_LIFT_COST: f64 = 10.0;
 pub const H: usize = 128;
 pub const N: usize = W * H;
 /// The valley a town starts in: the middle 64x64 of the map. The demo
@@ -547,7 +549,7 @@ impl Tool {
             Tool::Bulldoze => "Bulldoze",
             Tool::Widen => "Widen road",
             Tool::Parking => "Parking lot",
-            Tool::RemoveRail => "Remove rail",
+            Tool::RemoveRail => "Remove track",
             Tool::Service(s) => s.name(),
             Tool::ElevatedRoad => "Elevated road",
             Tool::Levee => "Levee",
@@ -574,6 +576,8 @@ pub enum Op {
     Demolish(usize),
     Set(usize, Kind),
     Streetcar(usize),
+    /// Take the streetcar track up from a street.
+    LiftTram(usize),
     Widen(usize),
     /// Carry a road over a water tile.
     Bridge(usize),
@@ -673,6 +677,10 @@ pub struct World {
     /// tell this town's slots from another's. 0 in saves from before slots.
     #[serde(default)]
     pub town_id: u64,
+    /// People who left between month ends (displaced and found no home),
+    /// counted into the next month's departures.
+    #[serde(default)]
+    pub left_between: u32,
     pub log: Vec<String>,
     pub stats: Stats,
     pub history: Vec<Stats>,
@@ -856,6 +864,7 @@ impl World {
             substep: 0,
             money: START_MONEY,
             town_id: 0,
+            left_between: 0,
             log: Vec::new(),
             stats: Stats::default(),
             history: Vec::new(),
@@ -1453,6 +1462,12 @@ impl World {
                             p.ops.push(Op::Set(i, Kind::Empty));
                             p.cost += 100.0;
                         }
+                        // On a street it takes up the streetcar track: the
+                        // street stays, the line and its upkeep go.
+                        Kind::Road if self.tiles[i].streetcar => {
+                            p.ops.push(Op::LiftTram(i));
+                            p.cost += TRAM_LIFT_COST;
+                        }
                         _ => {}
                     }
                 }
@@ -1577,6 +1592,7 @@ impl World {
                     self.grow_foot(i, k);
                 }
                 Op::Streetcar(i) => self.tiles[i].streetcar = true,
+                Op::LiftTram(i) => self.tiles[i].streetcar = false,
                 Op::Modernise(i) => {
                     if let Kind::Service(s) = self.tiles[i].kind {
                         self.tiles[i].tech = self.tech_for(s);
@@ -1694,7 +1710,7 @@ impl World {
             bj.occ += k as u16;
             movers -= k;
         }
-        self.stats.departures += movers;
+        self.left_between += movers;
         movers
     }
 
@@ -1891,7 +1907,7 @@ impl World {
         self.refresh_network();
         self.build_net();
         let mut st = Stats { month: self.month, ..Stats::default() };
-        st.departures = std::mem::take(&mut self.stats.departures);
+        st.departures = std::mem::take(&mut self.left_between);
 
         self.update_workplaces();
         self.commute(&mut st);

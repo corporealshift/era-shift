@@ -28,7 +28,11 @@ I checked it in the code or by running the game; the rest are judgments.
    only because new fields default). Fix: named slots or a few rotating
    autosaves, a confirm on load, a compact format (bincode plus zstd
    would be well under 1 MB) and a version field. Medium.
-3. **Nobody has shown the game can be won.** In the 5-seed check every
+3. **Done (8 Dec).** A new scripted mayor (`steward`) survives to 2020 on
+   all five seeds and grows to 2,650-2,900; without keeping up it goes
+   insolvent by 1957 and stopping in 1960 costs a third of the town. Remove
+   track now lifts tram lines. See DESIGN_NOTES "the later eras get
+   played" and `scripts/seed-check.sh`. Was: **Nobody has shown the game can be won.** In the 5-seed check every
    scripted strategy collapses or goes insolvent by 1941 at the latest
    (the best now survives to 1941 in 4 of 5 seeds), and DESIGN_NOTES says
    the postwar-to-2000s eras have never been played well. The later

@@ -452,6 +452,64 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: the later eras get played (8 Dec 2026)
+
+Gap audit item 3. No scripted mayor had got past the 1940s, so 1945-2020
+had never been played well. Most of the reason was the mayors, not the
+game, and the rest showed up once one played properly:
+
+- The old 5-seed check stopped at 1941 (`report` without `long`), and
+  every scripted mayor stopped building after laying out the demo town, so
+  every run peaked around 1910 and only ever shrank.
+- `grow_town` laid its streets at the wrong place (it added the demo-town
+  offset to raw tile indices), so it never extended the town; and any mayor
+  that zones every frontage tile caps each street with a house, leaving
+  nowhere to extend it.
+- The prudent mayor borrowed whenever money ran low, so a structural
+  deficit turned into a debt spiral ($568 a month in bond payments).
+- Tram lines cost $82 a month against about $25 in fares once cars came,
+  and the game had no way to take tram track up short of bulldozing the
+  street.
+
+Changes:
+- **Remove track** (`-`, from 1915) now also lifts streetcar track off a
+  street ($10 a tile); the street stays and its tram upkeep stops.
+- A new scripted mayor, `steward` (examples/report.rs): sets taxes from
+  the outlook, trims services and borrows only while repayments stay under
+  8% of income, takes up tram track that hasn't paid for a year, keeps a
+  few connected lots of each kind zoned (homes when vacancy is under 8%,
+  mills when people want work), leaves the tile past each street's end
+  clear and carries streets on into empty land, buys the nearest parcel
+  once every five years when the land runs out, widens the worst jams
+  (where few families would be displaced) in the motor age, and from 1950
+  hands surplus money back as lower taxes. Variants: `steward lazy` never
+  modernises or paves; `steward coast` stops keeping up in 1960.
+- `scripts/seed-check.sh`: every strategy on seeds 1-5, to 2020, in
+  parallel.
+- Fixed: the monthly departures stat carried the previous month's count
+  forward, so it only ever grew.
+
+5 seeds to 2020 (scripts/seed-check.sh):
+- steward: 5/5 survive, 2,650-2,900 people in 2020 (peaks 1993-2020),
+  taxes 6-7%, $9-20k in hand.
+- steward coast: 5/5 survive but end with 1,300-2,100 people, and no more
+  money than the steward: neglect after 1960 costs growth, not solvency.
+- steward lazy: 5/5 insolvent, 1944-1957.
+- The older strategies are unchanged: passive collapses 1929-34,
+  selective + retrofit goes insolvent 1938-47, prudent + grow survives in 2
+  of 5.
+- Cutting taxes while rich in the rail era (tried first) bankrupted 3 of 5
+  steward towns in the 1940s: the cushion goes just before the motor age
+  and the Depression, and taxes come back up too slowly.
+
+So the tension holds into the later eras: keeping up still decides
+whether the town lives through the 1940s, and after that it decides how
+far it grows. It is softer after 1960 than before: neglect shrinks the
+town but doesn't break it, and a careful town runs a surplus it gives back
+in taxes. A human playtest of 1950-2020 would tell whether that's the
+right feel or whether the late eras want a cost of their own (aging
+infrastructure, mandates, falling federal aid).
+
 ## Done: raised rail (7 Dec 2026)
 
 - `Tile::rail_deck: Option<f32>`: the track's height on a viaduct, separate

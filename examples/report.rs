@@ -13,6 +13,16 @@ fn main() {
     let prudent = args.iter().any(|a| a == "prudent");
     // Grows the town after the war: zones along streets, buys land.
     let grow = args.iter().any(|a| a == "grow");
+    // `steward`: a mayor who plays the whole game the way a careful player
+    // would: keeps building as the town fills, keeps up selectively,
+    // retires dead tram lines and never borrows through a deficit.
+    let steward = args.iter().any(|a| a == "steward");
+    let with_services = with_services || steward;
+    // `lazy`: the steward without keeping up (no modernising or paving).
+    let lazy = args.iter().any(|a| a == "lazy");
+    let selective = (selective || steward) && !lazy;
+    let retrofit = retrofit || steward;
+    let mut stew = Steward::default();
     let mut w = World::new(seed);
     if args.iter().any(|a| a == "scratch") {
         scratch_town(&mut w);
@@ -43,11 +53,16 @@ fn main() {
         if retrofit && w.month == 12 * 31 {
             retrofit_town(&mut w);
         }
-        if keep_up || selective {
+        // `coast`: keeps up until 1960, then lets it go.
+        let coasting = args.iter().any(|a| a == "coast") && w.year() >= 1960;
+        if (keep_up || selective) && !coasting {
             modernise(&mut w, selective);
         }
         if prudent {
             prudent_mayor(&mut w);
+        }
+        if steward {
+            steward_mayor(&mut w, &mut stew);
         }
         if grow && w.year() >= 1945 && w.month % 6 == 0 {
             grow_town(&mut w);
@@ -55,7 +70,7 @@ fn main() {
         if with_services {
             add_services(&mut w);
             // A sensible council sets taxes once a year to balance the books.
-            if w.month % 12 == 6 {
+            if !steward && w.month % 12 == 6 {
                 let net = w.stats.income - w.stats.expenses;
                 if net < -20.0 && w.money < 40000.0 {
                     w.adjust_tax(1.0);
@@ -382,4 +397,234 @@ fn grow_town(w: &mut World) {
     if n > 0 && w.month % 60 == 0 {
         println!("  {} zoned {n} lots", w.date_string());
     }
+}
+
+#[derive(Default)]
+struct Steward {
+    /// Months in a row the tram lines have cost more than twice their fares.
+    trams_losing: u32,
+    /// When land was last bought, and whether a street has reached into it since.
+    bought: Option<u32>,
+    street_since_buy: bool,
+}
+
+fn steward_mayor(w: &mut World, st: &mut Steward) {
+    let l = w.ledger();
+    let income = l.income().max(1.0);
+    let trend = w.trend();
+    // Taxes: up when the money will run out within four years, down when
+    // there's a healthy surplus and a cushion.
+    if w.month % 6 == 0 {
+        let broke_soon = w.months_to_broke().is_some_and(|m| m < 48.0);
+        if broke_soon && w.tax_pct() < 16.0 {
+            w.adjust_tax(1.0);
+        } else if trend > 0.08 * income && w.money > 15000.0 && w.tax_pct() > 9.0 {
+            w.adjust_tax(-1.0);
+        } else if w.year() >= 1950 && trend > 0.0 && w.money > 30000.0 && w.tax_pct() > MIN_TAX_PCT {
+            // Money piling up: hand it back, which draws more people in.
+            w.adjust_tax(-1.0);
+        }
+    }
+    // A crisis: trim services first; borrow only while repayments stay
+    // small next to income, never to paper over a deficit that won't close.
+    if w.money < 1500.0 && trend < 0.0 {
+        if w.service_budget > 0.76 {
+            w.adjust_service_budget(-1);
+        }
+        if l.bonds < 0.08 * income && w.bond_refused().is_none() {
+            w.issue_bond();
+            println!("  {} borrowed $5,000", w.date_string());
+        }
+    }
+    if w.money > 10000.0 && trend > 0.0 && w.service_budget < 1.0 {
+        w.adjust_service_budget(1);
+    }
+    if w.money > 20000.0 && w.debt() > 0.0 {
+        w.repay_bond();
+    }
+    // Tram lines: once cars have taken the riders and the lines cost more
+    // than twice their fares for a year, take up the track that doesn't
+    // pay its way (a tile pays at about 150 riders).
+    if w.year() >= 1925 && l.tramways > 2.0 * l.fares + 10.0 {
+        st.trams_losing += 1;
+    } else {
+        st.trams_losing = 0;
+    }
+    if st.trams_losing >= 12 {
+        st.trams_losing = 0;
+        let dead: Vec<usize> = (0..N).filter(|&i| w.tiles[i].streetcar && w.tiles[i].kind == Kind::Road && w.tiles[i].riders < 120.0).collect();
+        if !dead.is_empty() {
+            let p = w.apply(Tool::RemoveRail, &dead);
+            println!("  {} took up {} tiles of tram track that didn't pay: ${:.0}", w.date_string(), p.ops.len(), p.cost);
+        }
+    }
+    if w.month % 3 == 0 {
+        steward_grow(w, st);
+    }
+    if w.month % 6 == 3 && w.era2() {
+        steward_unjam(w);
+    }
+}
+
+/// In the motor age: widen the streets that jam, a run at a time, busiest
+/// first, while the money lasts (keeping a reserve).
+fn steward_unjam(w: &mut World) {
+    const RESERVE: f64 = 6000.0;
+    let jammed = |w: &World, i: usize| matches!(w.tiles[i].kind, Kind::Road | Kind::Crossing) && !w.tiles[i].wide && w.tiles[i].congestion_factor() > 3.0;
+    let mut worst: Vec<usize> = (0..N).filter(|&i| jammed(w, i)).collect();
+    worst.sort_by(|&a, &b| w.tiles[b].vol.total_cmp(&w.tiles[a].vol));
+    let mut done = 0;
+    for i in worst {
+        if done >= 2 || w.money < RESERVE + 2000.0 {
+            break;
+        }
+        if !jammed(w, i) {
+            continue; // widened as part of an earlier run
+        }
+        // The run of narrow street through i, along whichever way the street goes.
+        let (x, y) = (i % W, i / W);
+        let horiz = (x > 0 && w.tiles[i - 1].kind.is_road()) || (x + 1 < W && w.tiles[i + 1].kind.is_road());
+        let step = |k: i32| if horiz { (x as i32 + k, y as i32) } else { (x as i32, y as i32 + k) };
+        let ok = |w: &World, (a, b): (i32, i32)| {
+            a >= 0 && b >= 0 && (a as usize) < W && (b as usize) < H && {
+                let j = at(a as usize, b as usize);
+                matches!(w.tiles[j].kind, Kind::Road | Kind::Crossing) && !w.tiles[j].wide && w.tiles[j].congestion_factor() > 1.3
+            }
+        };
+        let mut run = vec![i];
+        for dir in [-1i32, 1] {
+            let mut k = dir;
+            while run.len() < 12 && ok(w, step(k)) {
+                let (a, b) = step(k);
+                run.push(at(a as usize, b as usize));
+                k += dir;
+            }
+        }
+        let p = w.plan(Tool::Widen, &run);
+        // Not through a neighbourhood: a few families at most per run.
+        if p.ops.is_empty() || w.money - p.cost < RESERVE || p.displaced > 2 * run.len() as u32 {
+            continue;
+        }
+        let p = w.apply(Tool::Widen, &run);
+        println!("  {} widened {} jammed tiles: ${:.0}, displaced {}", w.date_string(), run.len(), p.cost, p.displaced);
+        done += 1;
+    }
+}
+
+/// Keep a few empty zoned lots of each kind ready (homes when they fill,
+/// mills when people want work, shops), laying streets into empty land
+/// and buying land when the frontage runs out.
+fn steward_grow(w: &mut World, st: &mut Steward) {
+    if w.money < 3000.0 {
+        return;
+    }
+    // Lots that can grow: zoned, empty and reached by the town's streets.
+    let empty_lots = |w: &World, z: Zone| (0..N).filter(|&i| w.tiles[i].kind == Kind::Lot(z) && !w.built(i) && w.tiles[i].connected).count();
+    let want = [
+        (Zone::Res, if w.stats.vacancy < 0.08 { 8usize } else { 0 }),
+        (Zone::Ind, if w.stats.unemployment > 0.06 || w.stats.jobs < w.stats.pop / 2 { 4 } else { 0 }),
+        (Zone::Com, 2),
+    ];
+    // Middle of the built town: new lots go as close to it as they can.
+    let built: Vec<usize> = (0..N).filter(|&i| w.tiles[i].building.is_some()).collect();
+    if built.is_empty() {
+        return;
+    }
+    let (cx, cy) = (built.iter().map(|i| i % W).sum::<usize>() / built.len(), built.iter().map(|i| i / W).sum::<usize>() / built.len());
+    let dist = |i: usize| (i % W).abs_diff(cx) + (i / W).abs_diff(cy);
+    // The tile straight on from a street's end is kept clear, so the
+    // street can be carried on into new land later.
+    let road_end = |w: &World, i: usize| {
+        let (x, y) = ((i % W) as i32, (i / W) as i32);
+        [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+            let (a, b) = (x + dx, y + dy);
+            let (c, d) = (x + 2 * dx, y + 2 * dy);
+            a >= 0 && b >= 0 && c >= 0 && d >= 0 && (c as usize) < W && (d as usize) < H
+                && w.tiles[at_raw(a, b)].kind.is_road()
+                && w.tiles[at_raw(c, d)].kind.is_road()
+        })
+    };
+    let mut front: Vec<usize> = (0..N)
+        .filter(|&i| w.tiles[i].kind == Kind::Empty && w.owns(i) && w.slope(i) <= 0.35 && !w.tiles[i].levee)
+        .filter(|&i| era_shift::sim::traffic::neighbors(i).any(|j| w.tiles[j].kind == Kind::Road && w.tiles[j].connected))
+        .filter(|&i| !road_end(w, i))
+        .collect();
+    front.sort_by_key(|&i| dist(i));
+    let mut zoned = 0;
+    for (z, n) in want {
+        let short = n.saturating_sub(empty_lots(w, z));
+        let mut k = 0;
+        let mut used = Vec::new();
+        for &i in &front {
+            if k >= short || w.money < 2500.0 {
+                break;
+            }
+            // Mills away from homes where there's a choice: the far half of the frontage.
+            if !w.apply(Tool::Zone(z), &[i]).ops.is_empty() {
+                k += 1;
+                used.push(i);
+            }
+        }
+        front.retain(|i| !used.contains(i));
+        zoned += k;
+    }
+    if zoned > 0 && w.month % 24 == 0 {
+        println!("  {} zoned {zoned} lots", w.date_string());
+    }
+    if front.len() >= 8 || w.money < 5000.0 {
+        return;
+    }
+    // New streets: from a connected road, straight on into empty land,
+    // with room for lots on both sides (not hugging another street).
+    let free = |w: &World, j: usize| w.tiles[j].kind == Kind::Empty && w.owns(j) && w.slope(j) <= 0.35 && !w.tiles[j].levee;
+    let mut starts: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Road && w.tiles[i].connected).collect();
+    starts.sort_by_key(|&i| dist(i));
+    for i in starts {
+        for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+            let line: Vec<usize> = (1..=10)
+                .map(|k| ((i % W) as i32 + dx * k, (i / W) as i32 + dy * k))
+                .take_while(|&(x, y)| x >= 1 && y >= 1 && (x as usize) < W - 1 && (y as usize) < H - 1)
+                .map(|(x, y)| at_raw(x, y))
+                .enumerate()
+                .take_while(|&(k, j)| {
+                    let (x, y) = (j % W, j / W);
+                    let side = if dx != 0 { [j - W, j + W] } else { [j - 1, j + 1] };
+                    let _ = (x, y);
+                    free(w, j) && (k == 0 || side.iter().all(|&s| !w.tiles[s].kind.is_road() && !w.tiles[s].kind.is_rail()))
+                })
+                .map(|(_, j)| j)
+                .collect();
+            if line.len() >= 6 {
+                let p = w.apply(Tool::Road, &line);
+                if !p.ops.is_empty() {
+                    println!("  {} laid a street of {} tiles: ${:.0}", w.date_string(), line.len(), p.cost);
+                    st.street_since_buy = true;
+                    return;
+                }
+            }
+        }
+    }
+    // No room left: buy the parcel the county will sell nearest the town,
+    // at most once in five years and only once the last one has a street.
+    use era_shift::sim::land;
+    let waited = st.bought.is_none_or(|m| w.month >= m + 60 && st.street_since_buy);
+    if waited && w.money > 9000.0 {
+        let best = (0..land::PW * land::PH)
+            .filter(|&p| w.land_refused(p).is_none())
+            .map(|p| (p, land::parcel_tiles(p).nth(8 * land::PARCEL + 8).unwrap()))
+            .min_by_key(|&(_, i)| dist(i));
+        if let Some((_, i)) = best {
+            let plan = w.plan(Tool::BuyLand, &[i]);
+            if !plan.ops.is_empty() && w.money - plan.cost > 6000.0 {
+                let c = w.apply(Tool::BuyLand, &[i]).cost;
+                println!("  {} bought land: ${c:.0}", w.date_string());
+                st.bought = Some(w.month);
+                st.street_since_buy = false;
+            }
+        }
+    }
+}
+
+fn at_raw(x: i32, y: i32) -> usize {
+    y as usize * W + x as usize
 }

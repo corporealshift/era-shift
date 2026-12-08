@@ -10,6 +10,8 @@ varying vec3 wn;
 varying flat float code;
 varying flat float seed;
 varying flat float seed_tree;
+/// Height of the instance's origin: the ground a building stands on.
+varying flat float base_y;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
@@ -69,6 +71,7 @@ void vertex() {
 	float inst = fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
 	seed = fract(UV.x + inst);
 	seed_tree = 0.02 + 0.96 * inst;
+	base_y = MODEL_MATRIX[3].y;
 }
 
 float hash2(vec2 p) {
@@ -138,6 +141,24 @@ vec2 bond(vec2 uv, vec2 size, float mortar) {
 	return vec2(1.0 - mx * my, hash2(cell + 3.1));
 }
 
+// Weather on a wall: a dirty band where it meets the ground (splash and
+// damp), faint rain streaks run down from ledges and sills, and soot
+// gathering under the eaves of old walls. `k` scales it (stucco and
+// concrete show it most).
+vec3 weather(vec3 c, vec2 uv, float k) {
+	if (abs(wn.y) > 0.5) {
+		return c;
+	}
+	float h = wp.y - base_y;
+	float foot = smoothstep(0.07, 0.0, h) * (0.65 + 0.35 * noise2(vec2(uv.x * 30.0, h * 40.0)));
+	c *= 1.0 - 0.22 * k * foot;
+	float streak = smoothstep(0.55, 0.9, noise2(vec2(uv.x * 45.0, uv.y * 1.3))) * (0.6 + 0.4 * noise2(uv * vec2(9.0, 3.0)));
+	c *= 1.0 - 0.12 * k * streak * detail(0.03);
+	// Broad patches where the wall has weathered unevenly.
+	c *= 0.94 + 0.12 * fbm2(uv * vec2(1.6, 2.4) + 5.0);
+	return c;
+}
+
 vec3 to_linear(vec3 c) {
 	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
@@ -198,9 +219,21 @@ void fragment() {
 		c = mix(g, rock, clamp(r, 0.0, 0.8));
 	} else if (code == DIRT) {
 		float n = fbm2(xz * 2.5);
-		c *= 0.82 + 0.34 * n;
-		float peb = noise2(xz * 55.0);
-		c = mix(c, c * 1.35, smoothstep(0.78, 0.9, peb) * detail(0.02));
+		c *= 0.84 + 0.3 * n;
+		// Darker damp ground in hollows, paler dry dust on the crown.
+		float damp = fbm2(xz * 0.9 + 17.0);
+		c = mix(c, c * vec3(0.72, 0.7, 0.68), smoothstep(0.55, 0.8, damp) * 0.6);
+		c = mix(c, c * vec3(1.12, 1.1, 1.04), smoothstep(0.45, 0.2, damp) * 0.5);
+		// Scattered small stones: a few per cell, each a round speck with a
+		// lit top and a shadowed foot.
+		vec2 pc = xz * 70.0;
+		vec2 pi = floor(pc);
+		vec2 pf = fract(pc) - 0.5 - (vec2(hash2(pi), hash2(pi + 9.7)) - 0.5) * 0.5;
+		float has = step(0.72, hash2(pi + 3.3));
+		float r = 0.16 + 0.14 * hash2(pi + 5.1);
+		float stone = has * smoothstep(r, r * 0.6, length(pf));
+		float d = detail(0.014);
+		c = mix(c, c * (0.75 + 0.6 * hash2(pi + 1.9)) * (1.0 + 0.4 * clamp(-pf.y / r, 0.0, 1.0)), stone * d);
 		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 14.0), detail(0.07));
 	} else if (code == SAND) {
 		float rip = sin(dot(xz, vec2(0.8, 0.6)) * 38.0 + noise2(xz * 3.0) * 6.0);
@@ -221,9 +254,25 @@ void fragment() {
 		c *= 0.86 + 0.24 * fbm2(xz * 4.0);
 		float g = noise2(xz * 80.0);
 		c *= mix(1.0, 0.8 + 0.4 * g, detail(0.012));
+		// Dark patches where it has been mended with tar.
+		float mend = fbm2(xz * 2.2 + 31.0);
+		c = mix(c, c * 0.7, smoothstep(0.64, 0.74, mend) * 0.7);
+		// Fine cracks, here and there.
+		float cr = abs(noise2(xz * 9.0 + 2.0) - 0.5);
+		c *= 1.0 - 0.22 * smoothstep(0.015, 0.0, cr) * smoothstep(0.6, 0.75, noise2(xz * 1.1 + 8.0)) * detail(0.04);
 	} else if (code == ASPHALT) {
 		c *= 0.88 + 0.2 * fbm2(xz * 1.7);
 		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 90.0), detail(0.01));
+		// Aggregate: pale stones in the black.
+		float agg = hash2(floor(xz * 160.0));
+		c = mix(c, c * 1.5, step(0.9, agg) * detail(0.008) * 0.6);
+		// Crack lines sealed with darker tar, and a few square patches.
+		float cr = abs(noise2(xz * 6.0 + 4.0) - 0.5);
+		c *= 1.0 - 0.35 * smoothstep(0.018, 0.0, cr) * smoothstep(0.45, 0.6, noise2(xz * 1.3)) * detail(0.04);
+		vec2 pg = floor(xz * 3.0);
+		vec2 pf = abs(fract(xz * 3.0) - 0.5);
+		float patch = step(0.9, hash2(pg + 7.0)) * step(max(pf.x, pf.y), 0.2 + 0.2 * hash2(pg));
+		c *= 1.0 - 0.18 * patch;
 		// Oil-darkened wheel paths.
 		rough = 0.7;
 	} else if (code == PAVING) {
@@ -245,15 +294,23 @@ void fragment() {
 		vec2 uv = wall_uv();
 		vec2 b = bond(uv, vec2(0.05, 0.017), 0.0035);
 		float d = detail(0.017);
-		c *= mix(1.0, 0.8 + 0.4 * b.y, d);
-		c = mix(c, vec3(0.42, 0.40, 0.36) * 0.55, b.x * d * 0.8);
+		// Each brick a little different, a few burnt dark (clinkers) and a
+		// few pale; the face of each brick mottled.
+		float t = 0.88 + 0.24 * b.y;
+		t *= b.y > 0.93 ? 0.68 : (b.y < 0.05 ? 1.18 : 1.0);
+		c *= mix(1.0, t, d);
+		c *= mix(1.0, 0.92 + 0.16 * noise2(uv * 220.0), detail(0.005));
+		// Lime mortar, a shade back from the face.
+		c = mix(c, vec3(0.36, 0.34, 0.31) * 0.62, b.x * d * 0.75);
 		c *= 0.9 + 0.2 * fbm2(uv * 3.0);
+		c = weather(c, uv, 1.0);
 	} else if (code == SIDING) {
 		vec2 uv = wall_uv();
 		float p = fract(uv.y / 0.02);
 		float d = detail(0.02);
 		c *= mix(1.0, 0.72 + 0.28 * smoothstep(0.0, 0.25, p) + 0.06 * p, d);
 		c *= 0.95 + 0.08 * noise2(uv * vec2(4.0, 50.0));
+		c = weather(c, uv, 0.6);
 	} else if (code == STONE) {
 		vec2 uv = wall_uv();
 		vec2 b = bond(uv, vec2(0.08, 0.04), 0.004);
@@ -261,11 +318,13 @@ void fragment() {
 		c *= mix(1.0, 0.82 + 0.34 * b.y, d);
 		c = mix(c, c * 0.62, b.x * d);
 		c *= 0.9 + 0.2 * noise2(uv * 30.0);
+		c = weather(c, uv, 0.9);
 	} else if (code == STUCCO) {
 		vec2 uv = wall_uv();
 		c *= 0.92 + 0.12 * fbm2(uv * 9.0) + 0.04 * noise2(uv * 60.0) * detail(0.02);
 		// Weathering streaks below the eaves.
 		c *= 1.0 - 0.08 * smoothstep(0.3, 0.9, noise2(vec2(uv.x * 25.0, uv.y * 2.0)));
+		c = weather(c, uv, 1.2);
 	} else if (code == SHINGLE || code == SLATE || code == TILE) {
 		vec2 t = length(wn.xz) > 0.05 ? normalize(vec2(-wn.z, wn.x)) : vec2(1.0, 0.0);
 		vec2 uv = vec2(dot(xz, t), wp.y / max(length(wn.xz), 0.3));
@@ -370,6 +429,7 @@ void fragment() {
 		vec2 f = abs(fract(uv / vec2(0.25, 0.2)) - 0.5);
 		float seam = smoothstep(0.495, 0.5, max(f.x, f.y));
 		c *= 1.0 - 0.18 * seam * detail(0.1);
+		c = weather(c, uv, 1.3);
 	} else if (code == BALLAST) {
 		float g = noise2(xz * 70.0);
 		c *= mix(1.0, 0.7 + 0.6 * g, detail(0.012));

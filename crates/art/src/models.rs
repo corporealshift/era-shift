@@ -382,7 +382,7 @@ impl Model {
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Prop(k) => prop(&mut m, k),
             Model::Plinth => {
-                let stone = rgb(0.58, 0.54, 0.48);
+                let stone = with(rgb(0.58, 0.54, 0.48), mat::STONE);
                 m.cuboid(
                     v(-0.47, 0.0, -0.47),
                     v(0.47, 1.0, 0.47),
@@ -1451,7 +1451,7 @@ fn courtyard_apartment(m: &mut Mesh, var: u8, lvl: u8) {
         rgb(0.52, 0.30, 0.24),
         rgb(0.70, 0.58, 0.44),
     ][var as usize % 4];
-    let stone = rgb(0.86, 0.82, 0.72);
+    let stone = with(rgb(0.86, 0.82, 0.72), mat::STONE);
     let floors = 2 + lvl as usize;
     let fh = 0.16;
     let h = fh * floors as f32;
@@ -2253,7 +2253,7 @@ fn park(m: &mut Mesh) {
 }
 
 fn hospital(m: &mut Mesh) {
-    let wall = rgb(0.90, 0.88, 0.82);
+    let wall = with(rgb(0.90, 0.88, 0.82), mat::STUCCO);
     let roof = rgb(0.40, 0.42, 0.45);
     // Central block and two wings
     m.cuboid(v(-0.16, 0.0, -0.3), v(0.16, 0.5, 0.26), wall, roof);
@@ -2472,7 +2472,7 @@ fn fairground(m: &mut Mesh) {
 }
 
 fn asylum(m: &mut Mesh) {
-    let stone = rgb(0.58, 0.55, 0.50);
+    let stone = with(rgb(0.58, 0.55, 0.50), mat::STONE);
     let roof = SLATE;
     // Kirkbride plan: central tower block with stepped wings, behind a wall
     m.cuboid(v(-0.12, 0.0, -0.3), v(0.12, 0.46, 0.1), stone, roof);
@@ -2515,7 +2515,7 @@ fn asylum(m: &mut Mesh) {
 }
 
 fn depot(m: &mut Mesh) {
-    let wall = rgb(0.72, 0.55, 0.38);
+    let wall = with(rgb(0.72, 0.55, 0.38), mat::BRICK);
     let roof = rgb(0.25, 0.38, 0.30);
     m.cuboid(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), wall, wall);
     m.windows(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), 1, 5, 2, WINDOW);
@@ -2556,7 +2556,7 @@ fn police(m: &mut Mesh) {
 }
 
 fn fire_station(m: &mut Mesh) {
-    let brick = rgb(0.68, 0.22, 0.16);
+    let brick = with(rgb(0.68, 0.22, 0.16), mat::BRICK);
     let (x0, z0, x1, z1) = (-0.4, -0.32, 0.2, 0.26);
     let h = 0.4;
     m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
@@ -2644,7 +2644,7 @@ fn college(m: &mut Mesh) {
 
 fn port(m: &mut Mesh) {
     // Warehouse at the back, pier reaching out over the water in front.
-    let wall = rgb(0.56, 0.42, 0.30);
+    let wall = with(rgb(0.56, 0.42, 0.30), mat::BRICK);
     m.cuboid(v(-0.44, 0.0, -0.46), v(0.44, 0.28, -0.06), wall, wall);
     m.gable(
         -0.46,
@@ -3180,7 +3180,7 @@ fn ruin(m: &mut Mesh, k: u8) {
         1 => (0.34, 0.3, 0.62),
         _ => (0.44, 0.34, 0.42),
     };
-    let brick = rgb(0.36, 0.22, 0.18);
+    let brick = with(rgb(0.36, 0.22, 0.18), mat::BRICK);
     let soot = rgb(0.10, 0.09, 0.09);
     let t = 0.035;
     m.block(v(-hx, 0.0, -hz), v(hx, 0.02, hz), rgb(0.16, 0.14, 0.13)); // ash floor
@@ -5330,7 +5330,7 @@ fn estate_revival(m: &mut Mesh, var: u8, l: u8) {
     if var == 2 {
         // Tudor revival: stucco and dark half-timber under steep slate
         // gables, a big stone chimney, leaded windows.
-        let wall = rgb(0.90, 0.86, 0.76);
+        let wall = with(rgb(0.90, 0.86, 0.76), mat::STUCCO);
         let beam_c = DARK_WOOD;
         let roof = SLATE;
         m.cuboid(v(-0.6, 0.0, -0.3), v(0.3, h, 0.02), wall, wall);
@@ -5359,7 +5359,7 @@ fn estate_revival(m: &mut Mesh, var: u8, l: u8) {
     } else {
         // Spanish colonial revival: white stucco, low terracotta roofs, an
         // arcaded loggia, a tower with a tiled cap.
-        let wall = rgb(0.95, 0.93, 0.88);
+        let wall = with(rgb(0.95, 0.93, 0.88), mat::STUCCO);
         let roof = TERRACOTTA;
         m.cuboid(v(-0.62, 0.0, -0.3), v(0.4, h * 0.8, 0.0), wall, wall);
         m.windows(v(-0.62, 0.0, -0.3), v(0.4, h * 0.8, 0.0), 2, 6, 2, WINDOW);

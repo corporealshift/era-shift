@@ -33,6 +33,18 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Better textures** (Kyle: "better textures maybe?"; screenshots
+  177-180). All procedural in the surface shader, no image files. Ten
+  buildings that were flat colour (fire station, hospital, asylum, depot,
+  port warehouse, courtyard flats, estate houses, ruins, one more) now
+  carry brick, stone or stucco. Brick: calmer per-brick tones, dark
+  clinkers and pale bricks, mottled faces, lime mortar. Every masonry,
+  stucco, siding and concrete wall weathers: rain streaks from ledges,
+  uneven patches, a dirty band at the foot. Dirt roads: scattered small
+  stones instead of pale blotches, damp hollows, a dry crown. Macadam:
+  tar-mended patches, a few fine cracks. Asphalt: pale aggregate up
+  close, sealed cracks, the odd square repair. Roofs and grass were
+  already patterned and stay as they were.
 - **Towers and offices take more lots** (Kyle: "taller buildings should
   also take up more squares. like the skyscraper looks weirdly skinny
   adjacent to a house"; screenshots 174-176). A tower or office now

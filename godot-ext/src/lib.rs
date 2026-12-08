@@ -635,6 +635,10 @@ pub struct EraCity {
     free_dozer: bool,
     free_pts: Vec<[f32; 2]>,
     free_traffic: era_art::freetraffic::FreeTraffic,
+    /// `--free-selftest`: the frame of the scripted free-world run, and
+    /// what it has seen (segments, money) at each step.
+    free_selftest: Option<u32>,
+    free_seen: Vec<(usize, f64)>,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
     /// `--dense`: the townhouses, garden apartments, towers and offices.
@@ -795,6 +799,8 @@ impl INode3D for EraCity {
             free_dozer: false,
             free_pts: Vec::new(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
+            free_selftest: None,
+            free_seen: Vec::new(),
             later_gallery: false,
             dense_gallery: false,
             tour_speed: 1,
@@ -873,7 +879,11 @@ impl INode3D for EraCity {
         // --free: a free-world valley for this seed (stage 3), or the one
         // in a free-world save given to --load; --save-free PATH saves it.
         let free_save = arg("--load").and_then(|p| std::fs::read(p).ok()).filter(|b| b.starts_with(b"ERA-SHIFT FREE"));
-        if args.iter().any(|a| a == "--free") || free_save.is_some() {
+        if args.iter().any(|a| a == "--free-selftest") {
+            self.free_selftest = Some(0);
+            self.scripted = true;
+        }
+        if args.iter().any(|a| a == "--free" || a == "--free-selftest") || free_save.is_some() {
             let mut map = match free_save.as_deref().map(era_world::game::Game::decode) {
                 Some(Ok(m)) => m,
                 Some(Err(e)) => {
@@ -1786,7 +1796,72 @@ impl EraCity {
 
     /// Scripted game start driven only by input events: depot, streets and
     /// homes placed by mouse drags, overlay by key, speed by clicking the HUD.
+    /// The point on screen showing a point of the free world's ground.
+    fn free_screen(&self, p: [f32; 2]) -> Vector2 {
+        let y = self.free.as_ref().map(|g| era_art::freeworld::surface_y(&g.map, p[0], p[1])).unwrap_or(0.0);
+        self.camera.as_ref().map(|c| c.unproject_position(Vector3::new(p[0], y, p[1]))).unwrap_or(Vector2::ZERO)
+    }
+
+    fn free_click(&mut self, p: [f32; 2], shift: bool) {
+        let at = self.free_screen(p);
+        let mut m = InputEventMouseMotion::new_gd();
+        m.set_position(at);
+        m.set_global_position(at);
+        self.push(m.upcast());
+        for pressed in [true, false] {
+            let mut b = InputEventMouseButton::new_gd();
+            b.set_button_index(MouseButton::LEFT);
+            b.set_position(at);
+            b.set_global_position(at);
+            b.set_shift_pressed(shift);
+            b.set_pressed(pressed);
+            self.push(b.upcast());
+        }
+    }
+
+    /// Scripted use of the free world's drawing tool, by input events
+    /// only: a street on from the road's end, a bent one on from there,
+    /// then bulldozing the first. Prints what happened and quits.
+    fn free_selftest_step(&mut self) {
+        let Some(f) = self.free_selftest else { return };
+        self.free_selftest = Some(f + 1);
+        let Some(g) = &self.free else { return };
+        let end = g.map.road[1];
+        let seen = (g.net.segs.len(), g.money);
+        self.target = Vector3::new(end[0] + 4.0, era_art::freeworld::surface_y(&g.map, end[0] + 4.0, end[1] - 3.0), end[1] - 3.0);
+        (self.yaw, self.pitch, self.dist) = (0.3, 1.1, 22.0);
+        let pt = |dx: f32, dz: f32| [end[0] + dx, end[1] + dz];
+        match f {
+            10 => self.free_seen.push(seen),
+            12 => self.push_key(Key::KEY_2),
+            14 => self.free_click(pt(0.0, 0.0), false),
+            16 => self.free_click(pt(10.0, 0.0), false),
+            20 => self.free_seen.push(seen),
+            22 => self.free_click(pt(13.0, -4.0), true),
+            24 => self.free_click(pt(10.0, -9.0), false),
+            28 => self.free_seen.push(seen),
+            30 => self.push_key(Key::X),
+            32 => self.free_click(pt(5.0, 0.0), false),
+            36 => self.free_seen.push(seen),
+            38 => {
+                let s = &self.free_seen;
+                let ok = [
+                    ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
+                    ("a bent street on from it (over the railway: a level crossing)", s[2].0 == s[1].0 + 3 && s[2].1 < s[1].1),
+                    ("bulldozed the first", s[3].0 == s[2].0 - 1 && s[3].1 > s[2].1),
+                ];
+                for (what, pass) in ok {
+                    godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
+                }
+                godot_print!("[free-selftest] seen {:?}", self.free_seen);
+                self.base().get_tree().quit();
+            }
+            _ => {}
+        }
+    }
+
     fn selftest_step(&mut self) {
+        self.free_selftest_step();
         let Some(f) = self.selftest else { return };
         self.selftest = Some(f + 1);
         self.target = Vector3::new(OX as f32 + 30.0, 0.0, OY as f32 + 28.0);
@@ -3324,7 +3399,12 @@ impl EraCity {
     /// The way being drawn, from its start (through a bend) to the point
     /// under the cursor.
     fn free_curve(&self) -> Option<era_world::geom::Bez> {
-        let end = self.free_snap(self.free_hover?);
+        self.free_curve_to(self.free_hover?)
+    }
+
+    /// The way being drawn, ending at p (snapped).
+    fn free_curve_to(&self, p: [f32; 2]) -> Option<era_world::geom::Bez> {
+        let end = self.free_snap(p);
         match self.free_pts.as_slice() {
             [a] => Some(era_world::geom::straight(*a, end)),
             [a, via] => Some(era_world::geom::bent(*a, *via, end)),
@@ -3384,7 +3464,7 @@ impl EraCity {
                 self.free_pts.push(p);
             } else if mb.is_shift_pressed() && self.free_pts.len() == 1 {
                 self.free_pts.push(p);
-            } else if let Some(b) = self.free_curve() {
+            } else if let Some(b) = self.free_curve_to(p) {
                 let (way, raised) = (self.free_way, self.free_raised);
                 let plan = self.free.as_mut().map(|g| g.build_way(&b, way, raised)).unwrap_or_default();
                 match plan.problem {

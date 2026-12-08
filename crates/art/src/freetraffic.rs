@@ -140,8 +140,21 @@ impl FreeTraffic {
                 self.vehicles.swap_remove(k);
             }
         }
+        // Keep a gap: a vehicle with another just ahead in its lane waits.
+        let held: Vec<bool> = (0..self.vehicles.len())
+            .map(|k| {
+                let v = &self.vehicles[k];
+                v.turning.is_none()
+                    && self.vehicles.iter().enumerate().any(|(j, o)| {
+                        let gap = if v.kind == Kind::Train || o.kind == Kind::Train { 2.6 } else { 0.42 };
+                        j != k && o.turning.is_none() && o.seg == v.seg && o.fwd == v.fwd && o.lane == v.lane && o.s > v.s && o.s - v.s < gap
+                    })
+            })
+            .collect();
         for k in 0..self.vehicles.len() {
-            self.step(g, k, dt);
+            if !held[k] {
+                self.step(g, k, dt);
+            }
         }
     }
 

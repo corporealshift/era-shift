@@ -452,6 +452,39 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: denser later housing and offices (8 Dec 2026)
+
+Part 2 of "arrivals + density". Four new building kinds:
+
+| Kind | Holds | From | Where |
+|---|---|---|---|
+| Townhouse | 20 | motor age | land value >= 0.6; what rowhouses renew into (was detached houses) |
+| Garden apartments | 44 | 1945 | land value >= 0.65, car-ready |
+| Apartment tower | 160 | 1970 | land value >= 0.8, car-ready |
+| Office building | 120 jobs | 1970 | commercial lots, land value >= 0.7, while the town is short of jobs |
+
+- Offices' jobs don't depend on shoppers nearby (they serve the region),
+  and they don't count as shop space in commercial demand. From 1970
+  half-empty stores on dear land are rebuilt as offices (2 a month at
+  most) while the town is short of jobs. `office_need()` feeds growth,
+  that infill, and the Shops bar of the demand meter.
+- Detached houses keep the cheaper land: a first try with townhouses from
+  0.45 replaced 260 of 305 detached houses in seed 3, so the threshold
+  went up to 0.6.
+- Land value now keeps rising with town size past 2,500 people (+0.15 by
+  12,500), so a growing town has more land dear enough for towers.
+- Towers and offices don't merge; garden apartments and townhouses do.
+  Towers count 1.5 for crowding (lowering land value next door).
+- Steward to 2020, 5 seeds: 3,788-5,483 people (was 2,485-2,937), all
+  survive. Seed 3: 91 detached houses, 39 townhouses, 5 garden blocks,
+  9 towers, 5 offices.
+- What caps it now is mainly land use by the scripted mayor: about 530
+  lots on 2,300 owned tiles, one parcel bought. Making the script zone
+  homes on demand spread land value thin (fewer towers) and was dropped.
+- Traffic: roads over twice their free travel time went from 35% (old
+  game, 2,600 people) to 41% (seed 3, 3,900) and 56% (seed 4, 5,500).
+  Traffic was left for later.
+
 ## Done: arrivals that scale with the town (8 Dec 2026)
 
 Kyle picked "arrivals + density" from the population findings (towns

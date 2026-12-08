@@ -191,6 +191,10 @@ fn building_color(k: BKind) -> Color {
         BKind::Store => Color::new(0.48, 0.64, 0.88, 1.0),
         BKind::Farm => Color::new(0.82, 0.68, 0.36, 1.0),
         BKind::Cottage => Color::new(0.90, 0.80, 0.62, 1.0),
+        BKind::Townhouse => Color::new(0.78, 0.55, 0.42, 1.0),
+        BKind::Garden => Color::new(0.80, 0.74, 0.60, 1.0),
+        BKind::Tower => Color::new(0.70, 0.72, 0.74, 1.0),
+        BKind::Office => Color::new(0.40, 0.55, 0.70, 1.0),
     }
 }
 

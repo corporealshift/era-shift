@@ -88,7 +88,7 @@ impl World {
             if let Some(b) = &t.building {
                 match b.kind.zone() {
                     Zone::Ind => ind_jobs += t.eff_jobs as f32,
-                    Zone::Com if !b.abandoned => com_cap += b.cap as f32,
+                    Zone::Com if !b.abandoned && b.kind.is_shop() => com_cap += b.cap as f32,
                     _ => {}
                 }
             } else if let Kind::Lot(z) = t.kind
@@ -115,7 +115,8 @@ impl World {
             .sum();
         let homes = (self.housing_demand - empty[0] * BKind::Cottage.capacity() as f32 - spare * 0.5) / 30.0;
         // Shops: about one shop place per eight people.
-        let shops = ((pop * 0.12 - com_cap) / 10.0 - empty[1]) / 4.0;
+        // From 1970 the town's shortage of jobs counts too (offices).
+        let shops = (((pop * 0.12 - com_cap) / 10.0).max(self.office_need()) - empty[1]) / 4.0;
         // Mills: people out of work (and a few more) against open jobs.
         let mut mills = (((pop - employed) + 20.0 + pop * 0.05 - open) / 40.0 - empty[2]) / 4.0;
         if ind_jobs > pop * 1.3 + 40.0 {

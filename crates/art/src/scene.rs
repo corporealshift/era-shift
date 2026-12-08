@@ -117,6 +117,9 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Cottage if b.suburb => Model::Suburban(variant(i), l),
                 BKind::Cottage => Model::Cottage(variant(i), l),
                 BKind::Apartment => Model::Apartment(variant(i), l),
+                BKind::Townhouse => Model::Rowhouse(variant(i), l),
+                BKind::Garden | BKind::Tower => Model::Block(0, variant(i) % crate::models::LATER_VARIANTS, l),
+                BKind::Office => Model::Retail(0, variant(i) % crate::models::LATER_VARIANTS, l),
                 BKind::Mill => Model::Mill(variant(i) % WORKS_VARIANTS, l),
                 BKind::Factory => Model::Factory(variant(i) % WORKS_VARIANTS, l),
                 BKind::Shop => Model::Shop(variant(i), l),
@@ -283,6 +286,10 @@ pub fn building_height(k: BKind, level: u8) -> f32 {
         BKind::Mill | BKind::Factory => 0.35 + 0.1 * l,
         BKind::Shop | BKind::Store => 0.25 + 0.1 * l,
         BKind::Farm => 0.3,
+        BKind::Townhouse => 0.3 + 0.08 * l,
+        BKind::Garden => 0.4 + 0.1 * l,
+        BKind::Tower => 1.6 + 0.6 * l,
+        BKind::Office => 1.2 + 0.5 * l,
     }
 }
 

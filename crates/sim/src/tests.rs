@@ -718,7 +718,7 @@ fn rail_era_buildings_are_rebuilt_only_on_car_ready_lots() {
         w.renewal();
     }
     assert_eq!(w.tiles[a].building.as_ref().unwrap().kind, BKind::Rowhouse, "narrow-street lot stays");
-    assert_eq!(w.tiles[b].building.as_ref().unwrap().kind, BKind::Detached, "car-ready lot renews");
+    assert_eq!(w.tiles[b].building.as_ref().unwrap().kind, BKind::Townhouse, "car-ready lot renews into townhouses");
     assert_eq!(w.renewed_total, 1);
 }
 
@@ -2354,4 +2354,28 @@ fn dense_housing_lowers_neighbouring_land_value_but_shops_do_not() {
     let shop = lv_beside(BKind::Shop);
     assert!(tenement < cottage - 0.02, "a tenement next door: {cottage} -> {tenement}");
     assert!(shop >= cottage, "a shop next door doesn't hurt: {cottage} vs {shop}");
+}
+
+#[test]
+fn later_eras_build_denser_homes_and_offices_on_dear_land() {
+    let mut w = World::new(5);
+    let i = at(8, 33);
+    w.tiles[at(8, 31)].kind = Kind::Parking; // car-ready
+    let pick = |w: &mut World, year: i32, lv: f32| {
+        w.month = ((year - 1885) * 12) as u32;
+        w.tiles[i].land_value = lv;
+        w.tiles[i].desir = 0.6;
+        w.home_for(i, true)
+    };
+    assert_eq!(pick(&mut w, 1930, 0.3), BKind::Detached);
+    assert_eq!(pick(&mut w, 1930, 0.62), BKind::Apartment);
+    assert_eq!(pick(&mut w, 1950, 0.7), BKind::Garden);
+    assert_eq!(pick(&mut w, 1960, 0.9), BKind::Garden, "no towers before 1970");
+    assert_eq!(pick(&mut w, 1975, 0.9), BKind::Tower);
+    w.tiles[at(8, 31)].kind = Kind::Empty; // not car-ready: townhouses
+    assert_eq!(pick(&mut w, 1975, 0.9), BKind::Townhouse);
+    // Offices: dense jobs that don't hang on shoppers.
+    assert!(BKind::Office.capacity() > 5 * BKind::Store.capacity());
+    assert!(!BKind::Office.is_shop() && BKind::Store.is_shop());
+    assert_eq!(BKind::Office.zone(), Zone::Com);
 }

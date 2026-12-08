@@ -109,14 +109,23 @@ pub enum BKind {
     Farm,
     /// A small house on a big lot: how a young town lives (see `density`).
     Cottage,
+    /// Terraced townhouses: what old rowhouse streets renew into.
+    Townhouse,
+    /// Postwar garden apartments: walk-up blocks set in lawns and parking.
+    Garden,
+    /// A modern apartment tower, on the dearest land.
+    Tower,
+    /// A modern office building: dense jobs on commercial land.
+    Office,
 }
 
 impl BKind {
     pub fn zone(self) -> Zone {
         match self {
             BKind::Rowhouse | BKind::Tenement | BKind::Detached | BKind::Apartment | BKind::Cottage => Zone::Res,
+            BKind::Townhouse | BKind::Garden | BKind::Tower => Zone::Res,
             BKind::Mill | BKind::Factory => Zone::Ind,
-            BKind::Shop | BKind::Store => Zone::Com,
+            BKind::Shop | BKind::Store | BKind::Office => Zone::Com,
             BKind::Farm => Zone::Farm,
         }
     }
@@ -132,19 +141,26 @@ impl BKind {
             BKind::Store => 16,
             BKind::Farm => 8,
             BKind::Cottage => 6,
+            BKind::Townhouse => 20,
+            BKind::Garden => 44,
+            BKind::Tower => 160,
+            BKind::Office => 120,
         }
     }
     /// The era whose style this building is built in.
     pub fn era(self) -> Era {
         match self {
             BKind::Rowhouse | BKind::Tenement | BKind::Mill | BKind::Shop | BKind::Farm | BKind::Cottage => Era::Rail,
-            BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store => Era::Motor,
+            BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store | BKind::Townhouse => Era::Motor,
+            BKind::Garden => Era::Postwar,
+            BKind::Tower | BKind::Office => Era::Modern,
         }
     }
     /// What this building becomes when its lot is redeveloped in the next era.
     pub fn successor(self) -> Option<BKind> {
         match self {
-            BKind::Rowhouse | BKind::Cottage => Some(BKind::Detached),
+            BKind::Rowhouse => Some(BKind::Townhouse),
+            BKind::Cottage => Some(BKind::Detached),
             BKind::Tenement => Some(BKind::Apartment),
             BKind::Mill => Some(BKind::Factory),
             BKind::Shop => Some(BKind::Store),
@@ -167,7 +183,15 @@ impl BKind {
             BKind::Store => "Store",
             BKind::Farm => "Farm",
             BKind::Cottage => "Cottage",
+            BKind::Townhouse => "Townhouse",
+            BKind::Garden => "Garden apartments",
+            BKind::Tower => "Apartment tower",
+            BKind::Office => "Office building",
         }
+    }
+    /// A shop or store: its jobs come from shoppers. Offices aren't.
+    pub fn is_shop(self) -> bool {
+        matches!(self, BKind::Shop | BKind::Store)
     }
 }
 
@@ -2061,7 +2085,7 @@ impl World {
                         if let Some(bj) = &self.tiles[j].building {
                             match bj.kind.zone() {
                                 Zone::Res => people += bj.occ as f32,
-                                Zone::Com if !bj.abandoned => shops += bj.cap as f32,
+                                Zone::Com if !bj.abandoned && bj.kind.is_shop() => shops += bj.cap as f32,
                                 _ => {}
                             }
                         }
@@ -2072,6 +2096,12 @@ impl World {
                     // Market day: farm families come to town to shop.
                     people += self.farm_shoppers(i);
                     let b = self.tiles[i].building.as_ref().unwrap();
+                    if b.kind == BKind::Office {
+                        // Offices serve the region, not the street.
+                        let jobs = if self.tiles[i].connected { b.cap as f32 * (0.5 + 0.5 * b.condition) * econ } else { 0.0 };
+                        self.tiles[i].eff_jobs = jobs.round() as u16;
+                        continue;
+                    }
                     let demand = (people / (shops * 5.0).max(1.0)).min(1.0) * econ;
                     let appeal = (0.4 + self.tiles[i].desir).clamp(0.0, 1.0);
                     let jobs = if self.tiles[i].connected { b.cap as f32 * demand * appeal } else { 0.0 };
@@ -2624,7 +2654,7 @@ impl World {
             .tiles
             .iter()
             .filter_map(|t| t.building.as_ref())
-            .filter(|b| b.kind.zone() == Zone::Com && !b.abandoned)
+            .filter(|b| b.kind.is_shop() && !b.abandoned)
             .map(|b| b.cap as f32)
             .sum();
         let open = jobs - employed;
@@ -2634,6 +2664,7 @@ impl World {
             ind_n = 0;
         }
         let mut com_n = ((pop * 0.12 - com_cap) / 10.0).ceil() as i32;
+        let mut off_n = self.office_need().ceil() as i32;
         let ts = self.truck_share();
         let rail = self.rail_reach();
         let depots: Vec<usize> = (0..N)
@@ -2660,6 +2691,10 @@ impl World {
                     }
                     ind_n -= 1;
                     if era2 { BKind::Factory } else { BKind::Mill }
+                }
+                Zone::Com if off_n > 0 && self.tiles[i].land_value >= density::LV_OFFICE => {
+                    off_n -= 1;
+                    BKind::Office
                 }
                 Zone::Com if com_n > 0 => {
                     com_n -= 1;

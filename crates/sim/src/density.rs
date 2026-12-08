@@ -19,6 +19,16 @@ pub const LV_ROWHOUSE: f32 = 0.35;
 /// ... tenements (rail era) or apartment blocks (motor age).
 pub const LV_TENEMENT: f32 = 0.65;
 pub const LV_APARTMENT: f32 = 0.6;
+/// Townhouses (motor age on): where detached houses would waste dear land.
+pub const LV_TOWNHOUSE: f32 = 0.6;
+/// Garden apartments (from 1945), on car-ready land.
+pub const LV_GARDEN: f32 = 0.65;
+/// Apartment towers (from 1970), on the dearest car-ready land.
+pub const LV_TOWER: f32 = 0.8;
+/// Office buildings (from 1970) on commercial land this dear.
+pub const LV_OFFICE: f32 = 0.7;
+/// Stores rebuilt as offices a month, at most.
+pub const OFFICE_INFILL_MAX: u32 = 2;
 /// Streetcar suburbs: houses built along a tram line out of walking reach
 /// of the depot and the mills (from 1888, the electric streetcar) hold more
 /// people than a cottage, pay more in tax, and keep their low density (deed
@@ -47,7 +57,9 @@ impl World {
             .filter(|&i| (self.tiles[i].kind == Kind::Depot && rail[i].is_some()) || self.tiles[i].kind == Kind::Service(SKind::RailYard))
             .collect();
         let pop = self.population() as f32;
-        let town = 0.2 * (pop / 2500.0).min(1.0);
+        // A bigger town makes all its land dearer; past 2,500 people more
+        // slowly, up to 0.15 more by 12,500.
+        let town = 0.2 * (pop / 2500.0).min(1.0) + 0.15 * ((pop - 2500.0) / 10000.0).clamp(0.0, 1.0);
         // Jobs going begging: builders put up workers' housing by the mills.
         let jobs: f32 = self.tiles.iter().map(|t| t.eff_jobs as f32).sum();
         let employed: f32 = self
@@ -134,7 +146,19 @@ impl World {
         // Nobody builds denser where nobody wants to live.
         let lv = if t.desir < 0.35 { t.land_value.min(LV_ROWHOUSE - 0.01) } else { t.land_value };
         if motor {
-            if lv >= LV_APARTMENT && self.car_ready(i) { BKind::Apartment } else { BKind::Detached }
+            let era = self.era();
+            let car = self.car_ready(i);
+            if era >= Era::Modern && lv >= LV_TOWER && car {
+                BKind::Tower
+            } else if era >= Era::Postwar && lv >= LV_GARDEN && car {
+                BKind::Garden
+            } else if lv >= LV_APARTMENT && car {
+                BKind::Apartment
+            } else if lv >= LV_TOWNHOUSE {
+                BKind::Townhouse
+            } else {
+                BKind::Detached
+            }
         } else if lv >= LV_TENEMENT {
             BKind::Tenement
         } else if lv >= LV_ROWHOUSE {
@@ -146,7 +170,49 @@ impl World {
 
     /// Infill: full, well-kept homes on land that has grown valuable are
     /// replaced by denser ones while people are looking for homes.
+    /// Jobs the town is short of, in office-building terms: people out of
+    /// work (and some slack for growth) less the jobs going begging.
+    pub fn office_need(&self) -> f32 {
+        if self.era() < Era::Modern {
+            return 0.0;
+        }
+        let pop = self.population() as f32;
+        let jobs: f32 = self.tiles.iter().map(|t| t.eff_jobs as f32).sum();
+        let employed: f32 = self.tiles.iter().map(|t| t.employed as f32).sum();
+        ((pop - employed) + pop * 0.05 - (jobs - employed)) / BKind::Office.capacity() as f32
+    }
+
+    /// From 1970, half-empty stores on dear land are rebuilt as offices
+    /// while the town is short of jobs.
+    fn office_infill(&mut self) {
+        let mut need = self.office_need();
+        let mut n = 0;
+        for i in 0..N {
+            if need < 0.5 || n >= OFFICE_INFILL_MAX {
+                break;
+            }
+            let t = &self.tiles[i];
+            let Some(b) = &t.building else { continue };
+            if !b.kind.is_shop() || b.wide > 0 || b.fire > 0 || b.ruin || t.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) {
+                continue;
+            }
+            if self.rand() > INFILL_P {
+                continue;
+            }
+            let mut nb = Building::new(BKind::Office);
+            nb.style = self.style_now();
+            self.tiles[i].building = Some(nb);
+            need -= 1.0;
+            n += 1;
+        }
+        if n > 0 {
+            self.infill_total += n;
+            self.say(&format!("Offices are going up: {n} half-empty {} rebuilt as office buildings.", plural("store", n as usize)));
+        }
+    }
+
     pub(crate) fn densify(&mut self) {
+        self.office_infill();
         // People are looking for homes: unmet demand, or a town almost full.
         if self.housing_demand < 5.0 && self.stats.vacancy > 0.05 {
             return;

@@ -187,6 +187,9 @@ fn ignition_base(k: BKind) -> f32 {
         BKind::Apartment => 0.00008, // fireproof concrete and steel
         BKind::Farm => 0.00006,      // a barn fire now and then
         BKind::Cottage => 0.00007,
+        BKind::Townhouse => 0.00008,
+        BKind::Garden => 0.00006,
+        BKind::Tower | BKind::Office => 0.00005, // sprinklers and fire stairs
     }
 }
 
@@ -200,6 +203,9 @@ fn combustible(k: BKind) -> f32 {
         BKind::Apartment => 0.25,
         BKind::Farm => 0.5,
         BKind::Cottage => 0.4,
+        BKind::Townhouse => 0.35,
+        BKind::Garden => 0.25,
+        BKind::Tower | BKind::Office => 0.15,
     }
 }
 

@@ -43,7 +43,7 @@ pub const MERGE_AGE: u32 = 48;
 
 /// Kinds that merge: the town's dense, busy buildings.
 pub fn mergeable(k: BKind) -> bool {
-    k != BKind::Farm
+    !matches!(k, BKind::Farm | BKind::Tower | BKind::Office)
 }
 
 /// Houses that grow by wealth into villas rather than by density.
@@ -63,7 +63,9 @@ pub fn wide_name(k: BKind) -> &'static str {
         BKind::Apartment => "Apartment court",
         BKind::Cottage => "Villa",
         BKind::Detached => "Estate house",
-        BKind::Farm => k.name(),
+        BKind::Townhouse => "Townhouse terrace",
+        BKind::Garden => "Garden court",
+        BKind::Farm | BKind::Tower | BKind::Office => k.name(),
     }
 }
 
@@ -89,7 +91,11 @@ impl Building {
             return 0.0;
         }
         let k = match self.kind {
-            BKind::Tenement | BKind::Apartment => 1.0,
+            BKind::Tenement | BKind::Apartment | BKind::Garden => 1.0,
+            // Towers stand in their own plazas; crowding, but less than
+            // their numbers suggest.
+            BKind::Tower => 1.5,
+            BKind::Townhouse => 0.3,
             BKind::Rowhouse => 0.4,
             _ => 0.0,
         };

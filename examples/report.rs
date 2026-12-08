@@ -109,7 +109,7 @@ fn main() {
     if let Some(c) = &w.collapsed {
         println!("COLLAPSED: {c}");
     }
-    let mut lv = [[0u32; 3]; 2];
+    let mut lv = [[0u32; 3]; 6];
     for t in &w.tiles {
         if let Some(b) = &t.building
             && !b.abandoned
@@ -149,6 +149,13 @@ fn main() {
         for (k, (n, cap, occ)) in &kinds {
             println!("  census {k:10} {n:4} buildings, room for {cap:5}, living/working {occ:5}");
         }
+        let mut lvh = [0u32; 6];
+        for t in &w.tiles {
+            if matches!(t.kind, Kind::Lot(_)) {
+                lvh[((t.land_value / 0.2) as usize).min(5)] += 1;
+            }
+        }
+        println!("  census land value of lots (0.2 steps): {lvh:?}");
         let owned = (0..N).filter(|&i| w.owns(i)).count();
         let flat_empty = (0..N).filter(|&i| w.owns(i) && w.tiles[i].kind == Kind::Empty && w.slope(i) <= 0.35).count();
         let lots = (0..N).filter(|&i| matches!(w.tiles[i].kind, Kind::Lot(_))).count();

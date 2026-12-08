@@ -14,14 +14,20 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
-2. **Round road corners** (Kyle: "road corners would be awesome too").
-   Bends and junction kerbs are square; make them arcs, and let vehicles
-   follow.
 3. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.
 ## Done
 
+- **Round road corners** (Kyle: "road corners would be awesome too";
+  shots 201-202). A road tile turning a corner (two road neighbours at
+  right angles, open on its outer sides) is drawn as a quarter circle of
+  road about the inner corner, the sidewalk curving round its outside,
+  open ground in the outer corner; dirt ruts and centre lines follow the
+  curve. Inside corners where two sidewalks meet get a rounded kerb.
+  Vehicles and walkers already turned on a curve of about the same
+  radius. Not yet: bridges, decks, streetcar bends, verges (freeways).
+  Also fixed the new riverbank walls' normals (they faced the land).
 - **Smooth river banks and shores** (Kyle: "smoothing on terrain edges,
   especially rivers"; shots 198-200). The shoreline is now the half-wet
   line of the water tiles blurred over 1.5 tiles, cut through open land

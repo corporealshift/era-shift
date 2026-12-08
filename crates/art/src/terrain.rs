@@ -309,8 +309,9 @@ fn shore_mesh(m: &mut Mesh, w: &World, i: usize, land: Rgba, sand: Rgba, bank: R
                     if nrm[0] * (wetc[0] - dry[0]) + nrm[1] * (wetc[1] - dry[1]) < 0.0 {
                         nrm = [-nrm[0], -nrm[1]];
                     }
-                    let out = [(ca[0] + cb[0]) * 0.5 + nrm[0], -0.1, (ca[2] + cb[2]) * 0.5 + nrm[1]];
-                    m.quad_out(ca, cb, [cb[0], SEABED_Y, cb[2]], [ca[0], SEABED_Y, ca[2]], bank, out);
+                    // The bank faces the water: its inside is on the land.
+                    let inside = [(ca[0] + cb[0]) * 0.5 - nrm[0], -0.1, (ca[2] + cb[2]) * 0.5 - nrm[1]];
+                    m.quad_out(ca, cb, [cb[0], SEABED_Y, cb[2]], [ca[0], SEABED_Y, ca[2]], bank, inside);
                     if foam_on {
                         foam(m, [ca[0], 0.0, ca[2]], [cb[0], 0.0, cb[2]], nrm);
                     }
@@ -318,6 +319,69 @@ fn shore_mesh(m: &mut Mesh, w: &World, i: usize, land: Rgba, sand: Rgba, bank: R
             }
         }
     }
+}
+
+/// Segments in a quarter circle of road or kerb.
+const ARC_SEGS: usize = 8;
+
+/// Point at radius r and angle a (0..pi/2) of a quarter circle centred on
+/// p, swinging from direction u to direction v.
+fn arc_pt(p: [f32; 2], u: [f32; 2], v: [f32; 2], r: f32, a: f32, y: f32) -> V3 {
+    let (c, s) = (a.cos(), a.sin());
+    [p[0] + r * (u[0] * c + v[0] * s), y, p[1] + r * (u[1] * c + v[1] * s)]
+}
+
+/// A flat quarter ring (r0..r1) at height y.
+fn arc_band(m: &mut Mesh, p: [f32; 2], u: [f32; 2], v: [f32; 2], r0: f32, r1: f32, y: f32, col: Rgba) {
+    for k in 0..ARC_SEGS {
+        let (a0, a1) = (k as f32, (k + 1) as f32);
+        let (a0, a1) = (a0 * std::f32::consts::FRAC_PI_2 / ARC_SEGS as f32, a1 * std::f32::consts::FRAC_PI_2 / ARC_SEGS as f32);
+        let below = [p[0], y - 1.0, p[1]];
+        if r0 <= 0.0 {
+            m.tri_out([p[0], y, p[1]], arc_pt(p, u, v, r1, a0, y), arc_pt(p, u, v, r1, a1, y), col, below);
+        } else {
+            m.quad_out(arc_pt(p, u, v, r0, a0, y), arc_pt(p, u, v, r1, a0, y), arc_pt(p, u, v, r1, a1, y), arc_pt(p, u, v, r0, a1, y), col, below);
+        }
+    }
+}
+
+/// A curved kerb face at radius r from y 0 to h, facing toward the centre
+/// p (`inward`) or away from it.
+fn arc_kerb(m: &mut Mesh, p: [f32; 2], u: [f32; 2], v: [f32; 2], r: f32, h: f32, col: Rgba, inward: bool) {
+    for k in 0..ARC_SEGS {
+        let a0 = k as f32 * std::f32::consts::FRAC_PI_2 / ARC_SEGS as f32;
+        let a1 = (k + 1) as f32 * std::f32::consts::FRAC_PI_2 / ARC_SEGS as f32;
+        let mid = (a0 + a1) * 0.5;
+        let inside = arc_pt(p, u, v, if inward { r + 0.5 } else { (r - 0.5).max(0.0) }, mid, h * 0.5);
+        m.quad_out(arc_pt(p, u, v, r, a0, 0.0), arc_pt(p, u, v, r, a1, 0.0), arc_pt(p, u, v, r, a1, h), arc_pt(p, u, v, r, a0, h), col, inside);
+    }
+}
+
+/// A road tile that turns a corner: exactly two road neighbours at right
+/// angles, sidewalks on the two outer sides. Returns the two arm
+/// directions.
+fn bend(w: &World, i: usize) -> Option<((f32, f32), (f32, f32))> {
+    let t = &w.tiles[i];
+    if t.kind != Kind::Road || t.bridge || t.deck.is_some() || t.streetcar {
+        return None;
+    }
+    let arms: Vec<(f32, f32)> = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).map(|j| dir(i, j)).collect();
+    if arms.len() != 2 || arms[0].0 * arms[1].0 + arms[0].1 * arms[1].1 != 0.0 {
+        return None;
+    }
+    // Both outer sides must be on the map and off the road.
+    let (x, y) = ((i % W) as i32, (i / W) as i32);
+    for d in &arms {
+        let (ox, oy) = (x - d.0 as i32, y - d.1 as i32);
+        if ox < 0 || oy < 0 || ox >= W as i32 || oy >= H as i32 {
+            return None;
+        }
+        let u = &w.tiles[oy as usize * W + ox as usize];
+        if u.kind.is_road() || u.kind == Kind::Verge {
+            return None;
+        }
+    }
+    Some((arms[0], arms[1]))
 }
 
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
@@ -1178,7 +1242,58 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     } else {
                         tint(col)
                     };
-                    m.flat(x0, z0, x1, z1, 0.004, col);
+                    let sw = if t.wide { 0.06 } else { 0.1 };
+                    let walk = if kind == Surface::Dirt { BOARDWALK } else { SIDEWALK };
+                    let kh = if kind == Surface::Dirt { 0.01 } else { 0.016 };
+                    let turn = if traffic { None } else { bend(w, i) };
+                    if let Some((d1, d2)) = turn {
+                        // A rounded bend: the road a quarter circle about the
+                        // inner corner, the outer sidewalk curving round it,
+                        // open ground left in the outer corner.
+                        let p = [cx + 0.5 * (d1.0 + d2.0), cz + 0.5 * (d1.1 + d2.1)];
+                        let (u, v) = ([-d1.0, -d1.1], [-d2.0, -d2.1]);
+                        m.flat(x0, z0, x1, z1, 0.0, tint(base));
+                        arc_band(&mut m, p, u, v, 0.0, 1.0 - sw, 0.004, col);
+                        arc_band(&mut m, p, u, v, 1.0 - sw, 1.0, kh, tint(walk));
+                        arc_kerb(&mut m, p, u, v, 1.0 - sw, kh, tint(walk), true);
+                        arc_kerb(&mut m, p, u, v, 1.0, kh, tint(walk), false);
+                        if kind == Surface::Dirt && !t.bridge {
+                            for r in [0.38, 0.62] {
+                                arc_band(&mut m, p, u, v, r - 0.025, r + 0.025, 0.0055, tint(RUT));
+                            }
+                        }
+                        if t.wide {
+                            // Dashed centre line round the bend.
+                            for k in [1usize, 4, 7] {
+                                let (a0, a1) = (k as f32 * 0.157, (k as f32 + 1.6) * 0.157);
+                                let y = 0.007;
+                                let (q0, q1, q2, q3) = (arc_pt(p, u, v, 0.49, a0, y), arc_pt(p, u, v, 0.51, a0, y), arc_pt(p, u, v, 0.51, a1, y), arc_pt(p, u, v, 0.49, a1, y));
+                                m.quad_out(q0, q1, q2, q3, [0.95, 0.85, 0.35, 1.0], [p[0], -1.0, p[1]]);
+                            }
+                        }
+                    } else {
+                        m.flat(x0, z0, x1, z1, 0.004, col);
+                    }
+                    // Kerbs rounded where two sidewalks meet at an inside
+                    // corner (a junction or the inside of a bend).
+                    if !traffic && !t.bridge && t.deck.is_none() {
+                        let (tx, ty) = ((i % W) as i32, (i / W) as i32);
+                        let road_at = |dx: i32, dy: i32| -> Option<bool> {
+                            let (nx, ny) = (tx + dx, ty + dy);
+                            (nx >= 0 && ny >= 0 && nx < W as i32 && ny < H as i32).then(|| {
+                                let u = &w.tiles[ny as usize * W + nx as usize];
+                                u.kind.is_road() || u.kind == Kind::Verge
+                            })
+                        };
+                        for (sx, sz) in CORNERS {
+                            if road_at(sx, 0) == Some(true) && road_at(0, sz) == Some(true) && road_at(sx, sz) == Some(false) {
+                                let p = [cx + 0.5 * sx as f32, cz + 0.5 * sz as f32];
+                                let (u, v) = ([-(sx as f32), 0.0], [0.0, -(sz as f32)]);
+                                arc_band(&mut m, p, u, v, 0.0, sw, kh, tint(walk));
+                                arc_kerb(&mut m, p, u, v, sw, kh, tint(walk), true);
+                            }
+                        }
+                    }
                     // A manhole cover over the sewer.
                     if t.sewer {
                         let iron = tint([0.20, 0.20, 0.21, 1.0]);
@@ -1193,7 +1308,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         first.unwrap_or(true)
                     };
                     let straight = neighbors(i).filter(|&j| w.tiles[j].kind.is_road()).count() <= 2;
-                    if !traffic && straight && kind == Surface::Dirt && !t.bridge {
+                    if !traffic && straight && turn.is_none() && kind == Surface::Dirt && !t.bridge {
                         for g in [-0.12, 0.12] {
                             if horizontal {
                                 m.flat(x0, cz + g - 0.025, x1, cz + g + 0.025, 0.0055, tint(RUT));
@@ -1202,7 +1317,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             }
                         }
                     }
-                    if !traffic && kind == Surface::Setts {
+                    if !traffic && turn.is_none() && kind == Surface::Setts {
                         for k in 0..6 {
                             let s = 0.08 + 0.17 * k as f32;
                             let c2 = tint(darken(SETTS, 0.82));
@@ -1214,14 +1329,9 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         }
                     }
                     // Sidewalks along edges that don't continue as road:
-                    // plank boardwalks on dirt streets, stone kerbs elsewhere.
-                    let sw = if t.wide { 0.06 } else { 0.1 };
-                    let walk = if kind == Surface::Dirt {
-                        BOARDWALK
-                    } else {
-                        SIDEWALK
-                    };
-                    for j in neighbors(i) {
+                    // plank boardwalks on dirt streets, stone kerbs elsewhere
+                    // (a bend has its own, round the curve).
+                    for j in neighbors(i).filter(|_| turn.is_none()) {
                         if w.tiles[j].kind.is_road() || w.tiles[j].kind == Kind::Verge {
                             continue;
                         }
@@ -1239,7 +1349,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             tint(walk),
                         );
                     }
-                    if t.wide {
+                    if t.wide && turn.is_none() {
                         // Dashed centre line along the street
                         let horizontal = neighbors(i)
                             .filter(|&j| w.tiles[j].kind.is_road())

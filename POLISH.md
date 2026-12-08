@@ -28,6 +28,22 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Upbeat music** (Kyle: "the music should be more upbeat. it's a
+  bit...lacking"; samples 190 beside the old 171). Each era keeps its
+  period but plays an upbeat version, with drums (all synthesized: kick,
+  snare, brushes, hats, ride, claps, shaker, woodblock). Ragtime to 1914
+  (stride piano, tune in octaves); swing 1915-44 (brass lead with a
+  clarinet in thirds, walking bass, ride and brushes); rock and roll
+  1945-69 (twangy guitar, boogie bass, backbeat); disco and synth-pop
+  1970-99 (four on the floor, octave bass, square lead, arpeggio);
+  house-flavoured pop from 2000 (claps, shaker, off-beat piano, pluck and
+  bells). 116-156 bpm, was 66-104. Tunes are mostly steps and repeated
+  notes, each answering phrase rising at its end; a drum fill into each
+  eight bars; a cymbal on the last chord. Pieces about a minute, 10-25 s
+  of quiet between (was 20-50). Eras matched in loudness. Synthesis is
+  the limit on how good it can sound: the instruments are a few sine
+  partials each, so it reads as a chiptune-ish band rather than a real
+  one.
 - **Horizon of a loaded town** (screenshot 189; a bug). The land and sea
   beyond the map were built for whatever valley was up when the game
   started (the menu's random one) and kept when a town was loaded, so a

@@ -20,16 +20,19 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
    valley 46,22).
 2. **Iron truss ends.** The truss steps down to the road but leaves a
    couple of loose diagonal struts at its end.
-3. **Completion chime.** (The new sound has the bell for it.) A soft sound when a building finishes rising, to
-   go with the dust (placing already has a sound).
-4. **Timeline extras.** Click a decade's picture to see that decade's
+3. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.
-5. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
+4. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
    seen in a game yet: check it in a town that keeps its postwar shops.
 
 ## Done
 
+- **Completion chime** (listening sample 182). When a building near the
+  middle of the view finishes going up, two small bells a fifth apart
+  ring softly (a third as loud as the mallet). At most one a second and
+  only when zoomed in closer than 30 tiles, so a busy town doesn't ring
+  all the time.
 - **Night far land** (screenshot 181). At night the land and sea the town
   doesn't own yet glowed beige. The dark veil that marks it is drawn
   unlit, and fog lightened it; it now dims with the daylight. Surf

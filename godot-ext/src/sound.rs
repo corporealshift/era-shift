@@ -57,6 +57,8 @@ pub enum Sfx {
     EraChime,
     Offer,
     Cash,
+    /// A building near the view has finished going up.
+    Done,
 }
 
 struct Voice {
@@ -167,9 +169,10 @@ impl Synth {
             Sfx::EraChime => (3.2, 0.26),
             Sfx::Offer => (1.0, 0.26),
             Sfx::Cash => (0.45, 0.2),
+            Sfx::Done => (1.4, 0.12),
         };
         // Don't stack the same long effect.
-        if matches!(sfx, Sfx::FireBell | Sfx::Whistle | Sfx::EraChime) && self.voices.iter().any(|v| v.sfx == sfx) {
+        if matches!(sfx, Sfx::FireBell | Sfx::Whistle | Sfx::EraChime | Sfx::Done) && self.voices.iter().any(|v| v.sfx == sfx) {
             return;
         }
         if self.voices.len() < 12 {
@@ -442,7 +445,7 @@ impl Synth {
             fx += x;
             fx_send += x * match sfx {
                 Sfx::Whistle => 1.2,
-                Sfx::FireBell | Sfx::EraChime => 0.7,
+                Sfx::FireBell | Sfx::EraChime | Sfx::Done => 0.7,
                 Sfx::Click => 0.05,
                 _ => 0.3,
             };
@@ -541,6 +544,16 @@ impl Synth {
                 }
                 out * 0.7
             }
+            Sfx::Done => {
+                // Two small bells, a fifth apart, the second answering
+                // softly: done.
+                let f = if seed % 2 == 0 { 1046.5 } else { 1174.7 };
+                let mut out = bell(t, f);
+                if t > 0.16 {
+                    out += 0.6 * bell(t - 0.16, f * 1.5);
+                }
+                out * 0.5
+            }
             Sfx::Cash => {
                 // Coins: a few small bright pings.
                 let mut out = 0.0;
@@ -600,7 +613,7 @@ mod tests {
             let mut s = quiet();
             s.amb = amb;
             s.smooth = amb;
-            for sfx in [Sfx::Click, Sfx::Build, Sfx::Bulldoze, Sfx::FireBell, Sfx::EraChime, Sfx::Offer, Sfx::Whistle, Sfx::Cash, Sfx::Denied] {
+            for sfx in [Sfx::Click, Sfx::Build, Sfx::Bulldoze, Sfx::FireBell, Sfx::EraChime, Sfx::Offer, Sfx::Whistle, Sfx::Cash, Sfx::Denied, Sfx::Done] {
                 s.play(sfx);
             }
             let (rms, peak) = render(&mut s, 3.0);
@@ -648,12 +661,13 @@ fn preview() {
         s.music.start_now();
     }
     let mut pcm: Vec<i16> = Vec::new();
-    let scenes: [(f32, Ambience, &[(f32, Sfx)]); 5] = [
+    let scenes: [(f32, Ambience, &[(f32, Sfx)]); 6] = [
         (5.0, Ambience { town: 0.0, ..Default::default() }, &[(1.0, Sfx::Click), (2.0, Sfx::Build), (3.0, Sfx::Build)]),
         (7.0, Ambience { town: 0.6, horses: 0.8, trains: 1.0, ..Default::default() }, &[(1.0, Sfx::Whistle), (4.0, Sfx::Offer), (5.5, Sfx::Cash)]),
         (6.0, Ambience { town: 0.7, horses: 0.6, fires: 2.0, ..Default::default() }, &[(0.2, Sfx::FireBell)]),
         (4.0, Ambience { town: 0.8, horses: 0.3, cars: 0.2, ..Default::default() }, &[(0.3, Sfx::EraChime)]),
         (8.0, Ambience { town: 1.0, cars: 0.8, horses: 0.0, trains: 0.3, ..Default::default() }, &[(2.0, Sfx::Bulldoze), (4.0, Sfx::Denied)]),
+        (6.0, Ambience { town: 0.6, horses: 0.3, ..Default::default() }, &[(0.5, Sfx::Build), (2.0, Sfx::Done), (3.6, Sfx::Done)]),
     ];
     for (secs, amb, fx) in scenes {
         s.amb = amb;

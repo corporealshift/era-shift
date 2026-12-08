@@ -343,6 +343,10 @@ pub struct SceneState {
     /// How far the sim is into the current month (0..1), so fire crews
     /// move smoothly between monthly ticks.
     pub month_frac: f32,
+    /// Buildings that finished going up in the last `instances` call.
+    pub finished: Vec<usize>,
+    /// The clock at the last `instances` call.
+    last: f32,
 }
 
 impl SceneState {
@@ -350,6 +354,8 @@ impl SceneState {
         SceneState {
             seen: Vec::new(),
             month_frac: 0.0,
+            finished: Vec::new(),
+            last: 0.0,
         }
     }
 
@@ -376,6 +382,7 @@ impl SceneState {
         }
         let era2 = w.era2();
         let mut out = Vec::new();
+        self.finished.clear();
         for i in 0..N {
             let t = &w.tiles[i];
             let c = tile_centre(i);
@@ -410,6 +417,9 @@ impl SceneState {
                 // while it goes up, settling just after it's done (not for
                 // what was already standing when the town was loaded).
                 let age = time - born;
+                if t.building.is_some() && born > -50.0 && self.last - born < BUILD_SECONDS && age >= BUILD_SECONDS {
+                    self.finished.push(i);
+                }
                 if born > -50.0 && age >= 0.0 && age < DUST_SECONDS && model != Model::Smoke {
                     let ph = age / DUST_SECONDS;
                     let fade = (1.0 - ph) * (age * 5.0).min(1.0);
@@ -817,6 +827,7 @@ impl SceneState {
             }
         }
         let _ = neighbors(0);
+        self.last = time;
         out
     }
 }

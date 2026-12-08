@@ -545,6 +545,8 @@ pub struct EraCity {
     yaw: f32,
     pitch: f32,
     dist: f32,
+    /// When the last building-finished chime played (clock seconds).
+    last_chime: f32,
     orbiting: bool,
     panning: bool,
     // scene nodes
@@ -713,6 +715,7 @@ impl INode3D for EraCity {
             yaw: 0.6,
             pitch: 0.85,
             dist: 40.0,
+            last_chime: 0.0,
             orbiting: false,
             panning: false,
             material: None,
@@ -2866,6 +2869,20 @@ impl EraCity {
         }
         self.scene.month_frac = self.month_frac();
         let mut list = self.scene.instances(&self.world, self.overlay, self.clock);
+        // A soft chime when a building near the middle of the view finishes
+        // going up, at most one a second, and only when zoomed in enough to
+        // see it.
+        if self.dist < 30.0 && self.clock - self.last_chime > 1.0 {
+            let (x, z) = (self.target.x, self.target.z);
+            let near = self.scene.finished.iter().any(|&i| {
+                let c = era_art::scene::tile_centre(i);
+                (c[0] - x).hypot(c[2] - z) < self.dist * 0.45
+            });
+            if near {
+                self.synth.play(sound::Sfx::Done);
+                self.last_chime = self.clock;
+            }
+        }
         if let Some(l) = self.variants {
             list.extend(variant_instances(l));
         }

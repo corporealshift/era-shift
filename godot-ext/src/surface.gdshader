@@ -235,7 +235,7 @@ void fragment() {
 		float r = 0.16 + 0.14 * hash2(pi + 5.1);
 		float stone = has * smoothstep(r, r * 0.6, length(pf));
 		float d = detail(0.014);
-		c = mix(c, c * (0.75 + 0.6 * hash2(pi + 1.9)) * (1.0 + 0.4 * clamp(-pf.y / r, 0.0, 1.0)), stone * d);
+		c = mix(c, c * (0.8 + 0.4 * hash2(pi + 1.9)) * (1.0 + 0.25 * clamp(-pf.y / r, 0.0, 1.0)), stone * d * 0.7);
 		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 14.0), detail(0.07));
 	} else if (code == SAND) {
 		float rip = sin(dot(xz, vec2(0.8, 0.6)) * 38.0 + noise2(xz * 3.0) * 6.0);
@@ -265,9 +265,12 @@ void fragment() {
 	} else if (code == ASPHALT) {
 		c *= 0.88 + 0.2 * fbm2(xz * 1.7);
 		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 90.0), detail(0.01));
-		// Aggregate: pale stones in the black.
-		float agg = hash2(floor(xz * 160.0));
-		c = mix(c, c * 1.5, step(0.9, agg) * detail(0.008) * 0.6);
+		// Aggregate: small pale stones in the black, round, scattered.
+		vec2 ac = xz * 160.0;
+		vec2 ai = floor(ac);
+		vec2 af = fract(ac) - 0.5 - (vec2(hash2(ai + 2.2), hash2(ai + 6.1)) - 0.5) * 0.4;
+		float agg = step(0.86, hash2(ai)) * smoothstep(0.32, 0.18, length(af));
+		c = mix(c, c * 1.4, agg * detail(0.008) * 0.5);
 		// Crack lines sealed with darker tar, and a few square patches.
 		float cr = abs(noise2(xz * 6.0 + 4.0) - 0.5);
 		c *= 1.0 - 0.35 * smoothstep(0.018, 0.0, cr) * smoothstep(0.45, 0.6, noise2(xz * 1.3)) * detail(0.04);

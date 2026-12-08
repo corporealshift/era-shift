@@ -36,6 +36,11 @@ pub struct Vehicle {
     cars: u8,
     /// Which sidewalk a walker keeps to (+1 right, -1 left).
     side: f32,
+    /// A walker's own pace (1 average), how far across the pavement they
+    /// keep, and where they are in the walk cycle (cycles).
+    pace: f32,
+    lane: f32,
+    phase: f32,
 }
 
 pub struct Traffic {
@@ -252,7 +257,7 @@ impl Traffic {
                 VKind::Truck => 0.9,
                 VKind::Streetcar => 0.8,
                 VKind::Train => 1.6,
-                VKind::Walker(_) => 0.14,
+                VKind::Walker(_) => 0.13,
             };
             let slow = if matches!(v.kind, VKind::Train | VKind::Walker(_)) {
                 1.0
@@ -260,7 +265,7 @@ impl Traffic {
                 tile.congestion_factor().min(6.0)
             };
             let mut nv = v.clone();
-            let mut step = dt * base / slow;
+            let mut step = dt * base * v.pace / slow;
             // (People on the sidewalk step round each other.)
             if !matches!(v.kind, VKind::Train | VKind::Walker(_)) {
                 let spacing = match v.kind {
@@ -273,6 +278,9 @@ impl Traffic {
             }
             nv.t += step;
             nv.life -= dt;
+            if let VKind::Walker(look) = v.kind {
+                nv.phase = (nv.phase + step / crate::models::ped_cycle(look)).fract();
+            }
             while nv.t >= 1.0 {
                 nv.t -= 1.0;
                 let ok: Box<dyn Fn(usize) -> bool> = match v.kind {
@@ -320,9 +328,16 @@ impl Traffic {
             VKind::Car(_) => VKind::Car((self.rand() * 4.0) as u8 % 4),
             // Clothes follow the years: the motor-age look comes in from
             // 1915 over a decade.
+            // Clothes follow the years, some people a few years behind.
             VKind::Walker(_) => {
-                let modern = self.rand() < ((w.year_f() - 1915.0) / 10.0).clamp(0.0, 1.0);
-                VKind::Walker((self.rand() * 4.0) as u8 % 4 + if modern { 4 } else { 0 })
+                let y = w.year_f() - self.rand() * 8.0;
+                let era = [1915.0, 1945.0, 1970.0, 2000.0].iter().filter(|&&e| y >= e).count() as u8;
+                let mut look = era * 4 + (self.rand() * 4.0) as u8 % 4;
+                // Runners are the odd one out.
+                if crate::models::ped_runs(look) && self.rand() < 0.65 {
+                    look = era * 4 + (self.rand() * 3.0) as u8 % 3;
+                }
+                VKind::Walker(look)
             }
             k => k,
         };
@@ -339,6 +354,14 @@ impl Traffic {
             0
         };
         let t = self.rand();
+        let pace = match kind {
+            VKind::Walker(l) if crate::models::ped_runs(l) => 2.1,
+            VKind::Walker(_) => 0.78 + 0.42 * self.rand(),
+            _ => 1.0,
+        };
+        // On the pavement (0.44 or 0.4 to 0.5 from the middle of the road).
+        let lane = 0.455 + 0.03 * self.rand();
+        let phase = self.rand();
         self.vehicles.push(Vehicle {
             kind,
             prev,
@@ -349,6 +372,9 @@ impl Traffic {
             trail: Vec::new(),
             cars,
             side,
+            pace,
+            lane,
+            phase,
         });
     }
 
@@ -381,25 +407,34 @@ impl Traffic {
         for v in &self.vehicles {
             let lane = match v.kind {
                 VKind::Streetcar | VKind::Train => 0.0,
-                VKind::Walker(_) => 0.4 * v.side,
+                VKind::Walker(_) => v.lane * v.side,
                 _ => 0.14,
             };
             let (p, yaw) = Self::pose(v.prev, v.cur, v.next, v.t, lane);
             let y = match v.kind {
                 VKind::Train => 0.03,
-                VKind::Walker(_) => 0.012,
+                VKind::Walker(_) => 0.016,
                 _ => 0.006,
             };
             let model = match v.kind {
-                // Two strides, about four steps a tile.
-                VKind::Walker(look) => Model::Pedestrian(look * 2 + ((v.t * 8.0) as u8 + v.cur as u8) % 2),
+                // The frame follows the distance walked, so feet don't slide.
+                VKind::Walker(look) => {
+                    let f = (v.phase * crate::models::PED_FRAMES as f32) as u8 % crate::models::PED_FRAMES;
+                    Model::Pedestrian(look * crate::models::PED_FRAMES + f)
+                }
                 VKind::Wagon => Model::Wagon,
                 VKind::Car(c) => Model::Car(c),
                 VKind::Truck => Model::Truck,
                 VKind::Streetcar => Model::Streetcar,
                 VKind::Train => Model::Locomotive,
             };
-            out.push(Instance::new(model, [p[0], y, p[2]], yaw));
+            let mut inst = Instance::new(model, [p[0], y, p[2]], yaw);
+            if matches!(v.kind, VKind::Walker(_)) {
+                // People differ in height a little.
+                let k = 0.93 + (v.lane - 0.455) * 4.6;
+                inst.scale = [k, k, k];
+            }
+            out.push(inst);
             // Train cars follow along the trail, one per half tile behind.
             if v.kind == VKind::Train {
                 let mut path: Vec<usize> = v.trail.clone();

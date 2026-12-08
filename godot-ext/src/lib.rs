@@ -1211,8 +1211,10 @@ impl INode3D for EraCity {
         self.tour_step(dt);
         self.place_camera(dt);
         self.step(dt);
-        if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() {
-            self.traffic.update(&self.world, if self.speed > 0 { dt } else { 0.0 });
+        // (A --clip shot keeps the traffic moving while the town stands still.)
+        let clip = self.shot.is_some() && std::env::args().any(|a| a == "--clip");
+        if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() || clip {
+            self.traffic.update(&self.world, if self.speed > 0 || clip { dt } else { 0.0 });
         }
         self.update_hover();
         self.daylight(dt);
@@ -1243,6 +1245,35 @@ impl INode3D for EraCity {
                 self.base().get_tree().quit();
                 self.shot = None;
             } else {
+                // --clip N with --shot: also save each of the last N frames
+                // before the shot as PATH-000.png.. (for short clips).
+                let clip = std::env::args().skip_while(|a| a != "--clip").nth(1).and_then(|v| v.parse::<u32>().ok());
+                if let Some(c) = clip
+                    && n <= c
+                    && let Some(vp) = self.base().get_viewport()
+                    && let Some(tex) = vp.get_texture()
+                    && let Some(img) = tex.get_image()
+                {
+                    img.save_png(format!("{}-{:03}.png", path.trim_end_matches(".png"), c - n).as_str());
+                }
+                // --on-walker with --shot: from just before the clip (or
+                // the shot), keep the view on the walker nearest it.
+                if n <= clip.unwrap_or(1) + 1 && std::env::args().any(|a| a == "--on-walker") {
+                    let (x, z) = (self.target.x, self.target.z);
+                    let near = self
+                        .traffic
+                        .instances()
+                        .into_iter()
+                        .filter(|i| matches!(i.model, Model::Pedestrian(_)))
+                        .min_by(|a, b| (a.pos[0] - x).hypot(a.pos[2] - z).total_cmp(&(b.pos[0] - x).hypot(b.pos[2] - z)));
+                    if let Some(i) = near {
+                        self.target = Vector3::new(i.pos[0], i.pos[1] + 0.05, i.pos[2]);
+                        // Look along the pavement at them, a little to one side.
+                        if n == clip.unwrap_or(1) + 1 {
+                            self.yaw = i.yaw + 0.6;
+                        }
+                    }
+                }
                 // --photo with --shot: press F12 a few frames before the shot (a test).
                 if n == 6 && std::env::args().any(|a| a == "--photo") {
                     self.take_photo();
@@ -2885,6 +2916,19 @@ impl EraCity {
         }
         if let Some(l) = self.variants {
             list.extend(variant_instances(l));
+        }
+        // --people: every look of pedestrian in a line, mid-stride in front
+        // and passing (feet together) behind, three times life size.
+        static PEOPLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--people"));
+        if *PEOPLE {
+            use era_art::models::{PED_FRAMES, PED_LOOKS};
+            for look in 0..PED_LOOKS {
+                for (row, f) in [(0, 2u8), (1, 0)] {
+                    let mut i = era_art::Instance::new(Model::Pedestrian(look * PED_FRAMES + f), [OX as f32 + 20.0 + 0.1 * look as f32, 0.02, OY as f32 + 20.0 - 0.25 * row as f32], 0.5);
+                    i.scale = [3.0, 3.0, 3.0];
+                    list.push(i);
+                }
+            }
         }
         if self.gallery {
             list.extend(gallery_instances());

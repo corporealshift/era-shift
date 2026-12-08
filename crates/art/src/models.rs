@@ -96,8 +96,8 @@ pub enum Model {
     Car(u8),
     Truck,
     Wagon,
-    /// Someone walking: look (0..4 rail era, 4..8 motor age) * 2 + stride
-    /// frame (0 or 1).
+    /// Someone walking: look (0..PED_LOOKS, four an era) * PED_FRAMES +
+    /// the frame of the walk cycle.
     Pedestrian(u8),
     Streetcar,
     Locomotive,
@@ -259,7 +259,7 @@ impl Model {
             }
         }
         v.push(Model::Plinth);
-        v.extend((0..16).map(Model::Pedestrian));
+        v.extend((0..PED_LOOKS * PED_FRAMES).map(Model::Pedestrian));
         for k in 0..PROPS {
             v.push(Model::Prop(k));
         }
@@ -393,7 +393,7 @@ impl Model {
             Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck => truck(&mut m),
             Model::Wagon => wagon(&mut m),
-            Model::Pedestrian(k) => pedestrian(&mut m, k / 2, k % 2),
+            Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
             Model::Streetcar => streetcar(&mut m),
             Model::Locomotive => locomotive(&mut m),
             Model::Boxcar(v) => boxcar(&mut m, v),
@@ -4870,50 +4870,286 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
 /// hats, a workman in his cap, a girl in a pinafore); 4..8 the motor age
 /// (suits and fedoras, knee-length dresses and cloches, shirtsleeves, a
 /// boy). `frame` is one of two strides.
-fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
-    let skin = rgb(0.85, 0.68, 0.55);
-    let (coat, legs, hat, skirt, small) = match look {
-        0 => (rgb(0.18, 0.17, 0.2), rgb(0.15, 0.14, 0.16), Some((rgb(0.1, 0.1, 0.1), true)), false, false),
-        1 => (rgb(0.36, 0.2, 0.26), rgb(0.3, 0.18, 0.22), Some((rgb(0.55, 0.45, 0.35), false)), true, false),
-        2 => (rgb(0.32, 0.3, 0.26), rgb(0.25, 0.24, 0.3), Some((rgb(0.25, 0.22, 0.2), true)), false, false),
-        3 => (rgb(0.75, 0.72, 0.66), rgb(0.3, 0.28, 0.3), None, true, true),
-        4 => (rgb(0.3, 0.32, 0.38), rgb(0.22, 0.22, 0.26), Some((rgb(0.4, 0.34, 0.28), true)), false, false),
-        5 => (rgb(0.55, 0.3, 0.32), rgb(0.85, 0.72, 0.62), Some((rgb(0.3, 0.3, 0.45), false)), true, false),
-        6 => (rgb(0.86, 0.84, 0.78), rgb(0.35, 0.32, 0.26), None, false, false),
-        _ => (rgb(0.3, 0.45, 0.6), rgb(0.35, 0.3, 0.25), None, false, true),
+/// Pedestrian looks: four for each era (to 1914, 1915-44, 1945-69,
+/// 1970-99, 2000 on), so `look / 4` is the era.
+pub const PED_LOOKS: u8 = 20;
+/// Frames in one walk cycle (two steps).
+pub const PED_FRAMES: u8 = 8;
+
+/// Does this look run rather than walk?
+pub fn ped_runs(look: u8) -> bool {
+    matches!(look, 15 | 19)
+}
+
+/// How far someone of this look goes in one walk cycle (two steps), so the
+/// feet keep pace with the ground.
+pub fn ped_cycle(look: u8) -> f32 {
+    let s = if ped_small(look) { 0.74 } else { 1.0 };
+    if ped_runs(look) { 0.13 * s } else { 0.078 * s }
+}
+
+fn ped_small(look: u8) -> bool {
+    look == 7
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hat {
+    No,
+    Top,
+    Bowler,
+    Flat,
+    Fedora,
+    Bonnet,
+    Cloche,
+    Boater,
+    Cap,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lower {
+    Trousers,
+    LongSkirt,
+    KneeSkirt,
+    Shorts,
+}
+
+/// A small ball (eight sides, five bands): heads, hands, hats.
+fn ball(m: &mut Mesh, c: V3, r: [f32; 3], color: Rgba) {
+    const SEG: usize = 8;
+    const BANDS: usize = 5;
+    let pt = |a: usize, b: usize| -> V3 {
+        let th = a as f32 / SEG as f32 * std::f32::consts::TAU;
+        let ph = b as f32 / BANDS as f32 * std::f32::consts::PI - std::f32::consts::FRAC_PI_2;
+        [c[0] + r[0] * ph.cos() * th.cos(), c[1] + r[1] * ph.sin(), c[2] + r[2] * ph.cos() * th.sin()]
     };
-    let s = if small { 0.72 } else { 1.0 };
-    let swing = if frame == 0 { 0.012 } else { -0.012 } * s;
-    let hip = 0.048 * s;
-    // Legs mid-stride (or a skirt over them).
-    if skirt {
-        m.cuboid(v(-0.012 * s, 0.006, -0.011 * s), v(0.012 * s, hip + 0.004, 0.011 * s), coat, coat);
-        m.cone(0.0, 0.0, 0.0, hip + 0.016 * s, 0.02 * s, 8, coat);
-        for (x, dz) in [(-0.005f32, swing), (0.005, -swing)] {
-            m.block(v(x * s - 0.003, 0.0, dz - 0.004), v(x * s + 0.003, 0.008, dz + 0.006), rgb(0.1, 0.09, 0.09));
-        }
-    } else {
-        for (x, dz) in [(-0.0055f32, swing), (0.0055, -swing)] {
-            let x = x * s;
-            m.beam(v(x, hip, 0.0), v(x, 0.004, dz), 0.0045 * s, legs);
-            m.block(v(x - 0.004, 0.0, dz - 0.004), v(x + 0.004, 0.006, dz + 0.007), rgb(0.1, 0.09, 0.09));
+    for b in 0..BANDS {
+        for a in 0..SEG {
+            let (p0, p1, p2, p3) = (pt(a, b), pt(a + 1, b), pt(a + 1, b + 1), pt(a, b + 1));
+            if b == 0 {
+                m.tri_out(p0, p2, p3, color, c);
+            } else if b == BANDS - 1 {
+                m.tri_out(p0, p1, p2, color, c);
+            } else {
+                m.quad_out(p0, p1, p2, p3, color, c);
+            }
         }
     }
-    // Body, arms swinging against the legs, head and hat.
-    let top = hip + 0.036 * s;
-    m.block(v(-0.011 * s, hip, -0.007 * s), v(0.011 * s, top, 0.008 * s), coat);
-    for (x, dz) in [(-0.014f32, -swing), (0.014, swing)] {
-        m.beam(v(x * s, top - 0.003, 0.0), v(x * s, hip + 0.004, dz * 0.8), 0.0035 * s, coat);
+}
+
+/// A box that narrows or widens from bottom to top (half sizes in x, z),
+/// its bottom centre at `b`, its top centre at `t`.
+fn taper(m: &mut Mesh, b: V3, bw: [f32; 2], t: V3, tw: [f32; 2], color: Rgba) {
+    let c = scale(add(b, t), 0.5);
+    let lo = |sx: f32, sz: f32| [b[0] + sx * bw[0], b[1], b[2] + sz * bw[1]];
+    let hi = |sx: f32, sz: f32| [t[0] + sx * tw[0], t[1], t[2] + sz * tw[1]];
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    for k in 0..4 {
+        let (a, d) = (corners[k], corners[(k + 1) % 4]);
+        m.quad_out(lo(a.0, a.1), lo(d.0, d.1), hi(d.0, d.1), hi(a.0, a.1), color, c);
     }
-    m.blob(v(0.0, top + 0.009 * s, 0.0), [0.0075 * s, 0.0085 * s, 0.0075 * s], skin);
-    if let Some((hc, man)) = hat {
-        let y = top + 0.014 * s;
-        if man {
-            m.cylinder(0.0, 0.0, y, y + 0.002, 0.012 * s, 8, hc, hc); // brim
-            m.cylinder(0.0, 0.0, y, y + 0.009 * s, 0.007 * s, 8, hc, hc);
+    m.quad_out(hi(-1.0, -1.0), hi(1.0, -1.0), hi(1.0, 1.0), hi(-1.0, 1.0), color, c);
+    m.quad_out(lo(-1.0, -1.0), lo(1.0, -1.0), lo(1.0, 1.0), lo(-1.0, 1.0), color, c);
+}
+
+/// A skirt or coat tail: an eight-sided cone cut off at the top.
+fn frustum(m: &mut Mesh, b: V3, rb: f32, t: V3, rt: f32, color: Rgba) {
+    const SEG: usize = 8;
+    let c = scale(add(b, t), 0.5);
+    for k in 0..SEG {
+        let a0 = k as f32 / SEG as f32 * std::f32::consts::TAU;
+        let a1 = (k + 1) as f32 / SEG as f32 * std::f32::consts::TAU;
+        let p = |o: V3, r: f32, a: f32| [o[0] + r * a.cos(), o[1], o[2] + r * a.sin()];
+        m.quad_out(p(b, rb, a0), p(b, rb, a1), p(t, rt, a1), p(t, rt, a0), color, c);
+    }
+}
+
+/// Someone walking, facing +Z, feet on the ground at y = 0 and about 0.1
+/// tall (a child less). `frame` is the point in the walk cycle: legs in
+/// two parts with the knee bending on the forward swing, the body dropping
+/// a little with the stride, arms swinging against the legs.
+fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
+    use std::f32::consts::{PI, TAU};
+    let start = m.positions.len();
+    const SKINS: [Rgba; 4] = [[0.87, 0.70, 0.58, 1.0], [0.74, 0.55, 0.41, 1.0], [0.54, 0.37, 0.26, 1.0], [0.36, 0.25, 0.18, 1.0]];
+    const HAIR: [Rgba; 5] = [[0.24, 0.16, 0.10, 1.0], [0.08, 0.07, 0.07, 1.0], [0.72, 0.58, 0.32, 1.0], [0.45, 0.20, 0.10, 1.0], [0.55, 0.53, 0.50, 1.0]];
+    let skin = SKINS[(look as usize * 3 + 1) % 4];
+    let hair = HAIR[(look as usize * 7 + 2) % 5];
+    let c = |r: f32, g: f32, b: f32| rgb(r, g, b);
+    let shoes_dark = c(0.10, 0.09, 0.09);
+    let white = c(0.92, 0.92, 0.90);
+    // top, lower colour, lower kind, hat, hat colour, long coat, short sleeves, bag (colour, on the back), shoes
+    let (top, low, lower, hat, hat_c, long_coat, short_sleeves, bag, shoes): (Rgba, Rgba, Lower, Hat, Rgba, bool, bool, Option<(Rgba, bool)>, Rgba) = match look {
+        // To 1914: frock coat and topper; a long dress and bonnet; a
+        // clerk in a bowler; a blouse, long skirt and straw boater.
+        0 => (c(0.12, 0.12, 0.14), c(0.30, 0.30, 0.32), Lower::Trousers, Hat::Top, c(0.08, 0.08, 0.09), true, false, None, shoes_dark),
+        1 => (c(0.45, 0.16, 0.20), c(0.45, 0.16, 0.20), Lower::LongSkirt, Hat::Bonnet, c(0.86, 0.80, 0.68), false, false, None, shoes_dark),
+        2 => (c(0.42, 0.32, 0.22), c(0.25, 0.24, 0.28), Lower::Trousers, Hat::Bowler, c(0.16, 0.14, 0.13), false, false, None, shoes_dark),
+        3 => (c(0.90, 0.88, 0.84), c(0.18, 0.20, 0.32), Lower::LongSkirt, Hat::Boater, c(0.86, 0.76, 0.50), false, false, None, shoes_dark),
+        // 1915-44: a suit and fedora; a coat to the knee and a cloche;
+        // overalls; a boy in a jersey and shorts.
+        4 => (c(0.38, 0.38, 0.40), c(0.36, 0.36, 0.38), Lower::Trousers, Hat::Fedora, c(0.25, 0.22, 0.20), false, false, None, shoes_dark),
+        5 => (c(0.62, 0.20, 0.18), c(0.62, 0.20, 0.18), Lower::KneeSkirt, Hat::Cloche, c(0.20, 0.18, 0.22), true, false, Some((c(0.15, 0.12, 0.10), false)), shoes_dark),
+        6 => (c(0.25, 0.35, 0.55), c(0.25, 0.35, 0.55), Lower::Trousers, Hat::Flat, c(0.28, 0.27, 0.26), false, false, None, c(0.30, 0.20, 0.12)),
+        7 => (c(0.20, 0.25, 0.45), c(0.40, 0.40, 0.42), Lower::Shorts, Hat::No, hair, false, false, None, shoes_dark),
+        // 1945-69: a navy suit and hat; a full-skirted dress with a white
+        // bag; a teenager in T-shirt and jeans; a cardigan and skirt.
+        8 => (c(0.20, 0.22, 0.30), c(0.20, 0.22, 0.30), Lower::Trousers, Hat::Fedora, c(0.35, 0.35, 0.36), false, false, None, shoes_dark),
+        9 => (c(0.25, 0.60, 0.62), c(0.25, 0.60, 0.62), Lower::KneeSkirt, Hat::No, hair, false, true, Some((white, false)), c(0.85, 0.20, 0.20)),
+        10 => (white, c(0.22, 0.30, 0.48), Lower::Trousers, Hat::No, hair, false, true, None, white),
+        11 => (c(0.86, 0.56, 0.62), c(0.45, 0.45, 0.47), Lower::KneeSkirt, Hat::No, hair, false, false, Some((c(0.35, 0.22, 0.15), false)), shoes_dark),
+        // 1970-99: an orange shirt and brown flares; a purple top and
+        // cream trousers; double denim; a red tracksuit, jogging.
+        12 => (c(0.85, 0.50, 0.20), c(0.45, 0.32, 0.20), Lower::Trousers, Hat::No, hair, false, false, None, c(0.30, 0.20, 0.12)),
+        13 => (c(0.50, 0.30, 0.60), c(0.86, 0.80, 0.68), Lower::Trousers, Hat::No, hair, false, false, Some((c(0.20, 0.18, 0.16), false)), shoes_dark),
+        14 => (c(0.32, 0.42, 0.62), c(0.25, 0.32, 0.50), Lower::Trousers, Hat::No, hair, false, false, None, white),
+        15 => (c(0.75, 0.15, 0.15), c(0.75, 0.15, 0.15), Lower::Trousers, Hat::No, hair, false, false, None, white),
+        // 2000 on: a hoodie with a backpack; a camel coat and leggings; a
+        // dark suit; a runner in shorts and a cap.
+        16 => (c(0.50, 0.50, 0.52), c(0.18, 0.22, 0.35), Lower::Trousers, Hat::No, hair, false, false, Some((c(0.10, 0.10, 0.12), true)), white),
+        17 => (c(0.72, 0.58, 0.40), c(0.10, 0.10, 0.11), Lower::Trousers, Hat::No, hair, true, false, Some((c(0.25, 0.15, 0.10), false)), shoes_dark),
+        18 => (c(0.20, 0.20, 0.22), c(0.20, 0.20, 0.22), Lower::Trousers, Hat::No, hair, false, false, None, shoes_dark),
+        _ => (c(0.70, 0.85, 0.20), c(0.10, 0.10, 0.12), Lower::Shorts, Hat::Cap, white, false, true, None, white),
+    };
+    let woman = matches!(look, 1 | 3 | 5 | 9 | 11 | 13 | 17);
+    let runs = ped_runs(look);
+    let hose = if matches!(look, 5 | 11) { c(0.78, 0.64, 0.54) } else { skin };
+
+    // The pose for this frame.
+    let p = frame as f32 / PED_FRAMES as f32 * TAU;
+    let (amp, knee_bend, arm_amp) = if runs { (0.62, 1.3, 0.7) } else { (0.42, 0.55, 0.38) };
+    let (hip_y, l1, l2) = (0.050, 0.024, 0.023);
+    let legs: Vec<(f32, V3, V3)> = [-1.0f32, 1.0]
+        .iter()
+        .map(|&side| {
+            let q = p + if side > 0.0 { PI } else { 0.0 };
+            let th = amp * q.sin();
+            let ph = knee_bend * q.cos().max(0.0) + if runs { 0.25 } else { 0.05 };
+            let knee = [side * 0.0055, hip_y - l1 * th.cos(), l1 * th.sin()];
+            let ankle = add(knee, [0.0, -l2 * (th - ph).cos(), l2 * (th - ph).sin()]);
+            (side, knee, ankle)
+        })
+        .collect();
+    // Drop the body so the lower foot is on the ground (a runner is off it
+    // for a moment mid-stride).
+    let low_foot = legs.iter().map(|l| l.2[1]).fold(f32::MAX, f32::min);
+    let drop = low_foot - 0.003 - if runs { 0.004 * (2.0 * p).cos().max(0.0) } else { 0.0 };
+    let dn = |v: V3| [v[0], v[1] - drop, v[2]];
+    let hip = hip_y - drop;
+    let lean = if runs { 0.004 } else { 0.0 };
+
+    // Legs, feet, skirts.
+    for &(side, knee, ankle) in &legs {
+        let h = [side * 0.0055, hip, 0.0];
+        let (k, a) = (dn(knee), dn(ankle));
+        let (thigh_c, shin_c) = match lower {
+            Lower::Trousers => (low, low),
+            Lower::Shorts => (low, skin),
+            Lower::KneeSkirt => (hose, hose),
+            Lower::LongSkirt => (low, low),
+        };
+        if lower != Lower::LongSkirt {
+            m.beam(h, k, 0.0043, thigh_c);
+            m.beam(k, a, 0.0036, shin_c);
+        }
+        let fy = (a[1] - 0.003).max(0.0);
+        m.block([a[0] - 0.0035, fy, a[2] - 0.003], [a[0] + 0.0035, fy + 0.0045, a[2] + 0.0075], shoes);
+    }
+    let mid_z = 0.5 * (legs[0].2[2] + legs[1].2[2]);
+    match lower {
+        Lower::LongSkirt => frustum(m, [0.0, 0.004, mid_z * 0.3], 0.017, [0.0, hip + 0.006, 0.0], 0.0105, low),
+        Lower::KneeSkirt => frustum(m, [0.0, 0.026 - drop * 0.5, mid_z * 0.15], 0.0155, [0.0, hip + 0.006, 0.0], 0.0105, low),
+        Lower::Shorts => {
+            m.block([-0.0105, hip - 0.009, -0.0065], [0.0105, hip + 0.004, 0.0065], low);
+        }
+        Lower::Trousers => {
+            m.block([-0.0100, hip - 0.004, -0.0062], [0.0100, hip + 0.004, 0.0062], low);
+        }
+    }
+    if long_coat {
+        frustum(m, [0.0, if woman { 0.022 } else { 0.026 } - drop * 0.5, mid_z * 0.15], 0.0135, [0.0, hip + 0.006, 0.0], 0.0108, top);
+    }
+
+    // Body: narrower at the waist, out to the shoulders.
+    let sh_y = 0.083 - drop;
+    let (sw, ww) = if woman { (0.0104, 0.0080) } else { (0.0117, 0.0090) };
+    taper(m, [0.0, hip - 0.002, 0.0], [ww, 0.0064], [0.0, sh_y, lean], [sw, 0.0072], top);
+    if let Some((bc, back)) = bag {
+        if back {
+            m.block([-0.0085, sh_y - 0.025, -0.0135], [0.0085, sh_y - 0.003, -0.0068], bc);
         } else {
-            m.cylinder(0.0, 0.0, y - 0.002, y + 0.003, 0.015 * s, 8, hc, hc);
-            m.blob(v(0.0, y + 0.004, 0.0), [0.008 * s, 0.005 * s, 0.008 * s], hc);
+            m.block([0.0145, hip - 0.006, -0.004], [0.0185, hip + 0.006, 0.005], bc);
+            m.beam([0.0165, hip + 0.006, 0.0], [0.0128, sh_y, lean], 0.0008, bc);
+        }
+    }
+    // Arms swing against the legs; the elbow bends more going forward.
+    for side in [-1.0f32, 1.0] {
+        let qa = p + if side > 0.0 { 0.0 } else { PI };
+        let al = arm_amp * qa.sin();
+        let el = if runs { 1.4 } else { 0.2 + 0.35 * qa.sin().max(0.0) };
+        let s0 = [side * (sw + 0.0008), sh_y - 0.0025, lean];
+        let e = add(s0, [side * 0.0012, -0.016 * al.cos(), 0.016 * al.sin()]);
+        let w = add(e, [side * 0.0004, -0.015 * (al + el).cos(), 0.015 * (al + el).sin()]);
+        m.beam(s0, e, 0.0033, top);
+        m.beam(e, w, 0.0029, if short_sleeves { skin } else { top });
+        ball(m, w, [0.0027, 0.0030, 0.0027], skin);
+        ball(m, s0, [0.0036, 0.0036, 0.0036], top);
+    }
+    // Neck, head, hair, hat.
+    let hz = lean * 1.3;
+    m.beam([0.0, sh_y - 0.001, lean], [0.0, sh_y + 0.005, hz], 0.0027, skin);
+    let head = [0.0, sh_y + 0.0105, hz + 0.0004];
+    ball(m, head, [0.0066, 0.0077, 0.0071], skin);
+    let hair_on = !matches!(hat, Hat::Top | Hat::Bonnet | Hat::Cloche);
+    if hair_on {
+        ball(m, add(head, [0.0, 0.0022, -0.0024]), [0.0071, 0.0070, 0.0066], hair);
+    }
+    if woman && !matches!(hat, Hat::Bonnet | Hat::Cloche) {
+        // Hair to the shoulders, or up in a bun before the 1920s.
+        if look < 4 {
+            ball(m, add(head, [0.0, 0.004, -0.007]), [0.0038, 0.0038, 0.0038], hair);
+        } else {
+            m.block(add(head, [-0.0068, -0.010, -0.0072]), add(head, [0.0068, 0.003, -0.0015]), hair);
+        }
+    }
+    let crown = head[1] + 0.0066;
+    let darker = darken(hat_c, 0.7);
+    match hat {
+        Hat::No => {}
+        Hat::Top => {
+            m.cylinder(head[0], head[2], crown - 0.0006, crown + 0.0005, 0.0105, 8, hat_c, hat_c);
+            m.cylinder(head[0], head[2], crown, crown + 0.0125, 0.0066, 8, hat_c, hat_c);
+        }
+        Hat::Bowler => {
+            m.cylinder(head[0], head[2], crown - 0.0006, crown + 0.0004, 0.0098, 8, hat_c, hat_c);
+            ball(m, [head[0], crown, head[2]], [0.0068, 0.0058, 0.0068], hat_c);
+        }
+        Hat::Flat => {
+            ball(m, [head[0], crown - 0.001, head[2] + 0.001], [0.0075, 0.0028, 0.0081], hat_c);
+            m.block([head[0] - 0.0055, crown - 0.0022, head[2] + 0.005], [head[0] + 0.0055, crown - 0.001, head[2] + 0.0102], hat_c);
+        }
+        Hat::Fedora => {
+            m.cylinder(head[0], head[2], crown - 0.0008, crown, 0.0112, 8, hat_c, hat_c);
+            m.cylinder(head[0], head[2], crown, crown + 0.0016, 0.0067, 8, darker, darker);
+            m.cylinder(head[0], head[2], crown + 0.0016, crown + 0.0058, 0.0064, 8, hat_c, hat_c);
+        }
+        Hat::Bonnet => {
+            ball(m, add(head, [0.0, 0.0015, -0.0016]), [0.0084, 0.0086, 0.0076], hat_c);
+        }
+        Hat::Cloche => {
+            ball(m, add(head, [0.0, 0.0025, -0.0004]), [0.0079, 0.0064, 0.0079], hat_c);
+        }
+        Hat::Boater => {
+            m.cylinder(head[0], head[2], crown - 0.0005, crown + 0.0004, 0.0108, 8, hat_c, hat_c);
+            m.cylinder(head[0], head[2], crown, crown + 0.0032, 0.0068, 8, darker, hat_c);
+        }
+        Hat::Cap => {
+            ball(m, [head[0], crown - 0.0012, head[2]], [0.0072, 0.0045, 0.0072], hat_c);
+            m.block([head[0] - 0.0045, crown - 0.0022, head[2] + 0.005], [head[0] + 0.0045, crown - 0.0012, head[2] + 0.0105], hat_c);
+        }
+    }
+    if ped_small(look) {
+        for v in &mut m.positions[start..] {
+            *v = scale(*v, 0.74);
         }
     }
 }

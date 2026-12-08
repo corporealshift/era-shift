@@ -28,6 +28,27 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **People on foot** (Kyle: "the pedestrians and their animation could
+  be improved"; clips and screenshots 183-186). New figures: a tapered
+  body, shoulders, two-part arms with hands, two-part legs with shoes, a
+  rounder head with hair (a bun before the 1920s, to the shoulders after),
+  a dozen kinds of hat. Twenty looks, four an era, so clothes follow the
+  years (some people a few years behind): frock coats and toppers,
+  bonnets, bowlers and boaters; suits and fedoras, cloches, overalls;
+  full skirts, T-shirts and jeans; flares, double denim, tracksuits;
+  hoodies with backpacks, camel coats, runners. Four skin tones, five
+  hair colours, heights varying a few per cent. Walk cycle of eight
+  frames: the knee bends on the forward swing, the body dips with the
+  stride, arms swing against the legs; runners lean and fly. The frame
+  follows the distance walked, so feet no longer slide (before, two
+  frames switched on time while the body moved five times further than
+  the feet). Each walker has their own pace (0.8-1.2, runners twice
+  that), and keeps to the middle of the pavement at their own distance
+  from the kerb (they used to walk on the kerb's edge, and sank into the
+  paving slightly). Costs about 5% in the selftest (136 to 129 fps):
+  160 walker models instead of 16. Test aids: `--people` lines every
+  look up; `--clip N` saves the last N frames before a shot (traffic keeps
+  moving); `--on-walker` follows the nearest walker.
 - **Completion chime** (listening sample 182). When a building near the
   middle of the view finishes going up, two small bells a fifth apart
   ring softly (a third as loud as the mallet). At most one a second and

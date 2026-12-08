@@ -1,5 +1,7 @@
 # Era Shift
 
+Screenshots, clips and sound samples, showing how the game has grown: <https://project.skwa.red/city-sim/>
+
 A prototype city builder about retrofitting. You build a rail town in 1885.
 In 1915 the motor age arrives, and nothing upgrades for free. Rail-era streets,
 track and buildings stay as they are, and changing them costs money and

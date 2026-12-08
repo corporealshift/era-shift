@@ -173,11 +173,151 @@ pub fn cut_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
         && is_water(w, x + dx, y + dz) == Some(true)
 }
 
-/// A corner (dx, dz) of a water tile tucked between two land tiles: filled
-/// with a sandy triangle.
-fn fill_corner(w: &World, i: usize, dx: i32, dz: i32) -> bool {
+/// Tiles the shoreline may pass through: open land and open water.
+/// Everything else (roads, lots, levees, bridges) keeps its square edge.
+fn soft(t: &era_sim::Tile) -> bool {
+    match t.kind {
+        Kind::Empty | Kind::Verge => !t.levee,
+        Kind::Water => !t.bridge,
+        _ => false,
+    }
+}
+
+fn wet(t: &era_sim::Tile) -> bool {
+    t.kind == Kind::Water || t.bridge
+}
+
+/// Reach of the blur that smooths the shoreline (tiles).
+const SHORE_BLUR: f32 = 1.5;
+
+/// How much water there is around (x, z), 0 land to 1 water: the water
+/// tiles blurred, so a straight bank stays on its tile edge while steps
+/// and corners round off. Pinned to land wherever a built tile touches.
+pub fn shore_field(w: &World, x: f32, z: f32) -> f32 {
+    let tile = |tx: i32, tz: i32| &w.tiles[tz.clamp(0, H as i32 - 1) as usize * W + tx.clamp(0, W as i32 - 1) as usize];
+    for (ex, ez) in [(-1e-3, -1e-3), (1e-3, -1e-3), (-1e-3, 1e-3), (1e-3, 1e-3)] {
+        let t = tile((x + ex).floor() as i32, (z + ez).floor() as i32);
+        if !soft(t) && !wet(t) {
+            return 0.0;
+        }
+    }
+    let (mut sum, mut wsum) = (0.0, 0.0);
+    for tz in (z - SHORE_BLUR).floor() as i32..=(z + SHORE_BLUR).floor() as i32 {
+        let kz = (1.0 - ((z - tz as f32 - 0.5).abs() / SHORE_BLUR)).max(0.0);
+        for tx in (x - SHORE_BLUR).floor() as i32..=(x + SHORE_BLUR).floor() as i32 {
+            let k = kz * (1.0 - ((x - tx as f32 - 0.5).abs() / SHORE_BLUR)).max(0.0);
+            if k > 0.0 {
+                wsum += k;
+                if wet(tile(tx, tz)) {
+                    sum += k;
+                }
+            }
+        }
+    }
+    if wsum > 0.0 { sum / wsum } else { 0.0 }
+}
+
+/// Whether the shoreline can run through tile i: it is open land or water
+/// with both land and water among the tiles around it.
+fn shore_tile(w: &World, i: usize) -> bool {
+    if !soft(&w.tiles[i]) {
+        return false;
+    }
     let (x, y) = ((i % W) as i32, (i / W) as i32);
-    is_water(w, x + dx, y) == Some(false) && is_water(w, x, y + dz) == Some(false)
+    let (mut land, mut water) = (false, false);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if let Some(v) = is_water(w, x + dx, y + dy) {
+                if v { water = true } else { land = true }
+            }
+        }
+    }
+    land && water
+}
+
+/// Sub-cells a shore tile is cut into along each side.
+const SHORE_CELLS: usize = 5;
+
+/// A shore tile's land, cut along the smoothed shoreline, with a bank
+/// down to the seabed and surf along it. The water sheet goes under the
+/// whole tile; the land covers it.
+fn shore_mesh(m: &mut Mesh, w: &World, i: usize, land: Rgba, sand: Rgba, bank: Rgba, foam_on: bool) {
+    let (x0, z0) = ((i % W) as f32, (i / W) as f32);
+    let (tx, tz) = (i % W, i / W);
+    let hs = [corner_h(w, tx, tz), corner_h(w, tx + 1, tz), corner_h(w, tx + 1, tz + 1), corner_h(w, tx, tz + 1)];
+    let height = |x: f32, z: f32| -> f32 {
+        let (u, v) = (x - x0, z - z0);
+        (hs[0] * (1.0 - u) + hs[1] * u) * (1.0 - v) + (hs[3] * (1.0 - u) + hs[2] * u) * v
+    };
+    let n = SHORE_CELLS;
+    let step = 1.0 / n as f32;
+    let mut f = vec![0.0f32; (n + 1) * (n + 1)];
+    for b in 0..=n {
+        for a in 0..=n {
+            f[b * (n + 1) + a] = shore_field(w, x0 + a as f32 * step, z0 + b as f32 * step);
+        }
+    }
+    let below = [x0 + 0.5, -1.0, z0 + 0.5];
+    for b in 0..n {
+        for a in 0..n {
+            let p = |da: usize, db: usize| -> ([f32; 2], f32) {
+                ([x0 + (a + da) as f32 * step, z0 + (b + db) as f32 * step], f[(b + db) * (n + 1) + a + da])
+            };
+            let (p00, p10, p11, p01) = (p(0, 0), p(1, 0), p(1, 1), p(0, 1));
+            // Alternate the diagonal so the cuts don't all lean one way.
+            let tris = if (a + b) % 2 == 0 { [[p00, p10, p11], [p00, p11, p01]] } else { [[p00, p10, p01], [p10, p11, p01]] };
+            for tri in tris {
+                let wetv = tri.iter().filter(|q| q.1 >= 0.5).count();
+                let to3 = |q: [f32; 2]| -> V3 { [q[0], height(q[0], q[1]), q[1]] };
+                if wetv == 0 {
+                    m.tri_out(to3(tri[0].0), to3(tri[1].0), to3(tri[2].0), land, below);
+                    continue;
+                }
+                if wetv == 3 {
+                    continue;
+                }
+                // Clip to the dry side, and note where the shoreline crosses.
+                let mut poly: Vec<[f32; 2]> = Vec::new();
+                let mut cross: Vec<[f32; 2]> = Vec::new();
+                for k in 0..3 {
+                    let (a_, b_) = (tri[k], tri[(k + 1) % 3]);
+                    if a_.1 < 0.5 {
+                        poly.push(a_.0);
+                    }
+                    if (a_.1 < 0.5) != (b_.1 < 0.5) {
+                        let t = (0.5 - a_.1) / (b_.1 - a_.1);
+                        let c = [a_.0[0] + (b_.0[0] - a_.0[0]) * t, a_.0[1] + (b_.0[1] - a_.0[1]) * t];
+                        poly.push(c);
+                        cross.push(c);
+                    }
+                }
+                for k in 1..poly.len().saturating_sub(1) {
+                    m.tri_out(to3(poly[0]), to3(poly[k]), to3(poly[k + 1]), sand, below);
+                }
+                if cross.len() == 2 {
+                    let (ca, cb) = (to3(cross[0]), to3(cross[1]));
+                    // Toward the water: from the dry corners to the wet ones.
+                    let mean = |wet_side: bool| -> [f32; 2] {
+                        let qs: Vec<[f32; 2]> = tri.iter().filter(|q| (q.1 >= 0.5) == wet_side).map(|q| q.0).collect();
+                        let k = qs.len() as f32;
+                        [qs.iter().map(|q| q[0]).sum::<f32>() / k, qs.iter().map(|q| q[1]).sum::<f32>() / k]
+                    };
+                    let (dry, wetc) = (mean(false), mean(true));
+                    let (sx, sz) = (cb[0] - ca[0], cb[2] - ca[2]);
+                    let len = (sx * sx + sz * sz).sqrt().max(1e-6);
+                    let mut nrm = [-sz / len, sx / len];
+                    if nrm[0] * (wetc[0] - dry[0]) + nrm[1] * (wetc[1] - dry[1]) < 0.0 {
+                        nrm = [-nrm[0], -nrm[1]];
+                    }
+                    let out = [(ca[0] + cb[0]) * 0.5 + nrm[0], -0.1, (ca[2] + cb[2]) * 0.5 + nrm[1]];
+                    m.quad_out(ca, cb, [cb[0], SEABED_Y, cb[2]], [ca[0], SEABED_Y, ca[2]], bank, out);
+                    if foam_on {
+                        foam(m, [ca[0], 0.0, ca[2]], [cb[0], 0.0, cb[2]], nrm);
+                    }
+                }
+            }
+        }
+    }
 }
 
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
@@ -758,79 +898,16 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     let murk = mix([0.30, 0.42, 0.44, 1.0], [0.40, 0.34, 0.18, 1.0], foul.sqrt());
                     m.flat(x0, z0, x1, z1, WATER_Y + 0.03, tint(murk));
                 }
-                // Banks where the land drops into the water (shortened where
-                // the land's corner is cut back).
-                let bank = [0.55, 0.48, 0.36, 1.0];
-                for j in neighbors(i) {
-                    if w.tiles[j].kind == Kind::Water || w.tiles[j].bridge {
-                        continue;
-                    }
-                    let (dx, dz) = dir(i, j);
-                    let (ex, ez) = (cx + dx * 0.5, cz + dz * 0.5);
-                    let (mut a, mut b) = if dx != 0.0 {
-                        ([ex, 0.0, z0], [ex, 0.0, z1])
-                    } else {
-                        ([x0, 0.0, ez], [x1, 0.0, ez])
-                    };
-                    // Corners of j along this edge, as seen from j.
-                    let (jdx, jdz) = (-dx as i32, -dz as i32);
-                    if jdx != 0 {
-                        if cut_corner(w, j, jdx, -1) {
-                            a[2] += 0.5;
-                        }
-                        if cut_corner(w, j, jdx, 1) {
-                            b[2] -= 0.5;
-                        }
-                    } else {
-                        if cut_corner(w, j, -1, jdz) {
-                            a[0] += 0.5;
-                        }
-                        if cut_corner(w, j, 1, jdz) {
-                            b[0] -= 0.5;
-                        }
-                    }
-                    if (b[0] - a[0]).abs() + (b[2] - a[2]).abs() > 0.01 {
-                        m.quad_out(
-                            a,
-                            b,
-                            [b[0], SEABED_Y, b[2]],
-                            [a[0], SEABED_Y, a[2]],
-                            bank,
-                            [ex + dx, -0.1, ez + dz],
-                        );
-                        if ov == Overlay::None {
-                            foam(&mut m, a, b, [-dx, -dz]);
-                        }
-                    }
+                if shore_tile(w, i) {
+                    let land = tint(base);
+                    shore_mesh(&mut m, w, i, land, tint(mix(base, SAND, 0.5)), tint([0.55, 0.48, 0.36, 1.0]), ov == Overlay::None);
                 }
-                // Sandy fill in corners tucked between two land tiles, with a
-                // beach sloping into the water.
-                for (dx, dz) in CORNERS {
-                    if !fill_corner(w, i, dx, dz) {
-                        continue;
-                    }
-                    let c0 = [cx + dx as f32 * 0.5, 0.0, cz + dz as f32 * 0.5];
-                    let p1 = [cx, 0.0, cz + dz as f32 * 0.5];
-                    let p2 = [cx + dx as f32 * 0.5, 0.0, cz];
-                    let sand = tint(mix(grass_color(i), SAND, 0.75));
-                    m.tri_out(c0, p1, p2, sand, [c0[0], -1.0, c0[2]]);
-                    let inward = [-(dx as f32) * 0.1, 0.0, -(dz as f32) * 0.1];
-                    let (q1, q2) = (add(p1, inward), add(p2, inward));
-                    m.quad_out(
-                        p1,
-                        p2,
-                        [q2[0], SEABED_Y, q2[2]],
-                        [q1[0], SEABED_Y, q1[2]],
-                        tint(bank),
-                        [c0[0], -1.0, c0[2]],
-                    );
-                    if ov == Overlay::None {
-                        let k = std::f32::consts::FRAC_1_SQRT_2;
-                        let wl = -(WATER_Y + 0.015) / -SEABED_Y;
-                        let (w1, w2) = (add(p1, scale(inward, wl)), add(p2, scale(inward, wl)));
-                        foam(&mut m, w1, w2, [-(dx as f32) * k, -(dz as f32) * k]);
-                    }
-                }
+            }
+            Kind::Empty | Kind::Verge if shore_tile(w, i) => {
+                let col = tint(if t.kind == Kind::Verge { mix(base, [0.55, 0.65, 0.40, 1.0], 0.4) } else { base });
+                // The water sheet under the tile; the land covers most of it.
+                m.flat(x0, z0, x1, z1, WATER_Y, tint(darken(WATER, 0.92 + 0.08 * hash01(i, 2))));
+                shore_mesh(&mut m, w, i, col, tint(mix(base, SAND, 0.5)), tint([0.55, 0.48, 0.36, 1.0]), ov == Overlay::None);
             }
             Kind::Empty | Kind::Verge => {
                 let col = tint(if t.kind == Kind::Verge {

@@ -14,9 +14,6 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
-1. **Smooth river banks and shores** (Kyle: "smoothing on terrain edges,
-   especially rivers"). Water edges step tile by tile; draw them as
-   smooth curves.
 2. **Round road corners** (Kyle: "road corners would be awesome too").
    Bends and junction kerbs are square; make them arcs, and let vehicles
    follow.
@@ -25,6 +22,14 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
    map.
 ## Done
 
+- **Smooth river banks and shores** (Kyle: "smoothing on terrain edges,
+  especially rivers"; shots 198-200). The shoreline is now the half-wet
+  line of the water tiles blurred over 1.5 tiles, cut through open land
+  and water tiles in 5x5 sub-cells, with a bank and surf along it.
+  Straight banks stay on the tile edge; steps and corners round off.
+  Built tiles pin the field to land, so roads, lots, quays, levees and
+  bridges keep square edges. Replaces the 45-degree cuts and sand
+  wedges. Drawing only.
 - **Neon signs checked in a real game** (shots 195-197). They're rare
   (one in the 1938 town grown to 1947, one left in 2020), and the tubes
   glowed warm white at night because they used the street-lamp

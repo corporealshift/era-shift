@@ -133,6 +133,35 @@ fn main() {
         "buildings by era/level: rail L1-3 {:?}, motor L1-3 {:?}; level-ups {}, rebuilt in new style {}",
         lv[0], lv[1], w.levelups_total, w.renewed_total
     );
+    if std::env::var("CENSUS").is_ok() {
+        // What the town is made of at the end, and what room it has left.
+        let mut kinds: std::collections::BTreeMap<String, (u32, u32, u32)> = Default::default();
+        for t in &w.tiles {
+            if let Some(b) = &t.building
+                && !b.abandoned
+            {
+                let e = kinds.entry(format!("{:?}", b.kind)).or_default();
+                e.0 += 1;
+                e.1 += b.cap as u32;
+                e.2 += b.occ as u32;
+            }
+        }
+        for (k, (n, cap, occ)) in &kinds {
+            println!("  census {k:10} {n:4} buildings, room for {cap:5}, living/working {occ:5}");
+        }
+        let owned = (0..N).filter(|&i| w.owns(i)).count();
+        let flat_empty = (0..N).filter(|&i| w.owns(i) && w.tiles[i].kind == Kind::Empty && w.slope(i) <= 0.35).count();
+        let lots = (0..N).filter(|&i| matches!(w.tiles[i].kind, Kind::Lot(_))).count();
+        let roads = (0..N).filter(|&i| w.tiles[i].kind.is_road()).count();
+        let water = (0..N).filter(|&i| w.owns(i) && w.tiles[i].kind == Kind::Water).count();
+        println!("  census land: owned {owned} tiles ({} parcels bought), lots {lots}, roads {roads}, water {water}, flat empty owned {flat_empty}", w.land_bought);
+        println!("  census people {} housing {} vacancy {:.1}% waiting for homes {:.0} jobs {} jobless {:.1}% demand {:?}",
+            w.population(), w.stats.housing, w.stats.vacancy * 100.0, w.housing_demand, w.stats.jobs, w.stats.unemployment * 100.0, w.demand());
+        let yrs: Vec<_> = w.history.iter().rev().take(120).collect();
+        println!("  census last 10 years: arrivals {} departures {} (a year: {:.0} / {:.0})",
+            yrs.iter().map(|h| h.arrivals).sum::<u32>(), yrs.iter().map(|h| h.departures).sum::<u32>(),
+            yrs.iter().map(|h| h.arrivals).sum::<u32>() as f32 / 10.0, yrs.iter().map(|h| h.departures).sum::<u32>() as f32 / 10.0);
+    }
     println!("{} months in {:.2}s, worst tick {:.1} ms", w.month, t0.elapsed().as_secs_f64(), worst_ms);
     for l in w.log.iter().rev().take(8).rev() {
         println!("  {l}");

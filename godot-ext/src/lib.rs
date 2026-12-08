@@ -2896,6 +2896,11 @@ impl EraCity {
             if let Some(t) = self.terrain_node.as_mut() {
                 t.set_mesh(&mesh);
             }
+            // The land and sea beyond the map follow the town's edges (a
+            // loaded town's, not the valley that was there before).
+            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
+                n.set_mesh(&to_array_mesh(&terrain::surroundings(&self.world)));
+            }
             self.terrain_key = Some(key);
         }
         self.scene.month_frac = self.month_frac();

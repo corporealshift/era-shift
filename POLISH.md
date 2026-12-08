@@ -28,6 +28,11 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Horizon of a loaded town** (screenshot 189; a bug). The land and sea
+  beyond the map were built for whatever valley was up when the game
+  started (the menu's random one) and kept when a town was loaded, so a
+  coastal town could show fields across its sea. They are now rebuilt
+  with the ground.
 - **Concrete on bridges, shorter cracks** (screenshots 187-188). Elevated
   roads, their barriers and piers, railway viaducts and approach walls
   now carry the concrete, stone or timber texture instead of flat colour.

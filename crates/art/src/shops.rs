@@ -159,12 +159,15 @@ pub fn shop_sign(i: usize, model: Model) -> Option<ShopSign> {
     Some(ShopSign { kind, name, style, colour })
 }
 
-/// Where the lettering goes on a sign model (its origin at the post's
-/// foot, facing +Z): centre of the face, width and height.
+/// Where the lettering goes on a sign model (facing +Z; its origin at the
+/// post's foot, or for styles 0 and 1 where the bracket meets the wall):
+/// centre of the face, width and height.
 pub fn sign_face(style: u8) -> ([f32; 3], f32, f32) {
     match style {
-        0 => ([-0.15, 0.25, 0.008], 0.28, 0.10),
-        1 => ([0.0, 0.31, 0.010], 0.32, 0.11),
+        // Blade signs on a bracket off the shopfront: origin where the
+        // bracket meets the wall, the board out along +X below it.
+        0 => ([0.15, -0.095, 0.008], 0.20, 0.09),
+        1 => ([0.15, -0.075, 0.010], 0.22, 0.09),
         2 => ([0.0, 0.46, 0.012], 0.36, 0.13),
         3 => ([0.0, 0.47, 0.024], 0.36, 0.14),
         _ => ([0.0, 0.11, 0.017], 0.38, 0.10),
@@ -227,4 +230,50 @@ mod tests {
             }
         }
     }
+}
+
+
+/// Styles hung on a bracket off the shopfront (the rest stand on a post).
+pub fn wall_mounted(style: u8) -> bool {
+    style <= 1
+}
+
+/// Trade signs hung under the board, or (the barber's pole) on the wall,
+/// for the early shops: which emblem a trade gets.
+pub const EMBLEMS: u8 = 8;
+pub fn emblem(kind: &str) -> Option<u8> {
+    Some(match kind {
+        "Barber" => 0,
+        "Shoes" => 1,
+        "Druggist" | "Drugstore" => 2,
+        "Bakery" => 3,
+        "Hardware" => 4,
+        "Saloon" => 5,
+        "Milliner" | "Tailor" | "Clothier" => 6,
+        "Cafe" | "Diner" => 7,
+        _ => return None,
+    })
+}
+
+/// Where a shop's front wall stands at the sign's corner (x from 0.28 to
+/// 0.46, above any awning), and how high the wall goes there: (z, top).
+pub fn shopfront(model: Model) -> (f32, f32) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<Model, (f32, f32)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = cache.lock().unwrap().get(&model) {
+        return *v;
+    }
+    let mesh = model.build();
+    let side = |p: &[f32; 3]| p[0] > 0.28 && p[0] < 0.46;
+    let top = mesh.positions.iter().filter(|p| side(p)).map(|p| p[1]).fold(0.0f32, f32::max);
+    let band = |lo: f32| mesh.positions.iter().filter(|p| side(p) && p[1] >= lo && p[1] <= (top - 0.02).max(lo)).map(|p| p[2]).fold(f32::MIN, f32::max);
+    let mut z = band(0.30);
+    if z == f32::MIN {
+        z = band(0.12);
+    }
+    let v = (if z == f32::MIN { 0.40 } else { z.min(0.47) }, top);
+    cache.lock().unwrap().insert(model, v);
+    v
 }

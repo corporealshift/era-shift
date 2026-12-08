@@ -40,6 +40,8 @@ pub enum Model {
     Store(u8, u8),
     /// A shop's sign by the street (see `crate::shops`): style, colour.
     Sign(u8, u8),
+    /// A trade emblem for an early shop (see `shops::emblem`).
+    Emblem(u8),
     /// A building merged across two lots (see `era_sim::merge`): kind (0
     /// emporium, 1 department store, 2 mill complex, 3 factory works, 4
     /// mansion block, 5 apartment court, 6 villa, 7 estate house), variant
@@ -161,6 +163,7 @@ impl Model {
 
     pub fn all() -> Vec<Model> {
         let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
+        v.extend((0..crate::shops::EMBLEMS).map(Model::Emblem));
         v.extend([
             Model::Depot,
             Model::Police,
@@ -306,6 +309,7 @@ impl Model {
             Model::Shop(v, l) => shop(&mut m, v, l),
             Model::Store(v, l) => store(&mut m, v, l),
             Model::Sign(st, c) => shop_sign_mesh(&mut m, st, c),
+            Model::Emblem(k) => emblem_mesh(&mut m, k),
             Model::Wide(k, v, l) => wide(&mut m, k, v, l),
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
             Model::Mall(d) => mall(&mut m, d > 0),
@@ -5407,6 +5411,94 @@ fn back_yard(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
 
 /// A shop sign by the street, origin at the post's foot, face toward +Z.
 /// The lettering is drawn by the engine at `crate::shops::sign_face`.
+/// Trade emblems, hung from a hook at the origin (the barber's pole is
+/// fixed to the wall at its origin and stands out along +X).
+fn emblem_mesh(m: &mut Mesh, k: u8) {
+    let gilt = [0.80, 0.66, 0.32, 1.0];
+    let iron = [0.12, 0.12, 0.13, 1.0];
+    if k == 0 {
+        // Barber's pole: two brackets, brass caps, red, white and blue bands.
+        for y in [-0.02, -0.15] {
+            m.block(v(0.0, y - 0.004, -0.003), v(0.04, y + 0.004, 0.003), iron);
+        }
+        let bands = [[0.80, 0.10, 0.10, 1.0], [0.95, 0.95, 0.93, 1.0], [0.12, 0.22, 0.60, 1.0], [0.95, 0.95, 0.93, 1.0]];
+        let n = 10;
+        for b in 0..n {
+            let (ya, yb) = (-0.16 + 0.15 * b as f32 / n as f32, -0.16 + 0.15 * (b + 1) as f32 / n as f32);
+            let c = bands[b % 4];
+            m.cylinder(0.045, 0.0, ya, yb, 0.011, 10, c, c);
+        }
+        m.cylinder(0.045, 0.0, -0.01, 0.0, 0.013, 10, gilt, gilt);
+        m.sphere(v(0.045, 0.006, 0.0), [0.009, 0.009, 0.009], gilt, 8, 5);
+        m.cylinder(0.045, 0.0, -0.17, -0.16, 0.013, 10, gilt, gilt);
+        return;
+    }
+    // A short chain, then the symbol.
+    m.beam(v(0.0, 0.0, 0.0), v(0.0, -0.016, 0.0), 0.0015, iron);
+    match k {
+        1 => {
+            // A gilt boot.
+            m.block(v(-0.012, -0.07, -0.006), v(0.008, -0.016, 0.006), gilt);
+            m.block(v(-0.012, -0.08, -0.007), v(0.03, -0.066, 0.007), gilt);
+            m.block(v(-0.016, -0.084, -0.007), v(-0.004, -0.08, 0.007), darken(gilt, 0.6));
+        }
+        2 => {
+            // Mortar and pestle.
+            m.cylinder(0.0, 0.0, -0.07, -0.04, 0.022, 10, gilt, darken(gilt, 0.5));
+            m.cylinder(0.0, 0.0, -0.075, -0.07, 0.014, 10, gilt, gilt);
+            m.beam(v(-0.006, -0.05, 0.0), v(0.02, -0.018, 0.0), 0.004, gilt);
+        }
+        3 => {
+            // A pretzel: a loop of dough with its twist.
+            let dough = [0.62, 0.38, 0.16, 1.0];
+            let n = 14;
+            for i in 0..n {
+                let (a0, a1) = (i as f32 / n as f32 * std::f32::consts::TAU, (i + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                let p = |a: f32| v(0.03 * a.sin(), -0.05 + 0.028 * a.cos() * (1.0 - 0.3 * (2.0 * a).cos()), 0.0);
+                m.beam(p(a0), p(a1), 0.005, dough);
+            }
+            m.beam(v(-0.012, -0.022, 0.0), v(0.012, -0.06, 0.0), 0.005, dough);
+            m.beam(v(0.012, -0.022, 0.0), v(-0.012, -0.06, 0.0), 0.005, dough);
+        }
+        4 => {
+            // A big key.
+            let n = 10;
+            for i in 0..n {
+                let (a0, a1) = (i as f32 / n as f32 * std::f32::consts::TAU, (i + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                m.beam(v(0.014 * a0.sin(), -0.032 + 0.014 * a0.cos(), 0.0), v(0.014 * a1.sin(), -0.032 + 0.014 * a1.cos(), 0.0), 0.003, gilt);
+            }
+            m.beam(v(0.0, -0.046, 0.0), v(0.0, -0.10, 0.0), 0.004, gilt);
+            m.block(v(0.0, -0.10, -0.003), v(0.018, -0.092, 0.003), gilt);
+            m.block(v(0.0, -0.086, -0.003), v(0.013, -0.079, 0.003), gilt);
+        }
+        5 => {
+            // A pewter tankard.
+            let pewter = with([0.62, 0.63, 0.66, 1.0], mat::METAL);
+            m.cylinder(0.0, 0.0, -0.075, -0.025, 0.017, 10, pewter, pewter);
+            m.beam(v(0.017, -0.032, 0.0), v(0.03, -0.04, 0.0), 0.003, pewter);
+            m.beam(v(0.03, -0.04, 0.0), v(0.03, -0.06, 0.0), 0.003, pewter);
+            m.beam(v(0.03, -0.06, 0.0), v(0.017, -0.068, 0.0), 0.003, pewter);
+            m.cylinder(0.0, 0.0, -0.025, -0.017, 0.019, 10, [0.95, 0.93, 0.85, 1.0], [0.95, 0.93, 0.85, 1.0]);
+        }
+        6 => {
+            // A top hat.
+            let felt = [0.08, 0.08, 0.09, 1.0];
+            m.cylinder(0.0, 0.0, -0.075, -0.07, 0.03, 12, felt, felt);
+            m.cylinder(0.0, 0.0, -0.07, -0.022, 0.019, 12, felt, felt);
+            m.cylinder(0.0, 0.0, -0.06, -0.052, 0.0195, 12, [0.55, 0.12, 0.12, 1.0], [0.55, 0.12, 0.12, 1.0]);
+        }
+        _ => {
+            // A coffee cup and saucer.
+            let china = [0.95, 0.95, 0.92, 1.0];
+            m.cylinder(0.0, 0.0, -0.07, -0.066, 0.028, 12, china, china);
+            m.cylinder(0.0, 0.0, -0.066, -0.035, 0.017, 12, china, [0.30, 0.18, 0.10, 1.0]);
+            m.beam(v(0.017, -0.042, 0.0), v(0.028, -0.048, 0.0), 0.003, china);
+            m.beam(v(0.028, -0.048, 0.0), v(0.018, -0.058, 0.0), 0.003, china);
+            m.beam(v(-0.008, -0.03, 0.0), v(-0.004, -0.018, 0.0), 0.0015, [0.85, 0.85, 0.85, 1.0]);
+        }
+    }
+}
+
 fn shop_sign_mesh(m: &mut Mesh, style: u8, colour: u8) {
     let board = crate::shops::board_colour(style, colour);
     let (c, w, h) = crate::shops::sign_face(style);
@@ -5414,22 +5506,63 @@ fn shop_sign_mesh(m: &mut Mesh, style: u8, colour: u8) {
     let iron = [0.12, 0.12, 0.13, 1.0];
     match style {
         0 => {
-            // Wooden post, an arm, and a board hung on two chains.
-            m.block(v(-0.01, 0.0, -0.01), v(0.01, 0.34, 0.01), DARK_WOOD);
-            m.block(v(x0 - 0.01, 0.315, -0.006), v(0.01, 0.33, 0.006), DARK_WOOD);
-            for x in [x0 + 0.02, x1 - 0.02] {
-                m.beam(v(x, y1, 0.0), v(x, 0.315, 0.0), 0.0015, iron);
+            // A wrought-iron bracket off the shopfront: a bar with a scroll
+            // and a curled brace below, a ball at the tip, and a painted
+            // board in a gilt frame hung from two rings, a gilt crest on top.
+            let gilt = [0.80, 0.66, 0.32, 1.0];
+            m.block(v(-0.004, -0.10, -0.012), v(0.004, 0.02, 0.012), iron);
+            m.beam(v(0.0, 0.0, 0.0), v(0.29, 0.0, 0.0), 0.0035, iron);
+            m.beam(v(0.0, -0.09, 0.0), v(0.16, 0.0, 0.0), 0.003, iron);
+            // Scrolls: a curl in the angle and one at the bar's end.
+            for (cx, cy, r) in [(0.055, -0.022, 0.018), (0.255, 0.014, 0.012)] {
+                let n = 9;
+                for k in 0..n {
+                    let a0 = k as f32 / n as f32 * 5.5 + 1.2;
+                    let a1 = (k + 1) as f32 / n as f32 * 5.5 + 1.2;
+                    let (r0, r1) = (r * (1.0 - 0.07 * k as f32), r * (1.0 - 0.07 * (k + 1) as f32));
+                    m.beam(v(cx + r0 * a0.cos(), cy + r0 * a0.sin(), 0.0), v(cx + r1 * a1.cos(), cy + r1 * a1.sin(), 0.0), 0.0022, iron);
+                }
+            }
+            m.sphere(v(0.293, 0.0, 0.0), [0.008, 0.008, 0.008], iron, 8, 5);
+            for x in [x0 + 0.025, x1 - 0.025] {
+                m.beam(v(x, y1 + 0.012, 0.0), v(x, 0.0, 0.0), 0.0016, iron);
             }
             m.block(v(x0, y0, -0.006), v(x1, y1, 0.006), board);
-            let gilt = [0.80, 0.66, 0.32, 1.0];
-            m.block(v(x0 - 0.004, y0 - 0.004, -0.007), v(x1 + 0.004, y0, 0.007), gilt);
-            m.block(v(x0 - 0.004, y1, -0.007), v(x1 + 0.004, y1 + 0.004, 0.007), gilt);
+            // Frame and crest.
+            let f = 0.006;
+            m.block(v(x0 - f, y0 - f, -0.008), v(x1 + f, y0, 0.008), gilt);
+            m.block(v(x0 - f, y1, -0.008), v(x1 + f, y1 + f, 0.008), gilt);
+            m.block(v(x0 - f, y0, -0.008), v(x0, y1, 0.008), gilt);
+            m.block(v(x1, y0, -0.008), v(x1 + f, y1, 0.008), gilt);
+            let mid = 0.5 * (x0 + x1);
+            m.block(v(mid - 0.035, y1 + f, -0.005), v(mid + 0.035, y1 + 0.014, 0.005), gilt);
+            m.block(v(mid - 0.018, y1 + 0.014, -0.005), v(mid + 0.018, y1 + 0.022, 0.005), gilt);
+            m.sphere(v(mid, y1 + 0.027, 0.0), [0.006, 0.006, 0.006], gilt, 8, 5);
         }
         1 => {
-            // Iron post and an enamel board with a dark rim.
-            m.beam(v(0.0, 0.0, 0.0), v(0.0, y0, 0.0), 0.006, iron);
-            m.block(v(x0 - 0.006, y0 - 0.006, -0.008), v(x1 + 0.006, y1 + 0.006, 0.006), iron);
-            m.block(v(x0, y0, -0.006), v(x1, y1, 0.008), board);
+            // A flat steel bracket held by two tie rods, an enamel board
+            // with a dark rim and a contrasting stripe, and a gooseneck
+            // lamp over it.
+            let steel = [0.20, 0.21, 0.23, 1.0];
+            m.block(v(-0.004, -0.02, -0.014), v(0.004, 0.10, 0.014), steel);
+            m.block(v(0.0, -0.004, -0.004), v(0.29, 0.004, 0.004), steel);
+            for z in [-0.003, 0.003] {
+                m.beam(v(0.0, 0.085, z), v(0.22, 0.004, z), 0.0018, steel);
+            }
+            for x in [x0 + 0.02, x1 - 0.02] {
+                m.beam(v(x, y1, 0.0), v(x, 0.0, 0.0), 0.002, steel);
+            }
+            m.block(v(x0 - 0.006, y0 - 0.006, -0.008), v(x1 + 0.006, y1 + 0.006, 0.008), iron);
+            m.block(v(x0, y0, -0.009), v(x1, y1, 0.009), board);
+            let stripe = crate::shops::ink(style, colour);
+            m.block(v(x0, y0 + 0.006, -0.0095), v(x1, y0 + 0.014, 0.0095), stripe);
+            m.block(v(x0, y1 - 0.014, -0.0095), v(x1, y1 - 0.006, 0.0095), stripe);
+            // Gooseneck lamp: up the wall, over and down to a shade.
+            m.beam(v(0.006, 0.10, 0.0), v(0.006, 0.15, 0.0), 0.003, steel);
+            m.beam(v(0.006, 0.15, 0.0), v(0.06, 0.165, 0.0), 0.003, steel);
+            m.beam(v(0.06, 0.165, 0.0), v(0.09, 0.15, 0.0), 0.003, steel);
+            m.cylinder(0.095, 0.0, 0.125, 0.15, 0.022, 10, [0.15, 0.32, 0.22, 1.0], [0.15, 0.32, 0.22, 1.0]);
+            m.cylinder(0.095, 0.0, 0.118, 0.126, 0.012, 8, with([1.0, 0.92, 0.7, 1.0], mat::LAMP), with([1.0, 0.92, 0.7, 1.0], mat::LAMP));
         }
         2 => {
             // A tall pole and a board edged in neon tube, with a star on top.

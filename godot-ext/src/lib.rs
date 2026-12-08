@@ -96,6 +96,20 @@ const TOOL_LABELS: [&str; 27] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
     "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage", "/ Elevator", "= Expressway",
 ];
+/// A shop's name as it goes on a board `aspect` times as wide as tall: on
+/// two lines, broken at the space nearest the middle, when one line would
+/// make the letters much smaller than two.
+fn sign_lines(name: &str, aspect: f32) -> String {
+    let n = name.chars().count();
+    let one = (aspect / (0.68 * n as f32)).min(0.62);
+    let best = name.char_indices().filter(|&(_, c)| c == ' ').min_by_key(|&(i, _)| (i as i32 - n as i32 / 2).abs());
+    let Some((i, _)) = best else { return name.to_string() };
+    let (a, b) = (&name[..i], &name[i + 1..]);
+    let m = a.chars().count().max(b.chars().count());
+    let two = (aspect / (0.68 * m as f32)).min(0.62 / 2.05);
+    if two > one * 1.2 { format!("{a}\n{b}") } else { name.to_string() }
+}
+
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
 
@@ -2771,11 +2785,16 @@ impl EraCity {
                 l.set_visible(false);
                 continue;
             };
-            let n = s.name.chars().count().max(4) as f32;
-            // Fit the name to the face: about 0.58 em per character.
-            let px = (s.width * 0.88 / (0.58 * 48.0 * n)).min(s.height * 0.62 / 48.0);
+            // A long name on a small board goes on two lines, broken at the
+            // space nearest the middle.
+            let text = sign_lines(&s.name, s.width / s.height);
+            let lines = text.lines().count() as f32;
+            let n = text.lines().map(|t| t.chars().count()).max().unwrap_or(4).max(4) as f32;
+            // Fit the name to the face: about 0.62 em per character, lines
+            // 1.15 em apart.
+            let px = (s.width * 0.86 / (0.68 * 48.0 * n)).min(s.height * 0.62 / (48.0 * (1.0 + 1.15 * (lines - 1.0))));
             l.set_pixel_size(px);
-            l.set_text(s.name.as_str());
+            l.set_text(text.as_str());
             l.set_position(Vector3::new(s.pos[0], s.pos[1], s.pos[2]));
             l.set_rotation(Vector3::new(0.0, s.yaw, 0.0));
             // Neon and backlit signs glow after dark.

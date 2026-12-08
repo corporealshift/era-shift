@@ -33,6 +33,19 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Signs end-on to the street** (Kyle: "shop signs should be
+  perpendicular to the road, not parallel" and "the design can be
+  improved on the earlier ones"; screenshots 162-167). Every style now
+  stands end-on so passing traffic reads it, lettered on both faces.
+  The rail-era boards and the 1915-44 enamel signs became blade signs
+  on a bracket off the shopfront, set above the window where each
+  model's front wall actually is. Rail era: wrought iron with scrolls, a
+  ball finial, a gilt frame and crest. Enamel: a steel bracket with tie
+  rods, a coloured stripe top and bottom, a gooseneck lamp. Early trades
+  get an emblem: a barber's pole, and hung under the board a boot,
+  mortar and pestle, pretzel, key, tankard, top hat or coffee cup.
+  Neon poles, pylons and monuments stay free-standing, turned. Long
+  names on small boards break onto two lines.
 - **Smooth camera** (no shot: it's motion). Zoom, pan and turn ease to
   where the controls put them over about a tenth of a second (zoom in
   log space, so each wheel notch feels the same); the minimap and Home

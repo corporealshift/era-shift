@@ -431,8 +431,9 @@ impl SceneState {
                 }
                 out.push(inst);
                 if lay.is_none() && grow > 0.99 && ov == Overlay::None {
-                    if let Some((si, _)) = shop_sign_at(w, i, model, c, yaw) {
+                    if let Some((si, em, _)) = shop_sign_at(w, i, model, c, yaw) {
                         out.push(si);
+                        out.extend(em);
                     }
                 }
                 if let Some(l) = &lay {
@@ -1119,17 +1120,38 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
 
 /// The sign by the street for a shop on tile `i` (one-lot shops still
 /// trading): the sign instance and what it says.
-pub fn shop_sign_at(w: &World, i: usize, model: Model, c: V3, yaw: f32) -> Option<(Instance, crate::shops::ShopSign)> {
+pub fn shop_sign_at(w: &World, i: usize, model: Model, c: V3, yaw: f32) -> Option<(Instance, Option<Instance>, crate::shops::ShopSign)> {
     let b = w.tiles[i].building.as_ref()?;
     if b.abandoned || b.ruin || b.fire > 0 || b.wide > 0 {
         return None;
     }
     let sign = crate::shops::shop_sign(i, model)?;
-    // Front corner of the lot; the later strip shops already have a pylon
-    // on the right, so theirs goes on the left.
+    // Signs stand end-on to the street, so passing traffic reads them: the
+    // board's +X runs out from the shop towards the road.
+    let turn = yaw - std::f32::consts::FRAC_PI_2;
+    if crate::shops::wall_mounted(sign.style) {
+        // A bracket off the front wall near the right-hand corner, above
+        // the shop window; the barber's pole by the other corner.
+        let (front, top) = crate::shops::shopfront(model);
+        let hy = (top - 0.05).min(0.36).max(0.22);
+        let p = add(c, rot_y([0.36, hy, front], yaw));
+        let emblem = crate::shops::emblem(sign.kind).map(|k| {
+            if k == 0 {
+                Instance::new(Model::Emblem(0), add(c, rot_y([-0.36, hy - 0.02, front], yaw)), turn)
+            } else {
+                // Hung under the middle of the board.
+                let (f, _, h) = crate::shops::sign_face(sign.style);
+                let hook = add(p, rot_y([f[0], f[1] - h / 2.0 - 0.012, 0.0], turn));
+                Instance::new(Model::Emblem(k), hook, turn)
+            }
+        });
+        return Some((Instance::new(Model::Sign(sign.style, sign.colour), p, turn), emblem, sign));
+    }
+    // Post signs stand at the front corner (the later strip shops already
+    // have a pylon on the right, so theirs goes on the left).
     let sx = if matches!(model, Model::Retail(..)) { -0.40 } else { 0.40 };
-    let p = add(c, rot_y([sx, 0.0, 0.45], yaw));
-    Some((Instance::new(Model::Sign(sign.style, sign.colour), p, yaw), sign))
+    let p = add(c, rot_y([sx, 0.0, 0.40], yaw));
+    Some((Instance::new(Model::Sign(sign.style, sign.colour), p, turn), None, sign))
 }
 
 /// Lettering for shop signs near (x, z): where it goes, which way it faces,
@@ -1156,7 +1178,7 @@ pub fn shop_labels(w: &World, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sig
         if layout(w, i, model, yaw).is_some() {
             continue;
         }
-        let Some((inst, sign)) = shop_sign_at(w, i, model, c, yaw) else { continue };
+        let Some((inst, _, sign)) = shop_sign_at(w, i, model, c, yaw) else { continue };
         let mut one = vec![inst];
         lift(w, &mut one);
         let inst = one[0];
@@ -1164,8 +1186,8 @@ pub fn shop_labels(w: &World, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sig
         let ink = crate::shops::ink(sign.style, sign.colour);
         // Lettered on both faces.
         for (dz, turn) in [(f[2] + 0.003, 0.0), (-(f[2] + 0.003), std::f32::consts::PI)] {
-            let pos = add(inst.pos, rot_y([f[0], f[1], dz], yaw));
-            out.push((d2, SignLabel { pos, yaw: yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style }));
+            let pos = add(inst.pos, rot_y([f[0], f[1], dz], inst.yaw));
+            out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style }));
         }
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));

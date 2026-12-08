@@ -3804,7 +3804,8 @@ impl EraCity {
         }
         // A new era: the title card comes up and the UI changes its skin.
         let era = ui_era(&self.world);
-        if era != self.ui_era && self.era_card_t.is_none() {
+        // (Not over the free world yet: its eras come with milestone E.)
+        if era != self.ui_era && self.era_card_t.is_none() && self.free.is_none() {
             self.era_card_t = Some(0.0);
         }
         let w = &self.world;

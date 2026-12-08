@@ -598,23 +598,31 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                     stone,
                 );
             }
+            // Full-height panels where the deck stands high; where it comes
+            // down to the road the truss ends in an inclined end post onto
+            // the bottom chord, as a real one does at its bearing.
+            let full = |s: f32| rise(s) > 0.8;
+            const TH: f32 = 0.24;
             for o in [-0.45f32, 0.45] {
-                let h = |s: f32| 0.24 * rise(s);
                 beam(m, at(-0.5, o, 0.0), at(0.5, o, 0.0), 0.012, iron);
-                beam(m, at(-0.5, o, h(-0.5)), at(0.5, o, h(0.5)), 0.014, iron);
                 for k in 0..=4 {
                     let s = -0.5 + 0.25 * k as f32;
-                    if h(s) > 0.03 {
-                        beam(m, at(s, o, 0.0), at(s, o, h(s)), 0.009, iron);
+                    if full(s) {
+                        beam(m, at(s, o, 0.0), at(s, o, TH), 0.009, iron);
                     }
-                    if k < 4 && h(s).min(h(s + 0.25)) > 0.03 {
-                        let s2 = s + 0.25;
-                        let (lo, hi) = if s < 0.0 {
-                            (at(s2, o, 0.0), at(s, o, h(s)))
-                        } else {
-                            (at(s, o, 0.0), at(s2, o, h(s2)))
-                        };
-                        beam(m, lo, hi, 0.007, iron);
+                    if k == 4 {
+                        continue;
+                    }
+                    let s2 = s + 0.25;
+                    match (full(s), full(s2)) {
+                        (true, true) => {
+                            beam(m, at(s, o, TH), at(s2, o, TH), 0.014, iron);
+                            let (lo, hi) = if s < 0.0 { (at(s2, o, 0.0), at(s, o, TH)) } else { (at(s, o, 0.0), at(s2, o, TH)) };
+                            beam(m, lo, hi, 0.007, iron);
+                        }
+                        (true, false) => beam(m, at(s, o, TH), at(s2, o, 0.0), 0.014, iron),
+                        (false, true) => beam(m, at(s, o, 0.0), at(s2, o, TH), 0.014, iron),
+                        _ => {}
                     }
                 }
             }

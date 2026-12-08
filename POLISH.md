@@ -14,8 +14,6 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
-2. **Iron truss ends.** The truss steps down to the road but leaves a
-   couple of loose diagonal struts at its end.
 3. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.
@@ -24,6 +22,10 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Iron truss ends** (shots 193-194). Panels are full height wherever
+  the deck stands high (over 0.24 above the ground); where it comes down
+  the truss ends in an inclined end post onto the bottom chord, instead
+  of shrinking to a wedge with loose diagonals.
 - **Viaduct approach bend** (shots 191-192). The deck between a ramp
   tile and the next now climbs at one even grade over both, and the
   profile is a smooth curve through the tile edges, so it rounds over at

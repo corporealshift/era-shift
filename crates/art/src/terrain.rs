@@ -298,9 +298,9 @@ fn rail_viaduct(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba) 
         [x, rail_y(w, i, x, z) + dy, z]
     };
     let stone = tint(match t.deck_style {
-        DeckStyle::TIMBER => [0.60, 0.50, 0.42, 1.0],
-        DeckStyle::IRON => [0.56, 0.52, 0.47, 1.0],
-        _ => [0.72, 0.70, 0.66, 1.0],
+        DeckStyle::TIMBER => with([0.60, 0.50, 0.42, 1.0], mat::STONE),
+        DeckStyle::IRON => with([0.56, 0.52, 0.47, 1.0], mat::STONE),
+        _ => with([0.72, 0.70, 0.66, 1.0], mat::CONCRETE),
     });
     let shade = darken(stone, 0.8);
     // The deck: a slab with parapet walls, in four pieces so it follows a ramp.
@@ -431,9 +431,9 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
         ((p[1] - ground_y(w, p[0], p[2])) / 0.3).clamp(0.0, 1.0)
     };
     let (timber, iron, concrete) = (
-        tint([0.40, 0.29, 0.19, 1.0]),
+        tint(with([0.40, 0.29, 0.19, 1.0], mat::PLANKS)),
         tint([0.30, 0.20, 0.17, 1.0]),
-        tint([0.72, 0.70, 0.66, 1.0]),
+        tint(with([0.72, 0.70, 0.66, 1.0], mat::CONCRETE)),
     );
     // Slab: the underside of the deck, and its edges.
     let slab = match t.deck_style {
@@ -469,7 +469,7 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     if approach {
         let wall = match t.deck_style {
             DeckStyle::CONCRETE => concrete,
-            _ => tint([0.60, 0.56, 0.50, 1.0]),
+            _ => tint(with([0.60, 0.56, 0.50, 1.0], mat::STONE)),
         };
         for k in 0..4 {
             let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
@@ -543,7 +543,7 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
             // A masonry pier under the middle, a Pratt truss along each side.
             let top = hc - 0.07;
             if top > base + 0.02 {
-                let stone = tint([0.62, 0.58, 0.52, 1.0]);
+                let stone = tint(with([0.62, 0.58, 0.52, 1.0], mat::STONE));
                 let (a, b) = (at(-0.07, -0.4, 0.0), at(0.07, 0.4, 0.0));
                 m.cuboid(
                     [a[0].min(b[0]), base, a[2].min(b[2])],
@@ -613,7 +613,7 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     // An expressway: a concrete median barrier, lane dashes on both
     // carriageways, and a green sign where cars get on and off.
     if t.freeway > 0 {
-        let barrier = tint([0.80, 0.79, 0.75, 1.0]);
+        let barrier = tint(with([0.80, 0.79, 0.75, 1.0], mat::CONCRETE));
         beam(m, at(-0.5, 0.0, 0.025), at(0.5, 0.0, 0.025), 0.02, barrier);
         let paint = tint([0.92, 0.92, 0.88, 1.0]);
         for o in [-0.23f32, 0.23] {

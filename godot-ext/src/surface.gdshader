@@ -261,7 +261,7 @@ void fragment() {
 		c = mix(c, c * 0.7, smoothstep(0.64, 0.74, mend) * 0.7);
 		// Fine cracks, here and there.
 		float cr = abs(noise2(xz * 9.0 + 2.0) - 0.5);
-		c *= 1.0 - 0.22 * smoothstep(0.015, 0.0, cr) * smoothstep(0.6, 0.75, noise2(xz * 1.1 + 8.0)) * detail(0.04);
+		c *= 1.0 - 0.16 * smoothstep(0.012, 0.0, cr) * smoothstep(0.72, 0.8, noise2(xz * 2.3 + 8.0)) * detail(0.04);
 	} else if (code == ASPHALT) {
 		c *= 0.88 + 0.2 * fbm2(xz * 1.7);
 		c *= mix(1.0, 0.9 + 0.2 * noise2(xz * 90.0), detail(0.01));
@@ -272,8 +272,10 @@ void fragment() {
 		float agg = step(0.86, hash2(ai)) * smoothstep(0.32, 0.18, length(af));
 		c = mix(c, c * 1.4, agg * detail(0.008) * 0.5);
 		// Crack lines sealed with darker tar, and a few square patches.
-		float cr = abs(noise2(xz * 6.0 + 4.0) - 0.5);
-		c *= 1.0 - 0.35 * smoothstep(0.018, 0.0, cr) * smoothstep(0.45, 0.6, noise2(xz * 1.3)) * detail(0.04);
+		// (Short and faint: long ones read as scribbles across the road.)
+		float cr = abs(noise2(xz * 7.0 + 4.0) - 0.5);
+		float crack_here = smoothstep(0.72, 0.8, noise2(xz * 2.3 + 1.7));
+		c *= 1.0 - 0.16 * smoothstep(0.012, 0.0, cr) * crack_here * detail(0.04);
 		vec2 pg = floor(xz * 3.0);
 		vec2 pf = abs(fract(xz * 3.0) - 0.5);
 		float patch = step(0.9, hash2(pg + 7.0)) * step(max(pf.x, pf.y), 0.2 + 0.2 * hash2(pg));

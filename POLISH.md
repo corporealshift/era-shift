@@ -28,6 +28,11 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Concrete on bridges, shorter cracks** (screenshots 187-188). Elevated
+  roads, their barriers and piers, railway viaducts and approach walls
+  now carry the concrete, stone or timber texture instead of flat colour.
+  The asphalt cracks from the texture round ran in long wavy lines that
+  read as scribbles; now short, faint and scattered.
 - **People on foot** (Kyle: "the pedestrians and their animation could
   be improved"; clips and screenshots 183-186). New figures: a tapered
   body, shoulders, two-part arms with hands, two-part legs with shoes, a

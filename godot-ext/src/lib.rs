@@ -582,6 +582,8 @@ pub struct EraCity {
     speed_buttons: Vec<Gd<Button>>,
     // screenshots: (frames left, path)
     shot: Option<(u32, String)>,
+    /// Photo mode (F12): frames to wait with the HUD hidden, then the file.
+    photo: Option<(u32, String)>,
     /// `--orbit x,z,dist`: the tour slowly circles this valley point instead.
     orbit: Option<(f32, f32, f32)>,
     // --selftest: frame counter of the scripted input run
@@ -736,6 +738,7 @@ impl INode3D for EraCity {
             overlay_buttons: Vec::new(),
             speed_buttons: Vec::new(),
             shot: None,
+            photo: None,
             selftest: None,
             scripted: false,
             slot: None,
@@ -1212,6 +1215,19 @@ impl INode3D for EraCity {
         self.render();
         self.update_ui(dt);
         self.update_audio();
+        if let Some((n, path)) = self.photo.clone() {
+            if n == 0 {
+                let saved = self.base().get_viewport().and_then(|vp| vp.get_texture()).and_then(|t| t.get_image()).map(|img| img.save_png(path.as_str()) == godot::global::Error::OK).unwrap_or(false);
+                if let Some(r) = self.ui_root.as_mut() {
+                    r.set_visible(true);
+                }
+                self.photo = None;
+                let msg = if saved { format!("Photo saved: {path}") } else { format!("Could not save the photo to {path}") };
+                self.show_toast(&msg);
+            } else {
+                self.photo = Some((n - 1, path));
+            }
+        }
         if let Some((n, path)) = self.shot.clone() {
             if n == 0 {
                 if let Some(vp) = self.base().get_viewport()
@@ -1223,6 +1239,10 @@ impl INode3D for EraCity {
                 self.base().get_tree().quit();
                 self.shot = None;
             } else {
+                // --photo with --shot: press F12 a few frames before the shot (a test).
+                if n == 6 && std::env::args().any(|a| a == "--photo") {
+                    self.take_photo();
+                }
                 self.shot = Some((n - 1, path));
             }
         }
@@ -2343,6 +2363,8 @@ impl EraCity {
             self.muted = !self.muted;
             let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
             self.show_toast(msg);
+        } else if key == Key::F12 {
+            self.take_photo();
         } else if key == Key::F10 {
             self.issue_bond();
         } else if key == Key::F11 {
@@ -2601,6 +2623,25 @@ impl EraCity {
             }
         }
         self.acc = self.acc.min(1.0);
+    }
+
+    /// Photo mode: hide the HUD for a couple of frames and save the view
+    /// to ~/Pictures/era-shift (or the save folder if there's no home).
+    fn take_photo(&mut self) {
+        if self.photo.is_some() {
+            return;
+        }
+        let dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Pictures").join("era-shift")).unwrap_or_else(|| World::save_dir().join("photos"));
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.show_toast("Could not make a folder for photos");
+            return;
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let name = format!("{}-{stamp}.png", self.world.date_string().replace(' ', "-"));
+        if let Some(r) = self.ui_root.as_mut() {
+            r.set_visible(false);
+        }
+        self.photo = Some((2, dir.join(name).to_string_lossy().into_owned()));
     }
 
     // ------------------------------------------------------------ rendering

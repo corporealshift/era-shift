@@ -101,7 +101,7 @@ Page Up / Down: raised road (or rail)       TIME AND MONEY
 SERVICES                                    F6 / F7: tax down / up
 Z Police  X Fire  C School  V College       F3 / F4: service budgets
 M Hospital  N Park  B Port  G Waterworks    F10 / F11: borrow / repay a bond
-' Sewage works  K Mall                      F1: reports    F8: sound
+' Sewage works  K Mall                      F1: reports  F8: sound  F12: photo
 R turns a building that isn't square        F5: save    F9: saves    Ctrl+Z: undo
                                             Enter / Backspace: accept / decline offers
 OVERLAYS

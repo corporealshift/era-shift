@@ -12,19 +12,17 @@ jitter.
 
 ## To do, best first
 
-1. **Photo mode.** A key that hides the HUD and saves a PNG to
-   ~/Pictures/era-shift with the date in the town in the name.
-2. **Yards.** Picket and wire fences by era along house lot fronts, a
+1. **Yards.** Picket and wire fences by era along house lot fronts, a
    washing line in some back yards, a swing set or shed now and then.
-3. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
+2. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
    of jumping.
-4. **Downspouts** at the eave corners of one- and two-storey houses.
-5. **Shop fronts.** Awning stripes and window displays (goods silhouettes)
+3. **Downspouts** at the eave corners of one- and two-storey houses.
+4. **Shop fronts.** Awning stripes and window displays (goods silhouettes)
    on the rail- and motor-era shops.
-6. **Water edge.** Foam or a lighter band where water meets the shore.
-7. **Build feedback.** A small dust puff when a building finishes
+5. **Water edge.** Foam or a lighter band where water meets the shore.
+6. **Build feedback.** A small dust puff when a building finishes
    rising, and a soft placement sound.
-8. **Timeline.** A year-by-year strip in the reports screen with a
+7. **Timeline.** A year-by-year strip in the reports screen with a
    thumbnail of the town each decade (from autosaves' snapshots).
 
 ## Done
@@ -32,3 +30,6 @@ jitter.
 - **Shutters and trim** (screenshots 140-142): about half of houses have
   shutters (green, black, navy or oxblood, with a rail across); fascia
   paint varies by house (white, green, brown, black, cream).
+- **Photo mode** (F12): hides the HUD for two frames, saves a PNG to
+  ~/Pictures/era-shift named by the town's date (e.g. Jan-2020-....png),
+  then shows "Photo saved" with the path. In the controls sheet.

@@ -253,6 +253,10 @@ impl Model {
                 v.extend((0..TOWNHOUSE_STYLES).map(|st| Model::Townhouse(st, k, l)));
                 v.extend((0..HIGHRISE_STYLES).flat_map(|st| [Model::Tower(st, k, l), Model::Office(st, k, l)]));
             }
+            // Towers and offices on two lots side by side.
+            for l in 4..=6 {
+                v.extend((0..HIGHRISE_STYLES).flat_map(|st| [Model::Tower(st, k, l), Model::Office(st, k, l)]));
+            }
         }
         v.push(Model::Plinth);
         v.extend((0..16).map(Model::Pedestrian));
@@ -318,8 +322,24 @@ impl Model {
             Model::SchoolGen(k) => school_gen(&mut m, k),
             Model::Block(s, v, l) => later_block(&mut m, s, v, l),
             Model::Townhouse(s, v, l) => townhouse(&mut m, s, v, l),
-            Model::Tower(s, v, l) => tower(&mut m, s, v, l),
-            Model::Office(s, v, l) => office(&mut m, s, v, l),
+            // Levels 4-6: the same on two lots side by side, built with
+            // twice the window columns and drawn twice as long.
+            Model::Tower(s, v, l) | Model::Office(s, v, l) => {
+                let long = l > 3;
+                if long {
+                    m.stretch_x = 2.0;
+                }
+                let l = if long { l - 3 } else { l };
+                if matches!(self, Model::Tower(..)) { tower(&mut m, s, v, l) } else { office(&mut m, s, v, l) }
+                if long {
+                    for p in m.positions.iter_mut() {
+                        p[0] *= 2.0;
+                    }
+                    for n in m.normals.iter_mut() {
+                        *n = normalize([n[0] * 0.5, n[1], n[2]]);
+                    }
+                }
+            }
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
             Model::Works(s, v, l) => later_works(&mut m, s, v, l),
             Model::Depot => depot(&mut m),
@@ -3910,7 +3930,7 @@ mod tests {
             }
             let reach = if model == Model::Port { 1.4 } else { 0.5 };
             // A merged building spans two lots along X.
-            let half = if matches!(model, Model::Wide(..)) { 1.0 } else { 0.5 };
+            let half = if matches!(model, Model::Wide(..)) || matches!(model, Model::Tower(_, _, 4..) | Model::Office(_, _, 4..)) { 1.0 } else { 0.5 };
             assert!(
                 lo[0] >= -half && hi[0] <= half,
                 "{model:?} too wide: {lo:?} {hi:?}"

@@ -58,6 +58,19 @@ fn wide_yaw(w: &World, a: usize) -> f32 {
     (dx as f32).atan2(dz as f32)
 }
 
+/// Which way a building on a block of four lots (anchor a, the north-west
+/// one) faces: a side with a street, south, east, north or west first.
+fn block_yaw(w: &World, a: usize) -> f32 {
+    let (x, y) = ((a % W) as i32, (a / W) as i32);
+    let road = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H && w.tiles[idx(x as usize, y as usize)].kind.is_road();
+    for ((dx, dz), cells) in [((0, 1), [(x, y + 2), (x + 1, y + 2)]), ((1, 0), [(x + 2, y), (x + 2, y + 1)]), ((0, -1), [(x, y - 1), (x + 1, y - 1)]), ((-1, 0), [(x - 1, y), (x - 1, y + 1)])] {
+        if cells.iter().any(|&(cx, cy)| road(cx, cy)) {
+            return (dx as f32).atan2(dz as f32);
+        }
+    }
+    0.0
+}
+
 /// The model that represents tile i's structure, if any, and which way it faces.
 pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     let t = &w.tiles[i];
@@ -87,7 +100,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
             };
             Model::Ruin(k)
         }
-        (Some(b), _) if b.wide > 0 => {
+        (Some(b), _) if b.wide > 0 && !era_sim::merge::big(b.kind) => {
             let k = match b.kind {
                 BKind::Shop => 0,
                 BKind::Store => 1,
@@ -113,6 +126,8 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
         (Some(b), _) => {
             let l = b.level.clamp(1, 3);
             let k3 = variant(i) % crate::models::LATER_VARIANTS;
+            // A tower or office on two lots side by side has its own long model.
+            let long = era_sim::merge::big(b.kind) && b.wide > 0 && !b.block();
             match b.kind {
                 BKind::Rowhouse => Model::Rowhouse(variant(i), l),
                 BKind::Tenement => Model::Tenement(variant(i), l),
@@ -123,8 +138,8 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Townhouse => Model::Townhouse(b.style.saturating_sub(1).min(crate::models::TOWNHOUSE_STYLES - 1), k3, l),
                 // Garden apartments: the brick and the stucco garden courts.
                 BKind::Garden => Model::Block(if b.style >= 4 { 2 } else { 0 }, k3, l),
-                BKind::Tower => Model::Tower(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, l),
-                BKind::Office => Model::Office(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, l),
+                BKind::Tower => Model::Tower(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, if long { l + 3 } else { l }),
+                BKind::Office => Model::Office(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, if long { l + 3 } else { l }),
                 BKind::Mill => Model::Mill(variant(i) % WORKS_VARIANTS, l),
                 BKind::Factory => Model::Factory(variant(i) % WORKS_VARIANTS, l),
                 BKind::Shop => Model::Shop(variant(i), l),
@@ -179,6 +194,9 @@ pub struct Layout {
     /// Where the main model stands, how big (in tiles) and which way it faces.
     pub centre: V3,
     pub size: f32,
+    /// How many times longer than `size` it runs along its front (a tower
+    /// on two lots side by side).
+    pub long: f32,
     pub yaw: f32,
     /// The rest of the footprint: model, tile centre, yaw.
     pub extras: Vec<(Model, V3, f32)>,
@@ -187,12 +205,27 @@ pub struct Layout {
 /// The layout of the building anchored at a, if it covers more than a tile.
 pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
     use crate::models::*;
+    // A tower or office on a block of four stands in its middle, twice
+    // the size; on two lots side by side, twice as long down the street.
+    if let Some(b) = w.tiles[a].building.as_ref()
+        && era_sim::merge::big(b.kind)
+        && b.wide > 0
+        && matches!(model, Model::Tower(..) | Model::Office(..) | Model::Ruin(_))
+    {
+        let lots: Vec<usize> = std::iter::once(a).chain(b.partners(a)).collect();
+        let centre = scale(lots.iter().fold([0.0; 3], |acc, &j| add(acc, tile_centre(j))), 1.0 / lots.len() as f32);
+        return Some(if b.block() {
+            Layout { centre, size: 2.0, long: 1.0, yaw: block_yaw(w, a), extras: Vec::new() }
+        } else {
+            Layout { centre, size: 1.0, long: 2.0, yaw: wide_yaw(w, a), extras: Vec::new() }
+        });
+    }
     // A building merged across two lots stands between them.
     if let Some(p) = w.tiles[a].building.as_ref().and_then(|b| b.partner(a))
         && matches!(model, Model::Wide(..))
     {
         let (ca, cp) = (tile_centre(a), tile_centre(p));
-        return Some(Layout { centre: scale(add(ca, cp), 0.5), size: 1.0, yaw, extras: Vec::new() });
+        return Some(Layout { centre: scale(add(ca, cp), 0.5), size: 1.0, long: 1.0, yaw, extras: Vec::new() });
     }
     let Kind::Service(s) = w.tiles[a].kind else { return None };
     let site = w.site_of(a);
@@ -220,7 +253,7 @@ pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
                 .unwrap_or(yaw);
             extras.push((model, tile_centre(j), face));
         }
-        return Some(Layout { centre: tile_centre(a), size: 1.0, yaw, extras });
+        return Some(Layout { centre: tile_centre(a), size: 1.0, long: 1.0, yaw, extras });
     }
     let (sw, sh) = (site.w as i32, site.h as i32);
     let sq = sw.min(sh);
@@ -267,7 +300,7 @@ pub fn layout(w: &World, a: usize, model: Model, yaw: f32) -> Option<Layout> {
         })
         .map(|&j| (Model::Grounds(g), tile_centre(j), face))
         .collect();
-    Some(Layout { centre, size: n, yaw: face, extras })
+    Some(Layout { centre, size: n, long: 1.0, yaw: face, extras })
 }
 
 /// Grime and age: condition 1 is fresh, 0 is derelict.
@@ -363,14 +396,16 @@ impl SceneState {
             if let Some((model, yaw)) = s {
                 let grow = smoothstep((time - born) / BUILD_SECONDS).max(0.02);
                 let lay = layout(w, i, model, yaw);
-                let (c, yaw, size) = match &lay {
-                    Some(l) => (l.centre, l.yaw, l.size),
-                    None => (c, yaw, 1.0),
+                let (c, yaw, size, long) = match &lay {
+                    Some(l) => (l.centre, l.yaw, l.size, l.long),
+                    None => (c, yaw, 1.0, 1.0),
                 };
                 let mut inst = Instance::new(model, c, yaw);
                 // A building on a bigger footprint is drawn bigger, but
                 // not as much taller.
-                inst.scale = [size, grow * (1.0 + 0.35 * (size - 1.0)), size];
+                // (Long models are built long already.)
+                let sx = if matches!(model, Model::Tower(_, _, 4..) | Model::Office(_, _, 4..)) { size } else { size * long };
+                inst.scale = [sx, grow * (1.0 + 0.35 * (size * long - 1.0)), size];
                 // Building-site dust: low puffs rolling out round the base
                 // while it goes up, settling just after it's done (not for
                 // what was already standing when the town was loaded).
@@ -1069,19 +1104,22 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
         let on_lot = w.built(i) || matches!(t.kind, Kind::Service(_) | Kind::Annex(_) | Kind::Depot);
         let pad_model = inst.model.is_structure()
             || (on_lot && matches!(inst.model, Model::Smoke | Model::Flame));
-        // A building merged across two lots stands level on both.
+        // A building merged across two lots (or a block of four) stands
+        // level on all of them.
         let la = w.lot_anchor(i);
-        if pad_model
-            && let Some(p) = w.tiles[la].building.as_ref().and_then(|b| b.partner(la))
-        {
-            let ((ha, la_), (hp, lp)) = (tile_corners(w, la), tile_corners(w, p));
-            let (hi, lo) = (ha.max(hp), la_.min(lp));
+        let lots: Vec<usize> = w.tiles[la].building.as_ref().map(|b| b.partners(la)).unwrap_or_default();
+        if pad_model && !lots.is_empty() {
+            let lots: Vec<usize> = std::iter::once(la).chain(lots).collect();
+            let (hi, lo) = lots.iter().map(|&j| tile_corners(w, j)).fold((f32::MIN, f32::MAX), |(h, l), (a, b)| (h.max(a), l.min(b)));
             inst.pos[1] += hi;
             if inst.model.is_structure() && hi - lo > 0.02 && !footed.contains(&la) {
                 footed.push(la);
-                let c = scale(add(tile_centre(la), tile_centre(p)), 0.5);
+                let n = lots.len() as f32;
+                let c = scale(lots.iter().fold([0.0; 3], |acc, &j| add(acc, tile_centre(j))), 1.0 / n);
+                let xs = (lots.iter().map(|&j| j % W).max().unwrap() - la % W + 1) as f32;
+                let zs = (lots.iter().map(|&j| j / W).max().unwrap() - la / W + 1) as f32;
                 let mut pl = Instance::new(Model::Plinth, [c[0], lo, c[2]], 0.0);
-                pl.scale = if p == la + 1 { [2.0, hi - lo, 1.0] } else { [1.0, hi - lo, 2.0] };
+                pl.scale = [xs, hi - lo, zs];
                 plinths.push(pl);
             }
             continue;

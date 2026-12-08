@@ -14,9 +14,17 @@
 //! `density::compute_land_value`), so the rich keep their distance and
 //! villas and tenements end up in different parts of town.
 //!
-//! The building stands on its anchor lot (the west or north one), whose
-//! `Building::wide` says where the other lot is; that lot's `Tile::joined`
-//! names the anchor. `fix_joins` keeps the two in step whatever happens to
+//! - Towers and office buildings stand on a block of two by two lots
+//!   (`wide == BLOCK`), or where the town is zoned one lot deep, on two
+//!   lots side by side along the street: a tall building on one lot beside
+//!   a house looked like a chimney. They go up only where the land can be
+//!   had, buying out what stands there, and towers left on one lot from
+//!   older towns spread as they can. Each holds what a one-lot tower did
+//!   per lot, so the town's homes and jobs stay about where they were.
+//!
+//! The building stands on its anchor lot (the west or north one, the
+//! north-west one of a block), whose `Building::wide` says where the other
+//! lots are; their `Tile::joined` names the anchor. `fix_joins` keeps the two in step whatever happens to
 //! either (bulldozing, fire, a freeway), so a merged building that loses
 //! half its land becomes a one-lot building again.
 
@@ -40,6 +48,16 @@ pub const VILLA_CAP: f32 = 1.3;
 pub const WEALTH_TAX: f64 = 2.0;
 /// Months both buildings must have stood.
 pub const MERGE_AGE: u32 = 48;
+
+/// `Building::wide` for a block of two by two lots.
+pub const BLOCK: u8 = 3;
+/// Lots in an office building's footprint, on average, for the town's
+/// sums of how many offices it needs.
+pub const BIG_CAP: f32 = 2.5;
+/// Kinds that stand on a block of lots.
+pub fn big(k: BKind) -> bool {
+    matches!(k, BKind::Tower | BKind::Office)
+}
 
 /// Kinds that merge: the town's dense, busy buildings.
 pub fn mergeable(k: BKind) -> bool {
@@ -70,12 +88,33 @@ pub fn wide_name(k: BKind) -> &'static str {
 }
 
 impl Building {
-    /// The other lot a merged building covers, if it's merged.
-    pub fn partner(&self, i: usize) -> Option<usize> {
+    /// The other lots a building anchored at i covers.
+    pub fn partners(&self, i: usize) -> Vec<usize> {
+        let (x, y) = (i % W, i / W);
         match self.wide {
-            1 if i % W + 1 < W => Some(i + 1),
-            2 if i + W < N => Some(i + W),
-            _ => None,
+            1 if x + 1 < W => vec![i + 1],
+            2 if y + 1 < H => vec![i + W],
+            BLOCK if x + 1 < W && y + 1 < H => vec![i + 1, i + W, i + W + 1],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The other lot of a building merged across two lots.
+    pub fn partner(&self, i: usize) -> Option<usize> {
+        if self.wide == BLOCK { None } else { self.partners(i).first().copied() }
+    }
+
+    /// Whether it stands on a block of four lots.
+    pub fn block(&self) -> bool {
+        self.wide == BLOCK
+    }
+
+    /// How many lots it stands on.
+    pub fn lots(&self) -> u16 {
+        match self.wide {
+            0 => 1,
+            BLOCK => 4,
+            _ => 2,
         }
     }
 
@@ -144,7 +183,7 @@ impl World {
                 let a = a as usize;
                 let ok = matches!(self.tiles[i].kind, Kind::Lot(_))
                     && self.tiles[i].building.is_none()
-                    && self.tiles[a].building.as_ref().is_some_and(|b| b.partner(a) == Some(i));
+                    && self.tiles[a].building.as_ref().is_some_and(|b| b.partners(a).contains(&i));
                 if !ok {
                     self.tiles[i].joined = None;
                 }
@@ -155,12 +194,17 @@ impl World {
             if b.wide == 0 {
                 continue;
             }
-            let p = b.partner(i);
-            let linked = p.is_some_and(|p| self.tiles[p].joined == Some(i as u16));
+            let ps = b.partners(i);
+            let linked = !ps.is_empty() && ps.iter().all(|&p| self.tiles[p].joined == Some(i as u16));
             if linked && matches!(self.tiles[i].kind, Kind::Lot(_)) {
                 continue;
             }
-            // Half its land is gone: it's a one-lot building again.
+            // Part of its land is gone: it's a one-lot building again.
+            for p in ps {
+                if self.tiles[p].joined == Some(i as u16) {
+                    self.tiles[p].joined = None;
+                }
+            }
             let b = self.tiles[i].building.as_mut().unwrap();
             b.wide = 0;
             b.cap = b.level_cap();
@@ -264,5 +308,139 @@ impl World {
             "One building holds more than the two did."
         };
         self.say(&format!("Two lots become one: neighbours have been bought out for {} across both lots. {why}", names.join(" and ")));
+    }
+}
+
+impl World {
+    /// Land for a tower or office at lot i: the anchor and `wide` of the
+    /// cheapest block of two by two lots that holds i, else of two lots
+    /// side by side on the same street. Every lot zoned `zone`, none part
+    /// of another merged building, nothing on them that's tall or burning
+    /// (what stands there is bought out), and on a street.
+    pub fn big_site(&self, i: usize, zone: Zone) -> Option<(usize, u8)> {
+        let (x, y) = (i % W, i / W);
+        let lot_ok = |j: usize, cost: &mut u32| -> bool {
+            let t = &self.tiles[j];
+            if t.kind != Kind::Lot(zone) || t.joined.is_some() || t.burn > 0 || !t.connected {
+                return false;
+            }
+            match &t.building {
+                None => true,
+                Some(_) if j == i => true,
+                Some(b) => {
+                    *cost += 10 + b.occ as u32;
+                    b.wide == 0 && !big(b.kind) && b.fire == 0
+                }
+            }
+        };
+        let mut best: Option<(u32, usize, u8)> = None;
+        let consider = |cost: u32, a: usize, wide: u8, best: &mut Option<(u32, usize, u8)>| {
+            if best.is_none_or(|(c, _, _)| cost < c) {
+                *best = Some((cost, a, wide));
+            }
+        };
+        for (ax, ay) in [(x.wrapping_sub(1), y.wrapping_sub(1)), (x, y.wrapping_sub(1)), (x.wrapping_sub(1), y), (x, y)] {
+            if ax + 1 >= W || ay + 1 >= H {
+                continue;
+            }
+            let a = idx(ax, ay);
+            let lots = [a, a + 1, a + W, a + W + 1];
+            let mut cost = 0u32;
+            if lots.iter().all(|&j| lot_ok(j, &mut cost)) && lots.iter().any(|&j| self.frontage(j).next().is_some()) {
+                consider(cost, a, BLOCK, &mut best);
+            }
+        }
+        if let Some((_, a, w)) = best {
+            return Some((a, w));
+        }
+        for (a, b, wide) in [(i.wrapping_sub(1), i, 1u8), (i, i + 1, 1), (i.wrapping_sub(W), i, 2), (i, i + W, 2)] {
+            if a >= N || b >= N || (wide == 1 && (a % W + 1 >= W || a / W != b / W)) {
+                continue;
+            }
+            let mut cost = 0u32;
+            if lot_ok(a, &mut cost) && lot_ok(b, &mut cost) && self.shared_front(a, b).is_some() {
+                consider(cost, a, wide, &mut best);
+            }
+        }
+        best.map(|(_, a, w)| (a, w))
+    }
+
+    /// Put up a tower or office on land holding lot i (see `big_site`),
+    /// buying out what stands there; false (and nothing changed) if there's
+    /// none to be had. Residents of homes it replaces move in if there's room, else go
+    /// looking; a building of the same kind on lot i keeps its level.
+    pub fn build_block(&mut self, i: usize, kind: BKind) -> bool {
+        let Some(zone) = self.tiles[i].zone() else { return false };
+        let Some((a, wide)) = self.big_site(i, zone) else { return false };
+        let mut nb = Building::new(kind);
+        nb.style = self.style_now();
+        nb.wide = wide;
+        let mut residents = 0u16;
+        let mut lots = vec![a];
+        lots.extend(nb.partners(a));
+        for j in lots {
+            if let Some(old) = self.tiles[j].building.take() {
+                if old.kind == kind {
+                    nb.level = nb.level.max(old.level);
+                    nb.age_months = old.age_months;
+                    nb.style = old.style;
+                }
+                if old.kind.zone() == Zone::Res && !old.abandoned {
+                    residents += old.occ;
+                }
+                if old.kind.zone() != Zone::Res && old.kind == kind {
+                    nb.occ = nb.occ.saturating_add(old.occ);
+                }
+            }
+            let t = &mut self.tiles[j];
+            t.employed = 0;
+            t.eff_jobs = 0;
+            t.car_commuters = 0;
+            if j != a {
+                t.joined = Some(a as u16);
+            }
+        }
+        nb.cap = nb.level_cap();
+        if kind.zone() == Zone::Res {
+            nb.occ = residents.min(nb.cap);
+            // Room it has beyond who moved in is taken off the waiting list;
+            // anyone it hadn't room for goes looking.
+            self.housing_demand = (self.housing_demand - (nb.cap - nb.occ) as f32 + residents.saturating_sub(nb.occ) as f32).max(0.0);
+        } else {
+            nb.occ = nb.occ.min(nb.cap);
+        }
+        self.tiles[a].building = Some(nb);
+        true
+    }
+
+    /// Monthly: towers and offices still on one lot (from older towns)
+    /// spread onto a block when they can.
+    pub(crate) fn spread_blocks(&mut self) {
+        let mut n = 0;
+        for i in 0..N {
+            if n >= MERGE_MAX {
+                break;
+            }
+            let Some(b) = &self.tiles[i].building else { continue };
+            if !big(b.kind) || b.wide != 0 || b.abandoned || b.fire > 0 || b.ruin {
+                continue;
+            }
+            let kind = b.kind;
+            if self.rand() > MERGE_P * 2.0 {
+                continue;
+            }
+            if self.build_block(i, kind) {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.merged_total += n;
+            self.say(&format!(
+                "{} on one lot {} bought out the lots beside {} and rebuilt across a block of four.",
+                if n == 1 { "A tower" } else { "Towers" },
+                if n == 1 { "has" } else { "have" },
+                if n == 1 { "it" } else { "them" }
+            ));
+        }
     }
 }

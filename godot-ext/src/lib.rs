@@ -3316,7 +3316,7 @@ fn tile_text(w: &World, i: usize) -> String {
     let (x, y) = (i % W, i / W);
     let head = match (&t.building, t.kind) {
         (Some(b), _) if b.abandoned => format!("Abandoned {}", b.name()),
-        (Some(b), _) if b.wide > 0 => format!("{} (across two lots)", b.name()),
+        (Some(b), _) if b.wide > 0 => format!("{} (across {} lots)", b.name(), if b.lots() == 4 { "four" } else { "two" }),
         (Some(b), _) if b.suburb => "Streetcar-suburb house (deed-restricted: stays a house; its people ride the cars to work)".to_string(),
         (Some(b), _) => b.kind.name().to_string(),
         (None, Kind::Lot(z)) => format!("{z:?} zone (empty)"),

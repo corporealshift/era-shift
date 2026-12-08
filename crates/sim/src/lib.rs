@@ -279,7 +279,10 @@ impl Building {
     /// Capacity at its level (a suburb house is roomier than a cottage).
     pub fn level_cap(&self) -> u16 {
         let c = level_capacity(self.kind, self.level);
-        if self.wide > 0 && merge::wealthy(self.kind) {
+        if merge::big(self.kind) {
+            // As much a lot as a one-lot tower held, on each of its lots.
+            c * self.lots()
+        } else if self.wide > 0 && merge::wealthy(self.kind) {
             (c as f32 * merge::VILLA_CAP).round() as u16
         } else if self.suburb {
             (c as f32 * density::SUBURB_CAP as f32 / self.kind.capacity() as f32).round() as u16
@@ -2036,6 +2039,7 @@ impl World {
         self.densify();
         self.fix_joins();
         self.merge_lots();
+        self.spread_blocks();
         self.fires(&mut st);
         self.floods();
         self.water_month();
@@ -2722,7 +2726,7 @@ impl World {
             ind_n = 0;
         }
         let mut com_n = ((pop * 0.12 - com_cap) / 10.0).ceil() as i32;
-        let mut off_n = self.office_need().ceil() as i32;
+        let mut off_n = (self.office_need() / merge::BIG_CAP).ceil() as i32;
         let ts = self.truck_share();
         let rail = self.rail_reach();
         let depots: Vec<usize> = (0..N)
@@ -2731,6 +2735,10 @@ impl World {
         let ports = self.ports();
 
         for i in lots {
+            // Taken this month by a tower or office block.
+            if self.tiles[i].building.is_some() || self.tiles[i].joined.is_some() {
+                continue;
+            }
             let zone = self.tiles[i].zone().unwrap();
             if self.rand() > 0.35 {
                 continue;
@@ -2768,6 +2776,21 @@ impl World {
                 }
                 _ => continue,
             };
+            // Towers and offices need a block of four lots; with none to
+            // be had, something that fits one lot goes up instead.
+            let mut kind = kind;
+            if merge::big(kind) {
+                if self.build_block(i, kind) {
+                    continue;
+                }
+                kind = if kind == BKind::Office {
+                    BKind::Store
+                } else if self.era() >= Era::Postwar {
+                    BKind::Garden
+                } else {
+                    BKind::Apartment
+                };
+            }
             if zone == Zone::Res {
                 self.housing_demand = (self.housing_demand - kind.capacity() as f32).max(0.0);
             }

@@ -33,6 +33,25 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Towers and offices take more lots** (Kyle: "taller buildings should
+  also take up more squares. like the skyscraper looks weirdly skinny
+  adjacent to a house"; screenshots 174-176). A tower or office now
+  goes up only on a block of two by two lots or, where the town is zoned
+  one lot deep (most towns), on two lots side by side on the same
+  street, buying out what stood there (people it has room for move in,
+  the rest go looking). Drawn across its whole footprint on one plaza,
+  a little taller, with long models that have twice the window columns.
+  Each holds what a one-lot tower did per lot (160 homes or 120 jobs a
+  lot). Towers on one lot in older towns (Kyle's included) buy out a
+  neighbour and spread when they can; ones with no room stay as they
+  are. With nowhere to go, a tower becomes a garden-apartment court and
+  an office a store. Balance (seed check, 2020): rail and early motor
+  age identical; steward towns average 4,248 people against 4,339
+  before, coasting towns 2,561 against 2,656, individual seeds moving
+  either way. `examples/grow.rs` runs a save on for some months.
+- **Slower months** (Kyle: "it switches months much too quickly ... about
+  1/3 the pace"). 1x: a month every 4.5 s (was 1.5 s); 3x: every 1.5 s.
+  Traffic, people and the day-night cycle run on real time, unchanged.
 - **Sound and music** (Kyle: "the sounds are pretty mediocre, and could
   use some ambient music (that can be disabled)"; screenshot 172 and
   the five listening samples beside it on the page). All synthesized

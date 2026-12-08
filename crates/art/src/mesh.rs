@@ -15,6 +15,10 @@ pub struct Mesh {
     pub trim: Option<Rgba>,
     /// Shutter colour beside windows of small buildings (None: no shutters).
     pub shutters: Option<Rgba>,
+    /// A mesh that will be stretched this many times along X once built
+    /// (0 or 1: not stretched) puts that many more window columns along
+    /// X, so the panes come out their usual width.
+    pub stretch_x: f32,
 }
 
 pub fn sub(a: V3, b: V3) -> V3 {
@@ -674,6 +678,7 @@ impl Mesh {
         for f in 0..floors {
             let wy0 = y0 + fh * (f as f32 + 0.3);
             let wy1 = y0 + fh * (f as f32 + 0.75);
+            let cols = if self.stretch_x > 1.0 { (cols as f32 * self.stretch_x).round() as usize } else { cols };
             for (n, along_x) in [(cols, true), (cols_z, false)] {
                 if n == 0 {
                     continue;

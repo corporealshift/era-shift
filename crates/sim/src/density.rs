@@ -199,10 +199,10 @@ impl World {
             if self.rand() > INFILL_P {
                 continue;
             }
-            let mut nb = Building::new(BKind::Office);
-            nb.style = self.style_now();
-            self.tiles[i].building = Some(nb);
-            need -= 1.0;
+            if !self.build_block(i, BKind::Office) {
+                continue;
+            }
+            need -= merge::BIG_CAP;
             n += 1;
         }
         if n > 0 {
@@ -235,7 +235,16 @@ impl World {
             if want.capacity() <= b.kind.capacity() || want.era() < b.kind.era() {
                 continue;
             }
+            let old_kind = b.kind;
             if self.rand() > INFILL_P {
+                continue;
+            }
+            if merge::big(want) {
+                // A tower takes a block: it buys out the neighbours too.
+                let old = old_kind;
+                if self.build_block(i, want) {
+                    done.push((old, want));
+                }
                 continue;
             }
             let old = self.tiles[i].building.take().unwrap();

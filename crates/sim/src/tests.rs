@@ -2437,3 +2437,4 @@ fn timeline_keeps_a_picture_each_decade_through_a_save() {
     // January 1900 has its picture: no second one.
     assert!(!w.wants_snapshot());
 }
+

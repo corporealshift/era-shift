@@ -12,17 +12,48 @@ jitter.
 
 ## To do, best first
 
-1. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
-   of jumping.
-2. **Downspouts** at the eave corners of one- and two-storey houses.
-3. **Water edge.** Foam or a lighter band where water meets the shore.
-4. **Build feedback.** A small dust puff when a building finishes
-   rising, and a soft placement sound.
-5. **Timeline.** A year-by-year strip in the reports screen with a
-   thumbnail of the town each decade (from autosaves' snapshots).
+Reviewed afresh on 8 Dec 2026 after the first list was finished.
+
+1. **Night far land.** At night the land beyond the town glows beige
+   instead of going dark (screenshot 161): the fog or the far ground
+   isn't dimmed with the light.
+2. **Viaduct approach bend.** Seen side-on, a concrete viaduct's last
+   span still drops steeply onto the approach ramp, leaving a bend where
+   they meet (seed 12 with --bridges, looking along the river near
+   valley 46,22).
+3. **Iron truss ends.** The truss steps down to the road but leaves a
+   couple of loose diagonal struts at its end.
+4. **Completion chime.** A soft sound when a building finishes rising, to
+   go with the dust (placing already has a sound).
+5. **Timeline extras.** Click a decade's picture to see that decade's
+   headlines from the town log; maybe a real 3D thumbnail instead of the
+   map.
+6. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
+   seen in a game yet: check it in a town that keeps its postwar shops.
 
 ## Done
 
+- **Smooth camera** (no shot: it's motion). Zoom, pan and turn ease to
+  where the controls put them over about a tenth of a second (zoom in
+  log space, so each wheel notch feels the same); the minimap and Home
+  glide there. Tours, screenshots and the selftest snap.
+- **Downpipes** (screenshots 152-153). One- and two-storey eaves get a
+  downpipe at a corner, bent back to the wall and down to a shoe; two
+  corners per house, none on dormers, sheds or tall buildings.
+- **Surf along the shore** (screenshots 154-157). A foam band on every
+  bank and beach, thick at the edge and breaking into flecks further out,
+  washing in and out; pale even in a bank's shadow, gone under winter
+  ice, not glowing at night.
+- **Building-site dust** (screenshots 158-159). Dust rolls out round a
+  building while it rises and thins away just after; not for what was
+  already standing when a town loads. `--dust N` with `--shot` puts the
+  building nearest the view up again N frames before the shot.
+- **Town timeline** (screenshot 160). The sim keeps a map of the valley
+  (one pixel a tile) as each decade begins, in the save; the reports
+  (F1) have a Timeline tab with a card per decade (picture, year, era,
+  people and the change) and one for now. Saves from before this start
+  their timeline at the next decade. No change to play: the seed check
+  is identical.
 - **Shutters and trim** (screenshots 140-142): about half of houses have
   shutters (green, black, navy or oxblood, with a rail across); fascia
   paint varies by house (white, green, brown, black, cream).

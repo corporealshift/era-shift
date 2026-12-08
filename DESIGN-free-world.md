@@ -101,3 +101,36 @@ tiles did in v1)".
    plots on one road makes bigger ones.
 
 New design calls go back to Kyle as questions.
+
+## Milestone D: porting plan (8 Dec 2026, not started in code)
+
+Port the tile sim's core (crates/sim/src/lib.rs commute, lot_numbers,
+migration, arrivals, growth, levels, aging; services.rs compute_services;
+density.rs compute_land_value; merge.rs; finance.rs ledger) onto plots and
+the way graph, replacing the stand-in `grow.rs`:
+
+- `Seg.vol` (serde default; split copies it) for traffic volume.
+- `route.rs`: graph over net nodes and road segments (not rail; no walking on
+  expressways). Walk 2.0 min/unit, car 0.3 min/unit x way factor (lane 1.4,
+  street 1, avenue 0.85, boulevard 0.75, expressway 0.35) x BPR congestion
+  (caps: lane 15, street 25, avenue 70, boulevard 120, expressway 1200).
+  Dijkstra over (node, walk|car); a plot or site reaches the net at a spot on
+  its fronting segment (fraction along it).
+- People: Building gets cap/occ/condition/streak/abandoned (tile capacities);
+  plots get monthly state (employed, commute, access, desir, land value,
+  pollution, coverage). Commute per home within 40 min, car share by year;
+  car trips traced onto segment volumes. Migration, then three rounds of
+  arrivals + growth a month, as the tile game. home_for by land value
+  (cottage / rowhouse 0.35 / tenement 0.65; detached in the motor age).
+- Services by response time (police 8, fire 6, school 10, hospital 12 min;
+  horse 0.6 min/unit before 1915), capacity by load; parks by distance 3.
+- Desirability and land value as the tile formulas, minus what comes in E
+  (crime, water, sewers, floods, streetcars, malls, food).
+- Levels by the tile requirements (streak 8/14 months); merging by the tile
+  rules (kind kept, villas for cottages/detached, MERGE_P 0.04, 2 a month).
+- Finance: the tile ledger (homes and business tax, wages, prosperity),
+  street upkeep per unit by way, rail inside the valley, services; tax F6/F7.
+- Calls to flag to Kyle: mills need the railway within 6 units until
+  stations/depots exist (E); the valley rect stands in for owned land.
+- Traffic drawing: spawn weighted by segment volume. HUD: population, jobs,
+  unemployment, tax, demand meters; plot hover info with level blockers.

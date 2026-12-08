@@ -7,7 +7,10 @@ I checked it in the code or by running the game; the rest are judgments.
 
 ## 1. Breaks things or loses work
 
-1. **The selftest overwrites the player's save (confirmed).** `--selftest`
+1. **Done (8 Dec).** Scripted runs (`--selftest`, `--shot`, galleries,
+   `--orbit`, `--tour`) now send every save to a throwaway folder in the
+   system temp directory (`World::redirect_saves`); `ERA_SHIFT_SAVE_DIR`
+   also overrides the folder. Was: **The selftest overwrites the player's save (confirmed).** `--selftest`
    presses F5, which writes the one save file,
    `~/.local/share/era-shift/town.json`. I ran the selftest after every
    item today (and in earlier sessions), so any town saved there has been

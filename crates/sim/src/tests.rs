@@ -755,6 +755,19 @@ fn save_and_load_round_trip_is_exact() {
     assert_eq!(a.to_json(), b.to_json(), "same future after loading");
 }
 
+#[test]
+fn redirected_saves_stay_out_of_the_players_folder() {
+    let dir = std::env::temp_dir().join(format!("era-shift-test-{}", std::process::id()));
+    World::redirect_saves(dir.clone());
+    assert_eq!(World::save_dir(), dir);
+    let w = World::new(3);
+    let msg = w.save();
+    assert!(msg.starts_with("Saved"), "{msg}");
+    assert!(World::save_path().starts_with(&dir));
+    assert!(World::save_path().exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn grown_demo(seed: u64, until: i32) -> World {
     let mut w = World::new(seed);
     demo_town(&mut w);

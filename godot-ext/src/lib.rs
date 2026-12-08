@@ -574,6 +574,8 @@ pub struct EraCity {
     orbit: Option<(f32, f32, f32)>,
     // --selftest: frame counter of the scripted input run
     selftest: Option<u32>,
+    // a scripted run: saves go to a temporary folder
+    scripted: bool,
     gallery: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
@@ -681,6 +683,7 @@ impl INode3D for EraCity {
             speed_buttons: Vec::new(),
             shot: None,
             selftest: None,
+            scripted: false,
             orbit: None,
             gallery: false,
             later_gallery: false,
@@ -740,6 +743,13 @@ impl INode3D for EraCity {
         // Command line after `--`: --demo, --seed N, --skip-to YEAR, --overlay N, --shot file.png, --view yaw,pitch,dist,x,z
         let args: Vec<String> = Os::singleton().get_cmdline_user_args().as_slice().iter().map(|s| s.to_string()).collect();
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        // Scripted runs (selftest, screenshots, videos) save to a throwaway
+        // folder, never over the player's towns, and don't autosave.
+        const SCRIPTED: [&str; 7] = ["--selftest", "--shot", "--gallery", "--later-gallery", "--variants", "--orbit", "--tour"];
+        if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
+            self.scripted = true;
+            World::redirect_saves(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
+        }
         // A new valley every game unless a seed is given.
         let clock_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885);
         let demo = args.iter().any(|a| a == "--demo");
@@ -1495,7 +1505,10 @@ impl EraCity {
             72 => self.push_key(Key::T),
             76 => self.report("after T"),
             200 => self.push_key(Key::F5),
-            205 => self.report("after F5 save"),
+            205 => {
+                self.report("after F5 save");
+                godot_print!("[selftest] saves went to {}", World::save_dir().display());
+            }
             206 => self.new_game(42, false),
             207 => self.report("after starting a fresh game"),
             210 => self.push_key(Key::F9),

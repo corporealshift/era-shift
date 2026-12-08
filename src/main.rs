@@ -1208,6 +1208,10 @@ async fn main() {
         g.v3d.clock = 10.0;
     }
     let shot = arg("--shot");
+    if shot.is_some() {
+        // Screenshot runs never touch the player's saves.
+        World::redirect_saves(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
+    }
     let mut frames = 0;
     if !demo {
         g.toast("1885. Build a depot on the railway (3) or a port on the harbour (B), streets to it (1), then zone homes (5), mills near it (6) and shops (7). Space to start time.");

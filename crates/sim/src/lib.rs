@@ -24,6 +24,9 @@ pub mod sewers;
 pub mod merge;
 use traffic::*;
 
+/// Set by `World::redirect_saves`.
+static SAVE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
 pub const W: usize = 128;
 pub const H: usize = 128;
 pub const N: usize = W * H;
@@ -2678,14 +2681,33 @@ impl World {
             || within(i, 3).any(|(j, _)| self.tiles[j].kind == Kind::Parking)
     }
 
-    /// Where both front ends keep the saved town:
-    /// `$XDG_DATA_HOME/era-shift/town.json` (or `~/.local/share/...`).
-    pub fn save_path() -> std::path::PathBuf {
+    /// Send every save and load in this process to `dir` instead of the
+    /// player's folder. Scripted runs (the selftest, screenshots, videos)
+    /// call this so they never touch a real save.
+    pub fn redirect_saves(dir: std::path::PathBuf) {
+        *SAVE_DIR.lock().unwrap() = Some(dir);
+    }
+
+    /// The folder saves live in: the redirect if there is one, else
+    /// `$ERA_SHIFT_SAVE_DIR`, else `$XDG_DATA_HOME/era-shift` (or
+    /// `~/.local/share/era-shift`).
+    pub fn save_dir() -> std::path::PathBuf {
+        if let Some(d) = SAVE_DIR.lock().unwrap().clone() {
+            return d;
+        }
+        if let Some(d) = std::env::var_os("ERA_SHIFT_SAVE_DIR") {
+            return d.into();
+        }
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        base.join("era-shift").join("town.json")
+        base.join("era-shift")
+    }
+
+    /// Where both front ends keep the saved town.
+    pub fn save_path() -> std::path::PathBuf {
+        Self::save_dir().join("town.json")
     }
 
     /// Save to `save_path()`. Returns a message for the player.

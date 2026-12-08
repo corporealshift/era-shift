@@ -327,8 +327,8 @@ impl Mesh {
             self.quad_out([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], [x1 + o, y + h, zm], [x0 - o, y + h, zm], roof, inside);
             self.tri_out([x0, y, z0], [x0, y, z1], [x0, y + h, zm], wall, inside);
             self.tri_out([x1, y, z0], [x1, y, z1], [x1, y + h, zm], wall, inside);
-            self.fascia([x0 - o, ye, z1 + o], [x1 + o, ye, z1 + o], inside);
-            self.fascia([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], inside);
+            self.fascia([x0 - o, ye, z1 + o], [x1 + o, ye, z1 + o], inside, Some(true), o);
+            self.fascia([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], inside, Some(false), o);
             self.beam([x0 - o, y + h + 0.003, zm], [x1 + o, y + h + 0.003, zm], 0.007, ridge);
         } else {
             let xm = 0.5 * (x0 + x1);
@@ -337,15 +337,17 @@ impl Mesh {
             self.quad_out([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], [xm, y + h, z1 + o], [xm, y + h, z0 - o], roof, inside);
             self.tri_out([x0, y, z0], [x1, y, z0], [xm, y + h, z0], wall, inside);
             self.tri_out([x0, y, z1], [x1, y, z1], [xm, y + h, z1], wall, inside);
-            self.fascia([x1 + o, ye, z0 - o], [x1 + o, ye, z1 + o], inside);
-            self.fascia([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], inside);
+            self.fascia([x1 + o, ye, z0 - o], [x1 + o, ye, z1 + o], inside, Some(true), o);
+            self.fascia([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], inside, Some(false), o);
             self.beam([xm, y + h + 0.003, z0 - o], [xm, y + h + 0.003, z1 + o], 0.007, ridge);
         }
     }
 
     /// A painted fascia board under an eave, from a to b (level), facing
     /// away from `inside`.
-    fn fascia(&mut self, a: V3, b: V3, inside: V3) {
+    /// `spout`: a downpipe at end a (Some(false)) or b (Some(true)), run
+    /// back `set` to the wall and down to the ground, on low eaves.
+    fn fascia(&mut self, a: V3, b: V3, inside: V3, spout: Option<bool>, set: f32) {
         if (a[0] - b[0]).abs() + (a[2] - b[2]).abs() < 0.08 {
             return;
         }
@@ -363,6 +365,25 @@ impl Mesh {
             return;
         }
         self.beam([a[0] + out[0], y, a[2] + out[1]], [b[0] + out[0], y, b[2] + out[1]], 0.006, g);
+        // Downpipes on one- and two-storey eaves long enough to be a house's
+        // (not a dormer's or a shed's).
+        let len = (a[0] - b[0]).abs() + (a[2] - b[2]).abs();
+        let Some(at_b) = spout else { return };
+        if y > 0.8 || y < 0.12 || len < 0.3 {
+            return;
+        }
+        let (e, f) = if at_b { (b, a) } else { (a, b) };
+        // Along the gutter in from the corner, then back to the wall.
+        let k = (set + 0.03) / len;
+        let p = [e[0] + (f[0] - e[0]) * k + out[0], e[2] + (f[2] - e[2]) * k + out[1]];
+        let set = (set - 0.002).max(0.0);
+        let back = if along_x { [0.0, -oz.signum() * set] } else { [-ox.signum() * set, 0.0] };
+        let w = [p[0] + back[0], p[1] + back[1]];
+        let bend = y - 0.035;
+        self.beam([p[0], y, p[1]], [w[0], bend, w[1]], 0.0045, g);
+        self.beam([w[0], bend, w[1]], [w[0], 0.02, w[1]], 0.0045, g);
+        // The shoe at the foot, turned out from the wall.
+        self.beam([w[0], 0.02, w[1]], [w[0] - back[0] * 0.6, 0.004, w[1] - back[1] * 0.6], 0.0045, g);
     }
 
     /// Hip roof: four slopes up to a short ridge.
@@ -371,10 +392,10 @@ impl Mesh {
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
         if dx < 1.2 && dz < 1.2 && h > 0.02 {
             let o = 0.004f32.min(0.5 - x0.abs().max(x1.abs()).max(z0.abs()).max(z1.abs())).max(0.0);
-            self.fascia([x0 - o, y, z1 + o], [x1 + o, y, z1 + o], inside);
-            self.fascia([x0 - o, y, z0 - o], [x1 + o, y, z0 - o], inside);
-            self.fascia([x0 - o, y, z0 - o], [x0 - o, y, z1 + o], inside);
-            self.fascia([x1 + o, y, z0 - o], [x1 + o, y, z1 + o], inside);
+            self.fascia([x0 - o, y, z1 + o], [x1 + o, y, z1 + o], inside, Some(true), o);
+            self.fascia([x0 - o, y, z0 - o], [x1 + o, y, z0 - o], inside, Some(false), o);
+            self.fascia([x0 - o, y, z0 - o], [x0 - o, y, z1 + o], inside, None, o);
+            self.fascia([x1 + o, y, z0 - o], [x1 + o, y, z1 + o], inside, None, o);
         }
         let top = y + h;
         if dx >= dz {

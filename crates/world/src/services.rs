@@ -1,0 +1,218 @@
+//! Services the town builds: police and fire stations, schools, parks and
+//! hospitals, each on a footprint of its own (a rectangle a unit deep and
+//! one or two wide) fronting a road, placed anywhere along it. What they
+//! do for the town comes with the sim (milestone D); here they're placed,
+//! paid for and kept up.
+
+use crate::game::Game;
+use crate::geom::*;
+use crate::net::{price_index, Net};
+use crate::plots::{centroid, inside, shared, MAX_SLOPE};
+use crate::water::wet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Service {
+    Police,
+    Fire,
+    School,
+    Park,
+    Hospital,
+}
+
+impl Service {
+    pub const ALL: [Service; 5] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital];
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Police => "Police station",
+            Service::Fire => "Fire station",
+            Service::School => "School",
+            Service::Park => "Park",
+            Service::Hospital => "Hospital",
+        }
+    }
+    /// Price in 1885 dollars (as in the tile game).
+    pub fn cost(self) -> f64 {
+        match self {
+            Service::Police => 600.0,
+            Service::Fire => 900.0,
+            Service::School => 700.0,
+            Service::Park => 250.0,
+            Service::Hospital => 2200.0,
+        }
+    }
+    pub fn upkeep(self) -> f64 {
+        match self {
+            Service::Police => 18.0,
+            Service::Fire => 22.0,
+            Service::School => 16.0,
+            Service::Park => 4.0,
+            Service::Hospital => 35.0,
+        }
+    }
+    /// Units along the front (all are a unit deep).
+    pub fn width(self) -> f32 {
+        match self {
+            Service::School | Service::Hospital => 2.0,
+            _ => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Site {
+    pub kind: Service,
+    /// Front left, front right, back right, back left; the front lies on
+    /// the road's edge.
+    pub corners: [P; 4],
+    /// Toward the road (unit).
+    pub face: P,
+}
+
+impl Site {
+    pub fn centre(&self) -> P {
+        centroid(&self.corners)
+    }
+    pub fn yaw(&self) -> f32 {
+        self.face[0].atan2(self.face[1])
+    }
+    /// Where the main building's unit square stands, and (two wide) the
+    /// grounds' square beside it.
+    pub fn squares(&self) -> Vec<P> {
+        let [f0, f1, b1, b0] = self.corners;
+        let n = self.kind.width().round().max(1.0) as usize;
+        (0..n)
+            .map(|k| {
+                let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+                centroid(&[lerp(f0, f1, t0), lerp(f0, f1, t1), lerp(b0, b1, t1), lerp(b0, b1, t0)])
+            })
+            .collect()
+    }
+}
+
+/// The footprint a service would have fronting the road nearest p, and
+/// the way into it (from the road), whether or not it can be built there.
+pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
+    let Some((s, t, q, d)) = net.nearest_on(p, 3.0, |sg| sg.way.is_road()) else { return Err("Put it beside a road".into()) };
+    if !net.fronted(s) {
+        return Err("Not beside an expressway or a raised road".into());
+    }
+    let half = net.segs[s].way.half();
+    if d < half {
+        return Err("Beside the road, not on it".into());
+    }
+    let bz = net.bez(s);
+    let dir = norm(tangent(&bz, t));
+    let mut n = left(dir);
+    if dot(sub(p, q), n) < 0.0 {
+        n = mul(n, -1.0);
+    }
+    let w = kind.width();
+    let front = add(q, mul(n, half));
+    let f0 = add(front, mul(dir, -0.5 * w));
+    let f1 = add(front, mul(dir, 0.5 * w));
+    let mut corners = [f0, f1, add(f1, mul(n, 1.0)), add(f0, mul(n, 1.0))];
+    if crate::plots::area(&corners) < 0.0 {
+        corners = [f1, f0, add(f0, mul(n, 1.0)), add(f1, mul(n, 1.0))];
+    }
+    Ok((Site { kind, corners, face: mul(n, -1.0) }, n))
+}
+
+/// Where a service would stand, fronting the road nearest p: (site,
+/// cost) or why not.
+pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
+    let (site, _) = site_at(&g.net, kind, p)?;
+    let (corners, w) = (site.corners, kind.width());
+    let c = site.centre();
+    // Points over the footprint, a little in from its edges.
+    let mut pts = Vec::new();
+    for i in 0..=4 {
+        for j in 0..=(4.0 * w) as usize {
+            let (u, v) = (0.06 + 0.88 * j as f32 / (4.0 * w), 0.06 + 0.88 * i as f32 / 4.0);
+            pts.push(lerp(lerp(corners[0], corners[1], u), lerp(corners[3], corners[2], u), v));
+        }
+    }
+    if pts.iter().any(|&x| !g.map.ground.inside(x)) {
+        return Err("That runs off the map".into());
+    }
+    if pts.iter().any(|&x| wet(&g.map.ground, x)) {
+        return Err("Not in the water".into());
+    }
+    if g.map.ground.slope(c) > MAX_SLOPE {
+        return Err("Too steep there".into());
+    }
+    let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
+    if pts.iter().any(|&x| on_way(x)) {
+        return Err("A way runs there".into());
+    }
+    if g.services.iter().any(|o| shared(&o.corners, &corners) > 0.02) {
+        return Err("Another service stands there".into());
+    }
+    if g.plots.iter().any(|pl| pl.building.is_some() && shared(&pl.poly, &corners) > 0.05) {
+        return Err("A building stands there (bulldoze it first)".into());
+    }
+    let cost = (kind.cost() * price_index(g.year())).round();
+    if cost > g.money {
+        return Err(format!("Not enough money (${cost:.0} needed)"));
+    }
+    Ok((site, cost))
+}
+
+impl Game {
+    /// Build a service fronting the road nearest p; empty plots under it
+    /// give way.
+    pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
+        let (site, cost) = place(self, kind, p)?;
+        self.money -= cost;
+        self.plots.retain(|pl| pl.building.is_some() || shared(&pl.poly, &site.corners) <= 0.05);
+        self.services.push(site);
+        self.refresh_plots();
+        Ok(cost)
+    }
+
+    /// The service standing at p.
+    pub fn service_at(&self, p: P) -> Option<usize> {
+        self.services.iter().position(|s| inside(&s.corners, p))
+    }
+
+    /// Whether a footprint polygon is clear of every service.
+    pub fn clear_of_services(&self, poly: &[P]) -> bool {
+        self.services.iter().all(|s| shared(&s.corners, poly) <= 0.05)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Way;
+
+    #[test]
+    fn a_school_fronts_its_road_and_plots_give_way() {
+        let mut g = Game::new(9);
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        g.net = Default::default();
+        g.plots.clear();
+        g.money = 1e6;
+        g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false);
+        let before = g.plots.len();
+        g.build_service(Service::School, [25.0, 21.2]).unwrap();
+        let s = g.services[0].clone();
+        assert!((s.centre()[1] - 21.0).abs() < 0.01 && (s.centre()[0] - 25.0).abs() < 0.01, "{:?}", s.centre());
+        assert!((s.face[1] + 1.0).abs() < 1e-4, "faces the road: {:?}", s.face);
+        // It took two plots (or parts of three) and nothing overlaps it.
+        assert!(g.plots.len() <= before - 2 && g.plots.len() >= before - 3, "{before} -> {}", g.plots.len());
+        assert!(g.plots.iter().all(|p| shared(&p.poly, &s.corners) < 0.05));
+        // Not on the road, not on another service, not on a building.
+        assert!(g.build_service(Service::Police, [25.0, 20.1]).is_err());
+        assert!(g.build_service(Service::Police, [25.6, 21.2]).is_err());
+        let k = g.plot_at([22.5, 18.9]).unwrap();
+        g.plots[k].building = Some(crate::plots::Building { kind: crate::plots::BKind::Cottage, level: 1, age_months: 0, variant: 0, wide: 1 });
+        assert!(g.build_service(Service::Park, [22.5, 18.9]).is_err());
+        // A road can't be built through it; it can be bulldozed.
+        assert!(g.plan_way(&straight([25.0, 20.0], [25.0, 26.0]), Way::Street, false).0.problem.is_some());
+        g.bulldoze_at(s.centre());
+        assert!(g.services.is_empty());
+        assert!(g.plots.len() >= before - 1);
+    }
+}

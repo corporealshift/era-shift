@@ -497,6 +497,9 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                     poly.reverse();
                 }
                 let Some((centre, foot)) = fit(&poly, e0, e1, nm) else { continue };
+                if !g.clear_of_services(&poly) {
+                    continue;
+                }
                 // On dry, not too steep land, inside the map.
                 if !g.map.ground.inside(centre)
                     || foot.iter().chain(poly.iter()).any(|&p| !g.map.ground.inside(p) || wet(&g.map.ground, p))
@@ -533,7 +536,7 @@ impl Game {
                 let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| mask.sample(q) < 0.5);
                 let fm = lerp(p.front[0], p.front[1], 0.5);
                 let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
-                clear && road
+                clear && road && self.clear_of_services(&p.poly)
             })
             .cloned()
             .collect();

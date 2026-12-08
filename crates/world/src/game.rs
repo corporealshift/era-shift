@@ -20,6 +20,8 @@ pub struct Game {
     pub month: u32,
     #[serde(default)]
     pub plots: Vec<crate::plots::Plot>,
+    #[serde(default)]
+    pub services: Vec<crate::services::Site>,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -40,7 +42,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new() };
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
@@ -129,6 +131,17 @@ impl Game {
             if let Some(why) = too_close(&net, s) {
                 return (fail(plan, why), net, segs);
             }
+            // Not through a service (raised ways pass over).
+            if !net.raised(s) {
+                let h = way.half();
+                let hit = pr.iter().any(|x| {
+                    let d = norm(tangent(&net.bez(s), x.t));
+                    [0.0, h, -h].iter().any(|&o| self.service_at(add(x.p, mul(left(d), o))).is_some())
+                });
+                if hit {
+                    return (fail(plan, "A service stands in the way (bulldoze it first)".into()), net, segs);
+                }
+            }
         }
         let ground = (plan.length - plan.bridge - plan.deck) as f64;
         plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA)) * price_index(year);
@@ -155,6 +168,21 @@ impl Game {
     /// Take away the way nearest p (within its width); a quarter of its
     /// price back. Returns what was taken.
     pub fn bulldoze_at(&mut self, p: P) -> Option<Way> {
+        // A service or a building there goes first (a quarter back for a
+        // service; the plot keeps its zone).
+        let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
+        if !on_way {
+            if let Some(k) = self.service_at(p) {
+                let site = self.services.remove(k);
+                self.money += 0.25 * site.kind.cost();
+                self.refresh_plots();
+                return None;
+            }
+            if let Some(k) = self.plot_at(p).filter(|&k| self.plots[k].building.is_some()) {
+                self.plots[k].building = None;
+                return None;
+            }
+        }
         let (s, _, _, d) = self.net.nearest_on(p, 1.2, |_| true)?;
         let way = self.net.segs[s].way;
         if d > way.half() + 0.1 {

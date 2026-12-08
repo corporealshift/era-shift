@@ -147,6 +147,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
         h = h.wrapping_mul(0x100_0000_01b3);
     };
     eat(g.plots.len() as u64);
+    eat(g.services.len() as u64 * 7919);
     for p in &g.plots {
         eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
         eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0));
@@ -158,17 +159,47 @@ pub fn key(g: &Game, all: bool) -> u64 {
 /// Where trees mayn't stand: on the ways and on zoned or built plots.
 pub fn clear_mask(g: &Game) -> era_world::ground::Field {
     let mut f = g.way_mask(0.12);
-    for p in g.plots.iter().filter(|p| !p.bare()) {
-        let (mut lo, mut hi) = (p.poly[0], p.poly[0]);
-        for q in &p.poly {
+    let polys = g.plots.iter().filter(|p| !p.bare()).map(|p| p.poly.as_slice()).chain(g.services.iter().map(|s| s.corners.as_slice()));
+    for poly in polys {
+        let (mut lo, mut hi) = (poly[0], poly[0]);
+        for q in poly {
             lo = [lo[0].min(q[0]), lo[1].min(q[1])];
             hi = [hi[0].max(q[0]), hi[1].max(q[1])];
         }
         f.each_near(lo, hi, 0.5, |q, v| {
-            if era_world::ground::poly_distance(&p.poly, q) < 0.3 {
+            if era_world::ground::poly_distance(poly, q) < 0.3 {
                 *v = 1.0;
             }
         });
     }
     f
+}
+
+/// The services: the main building on its first unit square, facing its
+/// road, and (two wide) its grounds beside it.
+pub fn services(g: &Game) -> Vec<Instance> {
+    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING};
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    for s in &g.services {
+        let sq = s.squares();
+        let m = match s.kind {
+            Service::Police => Model::Police,
+            Service::Fire => Model::FireStation,
+            Service::School => Model::School,
+            Service::Park => Model::Park,
+            Service::Hospital => Model::Hospital,
+        };
+        let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
+        out.push(Instance::new(m, at(sq[0]), s.yaw()));
+        if let Some(&q) = sq.get(1) {
+            let k = match s.kind {
+                Service::School => GROUNDS_FIELD,
+                Service::Hospital if g.year() >= 1950 => GROUNDS_PARKING,
+                _ => GROUNDS_GREEN,
+            };
+            out.push(Instance::new(Model::Grounds(k), at(q), s.yaw()));
+        }
+    }
+    out
 }

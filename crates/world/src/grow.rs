@@ -158,6 +158,7 @@ impl Game {
             };
             m.upkeep += l * rate * if self.net.raised(s) { 3.0 } else { 1.0 };
         }
+        m.upkeep += self.services.iter().map(|s| s.kind.upkeep()).sum::<f64>();
         self.money += m.income - m.upkeep;
         m
     }

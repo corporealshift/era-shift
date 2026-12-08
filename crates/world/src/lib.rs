@@ -9,6 +9,7 @@ pub mod mapgen;
 pub mod net;
 pub mod plots;
 pub mod save;
+pub mod services;
 pub mod water;
 
 use geom::P;

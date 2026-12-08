@@ -641,10 +641,12 @@ pub struct EraCity {
     /// The zoning tool: Some(zone) zones, Some(None) unzones; painting
     /// while the button is held.
     free_zone: Option<Option<era_world::plots::Zone>>,
+    /// The service tool (B cycles through them).
+    free_service: Option<era_world::services::Service>,
     free_painting: bool,
     free_plots_key: Option<u64>,
     free_trees_zoned: usize,
-    free_seen: Vec<(usize, f64, usize)>,
+    free_seen: Vec<(usize, f64, usize, usize)>,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
     /// `--dense`: the townhouses, garden apartments, towers and offices.
@@ -807,6 +809,7 @@ impl INode3D for EraCity {
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_selftest: None,
             free_zone: None,
+            free_service: None,
             free_painting: false,
             free_plots_key: None,
             free_trees_zoned: 0,
@@ -945,6 +948,19 @@ impl INode3D for EraCity {
                             godot_print!("[free] zoned {c} plots {:?} at {n:?}: ${cost:.0}", zone);
                         }
                         None => godot_print!("[free] no plot at {n:?}"),
+                    }
+                }
+            }
+            // --services "school:x,z;park:x,z": build services beside the
+            // road nearest each point.
+            if let Some(spec) = arg("--services") {
+                for part in spec.split(';') {
+                    let Some((k, rest)) = part.split_once(':') else { continue };
+                    let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&k.to_lowercase())) else { continue };
+                    let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() == 2 {
+                        let r = map.build_service(kind, [n[0] + OX as f32, n[1] + OY as f32]);
+                        godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
                     }
                 }
             }
@@ -1870,7 +1886,7 @@ impl EraCity {
         self.free_selftest = Some(f + 1);
         let Some(g) = &self.free else { return };
         let end = g.map.road[1];
-        let seen = (g.net.segs.len(), g.money, g.plots.iter().filter(|p| p.zone.is_some()).count());
+        let seen = (g.net.segs.len(), g.money, g.plots.iter().filter(|p| p.zone.is_some()).count(), g.services.len());
         self.target = Vector3::new(end[0] + 4.0, era_art::freeworld::surface_y(&g.map, end[0] + 4.0, end[1] - 3.0), end[1] - 3.0);
         (self.yaw, self.pitch, self.dist) = (0.3, 1.1, 22.0);
         let pt = |dx: f32, dz: f32| [end[0] + dx, end[1] + dz];
@@ -1888,17 +1904,21 @@ impl EraCity {
             32 => self.free_seen.push(seen),
             33 => self.free_click(pt(5.5, 1.0), true),
             35 => self.free_seen.push(seen),
-            36 => self.push_key(Key::X),
-            38 => self.free_click(pt(5.0, 0.0), false),
+            36 => self.push_key(Key::B),
+            38 => self.free_click(pt(2.0, -1.3), false),
             40 => self.free_seen.push(seen),
-            42 => {
+            42 => self.push_key(Key::X),
+            44 => self.free_click(pt(5.0, 0.0), false),
+            46 => self.free_seen.push(seen),
+            48 => {
                 let s = &self.free_seen;
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
                     ("a bent street on from it (over the railway: a level crossing)", s[2].0 == s[1].0 + 3 && s[2].1 < s[1].1),
                     ("zoned a plot", s[3].2 == s[2].2 + 1 && s[3].1 < s[2].1),
                     ("shift-click zoned the rest of that side", s[4].2 > s[3].2 + 3),
-                    ("bulldozed the first, and its zoned plots went", s[5].0 == s[4].0 - 1 && s[5].1 > s[4].1 && s[5].2 < s[4].2),
+                    ("a police station beside it", s[5].3 == 1 && s[5].1 < s[4].1),
+                    ("bulldozed the first, and its zoned plots went", s[6].0 == s[5].0 - 1 && s[6].1 > s[5].1 && s[6].2 < s[5].2),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -3390,7 +3410,7 @@ impl EraCity {
         let all = self.free_zone.is_some();
         let (pk, zoned) = {
             let game = self.free.as_ref().unwrap();
-            (era_art::freetown::key(game, all), game.plots.iter().filter(|p| !p.bare()).count())
+            (era_art::freetown::key(game, all), game.plots.iter().filter(|p| !p.bare()).count() + 1000 * game.services.len())
         };
         if self.free_plots_key != Some(pk) {
             let game = self.free.as_ref().unwrap();
@@ -3419,7 +3439,8 @@ impl EraCity {
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
-        let town = era_art::freetown::buildings(game);
+        let mut town = era_art::freetown::buildings(game);
+        town.extend(era_art::freetown::services(game));
         for inst in self.free_trees.iter().chain(moving.iter()).chain(town.iter()) {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
@@ -3463,7 +3484,18 @@ impl EraCity {
                 hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
             }
         }
-        if let (Some(zone), Some(p)) = (self.free_zone, self.free_hover) {
+        if let (Some(kind), Some(p)) = (self.free_service, self.free_hover) {
+            let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
+            let (site, col) = match era_world::services::place(game, kind, p) {
+                Ok((site, _)) => (Some(site), [0.3, 0.9, 0.4, 0.45]),
+                // Show where it would go anyway, in red.
+                Err(_) => (era_world::services::site_at(&game.net, kind, p).ok().map(|x| x.0), [0.95, 0.3, 0.2, 0.45]),
+            };
+            if let Some(site) = site {
+                let c = site.corners;
+                hm.quad_out([c[0][0], y(c[0]), c[0][1]], [c[1][0], y(c[1]), c[1][1]], [c[2][0], y(c[2]), c[2][1]], [c[3][0], y(c[3]), c[3][1]], col, [c[0][0], y(c[0]) - 1.0, c[0][1]]);
+            }
+        } else if let (Some(zone), Some(p)) = (self.free_zone, self.free_hover) {
             let shift = godot::classes::Input::singleton().is_key_pressed(Key::SHIFT);
             let col = match zone {
                 Some(z) => era_art::freetown::zone_colour(z),
@@ -3562,6 +3594,7 @@ impl EraCity {
                 self.free_way = w;
                 self.free_dozer = false;
                 self.free_zone = None;
+                self.free_service = None;
                 self.free_pts.clear();
                 return true;
             }
@@ -3576,20 +3609,34 @@ impl EraCity {
             };
             if zone.is_some() {
                 self.free_zone = zone;
+                self.free_service = None;
                 self.free_dozer = false;
                 self.free_pts.clear();
                 return true;
             }
             match k.get_keycode() {
                 Key::R => self.free_raised = !self.free_raised,
+                Key::B => {
+                    use era_world::services::Service;
+                    let all = Service::ALL;
+                    self.free_service = Some(match self.free_service {
+                        Some(s) => all[(all.iter().position(|&x| x == s).unwrap() + 1) % all.len()],
+                        None => all[0],
+                    });
+                    self.free_zone = None;
+                    self.free_dozer = false;
+                    self.free_pts.clear();
+                }
                 Key::X => {
                     self.free_dozer = !self.free_dozer;
                     self.free_zone = None;
+                    self.free_service = None;
                     self.free_pts.clear();
                 }
-                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() => {
+                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() || self.free_service.is_some() => {
                     self.free_pts.clear();
                     self.free_zone = None;
+                    self.free_service = None;
                 }
                 _ => return false,
             }
@@ -3603,6 +3650,20 @@ impl EraCity {
                 return true;
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
+            if let Some(kind) = self.free_service {
+                let g = self.free.as_mut().unwrap();
+                match g.build_service(kind, p) {
+                    Ok(cost) => {
+                        self.synth.play(sound::Sfx::Build);
+                        self.show_toast(&format!("{}, ${cost:.0}", kind.name()));
+                    }
+                    Err(why) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                }
+                return true;
+            }
             if let Some(zone) = self.free_zone {
                 let g = self.free.as_mut().unwrap();
                 match g.plot_at(p) {
@@ -3770,6 +3831,12 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     "Bulldoze (X)".to_string()
+                } else if let Some(kind) = self.free_service {
+                    let what = match era_world::services::place(g, kind, p) {
+                        Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),
+                        Err(why) => why,
+                    };
+                    format!("{} (B for the next): {what}", kind.name())
                 } else if let Some(z) = self.free_zone {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
                     let here = g.plot_at(p).map(|k| {
@@ -3802,7 +3869,7 @@ impl EraCity {
                     format!("{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" })
                 };
                 let (homes, jobs) = g.census();
-                format!("{tool}\n${:.0} · {} · {homes} homes, {jobs} jobs · keys 1-6 ways, 7-0 zones, U unzone, R raised, X bulldoze\n{place}", g.money, g.year())
+                format!("{tool}\n${:.0} · {} · {homes} homes, {jobs} jobs · keys 1-6 ways, 7-0 zones, U unzone, B services, R raised, X bulldoze\n{place}", g.money, g.year())
             }
             _ => self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default(),
         };

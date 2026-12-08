@@ -380,6 +380,13 @@ impl Traffic {
 
     /// Position and heading on a smooth curve through tile `cur`.
     fn pose(prev: usize, cur: usize, next: usize, t: f32, lane: f32) -> (V3, f32) {
+        let (p, d) = Self::centre_pose(prev, cur, next, t);
+        let right = [-d[2], 0.0, d[0]];
+        (add(p, scale(right, lane)), d[0].atan2(d[2]))
+    }
+
+    /// The centre of the tile path through `cur`, and the heading.
+    fn centre_pose(prev: usize, cur: usize, next: usize, t: f32) -> (V3, V3) {
         let c = tile_centre(cur);
         let a = scale(add(tile_centre(prev), c), 0.5);
         let b = scale(add(tile_centre(next), c), 0.5);
@@ -396,13 +403,15 @@ impl Traffic {
         let u = 1.0 - t;
         let p = add(add(scale(a, u * u), scale(c, 2.0 * u * t)), scale(b, t * t));
         let d = add(scale(sub(c, a), 2.0 * u), scale(sub(b, c), 2.0 * t));
-        let d = normalize([d[0], 0.0, d[2]]);
-        let right = [-d[2], 0.0, d[0]];
-        let p = add(p, scale(right, lane));
-        (p, d[0].atan2(d[2]))
+        (p, normalize([d[0], 0.0, d[2]]))
     }
 
     pub fn instances(&self) -> Vec<Instance> {
+        self.instances_on(None)
+    }
+
+    /// Instances, with road traffic laid onto the road graph's curves.
+    pub fn instances_on(&self, roads: Option<&crate::roadmesh::RoadIndex>) -> Vec<Instance> {
         let mut out = Vec::new();
         for v in &self.vehicles {
             let lane = match v.kind {
@@ -410,7 +419,13 @@ impl Traffic {
                 VKind::Walker(_) => v.lane * v.side,
                 _ => 0.14,
             };
-            let (p, yaw) = Self::pose(v.prev, v.cur, v.next, v.t, lane);
+            let (p, yaw) = match roads {
+                Some(r) if v.kind != VKind::Train => {
+                    let (c, d) = Self::centre_pose(v.prev, v.cur, v.next, v.t);
+                    r.lay(c, d, lane)
+                }
+                _ => Self::pose(v.prev, v.cur, v.next, v.t, lane),
+            };
             let y = match v.kind {
                 VKind::Train => 0.03,
                 VKind::Walker(_) => 0.016,

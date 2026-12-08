@@ -235,3 +235,121 @@ fn dead_end(m: &mut Mesh, w: &World, j: &Junction, ov: Overlay) {
     let q1 = off(a.0, a.1, HALF);
     m.quad_out(at(q0, 0.0), at(q1, 0.0), at(q1, lk.kerb_h), at(q0, lk.kerb_h), darken(lk.walk, 0.85), at(b.0, 0.0));
 }
+
+/// The graph's road centre lines by tile, for laying vehicles and walkers
+/// onto the curves.
+#[derive(Default)]
+pub struct RoadIndex {
+    pub key: u64,
+    lines: std::collections::HashMap<usize, Vec<(P, P)>>,
+    /// Junctions (three roads or more): where, and how far they reach.
+    junctions: Vec<(P, f32)>,
+}
+
+/// A cheap fingerprint of the graph, to know when to rebuild the index.
+pub fn road_key(w: &World) -> u64 {
+    let mut h: u64 = w.roads.segs.len() as u64 * 0x9e37_79b9;
+    for g in &w.roads.segs {
+        let q = |v: f32| (v * 64.0) as i64 as u64;
+        h = h.rotate_left(7) ^ (g.a as u64).wrapping_mul(31) ^ (g.b as u64).wrapping_mul(131) ^ q(g.c[0][0]) ^ q(g.c[1][1]).rotate_left(17);
+    }
+    for n in &w.roads.nodes {
+        h = h.rotate_left(5) ^ ((n.p[0] * 64.0) as i64 as u64) ^ ((n.p[1] * 64.0) as i64 as u64).rotate_left(29);
+    }
+    h
+}
+
+impl RoadIndex {
+    pub fn build(w: &World) -> Self {
+        let net = &w.roads;
+        let mut lines: std::collections::HashMap<usize, Vec<(P, P)>> = Default::default();
+        for s in 0..net.segs.len() {
+            let sm = roads::samples(&net.bez(s));
+            for k in sm.windows(2).step_by(1) {
+                let (a, b) = (k[0].1, k[1].1);
+                let mid = roads::lerp(a, b, 0.5);
+                let (cx, cy) = (mid[0].floor() as i32, mid[1].floor() as i32);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let (x, y) = (cx + dx, cy + dy);
+                        if x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H {
+                            lines.entry(y as usize * W + x as usize).or_default().push((a, b));
+                        }
+                    }
+                }
+            }
+        }
+        let junctions = (0..net.nodes.len())
+            .filter(|&n| net.degree(n) >= 3)
+            .map(|n| {
+                let j = net.junction(n);
+                (j.p, j.mouths.iter().map(|m| m.trim).fold(0.0, f32::max))
+            })
+            .collect();
+        RoadIndex { key: road_key(w), lines, junctions }
+    }
+
+    /// The nearest point on a road centre line within r of p, and the
+    /// road's direction there.
+    pub fn nearest(&self, p: P, r: f32) -> Option<(P, P)> {
+        let i = roads::tile_of(p);
+        let mut best: Option<(f32, P, P)> = None;
+        for &(a, b) in self.lines.get(&i)? {
+            let ab = roads::sub(b, a);
+            let l2 = roads::dot(ab, ab).max(1e-12);
+            let f = (roads::dot(roads::sub(p, a), ab) / l2).clamp(0.0, 1.0);
+            let q = roads::lerp(a, b, f);
+            let d = roads::dist(p, q);
+            if d <= r && best.is_none_or(|bb| d < bb.0) {
+                best = Some((d, q, roads::norm(ab)));
+            }
+        }
+        best.map(|(_, q, d)| (q, d))
+    }
+
+    /// Lay a pose (a point on the tile path's centre line, a heading and a
+    /// sideways offset to the right) onto the nearest road curve. Inside a
+    /// junction it's left on the tile path.
+    pub fn lay(&self, centre: V3, dir: V3, lane: f32) -> (V3, f32) {
+        let tile_pose = || {
+            let right = [-dir[2], 0.0, dir[0]];
+            (add(centre, scale(right, lane)), dir[0].atan2(dir[2]))
+        };
+        let p = [centre[0], centre[2]];
+        if self.junctions.iter().any(|(j, r)| roads::dist(*j, p) < r + 0.1) {
+            return tile_pose();
+        }
+        let Some((q, mut d)) = self.nearest(p, 0.75) else { return tile_pose() };
+        if d[0] * dir[0] + d[1] * dir[2] < 0.0 {
+            d = roads::mul(d, -1.0);
+        }
+        let right = [-d[1], d[0]];
+        let at = roads::add(q, roads::mul(right, lane));
+        ([at[0], centre[1], at[1]], d[0].atan2(d[1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traffic_is_laid_on_a_diagonal_road() {
+        let mut w = World::new(1);
+        w.money = 1e6;
+        let (a, b) = ([OX as f32 + 10.5, OY as f32 + 10.5], [OX as f32 + 20.5, OY as f32 + 20.5]);
+        w.build_road_curve(&roads::straight(a, b));
+        let idx = RoadIndex::build(&w);
+        // A car on the tile staircase, heading east, half way along.
+        let c = [OX as f32 + 15.5, 0.0, OY as f32 + 15.0];
+        let (p, yaw) = idx.lay(c, [1.0, 0.0, 0.0], 0.14);
+        // On the diagonal, offset to the right of travel (south-west).
+        let q = [p[0] - (OX as f32 + 15.25), p[2] - (OY as f32 + 15.25)];
+        assert!((roads::len(q) - 0.14).abs() < 0.03, "off the line by {}", roads::len(q));
+        assert!(q[0] < 0.0 && q[1] > 0.0, "on the wrong side: {q:?}");
+        assert!((yaw - std::f32::consts::FRAC_PI_4).abs() < 0.05, "yaw {yaw}");
+        // The mesh draws.
+        let m = crate::terrain::terrain(&w, Overlay::None);
+        assert!(m.triangle_count() > 0);
+    }
+}

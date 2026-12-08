@@ -560,6 +560,8 @@ pub struct EraCity {
     /// The road being drawn: its start, and a bend point if one was
     /// placed (shift-click).
     road_pts: Vec<[f32; 2]>,
+    /// The road graph indexed for laying traffic on its curves.
+    road_index: era_art::roadmesh::RoadIndex,
     /// Where the road tool would put a point (snapped), under the mouse.
     hover_pt: Option<[f32; 2]>,
     /// Where the mouse went down with the road tool.
@@ -732,6 +734,7 @@ impl INode3D for EraCity {
             multis: HashMap::new(),
             drag: None,
             road_pts: Vec::new(),
+            road_index: Default::default(),
             hover_pt: None,
             press_pt: None,
             hover: None,
@@ -3121,7 +3124,10 @@ impl EraCity {
                 }
             }
         }
-        list.extend(self.traffic.instances());
+        if self.road_index.key != era_art::roadmesh::road_key(&self.world) {
+            self.road_index = era_art::roadmesh::RoadIndex::build(&self.world);
+        }
+        list.extend(self.traffic.instances_on(Some(&self.road_index)));
         era_art::scene::lift(&self.world, &mut list);
         self.light_pools(&list);
         self.shop_lettering();

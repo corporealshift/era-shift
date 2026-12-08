@@ -10,7 +10,7 @@ use crate::game::Game;
 use crate::geom::*;
 use crate::net::{Bed, Way};
 use crate::plots::{hull, tidy, BKind, Building, Zone, MAX_SIDES};
-use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, WALK};
+use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
 use crate::services::Service;
 use crate::rail::{Rail, DEPOT_REACH};
 use crate::water::wet;
@@ -38,6 +38,10 @@ const LV_TENEMENT: f32 = 0.65;
 const CROWD_LV: f32 = 0.04;
 const CROWD_LV_MAX: f32 = 0.2;
 const MERGE_P: f32 = 0.04;
+/// Streetcar track: to lay, to take up, and to keep a unit a month.
+pub const TRAM_COST: f64 = 60.0;
+pub const TRAM_LIFT_COST: f64 = 10.0;
+pub const TRAM_UPKEEP: f64 = 1.5;
 const MERGE_MAX: usize = 2;
 const MERGE_AGE: u32 = 48;
 const MERGE_LV: f32 = 0.5;
@@ -81,6 +85,7 @@ pub struct Stats {
     pub avg_commute: f32,
     pub car_trips: u32,
     pub walk_trips: u32,
+    pub transit_trips: u32,
     pub arrivals: u32,
     pub departures: u32,
     pub built: u32,
@@ -178,6 +183,32 @@ impl Game {
             }
         }
         seen
+    }
+
+    /// The road segment streetcar track would go along at p (an ordinary
+    /// road, not an expressway).
+    pub fn tram_seg_at(&self, p: P) -> Option<usize> {
+        self.net.nearest_on(p, 1.0, |s| s.way.is_road() && s.way != Way::Expressway).map(|x| x.0)
+    }
+
+    /// Lay streetcar track along the road at p, or (where there is track)
+    /// take it up: (the cost, or why not).
+    pub fn plan_tram(&self, p: P) -> Result<(usize, bool, f64), String> {
+        let s = self.tram_seg_at(p).ok_or("Streetcar track goes on a road")?;
+        let l = length(&self.net.bez(s)) as f64;
+        let lay = !self.net.segs[s].tram;
+        let cost = (l * if lay { TRAM_COST } else { TRAM_LIFT_COST } * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok((s, lay, cost))
+    }
+
+    pub fn toggle_tram(&mut self, p: P) -> Result<f64, String> {
+        let (s, lay, cost) = self.plan_tram(p)?;
+        self.net.segs[s].tram = lay;
+        self.money -= cost;
+        Ok(cost)
     }
 
     /// People living in the town, and jobs in it.
@@ -326,6 +357,7 @@ impl Game {
         let cs = era::car_share(yf);
         let g = Graph::new(&self.net, route::CAR_MIN, true);
         let mut new_vol = vec![0.0f32; self.net.segs.len()];
+        let mut riders = vec![0.0f32; self.net.segs.len()];
         let mut homes: Vec<usize> = (0..self.plots.len())
             .filter(|&k| spots[k].is_some() && self.plots[k].building.is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0 && !b.abandoned))
             .collect();
@@ -341,75 +373,120 @@ impl Game {
             let workers = self.plots[h].building.unwrap().occ as u32;
             let owners = rng.round(workers as f32 * cs).min(workers);
             let mut seeds = Vec::new();
-            route::seeds_from(&g, sp, if owners > 0 { &[WALK, CAR] } else { &[WALK] }, &mut seeds);
+            route::seeds_from(&g, sp, if owners > 0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
             let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
-            // Times to each workplace with jobs open: on foot, by car (and
-            // the end of its street a car comes in by).
-            let mut cand: Vec<(usize, f32, f32, bool)> = Vec::new();
+            // Times to each workplace with jobs open: without a car (on
+            // foot or by streetcar) and by car, and how each comes in.
+            struct Cand {
+                w: usize,
+                ws: Spot,
+                tt: f32,
+                tmode: usize,
+                t_at: bool,
+                tc: f32,
+                c_at: bool,
+                direct: bool,
+            }
+            let mut cand: Vec<Cand> = Vec::new();
             for (w, wk) in works.iter().enumerate() {
                 if wk.open == 0 {
                     continue;
                 }
-                let (mut tw, _) = s.to_spot(&g, wk.spot, WALK);
-                let (mut tc, at_a) = if owners > 0 { s.to_spot(&g, wk.spot, CAR) } else { (f32::INFINITY, true) };
+                let (mut tt, tmode, t_at) = s.transit_to_spot(&g, wk.spot);
+                let (mut tc, c_at) = if owners > 0 { s.to_spot(&g, wk.spot, CAR) } else { (f32::INFINITY, true) };
+                let mut direct = false;
                 if wk.spot.seg == sp.seg {
                     let d = (wk.spot.f - sp.f).abs();
-                    tw = tw.min(d * g.cost[sp.seg][WALK]);
+                    if d * g.cost[sp.seg][WALK] < tt {
+                        tt = d * g.cost[sp.seg][WALK];
+                        direct = true;
+                    }
                     if owners > 0 {
                         tc = tc.min(d * g.cost[sp.seg][CAR]);
                     }
                 }
-                if tw.min(tc) <= COMMUTE_BUDGET {
-                    cand.push((w, tw, tc, at_a));
+                if tt.min(tc) <= COMMUTE_BUDGET {
+                    cand.push(Cand { w, ws: wk.spot, tt, tmode, t_at, tc, c_at, direct });
                 }
             }
             let (mut employed, mut cars, mut minutes) = (0u32, 0u32, 0.0f32);
-            // Car owners take the quickest way; the rest walk.
+            // A trip without a car: riders load the lines they ride.
+            let transit = |c: &Cand, k: u32, riders: &mut Vec<f32>, st: &mut Stats| {
+                let ws = c.ws;
+                let mut rode = false;
+                if !c.direct {
+                    let (a, b) = g.ends[ws.seg];
+                    if c.tmode == RIDE {
+                        riders[ws.seg] += k as f32 * if c.t_at { ws.f } else { 1.0 - ws.f };
+                        rode = true;
+                    }
+                    let (from, m0) = s.trace(&g, if c.t_at { a } else { b }, c.tmode, |x, m| {
+                        if m == RIDE {
+                            riders[x] += k as f32;
+                            rode = true;
+                        }
+                    });
+                    if m0 == RIDE {
+                        riders[sp.seg] += k as f32 * if from == g.ends[sp.seg].0 { sp.f } else { 1.0 - sp.f };
+                        rode = true;
+                    }
+                }
+                if rode {
+                    st.transit_trips += k;
+                } else {
+                    st.walk_trips += k;
+                }
+            };
+            // Car owners take the quickest way; the rest go on foot or by
+            // streetcar.
             let mut rem = owners;
-            cand.sort_by(|a, b| a.1.min(a.2).total_cmp(&b.1.min(b.2)));
-            for &(w, tw, tc, at_a) in &cand {
+            cand.sort_by(|a, b| a.tt.min(a.tc).total_cmp(&b.tt.min(b.tc)));
+            for c in &cand {
                 if rem == 0 {
                     break;
                 }
-                let k = rem.min(works[w].open as u32);
+                let k = rem.min(works[c.w].open as u32);
                 if k == 0 {
                     continue;
                 }
                 rem -= k;
-                works[w].open -= k as u16;
+                works[c.w].open -= k as u16;
                 employed += k;
-                if tc < tw {
+                if c.tc < c.tt {
                     cars += k;
-                    minutes += tc * k as f32;
+                    minutes += c.tc * k as f32;
                     // Volume is the average along a segment: a trip loads
                     // the share of it that it drives.
-                    let ws = works[w].spot;
+                    let ws = works[c.w].spot;
                     let direct = (ws.seg == sp.seg).then(|| (ws.f - sp.f).abs());
-                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] <= tc + 1e-4) {
+                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] <= c.tc + 1e-4) {
                         new_vol[sp.seg] += k as f32 * d;
                     } else {
                         let (a, b) = g.ends[ws.seg];
-                        new_vol[ws.seg] += k as f32 * if at_a { ws.f } else { 1.0 - ws.f };
-                        let from = s.trace(&g, if at_a { a } else { b }, CAR, |x| new_vol[x] += k as f32);
+                        new_vol[ws.seg] += k as f32 * if c.c_at { ws.f } else { 1.0 - ws.f };
+                        let (from, _) = s.trace(&g, if c.c_at { a } else { b }, CAR, |x, _| new_vol[x] += k as f32);
                         new_vol[sp.seg] += k as f32 * if from == g.ends[sp.seg].0 { sp.f } else { 1.0 - sp.f };
                     }
                 } else {
-                    minutes += tw * k as f32;
-                    st.walk_trips += k;
+                    minutes += c.tt * k as f32;
+                    transit(c, k, &mut riders, st);
                 }
             }
             let mut rem = workers - owners + rem;
-            cand.sort_by(|a, b| a.1.total_cmp(&b.1));
-            for &(w, tw, _, _) in &cand {
-                if rem == 0 || tw > COMMUTE_BUDGET {
+            cand.sort_by(|a, b| a.tt.total_cmp(&b.tt));
+            for c in &cand {
+                if rem == 0 || c.tt > COMMUTE_BUDGET {
                     break;
                 }
-                let k = rem.min(works[w].open as u32);
+                let k = rem.min(works[c.w].open as u32);
+                if k == 0 {
+                    continue;
+                }
                 rem -= k;
-                works[w].open -= k as u16;
+                works[c.w].open -= k as u16;
                 employed += k;
-                minutes += tw * k as f32;
-                st.walk_trips += k;
+                minutes += c.tt * k as f32;
+                transit(c, k, &mut riders, st);
             }
             st.car_trips += cars;
             minutes_all += minutes;
@@ -448,7 +525,7 @@ impl Game {
                 if t.is_finite() && trucks > 0.0 {
                     let (a, bn) = g.ends[wk.spot.seg];
                     new_vol[wk.spot.seg] += trucks * 1.5 * if at_a { wk.spot.f } else { 1.0 - wk.spot.f };
-                    let from = s.trace(&g, if at_a { a } else { bn }, CAR, |x| new_vol[x] += trucks * 1.5);
+                    let (from, _) = s.trace(&g, if at_a { a } else { bn }, CAR, |x, _| new_vol[x] += trucks * 1.5);
                     let e = sp0.seg;
                     new_vol[e] += trucks * 1.5 * if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f };
                 }
@@ -458,6 +535,9 @@ impl Game {
             if sg.way.is_road() {
                 sg.vol = 0.5 * sg.vol + 0.5 * v;
             }
+        }
+        for (sg, r) in self.net.segs.iter_mut().zip(riders) {
+            sg.riders = 0.5 * sg.riders + 0.5 * r;
         }
     }
 
@@ -550,7 +630,7 @@ impl Game {
                 let Some(b) = p.building else { continue };
                 let is_res = b.kind.zone() == Zone::Res;
                 if is_res == want_res && b.occ > 0 {
-                    route::seeds_from(&g, sp, &[WALK, CAR], &mut seeds);
+                    route::seeds_from(&g, sp, &[WALK, CAR, RIDE], &mut seeds);
                 }
             }
             seeds
@@ -561,7 +641,7 @@ impl Game {
                 && let Some(sp) = route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6)
             {
                 let _ = k;
-                route::seeds_from(&g, sp, &[WALK, CAR], &mut job_seeds);
+                route::seeds_from(&g, sp, &[WALK, CAR, RIDE], &mut job_seeds);
             }
         }
         let home_seeds = seeds_of(true);
@@ -569,7 +649,7 @@ impl Game {
         let to_homes = (!home_seeds.is_empty()).then(|| Search::run(&g, &home_seeds, COMMUTE_BUDGET));
         let time = |s: &Option<Search>, sp: Spot| -> f32 {
             let Some(s) = s else { return f32::INFINITY };
-            let tw = s.to_spot(&g, sp, WALK).0.min(1e3);
+            let tw = s.transit_to_spot(&g, sp).0.min(1e3);
             let tc = s.to_spot(&g, sp, CAR).0.min(1e3);
             (1.0 - cs) * tw + cs * tw.min(tc)
         };
@@ -649,6 +729,10 @@ impl Game {
             }
             if zone == Zone::Ind {
                 d += 0.5 * pollution;
+            }
+            // A streetcar out front: in the horse age, the way to get about.
+            if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
+                d += 0.08;
             }
             let st = &mut self.plots[k].st;
             st.access = access;
@@ -1148,6 +1232,8 @@ impl Game {
                 out += over as f64 * deck;
             }
         }
+        // Streetcar track, wherever it runs.
+        out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         out += self.services.iter().map(|s| s.kind.upkeep()).sum::<f64>() * self.town.service_budget as f64;
         self.money += income - out;
         st.income = income;
@@ -1313,6 +1399,41 @@ mod tests {
         }
         assert!(last.car_trips > 0, "{last:?}");
         assert!(g.net.segs.iter().any(|s| s.vol > 1.0));
+    }
+
+    #[test]
+    fn people_ride_the_streetcar_along_a_long_street() {
+        // Homes at one end of a long street, a police station at the
+        // other: by streetcar, more get to work and quicker.
+        let run = |tram: bool| {
+            let mut g = Game::new(9);
+            g.money = 1e6;
+            let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+            g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
+            for k in 0..g.plots.len() {
+                let c = g.plots[k].centre;
+                if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 30.0 {
+                    if c[0] < x + 8.0 {
+                        g.zone_plot(k, Some(Zone::Res));
+                    }
+                }
+            }
+            let side = if g.plot_at([x + 26.0, y + 1.2]).is_some() { 1.2 } else { -1.2 };
+            g.build_service(crate::services::Service::Police, [x + 26.0, y + side]).unwrap();
+            if tram {
+                g.toggle_tram([x + 15.0, y]).unwrap();
+            }
+            let mut last = Stats::default();
+            for _ in 0..60 {
+                last = g.month_tick();
+            }
+            (last, g.net.segs.iter().map(|s| s.riders).fold(0.0, f32::max))
+        };
+        let (walk, _) = run(false);
+        let (ride, riders) = run(true);
+        assert_eq!(walk.transit_trips, 0);
+        assert!(ride.transit_trips > 0 && riders > 0.0, "{ride:?}");
+        assert!(ride.avg_commute < walk.avg_commute || ride.employed > walk.employed, "{ride:?} vs {walk:?}");
     }
 
     #[test]

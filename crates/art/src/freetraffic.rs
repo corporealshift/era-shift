@@ -15,6 +15,7 @@ use era_world::net::{End, Turn, Way};
 struct Track {
     bez: Bez,
     way: Way,
+    tram: bool,
     /// (t, distance from the start of the stretch, drawn height) along it.
     table: Vec<(f32, f32, f32)>,
 }
@@ -50,7 +51,17 @@ impl Track {
         if !fwd {
             d = mul(d, -1.0);
         }
-        let o = if self.way == Way::Rail { 0.0 } else { self.way.lane_offset(lane) };
+        let o = if self.way == Way::Rail {
+            0.0
+        } else if lane == TRAM_LANE {
+            // On the streetcar track: the middle, or by the median (on
+            // the left of the way as drawn).
+            let m = self.way.median() * 0.5;
+            let o = if m > 0.0 { m + 0.12 } else { 0.0 };
+            if fwd { -o } else { o }
+        } else {
+            self.way.lane_offset(lane)
+        };
         (add(eval(&self.bez, t), mul(right(d), o)), d, y)
     }
 }
@@ -61,7 +72,11 @@ enum Kind {
     Truck,
     Wagon,
     Train,
+    Tram,
 }
+
+/// The lane a streetcar keeps to: its track.
+const TRAM_LANE: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 struct Vehicle {
@@ -112,8 +127,31 @@ impl FreeTraffic {
         let busy: f32 = g.net.segs.iter().enumerate().filter(|(s, sg)| sg.way.is_road() && *s < self.tracks.len()).map(|(s, sg)| sg.vol * self.tracks[s].len()).sum();
         let want_cars = ((road_len / 12.0 + busy / 30.0) as usize).min(600);
         let want_trains = if rail_len > 20.0 { 1 + (rail_len / 150.0) as usize } else { 0 };
+        // Streetcars: one for every 10 units of line, more as they fill.
+        let tram_segs: Vec<usize> = (0..self.tracks.len()).filter(|&s| self.tracks[s].tram && self.tracks[s].len() > 0.3).collect();
+        let tram_len: f32 = tram_segs.iter().map(|&s| self.tracks[s].len()).sum();
+        let riders: f32 = tram_segs.iter().map(|&s| g.net.segs[s].riders).fold(0.0, f32::max);
+        let want_trams = if tram_len > 0.0 { ((tram_len / 10.0) * (1.0 + riders / 60.0).min(2.0)).ceil() as usize } else { 0 };
+        let trams = self.vehicles.iter().filter(|v| v.kind == Kind::Tram).count();
+        if trams < want_trams {
+            let seg = tram_segs[(self.rand() * tram_segs.len() as f32) as usize % tram_segs.len()];
+            let s = self.rand() * self.tracks[seg].len();
+            let fwd = self.rand() < 0.5;
+            // Not on top of another.
+            if !self.vehicles.iter().any(|v| v.kind == Kind::Tram && v.seg == seg && (v.s - s).abs() < 1.5) {
+                self.vehicles.push(Vehicle { kind: Kind::Tram, seg, fwd, lane: TRAM_LANE, s, speed: 0.9, turning: None });
+            }
+        } else if trams > want_trams
+            && let Some(k) = self.vehicles.iter().position(|v| v.kind == Kind::Tram)
+        {
+            self.vehicles.swap_remove(k);
+        }
         let year = g.year();
-        let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| if v.kind == Kind::Train { (c, t + 1) } else { (c + 1, t) });
+        let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
+            Kind::Train => (c, t + 1),
+            Kind::Tram => (c, t),
+            _ => (c + 1, t),
+        });
         if cars < want_cars || trains < want_trains {
             let train = trains < want_trains;
             let pick: Vec<usize> = (0..self.tracks.len()).filter(|&s| (self.tracks[s].way == Way::Rail) == train && self.tracks[s].len() > 0.3).collect();
@@ -150,7 +188,7 @@ impl FreeTraffic {
                 self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None });
             }
         } else if cars > want_cars + 2 {
-            if let Some(k) = self.vehicles.iter().position(|v| v.kind != Kind::Train) {
+            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train | Kind::Tram)) {
                 self.vehicles.swap_remove(k);
             }
         }
@@ -160,7 +198,11 @@ impl FreeTraffic {
                 let v = &self.vehicles[k];
                 v.turning.is_none()
                     && self.vehicles.iter().enumerate().any(|(j, o)| {
-                        let gap = if v.kind == Kind::Train || o.kind == Kind::Train { 2.6 } else { 0.42 };
+                        let gap = match (v.kind, o.kind) {
+                            (Kind::Train, _) | (_, Kind::Train) => 2.6,
+                            (Kind::Tram, Kind::Tram) => 1.5,
+                            _ => 0.42,
+                        };
                         j != k && o.turning.is_none() && o.seg == v.seg && o.fwd == v.fwd && o.lane == v.lane && o.s > v.s && o.s - v.s < gap
                     })
             })
@@ -192,15 +234,17 @@ impl FreeTraffic {
                     let kk = pr.partition_point(|q| q.t < t).min(pr.len() - 1);
                     table.push((t, acc, draw_y(pr[kk].y)));
                 }
-                Track { bez, way: net.segs[s].way, table }
+                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, table }
             })
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train));
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train) && (v.kind != Kind::Tram || self.tracks[v.seg].tram));
         for v in self.vehicles.iter_mut() {
             v.turning = None;
-            v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
+            if v.kind != Kind::Tram {
+                v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
+            }
             v.s = v.s.min(self.tracks[v.seg].len());
         }
     }
@@ -209,7 +253,11 @@ impl FreeTraffic {
         let r = self.rand();
         let v = &mut self.vehicles[k];
         let tr = &self.tracks[v.seg];
-        let top = tr.way.speed() * if v.kind == Kind::Wagon { 0.45 } else { 1.0 } * 0.7;
+        let top = tr.way.speed() * match v.kind {
+            Kind::Wagon => 0.45,
+            Kind::Tram => 0.6,
+            _ => 1.0,
+        } * 0.7;
         let go = top * v.speed * dt;
         if let Some(turn) = v.turning.as_mut() {
             turn.2 += go;
@@ -225,13 +273,27 @@ impl FreeTraffic {
         }
         // At the end of the stretch: on through the junction.
         let from = End { seg: v.seg, at_a: !v.fwd };
-        let links = g.net.links_from(from);
+        let mut links = g.net.links_from(from);
+        if v.kind == Kind::Tram {
+            // Along the line, or back the way it came at the end of it.
+            links.retain(|l| self.tracks[l.to.seg].tram);
+            if links.is_empty() {
+                v.fwd = !v.fwd;
+                v.s = 0.0;
+                return;
+            }
+        }
+        if links.is_empty() {
+            v.s = tr.len();
+            return;
+        }
         let pick = links[(r * links.len() as f32) as usize % links.len()];
         let (p0, d0, y0) = tr.pose(v.fwd, v.lane, tr.len());
         let to = pick.to;
         let nfwd = to.at_a;
         let nt = &self.tracks[to.seg];
         let lane = match pick.turn {
+            _ if v.kind == Kind::Tram => TRAM_LANE,
             // Turning right keeps to the outside lane, left the inside.
             Turn::Right => nt.way.lanes() - 1,
             Turn::Left => 0,
@@ -264,6 +326,7 @@ impl FreeTraffic {
                 Kind::Truck => Model::Truck,
                 Kind::Wagon => Model::Wagon,
                 Kind::Train => Model::Locomotive,
+                Kind::Tram => Model::Streetcar,
             };
             let lift = if v.kind == Kind::Train { 0.035 } else { 0.006 };
             out.push(Instance::new(model, [p[0], y + lift, p[1]], d[0].atan2(d[1])));

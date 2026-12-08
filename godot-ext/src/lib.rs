@@ -634,6 +634,8 @@ pub struct EraCity {
     free_way: era_world::net::Way,
     free_raised: bool,
     free_dozer: bool,
+    /// The streetcar tool: click a road to lay track (or take it up).
+    free_tram: bool,
     free_pts: Vec<[f32; 2]>,
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// `--free-selftest`: the frame of the scripted free-world run, and
@@ -814,6 +816,7 @@ impl INode3D for EraCity {
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_dozer: false,
+            free_tram: false,
             free_pts: Vec::new(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_selftest: None,
@@ -995,6 +998,18 @@ impl INode3D for EraCity {
                     godot_print!("[free] zoned {done} plots {:?} in {n:?}", zone);
                 }
             }
+            // --trams "x,z;x,z": lay streetcar track on the road at each
+            // point.
+            if let Some(spec) = arg("--trams") {
+                let mut laid = 0;
+                for part in spec.split(';') {
+                    let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() == 2 && map.toggle_tram([n[0] + OX as f32, n[1] + OY as f32]).is_ok() {
+                        laid += 1;
+                    }
+                }
+                godot_print!("[free] laid streetcar track on {laid} stretches");
+            }
             // --services "school:x,z;park:x,z": build services beside the
             // road nearest each point.
             if let Some(spec) = arg("--services") {
@@ -1023,6 +1038,7 @@ impl INode3D for EraCity {
                     *kinds.entry(format!("{} {}", b.name(), b.level)).or_default() += 1;
                 }
                 godot_print!("[free] grew to {}: {} buildings, {h} people, {j} jobs, ${:.0}; {:?}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money, kinds);
+                godot_print!("[free] trips: {} walk, {} streetcar, {} car", map.town.stats.walk_trips, map.town.stats.transit_trips, map.town.stats.car_trips);
                 godot_print!("[free] fires {} (burned out {}), crime {:.1}%; news: {:?}", map.town.fires_total, map.town.burned_total, map.town.stats.crime * 100.0, map.log.iter().rev().take(4).collect::<Vec<_>>());
             }
             // --ignite "x,z;...": set the buildings there alight (shown in
@@ -3678,6 +3694,7 @@ impl EraCity {
             if let Some(w) = way {
                 self.free_way = w;
                 self.free_dozer = false;
+                self.free_tram = false;
                 self.free_zone = None;
                 self.free_service = None;
                 self.free_pts.clear();
@@ -3696,6 +3713,7 @@ impl EraCity {
                 self.free_zone = zone;
                 self.free_service = None;
                 self.free_dozer = false;
+                self.free_tram = false;
                 self.free_pts.clear();
                 return true;
             }
@@ -3710,9 +3728,18 @@ impl EraCity {
                     });
                     self.free_zone = None;
                     self.free_dozer = false;
+                self.free_tram = false;
+                    self.free_pts.clear();
+                }
+                Key::T => {
+                    self.free_tram = !self.free_tram;
+                    self.free_dozer = false;
+                    self.free_zone = None;
+                    self.free_service = None;
                     self.free_pts.clear();
                 }
                 Key::X => {
+                    self.free_tram = false;
                     self.free_dozer = !self.free_dozer;
                     self.free_zone = None;
                     self.free_service = None;
@@ -3765,6 +3792,17 @@ impl EraCity {
                         self.free_painting = true;
                     }
                     None => self.synth.play(sound::Sfx::Denied),
+                }
+                return true;
+            }
+            if self.free_tram {
+                match self.free.as_mut().map(|g| g.toggle_tram(p)) {
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Err(why)) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                    None => {}
                 }
                 return true;
             }
@@ -3917,6 +3955,15 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     "Bulldoze (X)".to_string()
+                } else if self.free_tram {
+                    let what = match g.plan_tram(p) {
+                        Ok((s, lay, cost)) => {
+                            let r = g.net.segs[s].riders;
+                            if lay { format!("lay track here, ${cost:.0}") } else { format!("{r:.0} ride here a month; take the track up, ${cost:.0}") }
+                        }
+                        Err(why) => why,
+                    };
+                    format!("Streetcar (T): {what}")
                 } else if let Some(kind) = self.free_service {
                     let what = match era_world::services::place(g, kind, p) {
                         Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),

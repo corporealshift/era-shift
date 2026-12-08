@@ -11,6 +11,7 @@ use era_world::geom::*;
 use era_world::net::{Bed, Junction, Net, Sample, Way};
 
 const ROAD_Y: f32 = 0.006;
+const TRAM_RAIL: Rgba = [0.30, 0.30, 0.33, 1.0];
 const MARK_Y: f32 = 0.0085;
 const LINE: Rgba = with([0.92, 0.90, 0.84, 1.0], mat::PAINT);
 const DASH: Rgba = with([0.95, 0.85, 0.35, 1.0], mat::PAINT);
@@ -218,9 +219,17 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
             face(m, a, c, half, -0.02, ROAD_Y, col, 1.0);
             face(m, a, c, -half, -0.02, ROAD_Y, col, -1.0);
         }
+        // Streetcar track: a pair of rails down the middle (by the median
+        // on a divided way).
+        if g.tram {
+            let o = if med > 0.0 { med + 0.12 } else { 0.0 };
+            for r in [-0.06, 0.06] {
+                strip(m, a, c, o + r - 0.011, o + r + 0.011, MARK_Y + 0.001, TRAM_RAIL);
+            }
+        }
         // Markings.
         match surf {
-            Surface::Dirt if !raised => {
+            Surface::Dirt if !raised && !g.tram => {
                 for o in [-0.11, 0.11] {
                     strip(m, a, c, o - 0.022, o + 0.022, ROAD_Y + 0.0015, RUT);
                 }
@@ -440,7 +449,7 @@ pub fn key(g: &Game) -> u64 {
         mixk(n.elev.to_bits() as u64);
     }
     for s in &g.net.segs {
-        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40));
+        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48));
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
     }
     h

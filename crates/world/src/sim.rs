@@ -12,6 +12,7 @@ use crate::net::{Bed, Way};
 use crate::plots::{hull, tidy, BKind, Building, Zone, MAX_SIDES};
 use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, WALK};
 use crate::services::Service;
+use crate::rail::{Rail, DEPOT_REACH};
 use crate::water::wet;
 use crate::{OX, OY, VH, VW};
 
@@ -44,10 +45,6 @@ const DENSE_LV: f32 = 0.4;
 const WEALTH_DESIR: f32 = 0.6;
 const WEALTH_LV: f32 = 0.45;
 const WEALTH_TAX: f64 = 2.0;
-/// Until stations and depots are on the free world, mills need the
-/// railway itself this near (or trucks, once a third of freight goes by
-/// road).
-const MILL_RAIL: f32 = 6.0;
 
 /// The town's books and numbers.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -136,11 +133,28 @@ fn in_valley(p: P) -> bool {
 }
 
 impl Game {
-    /// Which segments are joined by road to the way into the valley.
+    /// Which segments are joined by road to the way into the valley or to
+    /// a depot on the live railway.
     pub fn reachable(&self) -> Vec<bool> {
+        self.reach_from(true)
+    }
+
+    /// Which segments are joined by road to the way in (and with
+    /// `depots`, to a live depot).
+    fn reach_from(&self, depots: bool) -> Vec<bool> {
         let net = &self.net;
         let mut seen = vec![false; net.segs.len()];
-        let Some((s0, _, _, _)) = net.nearest_on(self.map.road[0], 1.0, |g| g.way.is_road()) else { return seen };
+        let mut starts: Vec<usize> = net.nearest_on(self.map.road[0], 1.0, |g| g.way.is_road()).map(|x| x.0).into_iter().collect();
+        if depots {
+            let rail = Rail::new(self);
+            for (k, _, _) in rail.depots(self) {
+                let s = &self.services[k];
+                if let Some(sp) = route::spot_near(net, lerp(s.corners[0], s.corners[1], 0.5), 1.6) {
+                    starts.push(sp.seg);
+                }
+            }
+        }
+        let Some(&s0) = starts.first() else { return seen };
         let mut at: Vec<Vec<usize>> = vec![Vec::new(); net.nodes.len()];
         for (s, g) in net.segs.iter().enumerate() {
             if g.way.is_road() {
@@ -148,8 +162,11 @@ impl Game {
                 at[g.b].push(s);
             }
         }
-        let mut stack = vec![s0];
-        seen[s0] = true;
+        let _ = s0;
+        let mut stack = starts.clone();
+        for &s in &starts {
+            seen[s] = true;
+        }
         while let Some(s) = stack.pop() {
             for n in [net.segs[s].a, net.segs[s].b] {
                 for &e in &at[n] {
@@ -194,6 +211,7 @@ impl Game {
         }
         let works = self.workplaces(&spots, &site_spots);
         self.commute(&spots, works, &mut st, &mut rng);
+        self.freight();
         self.cover(&site_spots);
         self.desirability(&spots);
         self.land_value();
@@ -214,23 +232,91 @@ impl Game {
         st
     }
 
+    /// Places to work and how many they can employ this month, as the
+    /// tile game: mills as their goods can be shipped (rail from a depot
+    /// within reach, lorries out by road once trucks come), shops as they
+    /// have customers near.
     fn workplaces(&mut self, spots: &[Option<Spot>], site_spots: &[Option<Spot>]) -> Vec<Work> {
+        let yf = self.year_f();
+        let econ = era::economy(yf);
+        let ts = era::truck_share(yf);
+        let rail = Rail::new(self);
+        let depots: Vec<P> = rail.depots(self).iter().map(|&(k, _, _)| self.services[k].centre()).collect();
+        let by_road = self.reach_from(false);
+        let near8 = crate::hazards::neighbours(self, 8.0);
         let mut works = Vec::new();
-        for (k, p) in self.plots.iter().enumerate() {
+        for k in 0..self.plots.len() {
+            let p = &self.plots[k];
             let Some(b) = p.building else { continue };
             if matches!(b.kind.zone(), Zone::Res | Zone::Farm) || b.abandoned {
+                self.plots[k].st.freight = 0.0;
                 continue;
             }
-            if let Some(spot) = spots[k] {
-                works.push(Work { spot, open: b.cap, jobs: b.cap, plot: Some(k), site: None });
-            }
+            let Some(spot) = spots[k] else {
+                self.plots[k].st.freight = 0.0;
+                continue;
+            };
+            let jobs = if b.kind.zone() == Zone::Ind {
+                let rail_ok = depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
+                let road_ok = by_road[spot.seg];
+                let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
+                self.plots[k].st.freight = f;
+                b.cap as f32 * f * (0.5 + 0.5 * b.condition) * econ
+            } else {
+                let (mut people, mut shops) = (0.0f32, b.cap as f32);
+                for &(j, _) in &near8[k] {
+                    if let Some(bj) = self.plots[j].building {
+                        match bj.kind.zone() {
+                            Zone::Res => people += bj.occ as f32,
+                            Zone::Com if !bj.abandoned => shops += bj.cap as f32,
+                            _ => {}
+                        }
+                    }
+                }
+                let demand = (people / (shops * 5.0).max(1.0)).min(1.0) * econ;
+                let appeal = (0.4 + p.st.desir).clamp(0.0, 1.0);
+                b.cap as f32 * demand * appeal
+            };
+            let jobs = (jobs.round() as u16).min(b.cap);
+            works.push(Work { spot, open: jobs, jobs, plot: Some(k), site: None });
         }
         for (k, s) in self.services.iter().enumerate() {
-            if let Some(spot) = site_spots[k] {
+            if let Some(spot) = site_spots[k]
+                && s.kind.staff() > 0
+            {
                 works.push(Work { spot, open: s.kind.staff(), jobs: s.kind.staff(), plot: None, site: Some(k) });
             }
         }
         works
+    }
+
+    /// Goods by rail: each mill's tonnage from its depot out along the
+    /// track to the edge (for the trains and the soot beside the line).
+    fn freight(&mut self) {
+        let ts = era::truck_share(self.year_f());
+        for sg in self.net.segs.iter_mut().filter(|s| s.way == Way::Rail) {
+            sg.vol *= 0.5;
+        }
+        let rail = Rail::new(self);
+        let depots = rail.depots(self);
+        let mut add = vec![0.0f32; self.net.segs.len()];
+        for p in &self.plots {
+            let Some(b) = p.building else { continue };
+            if b.kind.zone() != Zone::Ind || b.occ == 0 {
+                continue;
+            }
+            let tons = b.occ as f32 * (1.0 - ts) * 0.5;
+            let Some(&(_, n, on)) = depots.iter().filter(|(k, _, _)| dist(self.services[*k].centre(), p.centre) <= DEPOT_REACH).min_by(|a, b| {
+                dist(self.services[a.0].centre(), p.centre).total_cmp(&dist(self.services[b.0].centre(), p.centre))
+            }) else {
+                continue;
+            };
+            add[on] += tons * 0.5;
+            rail.path_out(self, n, |s| add[s] += tons * 0.5);
+        }
+        for (sg, a) in self.net.segs.iter_mut().zip(add) {
+            sg.vol += a;
+        }
     }
 
     /// Every household looks for work within the commuting time, nearest
@@ -369,7 +455,9 @@ impl Game {
             }
         }
         for (sg, v) in self.net.segs.iter_mut().zip(new_vol) {
-            sg.vol = if sg.way.is_road() { 0.5 * sg.vol + 0.5 * v } else { 0.0 };
+            if sg.way.is_road() {
+                sg.vol = 0.5 * sg.vol + 0.5 * v;
+            }
         }
     }
 
@@ -386,6 +474,9 @@ impl Game {
             self.plots.iter().map(|p| if p.st.linked { route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6) } else { None }).collect();
         for (k, site) in self.services.iter().enumerate() {
             let Some(sp) = site_spots[k] else { continue };
+            if site.kind.staff() == 0 {
+                continue;
+            }
             let staffing = site.staff as f32 / site.kind.staff() as f32 * self.town.service_budget;
             if staffing <= 0.0 {
                 continue;
@@ -510,6 +601,9 @@ impl Game {
                 }
                 None => (0.0, 0.0),
             };
+            if self.net.nearest_on(p.centre, 1.5, |s| s.way == Way::Rail && s.vol > 0.5).is_some() {
+                poll += 0.05; // soot from the freight trains
+            }
             let pollution = poll.min(1.0);
             let st = p.st;
             let (cond, emp) = match p.building {
@@ -520,6 +614,9 @@ impl Game {
             let mut access = access;
             if zone == Zone::Res && p.building.is_some_and(|b| b.occ > 0) {
                 access = 0.5 * access + 0.5 * emp * spots[k].is_some() as u8 as f32;
+            }
+            if zone == Zone::Ind {
+                access *= 0.3 + 0.7 * st.freight;
             }
             let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * st.crime;
             d += 0.05 * st.police + 0.03 * st.fire + 0.12 * st.park + 0.03 * st.health;
@@ -700,9 +797,10 @@ impl Game {
         self.town.housing_demand = self.town.housing_demand * 0.7 + n as f32;
     }
 
-    /// Whether the railway passes within `MILL_RAIL` of a point.
-    fn near_rail(&self, p: P) -> bool {
-        self.net.nearest_on(p, MILL_RAIL, |g| g.way == Way::Rail).is_some()
+    /// Whether a live depot stands within reach of a point.
+    fn near_depot(&self, p: P) -> bool {
+        let rail = Rail::new(self);
+        rail.depots(self).iter().any(|&(k, _, _)| dist(self.services[k].centre(), p) <= DEPOT_REACH)
     }
 
     /// Empty zoned plots joined to the roads sprout what the town needs.
@@ -762,8 +860,8 @@ impl Game {
                     }
                 }
                 Zone::Ind if ind_n > 0 => {
-                    if ts < 0.3 && !self.near_rail(self.plots[k].centre) {
-                        continue;
+                    if ts < 0.3 && !self.near_depot(self.plots[k].centre) {
+                        continue; // mills need the railway
                     }
                     ind_n -= 1;
                     if motor { BKind::Factory } else { BKind::Mill }

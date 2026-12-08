@@ -308,6 +308,11 @@ impl Net {
         v
     }
 
+    /// The node at the other end of segment s from node n.
+    pub fn other_node(&self, s: usize, n: usize) -> usize {
+        if self.segs[s].a == n { self.segs[s].b } else { self.segs[s].a }
+    }
+
     pub fn other(&self, e: End) -> usize {
         if e.at_a { self.segs[e.seg].b } else { self.segs[e.seg].a }
     }

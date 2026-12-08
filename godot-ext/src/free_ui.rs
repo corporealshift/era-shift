@@ -26,7 +26,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
         ("0 Farms".to_string(), FreeAct::Zone(Some(Zone::Farm))),
         ("U Unzone".to_string(), FreeAct::Zone(None)),
     ];
-    let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").to_string(), FreeAct::Service(s))).collect();
+    let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").replace("Railway depot", "Depot").to_string(), FreeAct::Service(s))).collect();
     vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
 }
 

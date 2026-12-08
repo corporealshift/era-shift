@@ -9,6 +9,7 @@ pub mod hazards;
 pub mod mapgen;
 pub mod net;
 pub mod plots;
+pub mod rail;
 pub mod route;
 pub mod save;
 pub mod services;

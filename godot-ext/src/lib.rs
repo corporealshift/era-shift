@@ -1000,7 +1000,7 @@ impl INode3D for EraCity {
             if let Some(spec) = arg("--services") {
                 for part in spec.split(';') {
                     let Some((k, rest)) = part.split_once(':') else { continue };
-                    let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&k.to_lowercase())) else { continue };
+                    let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
                     let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if n.len() == 2 {
                         // (Shots may place what the date hasn't unlocked yet.)
@@ -3949,7 +3949,13 @@ impl EraCity {
                 // What stands here, if anything.
                 let here = if let Some(k) = g.service_at(p) {
                     let s = &g.services[k];
-                    format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff())
+                    if s.kind == era_world::services::Service::Depot {
+                        let rail = era_world::rail::Rail::new(g);
+                        let live = rail.depots(g).iter().any(|d| d.0 == k);
+                        format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
+                    } else {
+                        format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff())
+                    }
                 } else if let Some(k) = g.plot_at(p) {
                     g.plot_info(k)
                 } else {

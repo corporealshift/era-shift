@@ -276,6 +276,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::School => Model::School,
             Service::Park => Model::Park,
             Service::Hospital => Model::Hospital,
+            Service::Depot => Model::Depot,
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         out.push(Instance::new(m, at(sq[0]), s.yaw()));

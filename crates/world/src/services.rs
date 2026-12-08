@@ -17,10 +17,12 @@ pub enum Service {
     School,
     Park,
     Hospital,
+    /// A railway depot: goods leave by it, and it is a way into town.
+    Depot,
 }
 
 impl Service {
-    pub const ALL: [Service; 5] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital];
+    pub const ALL: [Service; 6] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot];
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",
@@ -28,6 +30,7 @@ impl Service {
             Service::School => "School",
             Service::Park => "Park",
             Service::Hospital => "Hospital",
+            Service::Depot => "Railway depot",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -38,6 +41,7 @@ impl Service {
             Service::School => 700.0,
             Service::Park => 250.0,
             Service::Hospital => 2200.0,
+            Service::Depot => 800.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -47,6 +51,7 @@ impl Service {
             Service::School => 16.0,
             Service::Park => 4.0,
             Service::Hospital => 35.0,
+            Service::Depot => 20.0,
         }
     }
     /// Units along the front (all are a unit deep).
@@ -81,6 +86,7 @@ impl Service {
             Service::School => 10,
             Service::Park => 2,
             Service::Hospital => 25,
+            Service::Depot => 0,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -90,7 +96,7 @@ impl Service {
             Service::Fire => 6.0,
             Service::School => 10.0,
             Service::Hospital => 12.0,
-            Service::Park => 0.0,
+            Service::Park | Service::Depot => 0.0,
         }
     }
 }
@@ -173,6 +179,9 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
+    }
+    if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+        return Err("A depot backs onto the railway".into());
     }
     if g.services.iter().any(|o| shared(&o.corners, &corners) > 0.02) {
         return Err("Another service stands there".into());

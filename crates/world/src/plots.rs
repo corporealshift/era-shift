@@ -213,6 +213,8 @@ pub struct PlotState {
     pub crime: f32,
     /// Months the plot stays charred after a fire (24 for a ruin).
     pub burn: u8,
+    /// How well a mill's goods get away (0..1: rail, lorries).
+    pub freight: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

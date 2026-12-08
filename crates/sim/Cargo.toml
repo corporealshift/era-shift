@@ -7,3 +7,4 @@ description = "Headless simulation core for Era Shift"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1"

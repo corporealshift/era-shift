@@ -760,11 +760,44 @@ fn redirected_saves_stay_out_of_the_players_folder() {
     let dir = std::env::temp_dir().join(format!("era-shift-test-{}", std::process::id()));
     World::redirect_saves(dir.clone());
     assert_eq!(World::save_dir(), dir);
-    let w = World::new(3);
+    let mut w = World::new(3);
+    demo_town(&mut w);
+    for _ in 0..30 {
+        w.tick();
+    }
+    w.town_id = 77;
     let msg = w.save();
     assert!(msg.starts_with("Saved"), "{msg}");
-    assert!(World::save_path().starts_with(&dir));
-    assert!(World::save_path().exists());
+    assert!(saves::Slot::Manual(1).path().starts_with(&dir));
+
+    // Slots: the header describes the town without loading it, and the
+    // town comes back exactly.
+    w.save_slot(saves::Slot::Manual(3)).unwrap();
+    let list = saves::list_saves();
+    let s3 = list.iter().find(|i| i.slot == saves::Slot::Manual(3)).expect("slot 3 listed");
+    assert_eq!(s3.meta.date, w.date_string());
+    assert_eq!(s3.meta.population, w.population());
+    assert_eq!(s3.meta.town, 77);
+    assert_eq!(s3.meta.version, saves::SAVE_VERSION);
+    let back = World::load_slot(saves::Slot::Manual(3)).unwrap();
+    assert_eq!(back.to_json(), w.to_json());
+    let size = std::fs::metadata(saves::Slot::Manual(3).path()).unwrap().len() as usize;
+    assert!(size * 5 < w.to_json().len(), "compressed: {size} bytes vs {} of JSON", w.to_json().len());
+
+    // A plain-JSON save from before slots still lists and loads.
+    std::fs::write(saves::Slot::Old.path(), w.to_json()).unwrap();
+    assert!(saves::list_saves().iter().any(|i| i.slot == saves::Slot::Old && i.meta.population == w.population()));
+    assert_eq!(World::load_slot(saves::Slot::Old).unwrap().to_json(), w.to_json());
+
+    // Autosaves take turns: empty ones first, then the oldest.
+    assert_eq!(World::next_autosave(), saves::Slot::Auto(1));
+    w.save_slot(saves::Slot::Auto(1)).unwrap();
+    assert_eq!(World::next_autosave(), saves::Slot::Auto(2));
+
+    // A damaged save says so instead of panicking.
+    std::fs::write(saves::Slot::Manual(5).path(), b"ERA-SHIFT SAVE\n{\"version\":2}\n").unwrap();
+    assert!(World::load_slot(saves::Slot::Manual(5)).is_err());
+    assert!(World::load_slot(saves::Slot::Manual(4)).is_err(), "empty slot");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

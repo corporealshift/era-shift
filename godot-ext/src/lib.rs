@@ -12,6 +12,7 @@ use era_art::{Model, Overlay, SceneState, Traffic, terrain};
 use era_sim::*;
 mod icons;
 mod reports;
+mod saves_ui;
 mod sound;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
@@ -518,6 +519,8 @@ fn toggle(text: &str, group: Option<&Gd<ButtonGroup>>) -> Gd<Button> {
     let mut b = Button::new_alloc();
     b.set_text(text);
     b.set_toggle_mode(true);
+    // Keys belong to the game: Enter must not press a clicked button again.
+    b.set_focus_mode(godot::classes::control::FocusMode::NONE);
     b.add_theme_font_size_override("font_size", 13);
     if let Some(g) = group {
         b.set_button_group(g);
@@ -576,6 +579,18 @@ pub struct EraCity {
     selftest: Option<u32>,
     // a scripted run: saves go to a temporary folder
     scripted: bool,
+    // the slot F5 writes to (the one this town was saved to or loaded from)
+    slot: Option<era_sim::saves::Slot>,
+    // the month the town was last saved, autosaves included
+    saved_month: Option<u32>,
+    autosave_t: f32,
+    autosave_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    saves_panel: Option<Gd<PanelContainer>>,
+    saves_rows: Option<Gd<VBoxContainer>>,
+    confirm: Option<saves_ui::Pending>,
+    confirm_panel: Option<Gd<PanelContainer>>,
+    confirm_label: Option<Gd<Label>>,
+    confirm_yes_button: Option<Gd<Button>>,
     gallery: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
@@ -684,6 +699,16 @@ impl INode3D for EraCity {
             shot: None,
             selftest: None,
             scripted: false,
+            slot: None,
+            saved_month: None,
+            autosave_t: 0.0,
+            autosave_job: None,
+            saves_panel: None,
+            saves_rows: None,
+            confirm: None,
+            confirm_panel: None,
+            confirm_label: None,
+            confirm_yes_button: None,
             orbit: None,
             gallery: false,
             later_gallery: false,
@@ -1029,6 +1054,20 @@ impl INode3D for EraCity {
             self.tod = 12.0;
             self.day_cycle = false;
         }
+        // `--show-saves`: put this town in slot 2 and an autosave (in the
+        // scripted run's own folder) and open the Saves window; with
+        // `--ask-load` the confirm box for loading slot 2 is up too.
+        if args.iter().any(|a| a == "--show-saves") {
+            let _ = self.world.save_slot(era_sim::saves::Slot::Manual(2));
+            let _ = self.world.save_slot(era_sim::saves::Slot::Auto(1));
+            self.world.month += 7;
+            self.saved_month = Some(self.world.month - 7);
+            self.slot = Some(era_sim::saves::Slot::Manual(2));
+            self.show_saves(true);
+            if args.iter().any(|a| a == "--ask-load") {
+                self.slot_load(2);
+            }
+        }
         if args.iter().any(|a| a == "--nohud") {
             if let Some(r) = self.ui_root.as_mut() {
                 r.set_visible(false);
@@ -1050,6 +1089,7 @@ impl INode3D for EraCity {
         let dt = (delta as f32).min(0.1);
         self.clock += dt;
         self.selftest_step();
+        self.autosave_step(dt);
         self.poll_ui();
         self.camera_keys(dt);
         self.tour_step(dt);
@@ -1137,6 +1177,10 @@ impl EraCity {
         // The selftest's scripted clicks are laid out for the classic map.
         let classic = demo || self.selftest.is_some() || self.gallery || self.later_gallery || self.variants.is_some();
         self.world = if classic { World::new(seed as u64) } else { World::generated(seed as u64) };
+        self.world.town_id = saves_ui::fresh_town_id(seed);
+        self.slot = None;
+        self.saved_month = None;
+        self.autosave_t = 0.0;
         self.demo = demo;
         if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
             n.set_mesh(&to_array_mesh(&terrain::surroundings(&self.world)));
@@ -1321,32 +1365,6 @@ impl EraCity {
     }
 
     #[func]
-    pub fn save_game(&mut self) {
-        let msg = self.world.save();
-        self.show_toast(&msg);
-    }
-
-    #[func]
-    pub fn load_game(&mut self) {
-        match World::load() {
-            Ok(w) => {
-                self.world = w;
-                self.scene = SceneState::new();
-                self.traffic = Traffic::new(self.world.month as u64 ^ 0x5eed);
-                self.terrain_key = None;
-                self.reached_1930 = self.world.year() >= 1930;
-                self.alarm_seen = self.world.alarm_said;
-                self.era_card_t = None;
-                self.apply_theme(ui_era(&self.world));
-                self.set_speed(0);
-                let msg = format!("Loaded {}. Paused.", self.world.date_string());
-                self.show_toast(&msg);
-            }
-            Err(e) => self.show_toast(&e),
-        }
-    }
-
-    #[func]
     pub fn set_overlay(&mut self, index: i32) {
         self.overlay = Overlay::from_index(index);
         for (k, b) in self.overlay_buttons.iter_mut().enumerate() {
@@ -1512,7 +1530,18 @@ impl EraCity {
             206 => self.new_game(42, false),
             207 => self.report("after starting a fresh game"),
             210 => self.push_key(Key::F9),
-            215 => self.report("after F9 load"),
+            212 => {
+                godot_print!("[selftest] saves window open: {}", self.saves_open());
+                self.slot_load(1);
+                godot_print!("[selftest] confirm asked: {}", self.confirm_open());
+            }
+            213 => self.push_key(Key::ENTER),
+            215 => {
+                self.report("after F9 load");
+                godot_print!("[selftest] saves window open after load: {}, confirm open: {}", self.saves_open(), self.confirm_open());
+                self.autosave_now();
+            }
+            230 => godot_print!("[selftest] autosave written: {}", era_sim::saves::Slot::Auto(1).path().exists()),
             250 => {
                 self.report("end");
                 godot_print!("[selftest] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
@@ -1872,6 +1901,7 @@ impl EraCity {
         root.add_child(&card);
         self.era_card = Some(card);
         self.build_reports(&mut root);
+        self.build_saves_ui(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -2019,6 +2049,19 @@ impl EraCity {
     }
 
     fn key(&mut self, key: Key) {
+        // The confirm box takes Enter and Esc, and holds every other key.
+        if self.confirm_open() {
+            if key == Key::ENTER || key == Key::KP_ENTER {
+                self.confirm_yes();
+            } else if key == Key::ESCAPE {
+                self.confirm_no();
+            }
+            return;
+        }
+        if key == Key::ESCAPE && self.saves_open() {
+            self.show_saves(false);
+            return;
+        }
         if let Some(k) = TOOL_KEYS.iter().position(|x| *x == key) {
             self.select_tool(k);
         } else if key == Key::R

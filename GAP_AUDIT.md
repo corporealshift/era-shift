@@ -17,7 +17,11 @@ I checked it in the code or by running the game; the rest are judgments.
    replaced by the selftest's two-month-old town. Fix: point the selftest
    (and screenshot runs) at a temporary save path. Small. Until then I run
    it with `XDG_DATA_HOME` set to a scratch folder.
-2. **One save slot, no autosave, and loading doesn't ask (confirmed).**
+2. **Done (8 Dec).** Five slots, three rotating autosaves (every five
+   minutes of play, written on a worker thread), a Saves window on F9,
+   confirms before loading or saving over another town, gzipped saves
+   (11 MB to about 160 KB) with a header line holding a format version and
+   what the list shows. Was: **One save slot, no autosave, and loading doesn't ask (confirmed).**
    F9 throws away the current town without a prompt, and a crash or a
    collapse loses everything since the last F5. The save is 11 MB of JSON
    for a 128x128 map, and saves carry no version number (old saves load

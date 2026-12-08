@@ -139,6 +139,8 @@ struct Game {
     alarm_seen: finance::Alarm,
     three_d: bool,
     v3d: view3d::View3D,
+    /// When F9 was first pressed (a second press loads).
+    load_armed: Option<f64>,
 }
 
 fn window_conf() -> macroquad::conf::Conf {
@@ -242,6 +244,7 @@ impl Game {
             alarm_seen: finance::Alarm::Fine,
             three_d: true,
             v3d: view3d::View3D::new(),
+            load_armed: None,
         };
         g.fit_view();
         g
@@ -363,7 +366,12 @@ impl Game {
             let msg = self.world.save();
             self.toast(msg);
         }
-        if is_key_pressed(KeyCode::F9) {
+        if is_key_pressed(KeyCode::F9) && self.load_armed.is_none_or(|t| get_time() - t > 3.0) {
+            // The first F9 asks; a second within three seconds loads.
+            self.load_armed = Some(get_time());
+            self.toast("Load your latest save? Press F9 again to load: this town's unsaved progress will be lost.".to_string());
+        } else if is_key_pressed(KeyCode::F9) {
+            self.load_armed = None;
             match World::load() {
                 Ok(w) => {
                     self.world = w;

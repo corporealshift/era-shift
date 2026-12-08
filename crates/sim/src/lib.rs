@@ -22,6 +22,7 @@ pub mod footprint;
 pub mod reports;
 pub mod sewers;
 pub mod merge;
+pub mod saves;
 use traffic::*;
 
 /// Set by `World::redirect_saves`.
@@ -668,6 +669,10 @@ pub struct World {
     #[serde(default)]
     pub substep: u32,
     pub money: f64,
+    /// Which town this is (set when a game starts), so the save list can
+    /// tell this town's slots from another's. 0 in saves from before slots.
+    #[serde(default)]
+    pub town_id: u64,
     pub log: Vec<String>,
     pub stats: Stats,
     pub history: Vec<Stats>,
@@ -850,6 +855,7 @@ impl World {
             month: 0,
             substep: 0,
             money: START_MONEY,
+            town_id: 0,
             log: Vec::new(),
             stats: Stats::default(),
             history: Vec::new(),
@@ -2703,28 +2709,6 @@ impl World {
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         base.join("era-shift")
-    }
-
-    /// Where both front ends keep the saved town.
-    pub fn save_path() -> std::path::PathBuf {
-        Self::save_dir().join("town.json")
-    }
-
-    /// Save to `save_path()`. Returns a message for the player.
-    pub fn save(&self) -> String {
-        let p = Self::save_path();
-        let r = p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&p, self.to_json()));
-        match r {
-            Ok(()) => format!("Saved {} to {}", self.date_string(), p.display()),
-            Err(e) => format!("Could not save: {e}"),
-        }
-    }
-
-    /// Load from `save_path()`.
-    pub fn load() -> Result<World, String> {
-        let p = Self::save_path();
-        let s = std::fs::read_to_string(&p).map_err(|e| format!("No saved town at {}: {e}", p.display()))?;
-        Self::from_json(&s)
     }
 
     /// Save the whole town as JSON.

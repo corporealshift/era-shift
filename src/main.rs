@@ -44,7 +44,7 @@ impl Overlay {
     }
 }
 
-const TOOL_KEYS: [KeyCode; 26] = [
+const TOOL_KEYS: [KeyCode; 27] = [
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -71,11 +71,12 @@ const TOOL_KEYS: [KeyCode; 26] = [
     KeyCode::Semicolon,
     KeyCode::Apostrophe,
     KeyCode::Slash,
+    KeyCode::Equal,
 ];
-const TOOL_KEY_LABELS: [&str; 26] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J", "K", ";", "'", "/"];
-const TOOL_SHORT: [&str; 26] = [
+const TOOL_KEY_LABELS: [&str; 27] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "Z", "X", "C", "V", "B", "N", "M", "L", "G", "F", "J", "K", ";", "'", "/", "="];
+const TOOL_SHORT: [&str; 27] = [
     "Road", "Rail", "Depot", "Streetcar", "Homes", "Industry", "Shops", "Bulldoze", "Widen", "Parking", "Unrail",
-    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land", "Mall", "Sewer", "Sewage", "Elevator",
+    "Police", "Fire", "School", "College", "Port", "Park", "Hospital", "Levee", "Water", "Farms", "Land", "Mall", "Sewer", "Sewage", "Elevator", "Expressway",
 ];
 
 fn service_color(s: SKind) -> Color {
@@ -210,6 +211,7 @@ fn zone_color(z: Zone) -> Color {
 fn tool_color(t: Tool) -> Color {
     match t {
         Tool::Road | Tool::Widen | Tool::ElevatedRoad => Color::new(0.45, 0.45, 0.45, 1.0),
+        Tool::Expressway => Color::new(0.30, 0.30, 0.34, 1.0),
         Tool::Levee => Color::new(0.40, 0.55, 0.30, 1.0),
         Tool::Sewer => Color::new(0.45, 0.42, 0.25, 1.0),
         Tool::Rail | Tool::RemoveRail | Tool::ElevatedRail => Color::new(0.45, 0.32, 0.22, 1.0),

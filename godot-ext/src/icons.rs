@@ -381,6 +381,19 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.34, 0.5, 0.66, 0.56, accent);
             c.rect(0.04, 0.9, 0.96, 0.95, with_alpha(ink, 0.6));
         }
+        // Expressway: a viaduct on piers, two carriageways and a median.
+        26 => {
+            c.rect(0.02, 0.3, 0.98, 0.52, ink);
+            c.rect(0.02, 0.4, 0.98, 0.42, accent);
+            for x in [0.06, 0.2, 0.34, 0.48, 0.62, 0.76, 0.9] {
+                c.rect(x, 0.34, x + 0.06, 0.36, CLEAR);
+                c.rect(x, 0.46, x + 0.06, 0.48, CLEAR);
+            }
+            for x in [0.16, 0.46, 0.76] {
+                c.rect(x, 0.52, x + 0.08, 0.9, ink);
+            }
+            c.rect(0.02, 0.9, 0.98, 0.95, with_alpha(ink, 0.6));
+        }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }
     c.finish()

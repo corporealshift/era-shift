@@ -549,6 +549,27 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
             }
         }
     }
+    // An expressway: a concrete median barrier, lane dashes on both
+    // carriageways, and a green sign where cars get on and off.
+    if t.freeway > 0 {
+        let barrier = tint([0.80, 0.79, 0.75, 1.0]);
+        beam(m, at(-0.5, 0.0, 0.025), at(0.5, 0.0, 0.025), 0.02, barrier);
+        let paint = tint([0.92, 0.92, 0.88, 1.0]);
+        for o in [-0.23f32, 0.23] {
+            for s in [-0.32f32, 0.18] {
+                beam(m, at(s, o, 0.004), at(s + 0.14, o, 0.004), 0.006, paint);
+            }
+        }
+        if t.freeway == era_sim::traffic::FW_RAMP {
+            let green = tint([0.10, 0.42, 0.26, 1.0]);
+            for o in [-0.44f32, 0.44] {
+                beam(m, at(0.0, o, 0.0), at(0.0, o, 0.3), 0.01, iron);
+            }
+            beam(m, at(0.0, -0.44, 0.3), at(0.0, 0.44, 0.3), 0.012, iron);
+            let (a, b) = (at(0.02, -0.3, 0.24), at(0.02, 0.3, 0.36));
+            m.block([a[0].min(b[0]) - 0.005, a[1], a[2].min(b[2]) - 0.005], [a[0].max(b[0]) + 0.005, b[1], a[2].max(b[2]) + 0.005], green);
+        }
+    }
 }
 
 /// Ground height under any point (bilinear across its tile).

@@ -140,6 +140,8 @@ fn main() {
             .map(|i| format!("({},{})", i % W, i / W))
             .collect();
         println!("  saved to {path}; towers and offices at {}", towers.join(" "));
+        let fw: Vec<String> = (0..N).filter(|&i| w.tiles[i].freeway > 0).map(|i| format!("({},{})", i % W - OX, i / W - OY)).collect();
+        println!("  expressway tiles (valley coords): {}", fw.join(" "));
     }
     if std::env::var("CENSUS").is_ok() {
         // What the town is made of at the end, and what room it has left.
@@ -157,6 +159,17 @@ fn main() {
         for (k, (n, cap, occ)) in &kinds {
             println!("  census {k:10} {n:4} buildings, room for {cap:5}, living/working {occ:5}");
         }
+        let mut jam = [[0u32; 2]; 3];
+        for t in &w.tiles {
+            if t.kind.is_road() && t.connected {
+                let k = if t.freeway > 0 { 2 } else if t.wide { 1 } else { 0 };
+                jam[k][0] += 1;
+                if t.congestion_factor() > 2.0 {
+                    jam[k][1] += 1;
+                }
+            }
+        }
+        println!("  census roads over x2: streets {}/{}, wide {}/{}, expressway {}/{}", jam[0][1], jam[0][0], jam[1][1], jam[1][0], jam[2][1], jam[2][0]);
         let mut lvh = [0u32; 6];
         for t in &w.tiles {
             if matches!(t.kind, Kind::Lot(_)) {
@@ -447,6 +460,8 @@ fn grow_town(w: &mut World) {
 struct Steward {
     /// Months in a row the tram lines have cost more than twice their fares.
     trams_losing: u32,
+    /// When the last expressway went up.
+    expressway_at: Option<u32>,
     /// When land was last bought, and whether a street has reached into it since.
     bought: Option<u32>,
     street_since_buy: bool,
@@ -507,6 +522,9 @@ fn steward_mayor(w: &mut World, st: &mut Steward) {
     }
     if w.month % 6 == 3 && w.era2() {
         steward_unjam(w);
+        if std::env::var("NO_EXPRESSWAY").is_err() {
+            steward_expressway(w, st);
+        }
     }
 }
 
@@ -531,16 +549,19 @@ fn steward_unjam(w: &mut World) {
         let step = |k: i32| if horiz { (x as i32 + k, y as i32) } else { (x as i32, y as i32 + k) };
         let ok = |w: &World, (a, b): (i32, i32)| {
             a >= 0 && b >= 0 && (a as usize) < W && (b as usize) < H && {
-                let j = at(a as usize, b as usize);
+                let j = at_raw(a, b);
                 matches!(w.tiles[j].kind, Kind::Road | Kind::Crossing) && !w.tiles[j].wide && w.tiles[j].congestion_factor() > 1.3
             }
         };
         let mut run = vec![i];
         for dir in [-1i32, 1] {
             let mut k = dir;
-            while run.len() < 12 && ok(w, step(k)) {
+            // Only the jammed tile itself: widening whole runs takes the
+            // frontage of a street of homes (until Dec 2026 an offset bug
+            // made every run one tile, and the strategy is tuned to that).
+            while run.len() < 1 && ok(w, step(k)) {
                 let (a, b) = step(k);
-                run.push(at(a as usize, b as usize));
+                run.push(at_raw(a, b));
                 k += dir;
             }
         }
@@ -552,6 +573,53 @@ fn steward_unjam(w: &mut World) {
         let p = w.apply(Tool::Widen, &run);
         println!("  {} widened {} jammed tiles: ${:.0}, displaced {}", w.date_string(), run.len(), p.cost, p.displaced);
         done += 1;
+    }
+}
+
+/// From 1956: once in two years at most, carry the worst-jammed straight
+/// road on an expressway (8 to 21 tiles), when the town can afford it.
+fn steward_expressway(w: &mut World, st: &mut Steward) {
+    const RESERVE: f64 = 10_000.0;
+    if w.year() < FREEWAY_YEAR || st.expressway_at.is_some_and(|m| w.month < m + 24) || w.money < RESERVE + 5000.0 {
+        return;
+    }
+    let mut worst: Vec<usize> = (0..N)
+        .filter(|&i| matches!(w.tiles[i].kind, Kind::Road | Kind::Crossing) && w.tiles[i].freeway == 0 && w.tiles[i].congestion_factor() > 4.0)
+        .collect();
+    worst.sort_by(|&a, &b| w.tiles[b].vol.total_cmp(&w.tiles[a].vol));
+    for i in worst.into_iter().take(10) {
+        let (x, y) = ((i % W) as i32, (i / W) as i32);
+        for horiz in [true, false] {
+            let step = |k: i32| if horiz { (x + k, y) } else { (x, y + k) };
+            let road = |(a, b): (i32, i32)| {
+                a >= 0 && b >= 0 && (a as usize) < W && (b as usize) < H && {
+                    let t = &w.tiles[at_raw(a, b)];
+                    matches!(t.kind, Kind::Road | Kind::Crossing) && t.freeway == 0 && w.owns(at_raw(a, b))
+                }
+            };
+            let (mut lo, mut hi) = (0i32, 0i32);
+            while lo > -10 && road(step(lo - 1)) {
+                lo -= 1;
+            }
+            while hi < 10 && road(step(hi + 1)) {
+                hi += 1;
+            }
+            if hi - lo + 1 < 8 {
+                continue;
+            }
+            let run: Vec<usize> = (lo..=hi).map(|k| {
+                let (a, b) = step(k);
+                at_raw(a, b)
+            }).collect();
+            let p = w.plan(Tool::Expressway, &run);
+            if p.ops.is_empty() || w.money - p.cost < RESERVE {
+                continue;
+            }
+            let p = w.apply(Tool::Expressway, &run);
+            println!("  {} built an expressway of {} tiles: ${:.0}", w.date_string(), run.len(), p.cost);
+            st.expressway_at = Some(w.month);
+            return;
+        }
     }
 }
 

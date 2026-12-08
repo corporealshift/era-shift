@@ -63,7 +63,7 @@ void fragment() {
 /// Width of a demand meter bar.
 const DEMAND_W: f32 = 44.0;
 
-const TOOL_KEYS: [Key; 26] = [
+const TOOL_KEYS: [Key; 27] = [
     Key::KEY_1,
     Key::KEY_2,
     Key::KEY_3,
@@ -90,10 +90,11 @@ const TOOL_KEYS: [Key; 26] = [
     Key::SEMICOLON,
     Key::APOSTROPHE,
     Key::SLASH,
+    Key::EQUAL,
 ];
-const TOOL_LABELS: [&str; 26] = [
+const TOOL_LABELS: [&str; 27] = [
     "1 Road", "2 Rail", "3 Depot", "4 Streetcar", "5 Homes", "6 Industry", "7 Shops", "8 Bulldoze", "9 Widen",
-    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage", "/ Elevator",
+    "0 Parking", "- Unrail", "Z Police", "X Fire", "C School", "V College", "B Port", "N Park", "M Hospital", "L Levee", "G Water", "F Farms", "J Land", "K Mall", "; Sewer", "' Sewage", "/ Elevator", "= Expressway",
 ];
 /// Minimap size in pixels.
 const MINIMAP_PX: usize = 192;
@@ -157,7 +158,7 @@ fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
 
 /// The toolbar's groups, by index into `Tool::ALL`.
 const TOOL_GROUPS: [(&str, &[usize]); 4] = [
-    ("Build", &[0, 1, 2, 3, 8, 9, 18, 21]),
+    ("Build", &[0, 1, 2, 3, 8, 26, 9, 18, 21]),
     ("Zone", &[4, 5, 6, 20, 25]),
     ("Services", &[11, 12, 13, 14, 17, 16, 15, 19, 23, 24, 22]),
     ("Clear", &[7, 10]),

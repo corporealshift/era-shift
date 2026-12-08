@@ -452,6 +452,38 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: expressways (8 Dec 2026)
+
+Part 2 of "traffic + land caps". Volumes at 4,000-5,500 people reach
+1,300 trips a month on the few roads across the railway, against 120 for
+a wide road, so widening alone couldn't keep up.
+
+- `Tool::Expressway` (key =, from 1956): an elevated-road drag whose
+  tiles get `Tile::freeway` = 1 (limited access) or 2 (interchange: both
+  ends, and where a wide road crosses). Capacity 1,200 (`CAP_FREEWAY`),
+  free-flow time 0.35x a street's. Cost: the viaduct plus $250 a tile;
+  upkeep $4 a tile a month (a wide road is $1.50).
+- Routing: `traffic::freeway_ok` lets a car pass between an expressway
+  tile and a street only at an interchange; nobody walks on one. So an
+  expressway cuts the streets it crosses elsewhere, and (as a raised deck)
+  nothing fronts it.
+- Art: median barrier, lane dashes and a green gantry at interchanges on
+  the existing viaduct; toolbar icon; 1956 news item; controls sheet.
+- Scripted steward: from 1956, at most every two years, carries the
+  worst-jammed straight road (8-21 tiles, congestion over 4x) on an
+  expressway if it keeps $10,000 in hand. Its widening rule had the same
+  offset bug as its zoning (`at` on raw indices), which made every
+  widening one tile long; fixed, whole runs took the frontage of whole
+  streets and population fell (seed 3: 4,038 to 2,934), so it now widens
+  only the jammed tile on purpose.
+- Results, steward to 2020: 3,868-4,639 people, all 5 seeds survive.
+  Roads over 2x free-flow time: 17-37% (were 41-56% after the density
+  change, about 35% at 2,600 people before it). Expressways themselves
+  are almost never jammed (1 tile of 405). What jams now is local
+  streets (about half of narrow streets, a quarter of wide roads); the
+  answer there is widening whole streets, which the script avoids.
+- No separate arterial class: wide roads (1915) play that part.
+
 ## Done: looser land caps (8 Dec 2026)
 
 Kyle picked "traffic + land caps". Part 1: the county lets the town buy 4

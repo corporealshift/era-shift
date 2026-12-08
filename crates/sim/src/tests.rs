@@ -2379,3 +2379,43 @@ fn later_eras_build_denser_homes_and_offices_on_dear_land() {
     assert!(!BKind::Office.is_shop() && BKind::Store.is_shop());
     assert_eq!(BKind::Office.zone(), Zone::Com);
 }
+
+#[test]
+fn expressways_carry_ten_times_a_wide_road_and_cars_join_only_at_interchanges() {
+    use crate::traffic::{freeway_ok, FW_LIMITED, FW_NONE, FW_RAMP};
+    let mut w = World::new(5);
+    w.money = 1e6;
+    let line: Vec<usize> = (10..=20).map(|x| at(x, 20)).collect();
+    for y in 16..=24 {
+        for x in 8..=22 {
+            let t = &mut w.tiles[at(x, y)];
+            (t.kind, t.building, t.wide) = (Kind::Empty, None, false);
+        }
+    }
+    // A narrow street crosses at x 15, a wide one at x 18.
+    for y in (16..=24).filter(|&y| y != 20) {
+        for x in [15, 18] {
+            w.tiles[at(x, y)].kind = Kind::Road;
+            w.tiles[at(x, y)].wide = x == 18;
+        }
+    }
+    w.month = ((1950 - 1885) * 12) as u32;
+    assert!(w.tool_locked(Tool::Expressway).is_some(), "not before 1956");
+    w.month = ((1960 - 1885) * 12) as u32;
+    assert!(w.tool_locked(Tool::Expressway).is_none());
+    let m0 = w.money;
+    let p = w.apply(Tool::Expressway, &line);
+    assert!(!p.ops.is_empty(), "{:?}", p.note);
+    assert!(m0 - w.money >= line.len() as f64 * FREEWAY_COST, "dear to build");
+    assert_eq!(w.tiles[line[0]].freeway, FW_RAMP);
+    assert_eq!(w.tiles[line[10]].freeway, FW_RAMP);
+    assert_eq!(w.tiles[at(15, 20)].freeway, FW_LIMITED, "a narrow street is cut");
+    assert_eq!(w.tiles[at(18, 20)].freeway, FW_RAMP, "an interchange at the wide road");
+    assert!(w.tiles[at(13, 20)].capacity() >= 10.0 * CAP_WIDE);
+    assert!(w.tile_upkeep(&w.tiles[at(13, 20)])[0] >= FREEWAY_UPKEEP);
+    assert!(!freeway_ok(FW_NONE, FW_LIMITED) && !freeway_ok(FW_LIMITED, FW_NONE));
+    assert!(freeway_ok(FW_RAMP, FW_NONE) && freeway_ok(FW_LIMITED, FW_RAMP) && freeway_ok(FW_NONE, FW_NONE));
+    // Bulldozed, it's gone.
+    w.apply(Tool::Bulldoze, &[at(13, 20)]);
+    assert_eq!(w.tiles[at(13, 20)].freeway, 0);
+}

@@ -23,6 +23,21 @@ pub const TRAM_WAIT: f32 = 5.0;
 /// Car-trip capacity of a road tile per month (aggregate commuter flow).
 pub const CAP_NARROW: f32 = 25.0;
 pub const CAP_WIDE: f32 = 120.0;
+/// An expressway lane-mile carries ten times a wide street.
+pub const CAP_FREEWAY: f32 = 1200.0;
+/// Free-flow time on an expressway against a street (no lights, no turns).
+pub const FREEWAY_SPEED: f32 = 0.35;
+/// `Net::freeway` values: an ordinary road, a limited-access expressway
+/// tile, and an interchange (where cars get on and off).
+pub const FW_NONE: u8 = 0;
+pub const FW_LIMITED: u8 = 1;
+pub const FW_RAMP: u8 = 2;
+
+/// Can a car pass between tiles with these freeway values? Only at
+/// interchanges between the expressway and the streets.
+pub fn freeway_ok(a: u8, b: u8) -> bool {
+    !((a == FW_LIMITED && b == FW_NONE) || (a == FW_NONE && b == FW_LIMITED))
+}
 
 /// BPR volume-delay function: travel-time multiplier for a link.
 pub fn congestion_factor(vol: f32, cap: f32) -> f32 {
@@ -34,6 +49,8 @@ pub fn congestion_factor(vol: f32, cap: f32) -> f32 {
 pub struct Net {
     pub road: Vec<bool>,
     pub tram: Vec<bool>,
+    /// Expressway tiles (`FW_*`).
+    pub freeway: Vec<u8>,
     /// Minutes to enter this tile by car (congestion + crossings included).
     pub car_cost: Vec<f32>,
     /// Minutes to enter this tile by streetcar (shares the lane with cars).
@@ -45,6 +62,7 @@ impl Net {
         Net {
             road: vec![false; N],
             tram: vec![false; N],
+            freeway: vec![FW_NONE; N],
             car_cost: vec![CAR_MIN; N],
             ride_cost: vec![RIDE_MIN; N],
         }
@@ -166,7 +184,8 @@ impl Search {
             match mode {
                 WALK => {
                     for j in neighbors(tile) {
-                        if net.road[j] {
+                        // No walking on an expressway (but across at an interchange).
+                        if net.road[j] && net.freeway[j] != FW_LIMITED {
                             self.relax(j * MODES + WALK, d + WALK_MIN, su);
                         }
                     }
@@ -184,7 +203,7 @@ impl Search {
                 }
                 _ => {
                     for j in neighbors(tile) {
-                        if net.road[j] {
+                        if net.road[j] && freeway_ok(net.freeway[tile], net.freeway[j]) {
                             self.relax(j * MODES + CAR, d + net.car_cost[j], su);
                         }
                     }

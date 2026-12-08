@@ -165,6 +165,7 @@ impl World {
     pub fn tile_upkeep(&self, t: &Tile) -> [f64; 4] {
         let mut u = [0.0; 4];
         match t.kind {
+            Kind::Road if t.freeway > 0 => u[0] += FREEWAY_UPKEEP,
             Kind::Road => u[0] += if t.wide { 1.5 } else { modern::ROAD_UPKEEP[t.paved.min(2) as usize] },
             Kind::Rail => u[1] += 1.0,
             Kind::Crossing => u[1] += 1.2,
@@ -205,7 +206,7 @@ impl World {
             }
             let i = match *op {
                 Op::Buy(_) => unreachable!(),
-                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::LiftTram(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::RailDeck(i, _) | Op::Modernise(i) | Op::Pave(i, _) => i,
+                Op::Demolish(i) | Op::Set(i, _) | Op::Streetcar(i) | Op::LiftTram(i) | Op::Widen(i) | Op::Bridge(i) | Op::Deck(i, _) | Op::Levee(i) | Op::Sewer(i) | Op::RailDeck(i, _) | Op::Modernise(i) | Op::Pave(i, _) | Op::Freeway(i, _) => i,
             };
             let t = changed.entry(i).or_insert_with(|| self.tiles[i].clone());
             match *op {
@@ -219,6 +220,7 @@ impl World {
                 }
                 Op::Streetcar(_) => t.streetcar = true,
                 Op::LiftTram(_) => t.streetcar = false,
+                Op::Freeway(_, f) => t.freeway = f,
                 Op::Widen(_) => {
                     t.wide = true;
                     t.paved = modern::ASPHALT;

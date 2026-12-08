@@ -46,6 +46,12 @@ pub const START_YEAR: i32 = 1885;
 pub const WARN_YEAR: i32 = 1911;
 /// The stock market crash (October 1929) starts the Depression.
 pub const CRASH_YEAR: f32 = 1929.75;
+/// Expressways: the federal highway act.
+pub const FREEWAY_YEAR: i32 = 1956;
+/// Building an expressway, a tile, on top of its viaduct.
+pub const FREEWAY_COST: f64 = 250.0;
+/// Keeping one up, a tile a month.
+pub const FREEWAY_UPKEEP: f64 = 4.0;
 /// Residents federal relief can employ, and for how long (months).
 pub const RELIEF_JOBS: u16 = 150;
 pub const RELIEF_MONTHS: u32 = 36;
@@ -328,6 +334,9 @@ pub struct Tile {
     /// in world units; None for roads on the ground.
     #[serde(default)]
     pub deck: Option<f32>,
+    /// Expressway: 0 none, 1 limited access, 2 interchange (`traffic::FW_*`).
+    #[serde(default)]
+    pub freeway: u8,
     /// How a raised deck was built (by the era it went up in): see `DeckStyle`.
     #[serde(default)]
     pub deck_style: u8,
@@ -449,6 +458,7 @@ impl Tile {
             streetcar: false,
             bridge: false,
             deck: None,
+            freeway: 0,
             deck_style: 0,
             deck_built: 0,
             river: false,
@@ -498,7 +508,13 @@ impl Tile {
         }
     }
     pub fn capacity(&self) -> f32 {
-        if self.wide { CAP_WIDE } else { CAP_NARROW }
+        if self.freeway > 0 {
+            CAP_FREEWAY
+        } else if self.wide {
+            CAP_WIDE
+        } else {
+            CAP_NARROW
+        }
     }
     pub fn congestion_factor(&self) -> f32 {
         congestion_factor(self.vol, self.capacity())
@@ -531,11 +547,14 @@ pub enum Tool {
     Sewer,
     /// Railway raised on a viaduct (Rail tool with Page Up).
     ElevatedRail,
+    /// A limited-access expressway on a viaduct (from 1956): cars get on
+    /// and off at its ends and where it crosses a wide road.
+    Expressway,
 }
 
 
 impl Tool {
-    pub const ALL: [Tool; 26] = [
+    pub const ALL: [Tool; 27] = [
         Tool::Road,
         Tool::Rail,
         Tool::Depot,
@@ -562,6 +581,7 @@ impl Tool {
         Tool::Sewer,
         Tool::Service(SKind::SewageWorks),
         Tool::Service(SKind::GrainElevator),
+        Tool::Expressway,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -583,6 +603,7 @@ impl Tool {
             Tool::BuyLand => "Buy land",
             Tool::Sewer => "Sewer",
             Tool::ElevatedRail => "Raised rail",
+            Tool::Expressway => "Expressway",
         }
     }
     pub fn era2_only(self) -> bool {
@@ -590,7 +611,7 @@ impl Tool {
     }
     /// Line tools are dragged as an L; the rest as rectangles (Depot: single).
     pub fn is_line(self) -> bool {
-        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee | Tool::Sewer | Tool::ElevatedRail)
+        matches!(self, Tool::Road | Tool::Rail | Tool::Streetcar | Tool::Widen | Tool::RemoveRail | Tool::ElevatedRoad | Tool::Levee | Tool::Sewer | Tool::ElevatedRail | Tool::Expressway)
     }
     /// Single-tile tools.
     pub fn is_single(self) -> bool {
@@ -623,6 +644,8 @@ pub enum Op {
     Pave(usize, u8),
     /// Buy a parcel of land.
     Buy(usize),
+    /// Make a road an expressway tile (`traffic::FW_*`).
+    Freeway(usize, u8),
 }
 
 /// Bridge and viaduct construction, by era: timber trestles in the early
@@ -1200,6 +1223,7 @@ impl World {
     pub fn tool_locked(&self, tool: Tool) -> Option<String> {
         match tool {
             t if t.era2_only() && !self.era2() => Some(format!("{} unlocks in {}", t.name(), SHIFT_YEAR)),
+            Tool::Expressway if self.year() < FREEWAY_YEAR => Some(format!("Expressways come in {FREEWAY_YEAR}")),
             Tool::Service(s) => self.service_locked(s),
             _ => None,
         }
@@ -1350,6 +1374,32 @@ impl World {
                         p.ops.push(Op::Set(i, Kind::Crossing));
                         p.cost += 60.0;
                     }
+                }
+            }
+            Tool::Expressway => {
+                let n = cells.len();
+                if n < 4 {
+                    p.note = Some("Drag an expressway from one end to the other (4 tiles or more)".into());
+                    return p;
+                }
+                let deck = self.plan_ops(Tool::ElevatedRoad, &cells);
+                if deck.note.as_deref().is_some_and(|s| s.contains("in the way")) {
+                    p.note = Some("Something in the way: an expressway needs a clear path (bulldoze first)".into());
+                    return p;
+                }
+                let decked: std::collections::HashSet<usize> = deck.ops.iter().filter_map(|o| if let Op::Deck(i, _) | Op::Set(i, _) = *o { Some(i) } else { None }).collect();
+                p.ops = deck.ops;
+                p.cost = deck.cost;
+                for (k, &i) in cells.iter().enumerate() {
+                    if !(self.tiles[i].kind.is_road() || decked.contains(&i)) {
+                        continue;
+                    }
+                    // Interchanges: both ends, and where a wide road crosses.
+                    let along: Vec<usize> = [k.checked_sub(1), Some(k + 1)].into_iter().flatten().filter_map(|m| cells.get(m).copied()).collect();
+                    let crossing = neighbors(i).any(|j| !along.contains(&j) && self.tiles[j].wide && self.tiles[j].freeway == 0);
+                    let ramp = k == 0 || k == n - 1 || crossing;
+                    p.ops.push(Op::Freeway(i, if ramp { traffic::FW_RAMP } else { traffic::FW_LIMITED }));
+                    p.cost += FREEWAY_COST;
                 }
             }
             Tool::ElevatedRail => {
@@ -1630,6 +1680,7 @@ impl World {
                     if !k.is_road() {
                         t.bridge = false;
                         t.deck = None;
+                        t.freeway = 0;
                     }
                     if !k.is_rail() {
                         t.rail_deck = None;
@@ -1700,6 +1751,11 @@ impl World {
                 Op::Widen(i) => {
                     self.tiles[i].wide = true;
                     self.tiles[i].paved = modern::ASPHALT;
+                }
+                Op::Freeway(i, f) => {
+                    self.tiles[i].freeway = f;
+                    self.tiles[i].paved = modern::ASPHALT;
+                    self.tiles[i].streetcar = false;
                 }
                 Op::Bridge(i) => {
                     let t = &mut self.tiles[i];
@@ -1883,6 +1939,7 @@ impl World {
             let t = &self.tiles[i];
             self.net.road[i] = t.kind.is_road() && t.connected;
             self.net.tram[i] = self.net.road[i] && t.streetcar;
+            self.net.freeway[i] = if t.kind.is_road() { t.freeway } else { 0 };
             let surf = if t.wide || t.deck.is_some() { modern::ASPHALT } else { t.paved } as usize;
             let worn = 1.0 - wear::WORN_CAPACITY * t.wear;
             let (f, rough) = if era2 && t.kind.is_road() {
@@ -1895,7 +1952,8 @@ impl World {
             let crossing = if level_crossing && era2 { CROSSING_DELAY * (cs / 0.7) } else { 0.0 };
             // Hills slow traffic: a steep street costs up to twice the time.
             let climb = 1.0 + (self.grade(i) * 1.4).min(1.0);
-            self.net.car_cost[i] = CAR_MIN * f * climb * rough + crossing;
+            let fast = if t.freeway > 0 && t.kind.is_road() { FREEWAY_SPEED } else { 1.0 };
+            self.net.car_cost[i] = CAR_MIN * f * climb * rough * fast + crossing;
             // Streetcars share the lane with cars; they jam with the traffic.
             self.net.ride_cost[i] = RIDE_MIN * f.min(4.0);
         }
@@ -2007,6 +2065,9 @@ impl World {
         }
         if m == 0 && y == POSTWAR_YEAR {
             self.say("1945: the postwar boom. Families want houses, cars and wide roads; radio dispatch, school buses and antibiotics make every service of 1915 look old. More land can be annexed.");
+        }
+        if m == 0 && y == FREEWAY_YEAR {
+            self.say("1956: the highway act. New tool: Expressway (=), a limited-access road on a viaduct that carries ten times a wide street. Cars get on and off only at its ends and where it crosses a wide road; elsewhere it cuts the streets it crosses. Dear to build and keep up.");
         }
         if m == 0 && y == MODERN_YEAR {
             self.say("1970: the modern city. Computer dispatch, paramedics, open-plan schools and municipal pools; whatever the town hasn't kept up is a generation further behind.");

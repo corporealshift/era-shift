@@ -95,7 +95,7 @@ BUILD                                   VIEW
 5 Homes  6 Industry  7 Shops  F Farms       Wheel: zoom    , . rotate    Home: reset
 8 Bulldoze (again on an empty lot: unzone)  Tab: side panel    H: whole HUD
 9 Widen  0 Parking  - Remove track (1915+)  Minimap: click to look there
-L Levee   J Buy land   ; Sewer   / Elevator
+L Levee   J Buy land   ; Sewer   / Elevator   = Expressway (1956+)
 Page Up / Down: raised road (or rail)       TIME AND MONEY
                                             Space: pause    [ 1x    ] 3x
 SERVICES                                    F6 / F7: tax down / up

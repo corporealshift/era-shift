@@ -388,6 +388,9 @@ impl Model {
                 }
             }
         }
+        if let Model::House(st, v, l) = self {
+            back_yard(&mut m, st, v, l);
+        }
         m
     }
 }
@@ -5353,5 +5356,47 @@ fn estate_revival(m: &mut Mesh, var: u8, l: u8) {
             m.cylinder(x, z, 0.0, 0.3, 0.015, 6, DARK_WOOD, DARK_WOOD); // palms
             m.sphere([x, 0.32, z], [0.1, 0.05, 0.1], with(rgb(0.30, 0.50, 0.22), mat::LEAVES), 8, 4);
         }
+    }
+}
+
+/// Something in a post-war back yard (behind the house, -z): a pool from
+/// the 1960s in better-off yards, a swing set, or a shed. Skipped where the
+/// house or a tree already stands.
+fn back_yard(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    let (x0, x1, z0, z1) = (-0.17, 0.09, -0.46, -0.29);
+    let taken = m.positions.iter().any(|p| p[1] > 0.02 && p[0] > x0 - 0.03 && p[0] < x1 + 0.03 && p[2] > z0 - 0.02 && p[2] < z1 + 0.03);
+    if taken {
+        return;
+    }
+    let pick = (var as usize * 5 + lvl as usize * 3 + s as usize) % 4;
+    if s >= 1 && lvl >= 2 && pick < 2 {
+        // Pool: concrete surround, blue water, a ladder rail.
+        m.block(v(x0, 0.0, z0), v(x1, 0.008, z1), CONCRETE);
+        let water = with(rgb(0.22, 0.58, 0.74), mat::WATER);
+        m.block(v(x0 + 0.025, 0.0, z0 + 0.025), v(x1 - 0.025, 0.010, z1 - 0.025), water);
+        m.beam(v(x1 - 0.05, 0.010, z1 - 0.03), v(x1 - 0.05, 0.035, z1 - 0.03), 0.003, [0.8, 0.8, 0.82, 1.0]);
+        // a lounger
+        m.block(v(x0 + 0.03, 0.0, z1 + 0.01), v(x0 + 0.1, 0.014, z1 + 0.04), [0.92, 0.92, 0.9, 1.0]);
+    } else if pick % 2 == 0 {
+        // Swing set: two A-frames and a top bar, two seats.
+        let c = POP[var as usize % 4];
+        let (xa, xb, zc, h) = (x0 + 0.03, x0 + 0.17, -0.38, 0.09);
+        for x in [xa, xb] {
+            m.beam(v(x, 0.0, zc - 0.04), v(x, h, zc), 0.004, c);
+            m.beam(v(x, 0.0, zc + 0.04), v(x, h, zc), 0.004, c);
+        }
+        m.beam(v(xa, h, zc), v(xb, h, zc), 0.004, c);
+        for x in [xa + 0.045, xb - 0.045] {
+            m.beam(v(x, h, zc), v(x, 0.03, zc), 0.0015, [0.3, 0.3, 0.3, 1.0]);
+            m.block(v(x - 0.012, 0.027, zc - 0.008), v(x + 0.012, 0.032, zc + 0.008), [0.2, 0.2, 0.2, 1.0]);
+        }
+    } else {
+        // A garden shed with a little gable roof.
+        let wall = PASTELS[(var as usize + 1) % 4];
+        let roof = HOUSE_ROOFS[var as usize % 4];
+        let (a, b, c, d) = (x0 + 0.02, x0 + 0.12, z0 + 0.02, z0 + 0.1);
+        m.cuboid(v(a, 0.0, c), v(b, 0.06, d), wall, wall);
+        m.gable(a - 0.01, c - 0.01, b + 0.01, d + 0.01, 0.06, 0.035, false, roof, wall);
+        m.block(v(a + 0.03, 0.0, d), v(a + 0.065, 0.045, d + 0.004), darken(wall, 0.6));
     }
 }

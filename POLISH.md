@@ -12,17 +12,15 @@ jitter.
 
 ## To do, best first
 
-1. **Yards.** Picket and wire fences by era along house lot fronts, a
-   washing line in some back yards, a swing set or shed now and then.
-2. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
+1. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
    of jumping.
-3. **Downspouts** at the eave corners of one- and two-storey houses.
-4. **Shop fronts.** Awning stripes and window displays (goods silhouettes)
+2. **Downspouts** at the eave corners of one- and two-storey houses.
+3. **Shop fronts.** Awning stripes and window displays (goods silhouettes)
    on the rail- and motor-era shops.
-5. **Water edge.** Foam or a lighter band where water meets the shore.
-6. **Build feedback.** A small dust puff when a building finishes
+4. **Water edge.** Foam or a lighter band where water meets the shore.
+5. **Build feedback.** A small dust puff when a building finishes
    rising, and a soft placement sound.
-7. **Timeline.** A year-by-year strip in the reports screen with a
+6. **Timeline.** A year-by-year strip in the reports screen with a
    thumbnail of the town each decade (from autosaves' snapshots).
 
 ## Done
@@ -33,3 +31,7 @@ jitter.
 - **Photo mode** (F12): hides the HUD for two frames, saves a PNG to
   ~/Pictures/era-shift named by the town's date (e.g. Jan-2020-....png),
   then shows "Photo saved" with the path. In the controls sheet.
+- **Back yards** for post-war houses (screenshot 143): a swing set, a
+  garden shed, or from the 1960s in better-off yards a pool with a
+  lounger; skipped wherever the house or a tree already stands. (Older
+  houses already had picket fences, gardens and washing lines.)

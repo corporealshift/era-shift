@@ -17,11 +17,15 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 3. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.
-4. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
-   seen in a game yet: check it in a town that keeps its postwar shops.
-
 ## Done
 
+- **Neon signs checked in a real game** (shots 195-197). They're rare
+  (one in the 1938 town grown to 1947, one left in 2020), and the tubes
+  glowed warm white at night because they used the street-lamp
+  material. New NEON material glows in its own colour (six tube colours,
+  each against its board), tubes on both faces; new BACKLIT material
+  lights the 1970-99 pylon faces at night. Removed the drive-in model's
+  own blank pylon board, which doubled up with the name sign.
 - **Iron truss ends** (shots 193-194). Panels are full height wherever
   the deck stands high (over 0.24 above the ground); where it comes down
   the truss ends in an inclined end post onto the bottom chord, instead

@@ -122,6 +122,10 @@ pub mod mat {
     /// Surf where water meets the shore: red runs from 1 at the bank to 0 at
     /// the strip's outer edge; the shader breaks it into moving foam.
     pub const FOAM: u8 = 31;
+    /// Neon tube: glows in its own colour, faintly by day, brightly at night.
+    pub const NEON: u8 = 32;
+    /// A backlit plastic sign face: lit from inside at night.
+    pub const BACKLIT: u8 = 33;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

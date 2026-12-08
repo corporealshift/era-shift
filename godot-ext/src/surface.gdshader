@@ -63,6 +63,8 @@ const float LEAVES = 28.0;
 const float CROP_GRAIN = 29.0;
 const float CROP_ROW = 30.0;
 const float FOAM = 31.0;
+const float NEON = 32.0;
+const float BACKLIT = 33.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -421,6 +423,12 @@ void fragment() {
 	} else if (code == LAMP) {
 		emit = lamp_tint * lamp_tint * lamps * 4.0;
 		rough = 0.3;
+	} else if (code == NEON) {
+		// Gas in a tube: its own colour, a little lit by day, vivid at night.
+		emit = c * (0.35 + 3.5 * lamps);
+		rough = 0.2;
+	} else if (code == BACKLIT) {
+		emit = c * lamp_tint * lamps * 0.9;
 	} else if (code == METAL) {
 		c *= 0.9 + 0.15 * noise2(xz * 20.0 + wp.y * 20.0);
 		rough = 0.38;

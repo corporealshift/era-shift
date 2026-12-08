@@ -192,12 +192,24 @@ pub fn board_colour(style: u8, colour: u8) -> Rgba {
 }
 
 /// Lettering colour for a board: light on dark, dark on light.
+/// Neon tube colours, one for each neon board colour, picked to stand out
+/// from it: pink on teal, cyan on pink, amber on red, red on cream, cyan on
+/// yellow, green on black.
+const NEON_TUBES: [Rgba; 6] = [
+    [1.0, 0.35, 0.6, 1.0],
+    [0.3, 0.9, 1.0, 1.0],
+    [1.0, 0.72, 0.25, 1.0],
+    [1.0, 0.25, 0.2, 1.0],
+    [0.25, 0.75, 1.0, 1.0],
+    [0.4, 1.0, 0.45, 1.0],
+];
+
 pub fn ink(style: u8, colour: u8) -> Rgba {
     let b = board_colour(style, colour);
     let light = 0.3 * b[0] + 0.55 * b[1] + 0.15 * b[2] > 0.55;
     match (style, light) {
         (0, false) => [0.93, 0.80, 0.42, 1.0], // gilt
-        (2, _) => [1.0, 0.35, 0.55, 1.0],      // neon pink
+        (2, _) => NEON_TUBES[colour as usize % NEON_TUBES.len()],
         (_, true) => [0.10, 0.10, 0.12, 1.0],
         (_, false) => [0.98, 0.97, 0.94, 1.0],
     }

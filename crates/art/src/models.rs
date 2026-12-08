@@ -4269,8 +4269,6 @@ fn later_retail(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.cuboid(v(x0, 0.0, z0), v(x1, 0.15, z1), wall, TAR);
             m.block(v(x0 + 0.02, 0.02, z1), v(x1 - 0.02, 0.12, z1 + 0.006), GLASS);
             m.quad_out(v(x0 - 0.02, 0.15, z1), v(x1 + 0.02, 0.15, z1), v(x1 + 0.02, 0.19, z1 + 0.12), v(x0 - 0.02, 0.19, z1 + 0.12), POP[var as usize % 4], v(0.0, 0.0, z0));
-            m.block(v(0.36, 0.0, 0.0), v(0.38, 0.4, 0.02), TRIM);
-            m.block(v(0.3, 0.3, -0.005), v(0.44, 0.42, 0.025), POP[(var + 1) as usize % 4]);
             later_lot(m, -0.48, 0.48, 0.12, 4, var);
         }
         1 => {
@@ -5822,15 +5820,19 @@ fn shop_sign_mesh(m: &mut Mesh, style: u8, colour: u8) {
         }
         2 => {
             // A tall pole and a board edged in neon tube, with a star on top.
-            let tube = with(crate::shops::ink(style, colour), mat::LAMP);
+            let tube = with(crate::shops::ink(style, colour), mat::NEON);
             m.beam(v(0.0, 0.0, 0.0), v(0.0, y0, 0.0), 0.009, [0.75, 0.75, 0.78, 1.0]);
             m.block(v(x0, y0, -0.01), v(x1, y1, 0.01), board);
             let t = 0.006;
-            for (a, b) in [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))] {
-                m.beam(v(a.0, a.1, 0.012), v(b.0, b.1, 0.012), t * 0.5, tube);
+            // Tubes round both faces, just inside the edge.
+            let i = 0.006;
+            for z in [-0.013, 0.013] {
+                for (a, b) in [((x0 + i, y0 + i), (x1 - i, y0 + i)), ((x0 + i, y1 - i), (x1 - i, y1 - i)), ((x0 + i, y0 + i), (x0 + i, y1 - i)), ((x1 - i, y0 + i), (x1 - i, y1 - i))] {
+                    m.beam(v(a.0, a.1, z), v(b.0, b.1, z), t * 0.6, tube);
+                }
             }
             m.beam(v(0.0, y1, 0.0), v(0.0, y1 + 0.05, 0.0), 0.003, [0.75, 0.75, 0.78, 1.0]);
-            m.block(v(-0.02, y1 + 0.05, -0.006), v(0.02, y1 + 0.09, 0.006), with([1.0, 0.85, 0.3, 1.0], mat::LAMP));
+            m.block(v(-0.02, y1 + 0.05, -0.006), v(0.02, y1 + 0.09, 0.006), with([1.0, 0.8, 0.25, 1.0], mat::NEON));
         }
         3 => {
             // Pylon: two legs and a lit plastic box with coloured bands.
@@ -5838,7 +5840,7 @@ fn shop_sign_mesh(m: &mut Mesh, style: u8, colour: u8) {
                 m.block(v(x - 0.012, 0.0, -0.012), v(x + 0.012, y0, 0.012), [0.55, 0.55, 0.57, 1.0]);
             }
             m.block(v(x0, y0, -0.022), v(x1, y1, 0.022), board);
-            let face = [0.97, 0.96, 0.92, 1.0];
+            let face = with([0.97, 0.96, 0.92, 1.0], mat::BACKLIT);
             m.block(v(x0 + 0.01, y0 + 0.018, -0.024), v(x1 - 0.01, y1 - 0.018, 0.024), face);
         }
         _ => {

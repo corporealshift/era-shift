@@ -487,7 +487,9 @@ impl Game {
             .iter()
             .filter(|p| !p.bare())
             .filter(|p| {
-                let clear = p.foot.iter().chain([p.centre].iter()).all(|&q| mask.sample(q) < 0.5);
+                // The footprint a little in from its edges (its front lies on
+                // the road's edge).
+                let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| mask.sample(q) < 0.5);
                 let fm = lerp(p.front[0], p.front[1], 0.5);
                 let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
                 clear && road

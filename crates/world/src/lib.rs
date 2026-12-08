@@ -3,6 +3,7 @@
 
 pub mod game;
 pub mod geom;
+pub mod grow;
 pub mod ground;
 pub mod mapgen;
 pub mod net;

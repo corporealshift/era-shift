@@ -452,6 +452,17 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: looser land caps (8 Dec 2026)
+
+Kyle picked "traffic + land caps". Part 1: the county lets the town buy 4
+parcels in the rail era, 10 by the end of the Depression, 18 by 1970, 28
+by 1985 and 40 by 2000 (was 3/6/9/12/15), and still no cap in the last
+era. Prices are gentler: +15% a purchase for the first dozen (was +30%),
+then +3% (was +5%), so the 13th parcel costs about $8,000 (was $35,000)
+and the 40th about $18,000. The scripted steward never ran short of land
+(it buys only when it runs out of frontage), so its towns barely change;
+this is for players growing past a few thousand.
+
 ## Done: denser later housing and offices (8 Dec 2026)
 
 Part 2 of "arrivals + density". Four new building kinds:

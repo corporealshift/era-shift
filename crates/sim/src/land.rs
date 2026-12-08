@@ -11,18 +11,18 @@ pub const PH: usize = H / PARCEL;
 
 /// The first purchase, and how much dearer each one after it is.
 pub const LAND_BASE_COST: f64 = 1_500.0;
-pub const LAND_COST_GROWTH: f64 = 1.3;
+pub const LAND_COST_GROWTH: f64 = 1.15;
 pub const LAND_STEEP: i32 = 12;
-pub const LAND_COST_LATER: f64 = 1.05;
+pub const LAND_COST_LATER: f64 = 1.03;
 
 /// Parcels the town may have bought by the end of each era (None: no cap).
 pub fn purchase_cap(era: Era) -> Option<u32> {
     match era {
-        Era::Rail => Some(3),
-        Era::Motor => Some(6),
-        Era::Postwar => Some(9),
-        Era::Modern => Some(12),
-        Era::Edge => Some(15),
+        Era::Rail => Some(4),
+        Era::Motor => Some(10),
+        Era::Postwar => Some(18),
+        Era::Modern => Some(28),
+        Era::Edge => Some(40),
         Era::Return => None,
     }
 }

@@ -1082,6 +1082,7 @@ fn the_depression_cuts_jobs_and_relief_helps() {
     demo_town(&mut w);
     w.money = 1e7;
     while w.year_f() < 1929.5 && w.collapsed.is_none() {
+        w.peak_pop = w.population();
         w.tick();
         if w.offer.is_some() {
             w.decline_offer();
@@ -1091,6 +1092,9 @@ fn the_depression_cuts_jobs_and_relief_helps() {
     let before = jobs(&w);
     assert_eq!(w.era_name(), "MOTOR AGE");
     while w.year() < 1933 && w.collapsed.is_none() {
+        // This is about jobs and relief, not whether a neglected town
+        // empties: keep the ghost-town rule out of it.
+        w.peak_pop = w.population();
         w.tick();
         if w.offer.is_some() {
             w.decline_offer();

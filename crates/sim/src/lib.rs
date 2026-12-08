@@ -54,6 +54,8 @@ pub const RELIEF_GRANT: f64 = 150.0;
 /// Property tax: the normal rate and the range the council can set (%).
 pub const BASE_TAX_PCT: f32 = 10.0;
 pub const MIN_TAX_PCT: f32 = 5.0;
+/// Desirability at which a town draws newcomers at its era's full rate.
+pub const APPEAL_NORM: f32 = 0.55;
 pub const MAX_TAX_PCT: f32 = 16.0;
 /// Desirability lost per tax point above normal (gained below).
 pub const TAX_DESIRABILITY: f32 = 0.03;
@@ -986,6 +988,29 @@ impl World {
             1.08 - 0.16 * (y - 2008.0) / 2.0
         } else {
             (0.92 + 0.12 * (y - 2010.0) / 5.0).min(1.04)
+        }
+    }
+
+    /// How fast a town grows each year from its own size (natural increase
+    /// and the newcomers a growing town draws), by era: steady in the rail
+    /// era, slow through the Depression and the war, fast in the postwar
+    /// boom, slower after.
+    pub fn town_growth_rate(&self) -> f32 {
+        let y = self.year_f();
+        if y < SHIFT_YEAR as f32 {
+            0.02
+        } else if y < CRASH_YEAR {
+            0.018
+        } else if y < POSTWAR_YEAR as f32 {
+            0.006
+        } else if y < 1965.0 {
+            0.035
+        } else if y < EDGE_YEAR as f32 {
+            0.018
+        } else if y < 2008.0 {
+            0.022
+        } else {
+            0.014
         }
     }
 
@@ -2541,7 +2566,23 @@ impl World {
             .filter(|t| t.kind == Kind::Service(SKind::College) && t.staff > 0)
             .count() as f32;
         let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + self.baby_boom() + 3.0 * colleges) * self.economy();
-        let mut arrivals = self.sround((base + pull) * self.tax_draw());
+        // A town grows in proportion to its size: children grow up and
+        // stay, relatives follow, and a pleasant town draws more. The rate
+        // is the era's (see `town_growth_rate`), scaled by how much people
+        // like their homes here.
+        let (mut desir, mut homes) = (0.0f32, 0.0f32);
+        for t in &self.tiles {
+            if let Some(b) = &t.building
+                && b.kind.zone() == Zone::Res
+                && b.occ > 0
+            {
+                desir += t.desir * b.occ as f32;
+                homes += b.occ as f32;
+            }
+        }
+        let appeal = if homes > 0.0 { (desir / homes / APPEAL_NORM).clamp(0.3, 1.5) } else { 1.0 };
+        let scaled = pop * self.town_growth_rate() * appeal * self.economy() / (12.0 * (STEPS_PER_MONTH - 1) as f32);
+        let mut arrivals = self.sround((base + scaled + pull) * self.tax_draw());
         st.arrivals += arrivals;
         for (j, _) in vac {
             if arrivals == 0 {

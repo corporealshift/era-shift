@@ -452,6 +452,33 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: arrivals that scale with the town (8 Dec 2026)
+
+Kyle picked "arrivals + density" from the population findings (towns
+topped out near 3,000 by 2020). Part 1, arrivals:
+
+- Newcomers each growth step now include `pop * town_growth_rate() *
+  appeal * economy / 24`: natural increase and the people a growing town
+  draws. The yearly rate by era: 2% to 1915, 1.8% to 1929, 0.6% through
+  the Depression and the war, 3.5% in the postwar boom to 1965, 1.8% to
+  1985, 2.2% to 2008, 1.4% after. `appeal` is the residents' average
+  desirability over 0.55 (0.3-1.5). The old fixed base (3 a step, 8
+  before 1895), the baby boom, colleges and the job pull stay.
+- The demand meter now counts only empty flats newcomers would take (the
+  same 0.3 desirability floor arrivals use), so empty homes on streets
+  nobody wants no longer turn Homes red.
+- On its own this barely moves 2020 population (steward 2,485-2,937; was
+  2,650-2,900): the towns are housing-bound, not arrival-bound. Seed 3
+  ends with 172 families waiting and 10% of homes empty on undesirable
+  streets. Density (part 2) is what turns arrivals into people.
+- A first try at letting the steward zone by the meter (up to 30 lots at
+  once) bankrupted all five towns around 1948: it overbuilt through the
+  Depression. Reverted; it zones as before.
+- The Depression test now keeps the ghost-town rule out of it (the town
+  peaks higher, so its relative-collapse rule fired before 1933).
+- 5 seeds to 2020: steward 5/5, coast 5/5, lazy 0/5; prudent + grow 1/5
+  (was 2/5); passive and selective unchanged.
+
 ## Done: demand meter and undo (8 Dec 2026)
 
 Gap audit items 5 and 6.

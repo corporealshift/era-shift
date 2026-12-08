@@ -106,7 +106,13 @@ impl World {
         let open = jobs - employed;
         // Homes: families waiting for a home, less what the empty lots and
         // empty flats will take.
-        let spare = (self.stats.housing as f32 - pop).max(0.0);
+        // Only flats newcomers would take (the same desirability floor
+        // arrivals use): empty homes on streets nobody wants don't count.
+        let spare: f32 = self
+            .tiles
+            .iter()
+            .filter_map(|t| t.building.as_ref().filter(|b| b.kind.zone() == Zone::Res && !b.abandoned && t.connected && t.desir >= 0.3).map(|b| (b.cap - b.occ.min(b.cap)) as f32))
+            .sum();
         let homes = (self.housing_demand - empty[0] * BKind::Cottage.capacity() as f32 - spare * 0.5) / 30.0;
         // Shops: about one shop place per eight people.
         let shops = ((pop * 0.12 - com_cap) / 10.0 - empty[1]) / 4.0;

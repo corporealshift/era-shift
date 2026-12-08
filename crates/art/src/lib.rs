@@ -6,6 +6,7 @@ pub mod anim;
 pub mod mesh;
 pub mod models;
 pub mod overlay;
+pub mod roadmesh;
 pub mod scene;
 pub mod shops;
 pub mod terrain;

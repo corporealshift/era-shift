@@ -557,6 +557,13 @@ pub struct EraCity {
     multis: HashMap<Model, Gd<MultiMesh>>,
     // input
     drag: Option<(usize, usize)>,
+    /// The road being drawn: its start, and a bend point if one was
+    /// placed (shift-click).
+    road_pts: Vec<[f32; 2]>,
+    /// Where the road tool would put a point (snapped), under the mouse.
+    hover_pt: Option<[f32; 2]>,
+    /// Where the mouse went down with the road tool.
+    press_pt: Option<[f32; 2]>,
     hover: Option<(usize, usize)>,
     // ui
     hud: Option<Gd<Label>>,
@@ -724,6 +731,9 @@ impl INode3D for EraCity {
             highlight: None,
             multis: HashMap::new(),
             drag: None,
+            road_pts: Vec::new(),
+            hover_pt: None,
+            press_pt: None,
             hover: None,
             hud: None,
             info: None,
@@ -1058,6 +1068,36 @@ impl INode3D for EraCity {
                 (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new((i % W) as f32 + 0.5, 0.0, (i / W) as f32 + 0.5), 0.9, 0.5, 7.0);
             }
         }
+        // Build roads along curves (for screenshots and tests):
+        // --roads "x0,z0,bx,bz,x1,z1;x0,z0,x1,z1" in valley coordinates.
+        if let Some(v) = arg("--roads") {
+            self.world.money = self.world.money.max(1e6);
+            self.world.owned.iter_mut().for_each(|o| *o = true);
+            for r in v.split(';') {
+                let p: Vec<f32> = r.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                let q = |k: usize| [p[k] + OX as f32, p[k + 1] + OY as f32];
+                let b = match p.len() {
+                    4 => era_sim::roads::straight(q(0), q(2)),
+                    6 => era_sim::roads::bent(q(0), q(2), q(4)),
+                    _ => continue,
+                };
+                let r = self.world.build_road_curve(&b);
+                if r.ops.is_empty() {
+                    godot_print!("--roads: {:?}", r.note);
+                }
+            }
+        }
+        // Show a road being drawn: --curve x0,z0[,bx,bz],x1,z1 (valley).
+        if let Some(v) = arg("--curve") {
+            let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            let q = |k: usize| [p[k] + OX as f32, p[k + 1] + OY as f32];
+            if p.len() >= 4 && p.len() % 2 == 0 {
+                self.tool = Tool::Road;
+                self.road_pts = (0..p.len() / 2 - 1).map(|k| q(2 * k)).collect();
+                self.hover_pt = Some(q(p.len() - 2));
+                self.keep_preview = true;
+            }
+        }
         // --raise-rail x0,x1: raise the main line (valley row 26) between
         // two valley columns, and look at it.
         if let Some(spec) = arg("--raise-rail") {
@@ -1313,6 +1353,11 @@ impl INode3D for EraCity {
         if let Ok(mb) = event.clone().try_cast::<InputEventMouseButton>() {
             let pressed = mb.is_pressed();
             match mb.get_button_index() {
+                MouseButton::LEFT if self.curve_tool() => {
+                    let shift = mb.is_shift_pressed();
+                    let at = self.pick_point(mb.get_position());
+                    self.road_click(at, pressed, shift);
+                }
                 MouseButton::LEFT => {
                     if pressed {
                         self.drag = self.pick(mb.get_position());
@@ -2437,10 +2482,11 @@ impl EraCity {
         } else if key == Key::ESCAPE {
             // Esc backs out of a drag or the reports; with nothing to back
             // out of, it opens the menu.
-            if self.drag.is_none() && !self.reports_open() {
+            if self.drag.is_none() && self.road_pts.is_empty() && !self.reports_open() {
                 self.show_menu(true);
             }
             self.drag = None;
+            self.road_pts.clear();
             self.show_reports(false);
         } else if key == Key::HOME {
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(OX as f32 + 32.0, 0.0, OY as f32 + 34.0), 0.6, 0.85, 40.0);
@@ -2547,6 +2593,100 @@ impl EraCity {
 
     /// Tile under a screen position (ray onto the ground plane).
     fn pick(&self, screen: Vector2) -> Option<(usize, usize)> {
+        let p = self.pick_pos(screen)?;
+        (p.x >= 0.0 && p.z >= 0.0 && (p.x as usize) < W && (p.z as usize) < H).then(|| (p.x as usize, p.z as usize))
+    }
+
+    /// Where the road tool would put a point under the mouse: snapped to
+    /// a junction or road end, onto a road, or to a tile's centre.
+    fn pick_point(&self, screen: Vector2) -> Option<[f32; 2]> {
+        let p = self.pick_pos(screen)?;
+        let p = [p.x, p.z];
+        if !(0.0..W as f32).contains(&p[0]) || !(0.0..H as f32).contains(&p[1]) {
+            return None;
+        }
+        let net = &self.world.roads;
+        if let Some(n) = net.nearest_node(p, 0.45) {
+            return Some(net.nodes[n].p);
+        }
+        if let Some((_, _, q, _)) = net.nearest_on_road(p, 0.35) {
+            return Some(q);
+        }
+        let c = era_sim::roads::tile_centre(era_sim::roads::tile_of(p));
+        Some(if era_sim::roads::dist(c, p) < 0.3 { c } else { p })
+    }
+
+    /// The road tool draws curves (the raised road is still dragged).
+    fn curve_tool(&self) -> bool {
+        self.tool == Tool::Road && !self.elevated
+    }
+
+    /// The road the tool would build to `to` from the points placed.
+    fn road_curve(&self, to: [f32; 2]) -> Option<era_sim::roads::Bez> {
+        use era_sim::roads::{bent, straight};
+        match self.road_pts.as_slice() {
+            [a] => Some(straight(*a, to)),
+            [a, b] => Some(bent(*a, *b, to)),
+            _ => None,
+        }
+    }
+
+    /// A click (or drag) with the road tool. A drag builds a straight road;
+    /// a click starts a road, and each click after builds to there and
+    /// carries on from it (shift-click places a bend first). Esc stops.
+    fn road_click(&mut self, at: Option<[f32; 2]>, pressed: bool, shift: bool) {
+        let Some(at) = at else { return };
+        if pressed {
+            self.press_pt = Some(at);
+            return;
+        }
+        let Some(down) = self.press_pt.take() else { return };
+        if era_sim::roads::dist(down, at) > 0.6 {
+            // A drag: a straight road along it.
+            self.road_pts.clear();
+            let b = era_sim::roads::straight(down, at);
+            self.build_curve(&b);
+            return;
+        }
+        if self.road_pts.is_empty() {
+            self.road_pts.push(at);
+            return;
+        }
+        if shift && self.road_pts.len() == 1 {
+            self.road_pts.push(at);
+            return;
+        }
+        let Some(b) = self.road_curve(at) else { return };
+        if self.build_curve(&b) {
+            self.road_pts = vec![at];
+        }
+    }
+
+    /// The road the tool shows under the mouse: from the points placed,
+    /// or along a drag.
+    fn preview_curve(&self) -> Option<era_sim::roads::Bez> {
+        let h = self.hover_pt?;
+        if let Some(d) = self.press_pt.filter(|d| era_sim::roads::dist(*d, h) > 0.6) {
+            return Some(era_sim::roads::straight(d, h));
+        }
+        if let Some(c) = self.road_curve(h) {
+            return Some(c);
+        }
+        let d = self.press_pt?;
+        (era_sim::roads::dist(d, h) > 0.6).then(|| era_sim::roads::straight(d, h))
+    }
+
+    fn build_curve(&mut self, b: &era_sim::roads::Bez) -> bool {
+        let p = self.world.build_road_curve(b);
+        let ok = !p.ops.is_empty();
+        self.synth.play(if ok { sound::Sfx::Build } else { sound::Sfx::Denied });
+        if let Some(n) = p.note {
+            self.show_toast(&n);
+        }
+        ok
+    }
+
+    fn pick_pos(&self, screen: Vector2) -> Option<Vector3> {
         let cam = self.camera.as_ref()?;
         let o = cam.project_ray_origin(screen);
         let d = cam.project_ray_normal(screen);
@@ -2578,8 +2718,7 @@ impl EraCity {
             let mid = 0.5 * (lo + hi);
             if above(o + d * mid) { lo = mid } else { hi = mid }
         }
-        let p = o + d * hi;
-        (p.x >= 0.0 && p.z >= 0.0 && (p.x as usize) < W && (p.z as usize) < H).then(|| (p.x as usize, p.z as usize))
+        Some(o + d * hi)
     }
 
     fn update_hover(&mut self) {
@@ -2590,6 +2729,7 @@ impl EraCity {
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
         if !self.keep_preview {
             self.hover = if over_ui || !hud { None } else { self.pick(m) };
+            self.hover_pt = if over_ui || !hud || !self.curve_tool() { None } else { self.pick_point(m) };
         }
     }
 
@@ -3007,7 +3147,9 @@ impl EraCity {
             }
         }
         // Tool preview highlight
+        let curve = self.preview_curve();
         let mut cells: Vec<usize> = match (self.drag, self.hover) {
+            _ if curve.is_some() => era_sim::roads::curve_cells(curve.as_ref().unwrap()),
             (Some(a), Some(b)) => drag_cells(self.tool, a, b),
             (Some(a), None) => drag_cells(self.tool, a, a),
             (None, Some(b)) => vec![idx(b.0, b.1)],
@@ -3088,6 +3230,24 @@ impl EraCity {
                     let col = if refused { [0.95, 0.2, 0.15, 0.55] } else { [1.0, 0.7, 0.15, 0.55] };
                     hm.quad_out([x0, y(x0, z0), z0], [x1, y(x1, z0), z0], [x1, y(x1, z1), z1], [x0, y(x0, z1), z1], col, c);
                 }
+            }
+        }
+        // The road being drawn: its centre line, and the points placed.
+        if self.curve_tool() {
+            let y = |p: [f32; 2]| terrain::surface_y(&self.world, p[0], p[1]) + 0.08;
+            let col = [1.0, 0.95, 0.85, 0.9];
+            if let Some(b) = curve.as_ref() {
+                let sm = era_sim::roads::samples(b);
+                for w2 in sm.windows(2) {
+                    let (a, c) = (w2[0].1, w2[1].1);
+                    let d = era_sim::roads::norm(era_sim::roads::sub(c, a));
+                    let n = [d[1] * 0.06, -d[0] * 0.06];
+                    hm.quad_out([a[0] - n[0], y(a), a[1] - n[1]], [a[0] + n[0], y(a), a[1] + n[1]], [c[0] + n[0], y(c), c[1] + n[1]], [c[0] - n[0], y(c), c[1] - n[1]], col, [a[0], y(a) - 1.0, a[1]]);
+                }
+            }
+            for p in self.road_pts.iter().chain(self.hover_pt.iter()) {
+                let r = 0.16;
+                hm.quad_out([p[0] - r, y(*p), p[1] - r], [p[0] + r, y(*p), p[1] - r], [p[0] + r, y(*p), p[1] + r], [p[0] - r, y(*p), p[1] + r], [1.0, 1.0, 1.0, 0.95], [p[0], y(*p) - 1.0, p[1]]);
             }
         }
         if let Some(h) = self.highlight.as_mut() {
@@ -3204,7 +3364,26 @@ impl EraCity {
         let log: Vec<&str> = w.log.iter().rev().take(5).map(|s| s.as_str()).collect();
         let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
         // Tooltip: cost and displacement of the current drag
+        let curve = self.preview_curve();
         let tip = match (self.drag, self.hover) {
+            _ if curve.is_some() => {
+                let b = curve.unwrap();
+                let (p, _) = w.plan_road_curve(&b);
+                let mut s = format!("Road {:.1} tiles  ${:.0}", era_sim::roads::length(&b), p.cost);
+                if self.road_pts.len() < 2 {
+                    s += "   (shift-click: bend)";
+                }
+                if p.cost > w.money.max(0.0) {
+                    s += "\nCan't afford it";
+                }
+                if p.displaced > 0 {
+                    s += &format!("\nDisplaces {} residents", p.displaced);
+                }
+                if let Some(n) = p.note {
+                    s += &format!("\n{n}");
+                }
+                s
+            }
             (Some(a), Some(b)) => {
                 let p = w.plan(self.build_tool(), &drag_cells(self.tool, a, b));
                 let mut s = format!("{}  ${:.0}", self.tool.name(), p.cost);

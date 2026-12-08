@@ -16,6 +16,7 @@ pub const UNDO_DEPTH: usize = 20;
 pub struct UndoStep {
     pub what: String,
     tiles: Vec<(usize, Tile)>,
+    roads: roads::RoadNet,
     refund: f64,
     owned: Option<Vec<bool>>,
     land_bought: u32,
@@ -25,6 +26,12 @@ pub struct UndoStep {
 impl World {
     /// `apply`, remembering how to take it back.
     pub fn apply_undoable(&mut self, tool: Tool, cells: &[usize]) -> Plan {
+        let roads = self.roads.clone();
+        self.apply_undoable_roads(tool, cells, roads)
+    }
+
+    /// `apply_undoable`, with the road graph as it was before the build.
+    pub fn apply_undoable_roads(&mut self, tool: Tool, cells: &[usize], roads: roads::RoadNet) -> Plan {
         let before = self.tiles.clone();
         let (owned, land_bought) = (self.owned.clone(), self.land_bought);
         let p = self.apply(tool, cells);
@@ -36,6 +43,7 @@ impl World {
         self.undo.push(UndoStep {
             what,
             tiles,
+            roads,
             refund: p.cost,
             owned: (owned != self.owned).then_some(owned),
             land_bought,
@@ -62,6 +70,7 @@ impl World {
         for (i, t) in step.tiles {
             self.tiles[i] = t;
         }
+        self.roads = step.roads;
         if let Some(o) = step.owned {
             self.owned = o;
             self.land_bought = step.land_bought;

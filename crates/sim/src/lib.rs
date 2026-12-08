@@ -24,6 +24,7 @@ pub mod sewers;
 pub mod merge;
 pub mod saves;
 pub mod undo;
+pub mod roads;
 use traffic::*;
 
 /// Set by `World::redirect_saves`.
@@ -818,6 +819,12 @@ pub struct World {
     /// before it can be called a ghost town.
     #[serde(default)]
     pub founded: u32,
+    /// The road graph: nodes and curved segments (see `roads`).
+    #[serde(default)]
+    pub roads: roads::RoadNet,
+    /// Tiles the road graph passes through (see `roads::World::roads_sync`).
+    #[serde(skip)]
+    pub road_cover: Vec<bool>,
     /// Parcels of land the town owns (see `land`); it builds only there.
     #[serde(default = "land::all_owned")]
     pub owned: Vec<bool>,
@@ -959,6 +966,8 @@ impl World {
             floods_total: 0,
             flood_damage_total: 0,
             ledger: finance::Ledger::default(),
+            roads: roads::RoadNet::default(),
+            road_cover: vec![false; N],
             owned: land::valley_owned(),
             founded: 0,
             land_bought: 0,
@@ -1842,6 +1851,7 @@ impl World {
 
     /// Recompute which tiles are connected to the outside world.
     pub fn refresh_network(&mut self) {
+        self.roads_sync();
         // Building on land clears the woods for good (the hills stay).
         for t in self.tiles.iter_mut() {
             if t.kind != Kind::Empty {

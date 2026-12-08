@@ -2730,9 +2730,16 @@ impl EraCity {
         if let Some(m) = self.smoke_mat.as_mut() {
             m.set_shader_parameter("day", &(d.ambient / 0.55).to_variant());
         }
+        // The veil over land the town doesn't own yet is unshaded: dim it
+        // with the daylight, or it glows at night.
+        if let Some(mut m) = self.unowned_node.as_ref().and_then(|n| n.get_material_override()).and_then(|m| m.try_cast::<StandardMaterial3D>().ok()) {
+            let k = (d.ambient / 0.55).clamp(0.08, 1.0);
+            m.set_albedo(Color::from_rgba(k, k, k, 1.0));
+        }
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("lights", &d.windows.to_variant());
             m.set_shader_parameter("lamps", &d.lamps.to_variant());
+            m.set_shader_parameter("day", &(d.ambient / 0.55).min(1.0).to_variant());
             m.set_shader_parameter("window_tint", &Vector3::new(win[0], win[1], win[2]).to_variant());
             m.set_shader_parameter("lamp_tint", &Vector3::new(lamp[0], lamp[1], lamp[2]).to_variant());
         }

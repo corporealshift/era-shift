@@ -23,6 +23,8 @@ uniform float season = 6.0;
 /// Night: fraction of windows lit, street lamps (0..1), and their colours.
 uniform float lights = 0.0;
 uniform float lamps = 0.0;
+/// Daylight (1 by day, about 0.1 at night): how much foam shows.
+uniform float day = 1.0;
 uniform vec3 window_tint = vec3(1.0, 0.8, 0.5);
 uniform vec3 lamp_tint = vec3(1.0, 0.9, 0.6);
 /// Pools of lamplight: xyz where the light is, w its radius.
@@ -189,7 +191,7 @@ void fragment() {
 	vec3 emit = vec3(0.0);
 	if (code == FOAM) {
 		// Churned water scatters light: pale even in a bank's shadow.
-		emit = c * 0.3 * (1.0 - lights);
+		emit = c * 0.3 * clamp(day, 0.0, 1.0);
 	}
 	float spec = 0.5;
 	vec2 xz = wp.xz;

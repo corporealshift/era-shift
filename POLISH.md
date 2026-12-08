@@ -14,25 +14,27 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
-1. **Night far land.** At night the land beyond the town glows beige
-   instead of going dark (screenshot 161): the fog or the far ground
-   isn't dimmed with the light.
-2. **Viaduct approach bend.** Seen side-on, a concrete viaduct's last
+1. **Viaduct approach bend.** Seen side-on, a concrete viaduct's last
    span still drops steeply onto the approach ramp, leaving a bend where
    they meet (seed 12 with --bridges, looking along the river near
    valley 46,22).
-3. **Iron truss ends.** The truss steps down to the road but leaves a
+2. **Iron truss ends.** The truss steps down to the road but leaves a
    couple of loose diagonal struts at its end.
-4. **Completion chime.** (The new sound has the bell for it.) A soft sound when a building finishes rising, to
+3. **Completion chime.** (The new sound has the bell for it.) A soft sound when a building finishes rising, to
    go with the dust (placing already has a sound).
-5. **Timeline extras.** Click a decade's picture to see that decade's
+4. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.
-6. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
+5. **Neon signs.** The neon-edged sign style (1945-59 shops) hasn't been
    seen in a game yet: check it in a town that keeps its postwar shops.
 
 ## Done
 
+- **Night far land** (screenshot 181). At night the land and sea the town
+  doesn't own yet glowed beige. The dark veil that marks it is drawn
+  unlit, and fog lightened it; it now dims with the daylight. Surf
+  along the shore dims at night too, where it used to glow whenever
+  windows were dark.
 - **Better textures** (Kyle: "better textures maybe?"; screenshots
   177-180). All procedural in the surface shader, no image files. Ten
   buildings that were flat colour (fire station, hospital, asylum, depot,

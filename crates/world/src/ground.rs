@@ -1,0 +1,185 @@
+//! The ground: a height field sampled every `STEP` units and read at any
+//! point by interpolation, and coarse value fields (woods now; later land
+//! value, pollution and the like). These are measurements of the land,
+//! not places to build: nothing in the game stands "on a sample".
+
+use crate::geom::{dist, dot, len, lerp, sub, P};
+
+/// Spacing of the height samples.
+pub const STEP: f32 = 0.5;
+
+/// Values sampled on a regular lattice over the map, read anywhere by
+/// bilinear interpolation.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Field {
+    /// Lattice points across and down, and the spacing between them.
+    pub nx: usize,
+    pub ny: usize,
+    pub step: f32,
+    pub v: Vec<f32>,
+}
+
+impl Field {
+    /// A field covering a map `size` units across, `step` apart, all `fill`.
+    pub fn new(size: P, step: f32, fill: f32) -> Field {
+        let nx = (size[0] / step).ceil() as usize + 1;
+        let ny = (size[1] / step).ceil() as usize + 1;
+        Field { nx, ny, step, v: vec![fill; nx * ny] }
+    }
+
+    pub fn at(&self, i: usize, j: usize) -> f32 {
+        self.v[j.min(self.ny - 1) * self.nx + i.min(self.nx - 1)]
+    }
+
+    pub fn set(&mut self, i: usize, j: usize, v: f32) {
+        let k = j * self.nx + i;
+        self.v[k] = v;
+    }
+
+    /// Where lattice point (i, j) is on the map.
+    pub fn pos(&self, i: usize, j: usize) -> P {
+        [i as f32 * self.step, j as f32 * self.step]
+    }
+
+    /// The value at any point (clamped to the map).
+    pub fn sample(&self, p: P) -> f32 {
+        let fx = (p[0] / self.step).clamp(0.0, (self.nx - 1) as f32);
+        let fy = (p[1] / self.step).clamp(0.0, (self.ny - 1) as f32);
+        let (i, j) = (fx.floor() as usize, fy.floor() as usize);
+        let (u, v) = (fx - i as f32, fy - j as f32);
+        let a = self.at(i, j) * (1.0 - u) + self.at(i + 1, j) * u;
+        let b = self.at(i, j + 1) * (1.0 - u) + self.at(i + 1, j + 1) * u;
+        a * (1.0 - v) + b * v
+    }
+
+    /// The steepest rise at p, units up per unit across.
+    pub fn gradient(&self, p: P) -> P {
+        let e = self.step * 0.5;
+        [
+            (self.sample([p[0] + e, p[1]]) - self.sample([p[0] - e, p[1]])) / (2.0 * e),
+            (self.sample([p[0], p[1] + e]) - self.sample([p[0], p[1] - e])) / (2.0 * e),
+        ]
+    }
+
+    /// Apply `f(point, value)` to every lattice point within `r` of a box.
+    pub fn each_near(&mut self, lo: P, hi: P, r: f32, mut f: impl FnMut(P, &mut f32)) {
+        let i0 = (((lo[0] - r) / self.step).floor().max(0.0)) as usize;
+        let j0 = (((lo[1] - r) / self.step).floor().max(0.0)) as usize;
+        let i1 = (((hi[0] + r) / self.step).ceil() as usize).min(self.nx - 1);
+        let j1 = (((hi[1] + r) / self.step).ceil() as usize).min(self.ny - 1);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let p = self.pos(i, j);
+                let k = j * self.nx + i;
+                f(p, &mut self.v[k]);
+            }
+        }
+    }
+}
+
+/// The land's shape: heights, and how wooded it is.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Ground {
+    pub size: P,
+    pub height: Field,
+    /// Natural woodland, 0 bare to 1 dense (a unit apart).
+    pub woods: Field,
+}
+
+impl Ground {
+    pub fn flat(size: P) -> Ground {
+        Ground { size, height: Field::new(size, STEP, 0.0), woods: Field::new(size, 1.0, 0.0) }
+    }
+
+    pub fn height(&self, p: P) -> f32 {
+        self.height.sample(p)
+    }
+
+    /// How steep the ground is at p (rise over run).
+    pub fn slope(&self, p: P) -> f32 {
+        len(self.height.gradient(p))
+    }
+
+    pub fn inside(&self, p: P) -> bool {
+        p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= self.size[0] && p[1] <= self.size[1]
+    }
+
+    /// Level the ground to `y` inside a polygon, blending back to the
+    /// natural slope over `blend` units outside it (for a building's pad
+    /// or a road's bed).
+    pub fn level(&mut self, poly: &[P], y: f32, blend: f32) {
+        let (mut lo, mut hi) = (poly[0], poly[0]);
+        for q in poly {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        self.height.each_near(lo, hi, blend, |p, h| {
+            let d = poly_distance(poly, p);
+            let t = if d <= 0.0 { 1.0 } else if blend > 0.0 { (1.0 - d / blend).max(0.0) } else { 0.0 };
+            let t = t * t * (3.0 - 2.0 * t);
+            *h += (y - *h) * t;
+        });
+    }
+}
+
+/// Distance from p to a polygon's outline, negative inside.
+pub fn poly_distance(poly: &[P], p: P) -> f32 {
+    let n = poly.len();
+    let mut best = f32::MAX;
+    let mut inside = false;
+    for k in 0..n {
+        let (a, b) = (poly[k], poly[(k + 1) % n]);
+        let ab = sub(b, a);
+        let f = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+        best = best.min(dist(p, lerp(a, b, f)));
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            inside = !inside;
+        }
+    }
+    if inside { -best } else { best }
+}
+
+/// Distance from p to a polyline.
+pub fn line_distance(line: &[P], p: P) -> f32 {
+    line.windows(2)
+        .map(|w| {
+            let ab = sub(w[1], w[0]);
+            let f = (dot(sub(p, w[0]), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+            dist(p, lerp(w[0], w[1], f))
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_interpolate_between_samples() {
+        let mut f = Field::new([4.0, 4.0], 1.0, 0.0);
+        f.set(1, 1, 2.0);
+        assert!((f.sample([1.0, 1.0]) - 2.0).abs() < 1e-6);
+        assert!((f.sample([1.5, 1.0]) - 1.0).abs() < 1e-6);
+        assert!((f.sample([0.5, 0.5]) - 0.5).abs() < 1e-6);
+        assert_eq!(f.sample([-3.0, 9.0]), 0.0);
+    }
+
+    #[test]
+    fn levelling_flattens_a_pad_and_blends_out() {
+        let mut g = Ground::flat([20.0, 20.0]);
+        g.height.v.iter_mut().for_each(|h| *h = 1.0);
+        let pad = [[8.0, 8.0], [12.0, 8.0], [12.0, 11.0], [8.0, 11.0]];
+        g.level(&pad, 0.2, 2.0);
+        assert!((g.height([10.0, 9.5]) - 0.2).abs() < 1e-4);
+        let mid = g.height([13.0, 9.5]);
+        assert!(mid > 0.2 && mid < 1.0, "{mid}");
+        assert!((g.height([15.0, 9.5]) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn polygon_distance_is_signed() {
+        let sq = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        assert!((poly_distance(&sq, [1.0, 1.0]) + 1.0).abs() < 1e-6);
+        assert!((poly_distance(&sq, [3.0, 1.0]) - 1.0).abs() < 1e-6);
+    }
+}

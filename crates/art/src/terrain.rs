@@ -240,10 +240,14 @@ pub fn deck_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
             None => ground_y(w, cx + 0.5 * dx as f32, cz + 0.5 * dz as f32),
         }
     };
-    let (u, v) = ((x - cx) * 2.0, (z - cz) * 2.0);
-    let hx = if u >= 0.0 { edge(1, 0) } else { edge(-1, 0) };
-    let hz = if v >= 0.0 { edge(0, 1) } else { edge(0, -1) };
-    d + (hx - d) * u.abs().min(1.0) + (hz - d) * v.abs().min(1.0)
+    // Straight from edge to edge (not through the centre), so a ramp tile
+    // climbs evenly from the road it lands on instead of kinking in its
+    // middle.
+    let (u, v) = (((x - cx) * 2.0).clamp(-1.0, 1.0), ((z - cz) * 2.0).clamp(-1.0, 1.0));
+    let line = |a: f32, b: f32, t: f32| a + (b - a) * 0.5 * (t + 1.0);
+    let hx = line(edge(-1, 0), edge(1, 0), u);
+    let hz = line(edge(0, -1), edge(0, 1), v);
+    hx + hz - d
 }
 
 /// Height of a raised railway's track at (x, z) on tile i, as `deck_y` for
@@ -377,9 +381,14 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     } else {
         ground_y(w, cx, cz)
     };
+    // A ramp tile next to a road on the ground is an approach: an embankment
+    // between retaining walls, not a span on piers (so no piers below it).
     let along_x = neighbors(i)
         .filter(|&j| w.tiles[j].kind.is_road())
         .any(|j| dir(i, j).1 == 0.0);
+    // (Only a road the deck runs onto counts, not one passing underneath.)
+    let approach = !over_water && neighbors(i).any(|j| w.tiles[j].kind.is_road() && w.tiles[j].deck.is_none() && !w.tiles[j].bridge && (dir(i, j).1 == 0.0) == along_x);
+    let base = if approach { f32::MAX / 4.0 } else { base };
     // Point on the deck centreline at offset s along the road, o across it.
     let at = |s: f32, o: f32, dy: f32| -> V3 {
         let (x, z) = if along_x {
@@ -390,6 +399,15 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
         [x, deck_y(w, i, x, z) + dy, z]
     };
     let hc = deck_y(w, i, cx, cz);
+    // How far the deck stands above the ground at s along it, 0..1: rails
+    // shrink to nothing where a ramp lands on the road.
+    let rise = |s: f32| -> f32 {
+        if over_water {
+            return 1.0;
+        }
+        let p = at(s, 0.0, 0.0);
+        ((p[1] - ground_y(w, p[0], p[2])) / 0.3).clamp(0.0, 1.0)
+    };
     let (timber, iron, concrete) = (
         tint([0.40, 0.29, 0.19, 1.0]),
         tint([0.30, 0.20, 0.17, 1.0]),
@@ -425,6 +443,20 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
     }
     if over_water {
         m.flat(x0, z0, x0 + 1.0, z0 + 1.0, WATER_Y, tint(WATER));
+    }
+    if approach {
+        let wall = match t.deck_style {
+            DeckStyle::CONCRETE => concrete,
+            _ => tint([0.60, 0.56, 0.50, 1.0]),
+        };
+        for k in 0..4 {
+            let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
+            for o in [-0.46f32, 0.46] {
+                let (p, q) = (at(s0, o, -0.07), at(s1, o, -0.07));
+                let g = |v: V3| [v[0], ground_y(w, v[0], v[2]) - 0.02, v[2]];
+                m.quad_out(g(p), g(q), q, p, wall, at(0.5 * (s0 + s1), 0.0, -0.1));
+            }
+        }
     }
     match t.deck_style {
         DeckStyle::TIMBER => {
@@ -477,9 +509,11 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
             }
             // Plain timber guard rails.
             for o in [-0.45f32, 0.45] {
-                beam(m, at(-0.5, o, 0.08), at(0.5, o, 0.08), 0.01, timber);
+                beam(m, at(-0.5, o, 0.08 * rise(-0.5)), at(0.5, o, 0.08 * rise(0.5)), 0.01, timber);
                 for s in [-0.4f32, 0.0, 0.4] {
-                    beam(m, at(s, o, 0.0), at(s, o, 0.08), 0.008, timber);
+                    if rise(s) > 0.2 {
+                        beam(m, at(s, o, 0.0), at(s, o, 0.08 * rise(s)), 0.008, timber);
+                    }
                 }
             }
         }
@@ -497,25 +531,29 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                 );
             }
             for o in [-0.45f32, 0.45] {
-                let h = 0.24;
+                let h = |s: f32| 0.24 * rise(s);
                 beam(m, at(-0.5, o, 0.0), at(0.5, o, 0.0), 0.012, iron);
-                beam(m, at(-0.5, o, h), at(0.5, o, h), 0.014, iron);
+                beam(m, at(-0.5, o, h(-0.5)), at(0.5, o, h(0.5)), 0.014, iron);
                 for k in 0..=4 {
                     let s = -0.5 + 0.25 * k as f32;
-                    beam(m, at(s, o, 0.0), at(s, o, h), 0.009, iron);
-                    if k < 4 {
+                    if h(s) > 0.03 {
+                        beam(m, at(s, o, 0.0), at(s, o, h(s)), 0.009, iron);
+                    }
+                    if k < 4 && h(s).min(h(s + 0.25)) > 0.03 {
                         let s2 = s + 0.25;
                         let (lo, hi) = if s < 0.0 {
-                            (at(s2, o, 0.0), at(s, o, h))
+                            (at(s2, o, 0.0), at(s, o, h(s)))
                         } else {
-                            (at(s, o, 0.0), at(s2, o, h))
+                            (at(s, o, 0.0), at(s2, o, h(s2)))
                         };
                         beam(m, lo, hi, 0.007, iron);
                     }
                 }
             }
             // Portal braces overhead.
-            beam(m, at(0.0, -0.45, 0.24), at(0.0, 0.45, 0.24), 0.01, iron);
+            if rise(0.0) > 0.95 {
+                beam(m, at(0.0, -0.45, 0.24), at(0.0, 0.45, 0.24), 0.01, iron);
+            }
         }
         _ => {
             // Reinforced concrete: a round column with a hammerhead cap, and
@@ -535,13 +573,14 @@ fn deck_structure(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba
                 for k in 0..4 {
                     let (s0, s1) = (-0.5 + 0.25 * k as f32, -0.25 + 0.25 * k as f32);
                     let (p, q) = (at(s0, o, 0.0), at(s1, o, 0.0));
-                    let (pt, qt) = (at(s0, o, 0.07), at(s1, o, 0.07));
+                    let (h0, h1) = (0.07 * rise(s0).max(0.15), 0.07 * rise(s1).max(0.15));
+                    let (pt, qt) = (at(s0, o, h0), at(s1, o, h1));
                     m.quad_out(p, q, qt, pt, concrete, at(0.5 * (s0 + s1), 0.0, 0.03));
                     m.quad_out(
                         pt,
                         qt,
-                        at(s1, o * 0.95, 0.07),
-                        at(s0, o * 0.95, 0.07),
+                        at(s1, o * 0.95, h1),
+                        at(s0, o * 0.95, h0),
                         concrete,
                         at(0.5 * (s0 + s1), o, -0.5),
                     );

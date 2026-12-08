@@ -46,3 +46,12 @@ jitter.
   (Label3D) for the 120 faces nearest the camera when zoomed in; backlit
   letters light up at night. Visual only: the sim still has one kind of
   shop. Giving each trade its own demand would be a bigger change.
+- **Bridges that meet the road** (Kyle; screenshots 148-151). The last
+  deck tile before a road on the ground is now an approach: the deck climbs
+  in a straight line from the road edge (it used to drop steeply in the
+  tile's outer half and kink in the middle), stands on an embankment
+  between retaining walls (stone, or concrete for concrete bridges)
+  instead of piers, and its railings, truss or parapets taper down to
+  nothing where it lands. Drawing only: the sim's deck heights are
+  unchanged. Not done: a separate bridge road tool with its own pieces,
+  as in other city builders.

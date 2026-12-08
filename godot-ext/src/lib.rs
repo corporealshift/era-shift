@@ -1000,7 +1000,11 @@ impl INode3D for EraCity {
         // --load FILE: open a save file (a scripted town, for screenshots).
         if let Some(path) = arg("--load") {
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| World::decode(&b)) {
-                Ok(w) => {
+                Ok(mut w) => {
+                    // --month M: show the loaded town in that month (screenshots).
+                    if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
+                        w.month = w.month / 12 * 12 + m.clamp(1, 12) - 1;
+                    }
                     self.world = w;
                     self.terrain_key = None;
                     self.toast_left = 0.0; // no "1885, build a depot" over a loaded town
@@ -2719,6 +2723,13 @@ impl EraCity {
                         let x = 13.0 + 4.4 * st as f32 + 1.25 * (l - 1) as f32;
                         list.push(era_art::Instance::new(f(st, (st + l) % era_art::models::LATER_VARIANTS, l), [x, 0.0, 38.0 + 1.4 * r as f32], 0.0));
                     }
+                }
+            }
+            // Behind: the second house form of each decade, variants 3-5.
+            for st in 0..era_art::models::LATER_STYLES {
+                for k in 0..3u8 {
+                    let l = if k == 2 { 3 } else { 2 };
+                    list.push(era_art::Instance::new(Model::House(st, 3 + k, l), [13.0 + 4.4 * st as f32 + 1.25 * k as f32, 0.0, 36.6], 0.0));
                 }
             }
             // In front: schools by generation, then the mall's life.

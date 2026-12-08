@@ -96,7 +96,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Cottage => 6,
                 _ => 7,
             };
-            return Some((Model::Wide(k, variant(i) % 2, b.level.clamp(1, 3)), wide_yaw(w, i)));
+            return Some((Model::Wide(k, variant(i) % crate::models::WIDE_VARIANTS, b.level.clamp(1, 3)), wide_yaw(w, i)));
         }
         (Some(b), _) if b.style >= 2 && matches!(b.kind, BKind::Detached | BKind::Apartment | BKind::Store | BKind::Factory) => {
             let (st, l) = ((b.style - 2).min(crate::models::LATER_STYLES - 1), b.level.clamp(1, 3));
@@ -365,6 +365,10 @@ impl SceneState {
                         inst.tint[2] * j * (1.0 - warm),
                         inst.tint[3],
                     ];
+                    // ... and a little taller or squatter (homes and shops).
+                    if matches!(b.kind.zone(), Zone::Res | Zone::Com) && b.wide == 0 {
+                        inst.scale[1] *= 0.94 + 0.12 * hash01(i, 303);
+                    }
                     if b.abandoned && !b.ruin && b.fire == 0 {
                         inst.scale[1] *= 0.92;
                     }

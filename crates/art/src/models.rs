@@ -110,6 +110,8 @@ pub const VARIANTS: u8 = 4;
 pub const BUILDING_VARIANTS: u8 = 8;
 /// Shape variants for mills and factories.
 pub const WORKS_VARIANTS: u8 = 4;
+/// Variants of buildings merged across two lots.
+pub const WIDE_VARIANTS: u8 = 4;
 
 impl Model {
     /// Buildings and other structures that stand on a level pad.
@@ -226,7 +228,7 @@ impl Model {
                 ]);
             }
             for k in 0..8 {
-                for var in 0..2 {
+                for var in 0..WIDE_VARIANTS {
                     v.push(Model::Wide(k, var, l));
                 }
             }
@@ -3930,7 +3932,7 @@ mod tests {
 // campuses).
 
 /// Variants of each later-style model.
-pub const LATER_VARIANTS: u8 = 3;
+pub const LATER_VARIANTS: u8 = 6;
 /// Later styles (1940s-50s, 1960s-70s, 1980s-90s, 2000s-10s).
 pub const LATER_STYLES: u8 = 4;
 
@@ -3992,6 +3994,10 @@ fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
 fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let l = lvl as f32;
     m.block(v(-0.48, 0.0, 0.2), v(0.48, 0.004, 0.48), LAWN);
+    if var >= 3 {
+        later_house_alt(m, s, var, lvl);
+        return;
+    }
     match s {
         0 => {
             let wall = PASTELS[(var + lvl) as usize % 4];
@@ -4724,6 +4730,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
         }
         // Estate house: a colonial-revival brick house with a columned
         // portico, two wings, a garage and a circular drive.
+        7 if var >= 2 => estate_revival(m, var, l),
         7 => {
             let brick = if var == 0 { BRICKS[0] } else { with(rgb(0.9, 0.88, 0.82), mat::PLANKS) };
             let roof = SLATE;
@@ -4859,21 +4866,25 @@ fn townhouse(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let floors = 1 + lvl.min(2) as usize;
     let h = fh * floors as f32;
     let (z0, z1) = (-0.3, 0.16);
-    let units = [(-0.45, -0.15), (-0.15, 0.15), (0.15, 0.45)];
+    // Two, three or four houses to the terrace.
+    let n = [3usize, 2, 4][var as usize % 3];
+    let uw = 0.9 / n as f32;
+    let units: Vec<(f32, f32)> = (0..n).map(|k| (-0.45 + uw * k as f32, -0.45 + uw * (k + 1) as f32)).collect();
     m.block(v(-0.48, 0.0, z1), v(0.48, 0.004, 0.48), LAWN);
     match s {
         0 => {
             // Brick terrace under one long slate roof, a bay window each.
             let wall = BRICKS[var as usize % 4];
             m.cuboid(v(-0.45, 0.0, z0), v(0.45, h, z1), wall, wall);
-            m.windows(v(-0.45, 0.0, z0), v(0.45, h, z1), floors, 6, 2, WINDOW);
+            m.windows(v(-0.45, 0.0, z0), v(0.45, h, z1), floors, 2 * n, 2, WINDOW);
             m.gable(-0.45, z0, 0.45, z1, h, 0.12, false, SLATE, wall);
-            for (a, b) in units {
+            for &(a, b) in &units {
                 let c = 0.5 * (a + b);
-                m.cuboid(v(c - 0.1, 0.0, z1), v(c - 0.01, fh * 0.85, z1 + 0.06), wall, SLATE);
-                m.block(v(c - 0.09, fh * 0.3, z1 + 0.06), v(c - 0.02, fh * 0.7, z1 + 0.062), WINDOW);
-                door(m, c + 0.07, z1, 0.06, 0.11, TRIM);
-                m.block(v(c + 0.03, 0.0, z1), v(c + 0.11, 0.025, z1 + 0.06), STONE);
+                let bw = (0.4 * (b - a)).min(0.1);
+                m.cuboid(v(c - bw, 0.0, z1), v(c - 0.01, fh * 0.85, z1 + 0.06), wall, SLATE);
+                m.block(v(c - bw + 0.01, fh * 0.3, z1 + 0.06), v(c - 0.02, fh * 0.7, z1 + 0.062), WINDOW);
+                door(m, c + 0.6 * bw, z1, 0.05, 0.11, TRIM);
+                m.block(v(c + 0.2 * bw, 0.0, z1), v(c + bw, 0.025, z1 + 0.06), STONE);
             }
         }
         1 => {
@@ -4882,30 +4893,32 @@ fn townhouse(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.cuboid(v(-0.45, 0.0, z0), v(0.33, h, z1), wall, wall);
             m.windows(v(-0.45, 0.0, z0), v(0.33, h, z1), floors, 6, 2, WINDOW);
             m.hip(-0.47, z0 - 0.02, 0.35, z1 + 0.02, h, 0.07, HOUSE_ROOFS[var as usize % 4]);
-            for (a, b) in units.iter().take(2).chain([(0.15, 0.33)].iter()) {
-                door(m, 0.5 * (a + b), z1, 0.06, 0.11, POP[var as usize % 4]);
+            for &(a, b) in &units {
+                if 0.5 * (a + b) < 0.3 {
+                    door(m, 0.5 * (a + b), z1, 0.05, 0.11, POP[var as usize % 4]);
+                }
             }
             m.block(v(0.34, 0.0, z0 + 0.05), v(0.47, 0.1, z1), [0.55, 0.55, 0.55, 1.0]);
             later_car(m, 0.405, 0.32, true, var);
         }
         2 => {
             // Sixties-seventies: staggered units in wood siding, mono-pitch roofs.
-            for (k, (a, b)) in units.iter().enumerate() {
+            for (k, &(a, b)) in units.iter().enumerate() {
                 let dz = if k % 2 == 0 { 0.0 } else { -0.06 };
                 let wall = if (k as u8 + var) % 2 == 0 { DARK_WOOD } else { WOOD };
-                m.cuboid(v(*a, 0.0, z0 + dz), v(*b, h, z1 + dz), wall, wall);
-                m.windows(v(*a, 0.0, z0 + dz), v(*b, h, z1 + dz), floors, 2, 2, WINDOW);
-                m.quad_out(v(*a - 0.01, h + 0.1, z0 + dz - 0.02), v(*b + 0.01, h + 0.1, z0 + dz - 0.02), v(*b + 0.01, h, z1 + dz + 0.03), v(*a - 0.01, h, z1 + dz + 0.03), TAR, v(0.5 * (a + b), 0.0, 0.0));
-                door(m, *a + 0.06, z1 + dz, 0.06, 0.11, SEVENTIES[k % 4]);
+                m.cuboid(v(a, 0.0, z0 + dz), v(b, h, z1 + dz), wall, wall);
+                m.windows(v(a, 0.0, z0 + dz), v(b, h, z1 + dz), floors, 2, 2, WINDOW);
+                m.quad_out(v(a - 0.01, h + 0.1, z0 + dz - 0.02), v(b + 0.01, h + 0.1, z0 + dz - 0.02), v(b + 0.01, h, z1 + dz + 0.03), v(a - 0.01, h, z1 + dz + 0.03), TAR, v(0.5 * (a + b), 0.0, 0.0));
+                door(m, a + 0.06, z1 + dz, 0.06, 0.11, SEVENTIES[k % 4]);
             }
         }
         3 => {
             // Eighties-nineties: stucco, a steep gable to the street per house.
-            for (k, (a, b)) in units.iter().enumerate() {
+            for (k, &(a, b)) in units.iter().enumerate() {
                 let wall = STUCCO[(k + var as usize) % 4];
-                m.cuboid(v(*a, 0.0, z0), v(*b, h, z1), wall, wall);
-                m.windows(v(*a, 0.0, z0), v(*b, h, z1), floors, 2, 2, WINDOW);
-                m.gable(*a, z0, *b, z1, h, 0.16, true, HOUSE_ROOFS[(k + 1) % 4], wall);
+                m.cuboid(v(a, 0.0, z0), v(b, h, z1), wall, wall);
+                m.windows(v(a, 0.0, z0), v(b, h, z1), floors, 2, 2, WINDOW);
+                m.gable(a, z0, b, z1, h, 0.16, true, HOUSE_ROOFS[(k + 1) % 4], wall);
                 door(m, 0.5 * (a + b), z1, 0.06, 0.12, TRIM);
                 m.block(v(0.5 * (a + b) - 0.05, 0.0, z1), v(0.5 * (a + b) + 0.05, 0.02, z1 + 0.05), CONCRETE);
             }
@@ -4913,12 +4926,12 @@ fn townhouse(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
         _ => {
             // 2000s on: flat-roofed in panels, roof terraces, big windows.
             let hh = h + fh;
-            for (k, (a, b)) in units.iter().enumerate() {
+            for (k, &(a, b)) in units.iter().enumerate() {
                 let wall = PANELS[(k + var as usize) % 4];
-                m.cuboid(v(*a, 0.0, z0), v(*b, hh, z1), wall, TAR);
-                m.block(v(*a + 0.03, fh * 0.15, z1), v(*b - 0.03, hh - 0.04, z1 + 0.006), GLASS);
-                m.block(v(*a + 0.01, hh, z0 + 0.15), v(*b - 0.01, hh + 0.03, z1), CONCRETE);
-                m.block(v(*a + 0.02, hh + 0.03, z1 - 0.005), v(*b - 0.02, hh + 0.06, z1), IRON);
+                m.cuboid(v(a, 0.0, z0), v(b, hh, z1), wall, TAR);
+                m.block(v(a + 0.03, fh * 0.15, z1), v(b - 0.03, hh - 0.04, z1 + 0.006), GLASS);
+                m.block(v(a + 0.01, hh, z0 + 0.15), v(b - 0.01, hh + 0.03, z1), CONCRETE);
+                m.block(v(a + 0.02, hh + 0.03, z1 - 0.005), v(b - 0.02, hh + 0.06, z1), IRON);
             }
             for x in [-0.3, 0.3] {
                 tree(m, var.wrapping_add(x as u8), x, 0.38, 0.45);
@@ -4935,8 +4948,11 @@ fn tower(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.006, 0.48), CONCRETE);
     match s {
         0 => {
-            // Seventies slab: raw concrete, a band of balconies every floor.
-            let (x0, z0, x1, z1) = (-0.3, -0.18, 0.3, 0.12);
+            // Seventies slab: raw concrete, a band of balconies every floor
+            // (odd variants: a square point block, taller).
+            let (x0, z0, x1, z1) = if var % 2 == 1 { (-0.2, -0.22, 0.2, 0.16) } else { (-0.3, -0.18, 0.3, 0.12) };
+            let floors = if var % 2 == 1 { floors + 3 } else { floors };
+            let h = fh * floors as f32;
             let band = SEVENTIES[var as usize % 4];
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), CONCRETE, CONCRETE);
             m.windows(v(x0, fh, z0), v(x1, h, z1), floors - 1, 6, 3, WINDOW);
@@ -4949,9 +4965,9 @@ fn tower(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             later_lot(m, -0.48, 0.48, 0.3, 4, var);
         }
         1 => {
-            // Postmodern: brick shaft with setbacks and a pyramid cap.
-            let wall = BRICKS[(var as usize + 1) % 4];
-            let tiers = [(0.3, 0.0, 0.55), (0.24, 0.55, 0.85), (0.18, 0.85, 1.0)];
+            // Postmodern: brick or stone shaft with setbacks and a pyramid cap.
+            let wall = if var >= 3 { [STONE, [0.78, 0.66, 0.56, 1.0], [0.70, 0.62, 0.50, 1.0]][var as usize % 3] } else { BRICKS[(var as usize + 1) % 4] };
+            let tiers = if var >= 3 { [(0.28, 0.0, 0.4), (0.22, 0.4, 0.75), (0.16, 0.75, 1.0)] } else { [(0.3, 0.0, 0.55), (0.24, 0.55, 0.85), (0.18, 0.85, 1.0)] };
             for (r, a, b) in tiers {
                 let (y0, y1) = (h * a, h * b);
                 m.cuboid(v(-r, y0, -r * 0.8), v(r, y1, r * 0.8), wall, CONCRETE);
@@ -4959,15 +4975,21 @@ fn tower(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.windows(v(-r, y0, -r * 0.8), v(r, y1, r * 0.8), n, 4, 3, WINDOW);
                 m.block(v(-r - 0.01, y1 - 0.03, -r * 0.8 - 0.01), v(r + 0.01, y1, r * 0.8 + 0.01), STONE);
             }
-            m.hip(-0.18, -0.144, 0.18, 0.144, h, 0.22, [0.30, 0.45, 0.40, 1.0]);
+            let r = tiers[2].0;
+            let cap = if var % 2 == 0 { [0.30, 0.45, 0.40, 1.0] } else { SLATE };
+            m.hip(-r, -r * 0.8, r, r * 0.8, h, 0.22, cap);
             door(m, 0.0, 0.24, 0.1, 0.14, GLASS);
             for x in [-0.4, 0.4] {
                 tree(m, var.wrapping_add(x as u8), x, 0.4, 0.5);
             }
         }
         _ => {
-            // Glass tower: curtain wall with coloured spandrels and a crown.
-            let (x0, z0, x1, z1) = (-0.24, -0.22, 0.24, 0.2);
+            // Glass tower: curtain wall with coloured spandrels and a crown
+            // (variants 3 on: slimmer, the top stepped back).
+            let (x0, z0, x1, z1) = if var >= 3 { (-0.18, -0.2, 0.18, 0.16) } else { (-0.24, -0.22, 0.24, 0.2) };
+            if var >= 3 {
+                m.cuboid(v(x0 - 0.08, 0.0, z0 - 0.06), v(x1 + 0.08, fh * 3.0, z1 + 0.06), MIRROR, CONCRETE);
+            }
             let accent = POP[var as usize % 4];
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), MIRROR, CONCRETE);
             for f in (2..floors).step_by(3) {
@@ -4992,6 +5014,19 @@ fn office(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.006, 0.48), CONCRETE);
     match s {
         0 => {
+            if var >= 3 {
+                // Brutalist: white concrete in deep horizontal bands, ribbon
+                // windows set back between them.
+                let (x0, z0, x1, z1) = (-0.36, -0.3, 0.36, 0.22);
+                let conc = [CONCRETE, [0.86, 0.85, 0.80, 1.0], [0.66, 0.64, 0.60, 1.0]][var as usize % 3];
+                m.cuboid(v(x0 + 0.03, 0.0, z0 + 0.03), v(x1 - 0.03, h, z1 - 0.03), WINDOW, TAR);
+                for f in 0..floors {
+                    let y = fh * f as f32 + fh * 0.45;
+                    m.cuboid(v(x0, y, z0), v(x1, y + fh * 0.55, z1), conc, conc);
+                }
+                m.block(v(-0.1, h, -0.12), v(0.1, h + 0.1, 0.08), conc);
+                return;
+            }
             // International style: dark glass box on pilotis over a plaza.
             let (x0, z0, x1, z1) = (-0.34, -0.3, 0.34, 0.2);
             m.cuboid(v(x0 + 0.06, 0.0, z0 + 0.06), v(x1 - 0.06, fh, z1 - 0.06), GLASS, CONCRETE);
@@ -5025,9 +5060,19 @@ fn office(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.gable(0.04, z0, x1, z1, h, 0.14, true, wall, wall);
         }
         _ => {
-            // 2000s: blue curtain wall with vertical fins and a sloped crown.
+            // 2000s: blue curtain wall with vertical fins and a sloped crown
+            // (variants 3 on: green-grey glass in three setbacks).
+            let glass = if var >= 3 { with([0.40, 0.56, 0.54, 1.0], mat::GLASS) } else { with([0.36, 0.52, 0.66, 1.0], mat::GLASS) };
+            if var >= 3 {
+                for (k, r) in [0.36f32, 0.28, 0.2].into_iter().enumerate() {
+                    let (y0, y1) = (h * k as f32 / 3.0, h * (k + 1) as f32 / 3.0);
+                    m.cuboid(v(-r, y0, -r * 0.9), v(r, y1, r * 0.9), glass, CONCRETE);
+                    m.block(v(-r - 0.004, y1 - 0.02, -r * 0.9 - 0.004), v(r + 0.004, y1, r * 0.9 + 0.004), [0.85, 0.86, 0.86, 1.0]);
+                }
+                m.block(v(-0.006, h, -0.006), v(0.006, h + 0.25, 0.006), IRON);
+                return;
+            }
             let (x0, z0, x1, z1) = (-0.3, -0.3, 0.3, 0.22);
-            let glass = with([0.36, 0.52, 0.66, 1.0], mat::GLASS);
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), glass, CONCRETE);
             for k in 0..=10 {
                 let x = x0 + (x1 - x0) * k as f32 / 10.0;
@@ -5039,6 +5084,242 @@ fn office(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             for x in [-0.42, 0.42] {
                 tree(m, var.wrapping_add(x as u8), x, 0.4, 0.45);
             }
+        }
+    }
+}
+
+
+/// The second form of each later decade's house (variants 3-5).
+fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
+    let l = lvl as f32;
+    match s {
+        0 => {
+            // Minimal traditional: a side-gabled box with a front-gabled
+            // wing, a stoop under a little porch roof; a breezeway garage
+            // on the bigger ones.
+            let wall = [CLAPBOARD[var as usize % 4], BRICKS[(var as usize + 1) % 4]][(var + lvl) as usize % 2];
+            let roof = HOUSE_ROOFS[var as usize % 4];
+            let (x0, x1, z0, z1) = (-0.3, 0.08, -0.14, 0.08);
+            m.cuboid(v(x0, 0.0, z0), v(x1, 0.16, z1), wall, wall);
+            m.windows(v(x0, 0.0, z0), v(x1, 0.16, z1), 1, 3, 2, WINDOW);
+            m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, 0.16, 0.11, false, roof, wall);
+            m.cuboid(v(-0.04, 0.0, z1), v(0.08, 0.16, 0.16), wall, wall);
+            m.gable(-0.05, z1 - 0.02, 0.09, 0.17, 0.16, 0.1, true, roof, wall);
+            m.block(v(0.0, 0.05, 0.16), v(0.05, 0.11, 0.166), WINDOW);
+            door(m, -0.13, z1, 0.045, 0.11, POP[(var + 2) as usize % 4]);
+            m.block(v(-0.19, 0.12, z1), v(-0.07, 0.13, z1 + 0.06), roof);
+            m.block(v(-0.18, 0.0, z1), v(-0.08, 0.02, z1 + 0.06), CONCRETE);
+            if lvl >= 2 {
+                m.block(v(x1, 0.0, -0.06), v(x1 + 0.08, 0.12, 0.04), TRIM); // breezeway
+                m.cuboid(v(x1 + 0.08, 0.0, -0.1), v(x1 + 0.28, 0.14, 0.12), wall, wall);
+                m.gable(x1 + 0.07, -0.11, x1 + 0.29, 0.13, 0.14, 0.07, true, roof, wall);
+                m.block(v(x1 + 0.1, 0.0, 0.12), v(x1 + 0.26, 0.1, 0.126), TRIM);
+                m.block(v(x1 + 0.09, 0.0, 0.12), v(x1 + 0.27, 0.006, 0.48), CONCRETE);
+                later_car(m, x1 + 0.18, 0.32, true, var + lvl);
+            }
+            for x in [-0.28, -0.2] {
+                m.block(v(x, 0.0, 0.18), v(x + 0.06, 0.05, 0.22), [0.24, 0.42, 0.22, 1.0]); // shrubs
+            }
+            tree(m, var.wrapping_add(1), 0.33, -0.34, 0.6);
+        }
+        1 => {
+            if var == 5 {
+                // A-frame: one steep roof to the ground, a glass gable end.
+                let wood = WOOD;
+                let roof = HOUSE_ROOFS[(var + lvl) as usize % 4];
+                let (x0, x1, z0, z1) = (-0.2, 0.2, -0.28, 0.14);
+                let h = 0.4 + 0.04 * l;
+                m.gable(x0, z0, x1, z1, 0.0, h, true, roof, wood);
+                m.quad_out(v(x0 + 0.04, 0.0, z1 + 0.004), v(x1 - 0.04, 0.0, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), GLASS, v(0.0, 0.1, 0.0));
+                m.block(v(x0, 0.0, z1), v(x1, 0.02, z1 + 0.14), DARK_WOOD); // deck
+                m.block(v(0.24, 0.0, -0.1), v(0.38, 0.006, 0.48), [0.55, 0.50, 0.42, 1.0]); // gravel
+                later_car(m, 0.31, 0.3, true, var);
+                tree(m, var, -0.33, -0.3, 0.6);
+                tree(m, var.wrapping_add(2), 0.33, -0.34, 0.6);
+            } else {
+                // Contemporary: vertical boards under shed roofs at two
+                // heights, a band of clerestory glass between them.
+                let wall = [WOOD, DARK_WOOD, SEVENTIES[(var + lvl) as usize % 4]][(var + lvl) as usize % 3];
+                let (x0, xm, x1) = (-0.34, -0.04, 0.2 + 0.03 * l);
+                let (z0, z1) = (-0.16, 0.12);
+                m.cuboid(v(x0, 0.0, z0), v(xm, 0.17, z1), wall, wall);
+                m.quad_out(v(x0 - 0.02, 0.17, z1 + 0.03), v(xm, 0.17, z1 + 0.03), v(xm, 0.24, z0 - 0.02), v(x0 - 0.02, 0.24, z0 - 0.02), TAR, v(-0.2, 0.0, 0.0));
+                m.cuboid(v(xm, 0.0, z0), v(x1, 0.22, z1), wall, wall);
+                m.block(v(xm, 0.22, z0), v(x1, 0.27, z1), GLASS);
+                m.quad_out(v(xm - 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.26, z1 + 0.03), v(xm - 0.02, 0.26, z1 + 0.03), TAR, v(0.05, 0.0, 0.0));
+                m.block(v(x0 + 0.04, 0.04, z1), v(x0 + 0.24, 0.14, z1 + 0.006), WINDOW);
+                door(m, xm + 0.06, z1, 0.05, 0.13, POP[var as usize % 4]);
+                m.block(v(xm + 0.12, 0.0, z1), v(x1, 0.006, 0.48), CONCRETE);
+                later_car(m, xm + 0.2, 0.32, true, var + 1);
+                tree(m, var, -0.33, -0.34, 0.6);
+            }
+        }
+        2 => {
+            let roof = HOUSE_ROOFS[(var as usize + 1) % 4];
+            if var == 3 {
+                // Neo-colonial: brick, two storeys, symmetrical, a portico on
+                // columns, shutters, a side garage.
+                let wall = BRICKS[(var + lvl) as usize % 4];
+                let (x0, x1, z0, z1) = (-0.3, 0.12, -0.18, 0.1);
+                let h = 0.3 + 0.03 * l;
+                m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+                m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 4, 2, WINDOW);
+                m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.12, false, roof, wall);
+                let cx = 0.5 * (x0 + x1);
+                m.gable(cx - 0.08, z1, cx + 0.08, z1 + 0.09, h * 0.62, 0.05, true, TRIM, TRIM);
+                for x in [cx - 0.07, cx + 0.06] {
+                    m.block(v(x, 0.0, z1 + 0.07), v(x + 0.012, h * 0.62, z1 + 0.082), TRIM);
+                }
+                door(m, cx, z1, 0.05, 0.12, DARK_WOOD);
+                for x in [x0 + 0.03, x1 - 0.05] {
+                    m.block(v(x, 0.05, z1), v(x + 0.015, 0.12, z1 + 0.008), IRON); // shutters
+                    m.block(v(x, 0.2, z1), v(x + 0.015, 0.27, z1 + 0.008), IRON);
+                }
+                m.cuboid(v(x1, 0.0, -0.12), v(x1 + 0.26, 0.15, 0.1), wall, wall);
+                m.hip(x1 - 0.01, -0.13, x1 + 0.27, 0.11, 0.15, 0.06, roof);
+                m.block(v(x1 + 0.03, 0.0, 0.1), v(x1 + 0.23, 0.1, 0.106), TRIM);
+                m.block(v(x1 + 0.02, 0.0, 0.1), v(x1 + 0.24, 0.006, 0.48), CONCRETE);
+                later_car(m, x1 + 0.13, 0.32, true, var + lvl);
+                tree(m, var, -0.33, 0.34, 0.55);
+            } else {
+                // Neo-Victorian: painted siding, a corner turret, a porch
+                // round two sides.
+                let wall = [PASTELS[(var + lvl) as usize % 4], VINYL[var as usize % 4]][var as usize % 2];
+                let (x0, x1, z0, z1) = (-0.22, 0.18, -0.2, 0.08);
+                let h = 0.32;
+                m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+                m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 3, 2, WINDOW);
+                m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.14, true, roof, wall);
+                let (tx, tz) = (x0 - 0.02, z1 - 0.02);
+                m.cuboid(v(tx - 0.07, 0.0, tz - 0.07), v(tx + 0.07, h + 0.06, tz + 0.07), wall, wall);
+                m.windows(v(tx - 0.07, 0.0, tz - 0.07), v(tx + 0.07, h + 0.06, tz + 0.07), 2, 1, 1, WINDOW);
+                m.hip(tx - 0.08, tz - 0.08, tx + 0.08, tz + 0.08, h + 0.06, 0.16, roof);
+                m.block(v(x0, 0.09, z1), v(x1 + 0.02, 0.1, z1 + 0.08), TRIM); // porch roof
+                m.block(v(x1, 0.09, z0 + 0.06), v(x1 + 0.08, 0.1, z1 + 0.08), TRIM);
+                for x in [x0 + 0.04, 0.0, x1 - 0.01] {
+                    m.block(v(x, 0.0, z1 + 0.07), v(x + 0.01, 0.09, z1 + 0.08), TRIM);
+                }
+                door(m, -0.02, z1, 0.045, 0.11, POP[var as usize % 4]);
+                m.block(v(0.26, 0.0, -0.06), v(0.4, 0.006, 0.48), CONCRETE);
+                later_car(m, 0.33, 0.3, true, var + lvl);
+                tree(m, var.wrapping_add(1), 0.33, -0.34, 0.6);
+            }
+        }
+        _ => {
+            let black = IRON;
+            if var == 5 && lvl >= 2 {
+                // A big house of the 2000s: stone and stucco under several
+                // hip roofs, a two-storey entry, a three-car garage.
+                let wall = STUCCO[(var + lvl) as usize % 4];
+                let roof = HOUSE_ROOFS[(var as usize + 3) % 4];
+                let h = 0.32;
+                m.cuboid(v(-0.4, 0.0, -0.22), v(0.0, h, 0.06), wall, wall);
+                m.windows(v(-0.4, 0.0, -0.22), v(0.0, h, 0.06), 2, 3, 2, WINDOW);
+                m.hip(-0.42, -0.24, 0.02, 0.08, h, 0.12, roof);
+                m.cuboid(v(-0.26, 0.0, 0.06), v(-0.12, h + 0.04, 0.12), STONE, STONE);
+                m.gable(-0.27, 0.05, -0.11, 0.13, h + 0.04, 0.08, true, roof, STONE);
+                m.block(v(-0.22, 0.16, 0.12), v(-0.16, 0.3, 0.126), WINDOW);
+                door(m, -0.19, 0.12, 0.05, 0.14, DARK_WOOD);
+                m.cuboid(v(0.0, 0.0, -0.14), v(0.42, 0.17, 0.12), wall, wall);
+                m.hip(-0.01, -0.15, 0.43, 0.13, 0.17, 0.08, roof);
+                for k in 0..3 {
+                    let x = 0.03 + 0.13 * k as f32;
+                    m.block(v(x, 0.0, 0.12), v(x + 0.11, 0.11, 0.126), TRIM);
+                }
+                m.block(v(0.0, 0.0, 0.12), v(0.42, 0.006, 0.48), CONCRETE);
+                later_car(m, 0.1, 0.3, true, var);
+                later_car(m, 0.3, 0.34, true, var + 2);
+                m.block(v(-0.46, 0.0, 0.18), v(-0.3, 0.04, 0.22), [0.24, 0.42, 0.22, 1.0]);
+            } else {
+                // Modern farmhouse: white board-and-batten, a steep black
+                // metal roof, black window frames, a deep front porch.
+                let wall = [PANELS[0], [0.86, 0.84, 0.78, 1.0], [0.30, 0.32, 0.34, 1.0]][(var + lvl) as usize % 3];
+                let (x0, x1, z0, z1) = (-0.28, 0.12, -0.2, 0.06);
+                let h = if lvl >= 2 { 0.3 } else { 0.18 };
+                m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
+                m.windows(v(x0, 0.0, z0), v(x1, h, z1), if lvl >= 2 { 2 } else { 1 }, 3, 2, black);
+                m.gable(x0 - 0.02, z0 - 0.02, x1 + 0.02, z1 + 0.02, h, 0.17, false, black, wall);
+                m.cuboid(v(-0.06, 0.0, z1), v(0.08, h, z1 + 0.04), wall, wall);
+                m.gable(-0.07, z1 - 0.02, 0.09, z1 + 0.05, h, 0.12, true, black, wall);
+                m.block(v(x0, 0.1, z1), v(x1, 0.11, z1 + 0.1), black); // porch roof
+                for x in [x0 + 0.02, x1 - 0.03] {
+                    m.block(v(x, 0.0, z1 + 0.08), v(x + 0.012, 0.1, z1 + 0.092), DARK_WOOD);
+                }
+                door(m, 0.01, z1 + 0.04, 0.05, 0.12, DARK_WOOD);
+                m.cuboid(v(x1 + 0.04, 0.0, -0.12), v(x1 + 0.28, 0.16, 0.1), wall, wall);
+                m.gable(x1 + 0.03, -0.13, x1 + 0.29, 0.11, 0.16, 0.08, true, black, wall);
+                m.block(v(x1 + 0.07, 0.0, 0.1), v(x1 + 0.25, 0.11, 0.106), DARK_WOOD);
+                m.block(v(x1 + 0.06, 0.0, 0.1), v(x1 + 0.26, 0.006, 0.48), CONCRETE);
+                later_car(m, x1 + 0.16, 0.32, true, var + lvl);
+                tree(m, var, -0.33, 0.34, 0.55);
+            }
+        }
+    }
+}
+
+
+/// Estate houses of the revival styles (merged detached lots, variants 2
+/// and 3): Tudor, and Spanish colonial.
+fn estate_revival(m: &mut Mesh, var: u8, l: u8) {
+    let h = 0.32 + 0.05 * l as f32;
+    m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+    let hedge = with(rgb(0.2, 0.4, 0.18), mat::LEAVES);
+    if var == 2 {
+        // Tudor revival: stucco and dark half-timber under steep slate
+        // gables, a big stone chimney, leaded windows.
+        let wall = rgb(0.90, 0.86, 0.76);
+        let beam_c = DARK_WOOD;
+        let roof = SLATE;
+        m.cuboid(v(-0.6, 0.0, -0.3), v(0.3, h, 0.02), wall, wall);
+        m.windows(v(-0.6, 0.0, -0.3), v(0.3, h, 0.02), 2, 6, 2, WINDOW);
+        m.gable(-0.62, -0.32, 0.32, 0.04, h, 0.2, false, roof, wall);
+        for (a, b) in [(-0.52f32, -0.28f32), (0.02, 0.3)] {
+            m.cuboid(v(a, 0.0, 0.02), v(b, h, 0.14), wall, wall);
+            m.gable(a - 0.02, 0.0, b + 0.02, 0.16, h, 0.24, true, roof, wall);
+            // Half-timbering on the gable fronts.
+            for k in 0..4 {
+                let x = a + (b - a) * (k as f32 + 0.5) / 4.0;
+                m.block(v(x - 0.006, 0.02, 0.14), v(x + 0.006, h, 0.146), beam_c);
+            }
+            m.block(v(a, h * 0.5, 0.14), v(b, h * 0.5 + 0.015, 0.146), beam_c);
+        }
+        m.cuboid(v(-0.2, 0.0, 0.02), v(-0.08, h + 0.3, 0.12), STONE, STONE); // chimney
+        door(m, -0.14, 0.12, 0.06, 0.13, beam_c);
+        m.cuboid(v(0.42, 0.0, -0.26), v(0.92, 0.18, 0.0), wall, wall);
+        m.gable(0.4, -0.28, 0.94, 0.02, 0.18, 0.1, false, roof, wall);
+        for k in 0..2 {
+            let x = 0.5 + 0.2 * k as f32;
+            m.block(v(x, 0.0, 0.001), v(x + 0.16, 0.13, 0.006), beam_c);
+        }
+        m.block(v(0.46, 0.0, 0.0), v(0.88, 0.008, 0.42), rgb(0.66, 0.62, 0.54));
+        m.block(v(-0.96, 0.0, 0.38), v(0.4, 0.06, 0.42), hedge);
+    } else {
+        // Spanish colonial revival: white stucco, low terracotta roofs, an
+        // arcaded loggia, a tower with a tiled cap.
+        let wall = rgb(0.95, 0.93, 0.88);
+        let roof = TERRACOTTA;
+        m.cuboid(v(-0.62, 0.0, -0.3), v(0.4, h * 0.8, 0.0), wall, wall);
+        m.windows(v(-0.62, 0.0, -0.3), v(0.4, h * 0.8, 0.0), 2, 6, 2, WINDOW);
+        m.hip(-0.64, -0.32, 0.42, 0.02, h * 0.8, 0.08, roof);
+        // Loggia: arches (piers) under a tiled lean-to.
+        m.block(v(-0.5, h * 0.42, 0.0), v(0.2, h * 0.46, 0.14), roof);
+        for k in 0..6 {
+            let x = -0.48 + 0.13 * k as f32;
+            m.block(v(x, 0.0, 0.12), v(x + 0.03, h * 0.42, 0.14), wall);
+        }
+        m.block(v(-0.5, h * 0.34, 0.12), v(0.2, h * 0.42, 0.14), wall);
+        door(m, -0.14, 0.0, 0.07, 0.14, DARK_WOOD);
+        m.cuboid(v(0.4, 0.0, -0.22), v(0.58, h * 1.3, -0.04), wall, wall);
+        m.windows(v(0.4, h * 0.7, -0.22), v(0.58, h * 1.3, -0.04), 1, 1, 1, WINDOW);
+        m.hip(0.38, -0.24, 0.6, -0.02, h * 1.3, 0.1, roof);
+        m.cuboid(v(0.62, 0.0, -0.26), v(0.94, 0.16, 0.0), wall, wall);
+        m.hip(0.6, -0.28, 0.96, 0.02, 0.16, 0.05, roof);
+        m.block(v(0.66, 0.0, 0.0), v(0.9, 0.008, 0.42), rgb(0.80, 0.72, 0.58));
+        m.block(v(-0.3, 0.0, 0.2), v(0.0, 0.01, 0.34), STONE); // courtyard
+        m.cylinder(-0.15, 0.27, 0.0, 0.04, 0.05, 10, STONE, GLASS);
+        for (x, z) in [(-0.8f32, 0.25f32), (0.3, 0.3)] {
+            m.cylinder(x, z, 0.0, 0.3, 0.015, 6, DARK_WOOD, DARK_WOOD); // palms
+            m.sphere([x, 0.32, z], [0.1, 0.05, 0.1], with(rgb(0.30, 0.50, 0.22), mat::LEAVES), 8, 4);
         }
     }
 }

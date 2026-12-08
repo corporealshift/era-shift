@@ -452,6 +452,29 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: more building variety (8 Dec 2026)
+
+Kyle: "more graphics improvement. more building variety".
+
+- Later decades (1945 on): `LATER_VARIANTS` 3 -> 6. Variants 3-5 of
+  each decade's house are a second form (`later_house_alt`): minimal
+  traditional with a breezeway garage; shed-roofed contemporary and an
+  A-frame; brick neo-colonial and neo-Victorian with a turret; modern
+  farmhouse and a stone-and-stucco big house. Blocks, shops and works
+  pick up more colour combinations from the extra variants.
+- Merged buildings: `WIDE_VARIANTS` 2 -> 4. Estate houses (merged
+  detached lots, common in late towns) add Tudor revival and Spanish
+  colonial revival.
+- Townhouse terraces hold 2, 3 or 4 houses by variant. Towers add square
+  point blocks, stone postmodern towers with other setbacks and caps,
+  slim glass towers on a podium; offices add brutalist white bands and
+  stepped green glass.
+- Homes and shops vary +-6% in height lot to lot (on top of the existing
+  brightness and warmth jitter).
+- `--later` gallery has a back row of the new house forms; `--load FILE
+  --month M` shows a loaded town in a given month (summer screenshots).
+- Before/after: screenshots 130 and 131 (seed 4, July 2020).
+
 ## Done: expressways (8 Dec 2026)
 
 Part 2 of "traffic + land caps". Volumes at 4,000-5,500 people reach

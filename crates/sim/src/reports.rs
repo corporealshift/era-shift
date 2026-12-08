@@ -5,6 +5,74 @@
 use crate::finance::Ledger;
 use crate::*;
 
+/// A picture of the town at the start of a decade, for the timeline: one
+/// pixel per tile of the valley, RGB, hex-packed so saves stay compact.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Snapshot {
+    pub month: u32,
+    pub pop: u32,
+    pub size: u16,
+    rgb: String,
+}
+
+impl Snapshot {
+    pub fn new(month: u32, pop: u32, size: u16, rgb: &[u8]) -> Self {
+        let rgb = rgb.iter().map(|b| format!("{b:02x}")).collect();
+        Snapshot { month, pop, size, rgb }
+    }
+
+    /// The picture, RGB rows (empty if the save's copy is damaged).
+    pub fn pixels(&self) -> Vec<u8> {
+        let b = self.rgb.as_bytes();
+        let px: Option<Vec<u8>> = b.chunks(2).map(|c| std::str::from_utf8(c).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        px.filter(|p| p.len() == self.size as usize * self.size as usize * 3).unwrap_or_default()
+    }
+}
+
+/// The valley, one pixel a tile (RGB), for the timeline's decade pictures.
+pub fn valley_pixels(w: &World) -> Vec<u8> {
+    let mut px = Vec::with_capacity(VW * VH * 3);
+    for y in OY..OY + VH {
+        for x in OX..OX + VW {
+            px.extend_from_slice(&map_colour(w, x, y));
+        }
+    }
+    px
+}
+
+/// A tile's colour on the map.
+pub fn map_colour(w: &World, x: usize, y: usize) -> [u8; 3] {
+    let t = &w.tiles[idx(x, y)];
+    let c: [f32; 3] = match t.kind {
+        Kind::Water if !t.bridge => [0.24, 0.45, 0.70],
+        Kind::Rail | Kind::Crossing => [0.30, 0.24, 0.20],
+        Kind::Depot => [0.62, 0.24, 0.18],
+        Kind::Parking => [0.42, 0.42, 0.44],
+        Kind::Service(_) | Kind::Annex(_) => [0.80, 0.30, 0.28],
+        k if k.is_road() || t.bridge => {
+            if t.streetcar { [0.78, 0.55, 0.45] } else if t.wide { [0.72, 0.72, 0.70] } else { [0.58, 0.56, 0.52] }
+        }
+        Kind::Lot(z) => {
+            let base = match z {
+                Zone::Res => [0.86, 0.78, 0.56],
+                Zone::Ind => [0.58, 0.46, 0.40],
+                Zone::Com => [0.46, 0.62, 0.82],
+                Zone::Farm => [0.78, 0.72, 0.36],
+            };
+            if t.building.is_some() { base } else { [base[0] * 0.75 + 0.1, base[1] * 0.75 + 0.1, base[2] * 0.75 + 0.1] }
+        }
+        _ => {
+            let h = (w.ground(idx(x, y)) / 3.0).clamp(0.0, 1.0);
+            let f = t.forest.clamp(0.0, 1.0);
+            let g = [0.46 + 0.2 * h, 0.62 + 0.12 * h, 0.36 + 0.15 * h];
+            [g[0] * (1.0 - 0.45 * f), g[1] * (1.0 - 0.3 * f), g[2] * (1.0 - 0.45 * f)]
+        }
+    };
+    // Land the town doesn't own is shown dimmer.
+    let dim = if w.owns(idx(x, y)) { 1.0 } else { 0.55 };
+    c.map(|v| (v.clamp(0.0, 1.0) * dim * 255.0) as u8)
+}
+
 /// One month of the town's numbers.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Record {

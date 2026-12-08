@@ -839,6 +839,9 @@ pub struct World {
     /// Every month's numbers since the game began (see `reports`).
     #[serde(default)]
     pub records: Vec<reports::Record>,
+    /// A picture of the town as each decade begins (see `reports::Snapshot`).
+    #[serde(default)]
+    pub timeline: Vec<reports::Snapshot>,
     /// Each year's accounts, summed, from 1885.
     #[serde(default)]
     pub books: Vec<finance::Ledger>,
@@ -961,6 +964,7 @@ impl World {
             service_budget: 1.0,
             net_history: Vec::new(),
             records: Vec::new(),
+            timeline: Vec::new(),
             books: Vec::new(),
             notice_until: None,
             alarm_said: finance::Alarm::Fine,
@@ -1068,27 +1072,15 @@ impl World {
         if y < 0.0 { 0.0 } else { 5.0 * (1.0 - y / 19.0).max(0.0) }
     }
 
+    /// A new decade has begun (January of a year ending in 0) and the
+    /// timeline has no picture of it yet.
+    pub fn wants_snapshot(&self) -> bool {
+        self.month % 12 == 0 && self.year() % 10 == 0 && self.timeline.last().is_none_or(|s| s.month != self.month)
+    }
+
     /// Name of the era for the HUD.
     pub fn era_name(&self) -> &'static str {
-        if self.year_f() >= 2008.0 && self.year() < 2011 {
-            "GREAT RECESSION"
-        } else if self.year() >= RETURN_YEAR {
-            "RETURN TO TOWN"
-        } else if self.year() >= EDGE_YEAR {
-            "EDGE CITY"
-        } else if self.year() >= MODERN_YEAR {
-            "MODERN CITY"
-        } else if self.year() >= POSTWAR_YEAR {
-            "POSTWAR BOOM"
-        } else if self.year() >= 1940 {
-            "WAR YEARS"
-        } else if self.year_f() >= CRASH_YEAR {
-            "DEPRESSION"
-        } else if self.era2() {
-            "MOTOR AGE"
-        } else {
-            "RAIL ERA"
-        }
+        era_name_at(self.month)
     }
 
     pub fn era2(&self) -> bool {
@@ -2015,6 +2007,11 @@ impl World {
 
     fn month_tick(&mut self) {
         self.month += 1;
+        // The town as a new decade begins, for the timeline.
+        if self.wants_snapshot() {
+            let snap = reports::Snapshot::new(self.month, self.population(), VW as u16, &reports::valley_pixels(self));
+            self.timeline.push(snap);
+        }
         self.era_events();
         self.refresh_network();
         self.build_net();
@@ -3355,3 +3352,28 @@ pub fn demo_town(w: &mut World) {
 
 #[cfg(test)]
 mod tests;
+
+/// Name of the era `month` months after the start (for the HUD and the timeline).
+pub fn era_name_at(month: u32) -> &'static str {
+    let year_f = START_YEAR as f32 + month as f32 / 12.0;
+    let year = START_YEAR + (month / 12) as i32;
+    if year_f >= 2008.0 && year < 2011 {
+        "GREAT RECESSION"
+    } else if year >= RETURN_YEAR {
+        "RETURN TO TOWN"
+    } else if year >= EDGE_YEAR {
+        "EDGE CITY"
+    } else if year >= MODERN_YEAR {
+        "MODERN CITY"
+    } else if year >= POSTWAR_YEAR {
+        "POSTWAR BOOM"
+    } else if year >= 1940 {
+        "WAR YEARS"
+    } else if year_f >= CRASH_YEAR {
+        "DEPRESSION"
+    } else if year >= SHIFT_YEAR {
+        "MOTOR AGE"
+    } else {
+        "RAIL ERA"
+    }
+}

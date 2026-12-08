@@ -1298,7 +1298,7 @@ fn bridge_showcase_builds_raised_roads_on_generated_maps() {
         for _ in 0..24 {
             w.tick();
         }
-        assert!(w.collapsed.is_none());
+        assert!(w.collapsed.is_none(), "{:?}", w.collapsed);
     }
     assert!(any >= 3, "river crossings built: {any}");
 }
@@ -2418,4 +2418,22 @@ fn expressways_carry_ten_times_a_wide_road_and_cars_join_only_at_interchanges() 
     // Bulldozed, it's gone.
     w.apply(Tool::Bulldoze, &[at(13, 20)]);
     assert_eq!(w.tiles[at(13, 20)].freeway, 0);
+}
+
+#[test]
+fn timeline_keeps_a_picture_each_decade_through_a_save() {
+    let mut w = World::new(1);
+    // Into January 1890 and January 1900 (jumping the calendar between).
+    for dec in [1890, 1900] {
+        w.month = ((dec - START_YEAR) * 12 - 1) as u32;
+        w.tick();
+    }
+    let years: Vec<i32> = w.timeline.iter().map(|s| START_YEAR + (s.month / 12) as i32).collect();
+    assert_eq!(years, vec![1890, 1900]);
+    assert_eq!(w.timeline[0].pixels().len(), VW * VH * 3);
+    let back = World::decode(&w.encode()).unwrap();
+    assert_eq!(back.timeline.len(), 2);
+    assert_eq!(back.timeline[1].pixels(), w.timeline[1].pixels());
+    // January 1900 has its picture: no second one.
+    assert!(!w.wants_snapshot());
 }

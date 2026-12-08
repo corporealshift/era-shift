@@ -5,7 +5,7 @@ use super::*;
 use era_sim::reports::{Mark, Record};
 use godot::classes::{Image, ImageTexture, RichTextLabel, ScrollContainer, TabContainer, TextureRect};
 
-const PAGES: [&str; 4] = ["Overview", "Budget", "People", "Services"];
+const PAGES: [&str; 5] = ["Overview", "Budget", "People", "Services", "Timeline"];
 const W_FULL: i32 = 860;
 const W_HALF: i32 = 420;
 
@@ -294,7 +294,7 @@ impl EraCity {
             &r[from..]
         };
         let title = format!("Town reports: {}, {}", w.month_name(w.month), w.era_name());
-        let pages = [overview(w, recs), budget(w, recs), people(w, recs), services(w, recs)];
+        let pages = [overview(w, recs), budget(w, recs), people(w, recs), services(w, recs), timeline(w)];
         if let Some(t) = self.report_title.as_mut() {
             t.set_text(&title);
         }
@@ -308,6 +308,66 @@ impl EraCity {
             }
         }
     }
+}
+
+/// "Rail era" from "RAIL ERA".
+fn sentence_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut c = lower.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// One decade on the timeline: the valley's picture, the year, the era
+/// and how many lived there.
+fn decade_card(px: &[u8], size: usize, year: &str, era: &str, pop: u32, change: Option<i64>) -> Gd<Control> {
+    let mut col = VBoxContainer::new_alloc();
+    col.add_theme_constant_override("separation", 1);
+    let mut rect = TextureRect::new_alloc();
+    rect.set_expand_mode(godot::classes::texture_rect::ExpandMode::IGNORE_SIZE);
+    rect.set_stretch_mode(godot::classes::texture_rect::StretchMode::KEEP_ASPECT);
+    rect.set_custom_minimum_size(Vector2::new(150.0, 150.0));
+    rect.set_texture_filter(godot::classes::canvas_item::TextureFilter::NEAREST);
+    if !px.is_empty()
+        && let Some(img) = Image::create_from_data(size as i32, size as i32, false, godot::classes::image::Format::RGB8, &PackedByteArray::from(px))
+        && let Some(t) = ImageTexture::create_from_image(&img)
+    {
+        rect.set_texture(&t);
+    }
+    col.add_child(&rect);
+    col.add_child(&label(year, 15));
+    col.add_child(&label(&sentence_case(era), 12));
+    let change = match change {
+        Some(d) if d > 0 => format!("  (+{d})"),
+        Some(d) if d < 0 => format!("  (−{})", -d),
+        _ => String::new(),
+    };
+    col.add_child(&label(&format!("{pop} people{change}"), 12));
+    col.upcast()
+}
+
+/// The town decade by decade, from the pictures taken as each one began,
+/// and the town now.
+fn timeline(w: &World) -> Vec<Gd<Control>> {
+    let mut out: Vec<Gd<Control>> = vec![heading("The town, decade by decade").upcast()];
+    if w.timeline.is_empty() {
+        let next = (w.year() / 10 + 1) * 10;
+        out.push(label(&format!("A picture of the valley is kept as each decade begins: the first in January {next}."), 13).upcast());
+    }
+    let mut grid = GridContainer::new_alloc();
+    grid.set_columns(5);
+    grid.add_theme_constant_override("h_separation", 14);
+    grid.add_theme_constant_override("v_separation", 14);
+    let mut prev: Option<u32> = None;
+    for s in &w.timeline {
+        let year = (START_YEAR + (s.month / 12) as i32).to_string();
+        grid.add_child(&decade_card(&s.pixels(), s.size as usize, &year, era_name_at(s.month), s.pop, prev.map(|p| s.pop as i64 - p as i64)));
+        prev = Some(s.pop);
+    }
+    let pop = w.population();
+    let now = format!("Now ({} {})", w.month_name(w.month), w.year());
+    grid.add_child(&decade_card(&era_sim::reports::valley_pixels(w), VW, &now, w.era_name(), pop, prev.map(|p| pop as i64 - p as i64)));
+    out.push(grid.upcast());
+    out
 }
 
 fn overview(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {

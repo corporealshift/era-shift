@@ -105,43 +105,14 @@ fn minimap_pixels(w: &World) -> Vec<u8> {
     for j in 0..MINIMAP_PX {
         for i in 0..MINIMAP_PX {
             let (x, y) = (i * W / MINIMAP_PX, j * H / MINIMAP_PX);
-            let t = &w.tiles[idx(x, y)];
-            let c: [f32; 3] = match t.kind {
-                Kind::Water if !t.bridge => [0.24, 0.45, 0.70],
-                Kind::Rail | Kind::Crossing => [0.30, 0.24, 0.20],
-                Kind::Depot => [0.62, 0.24, 0.18],
-                Kind::Parking => [0.42, 0.42, 0.44],
-                Kind::Service(_) | Kind::Annex(_) => [0.80, 0.30, 0.28],
-                k if k.is_road() || t.bridge => {
-                    if t.streetcar { [0.78, 0.55, 0.45] } else if t.wide { [0.72, 0.72, 0.70] } else { [0.58, 0.56, 0.52] }
-                }
-                Kind::Lot(z) => {
-                    let base = match z {
-                        Zone::Res => [0.86, 0.78, 0.56],
-                        Zone::Ind => [0.58, 0.46, 0.40],
-                        Zone::Com => [0.46, 0.62, 0.82],
-                        Zone::Farm => [0.78, 0.72, 0.36],
-                    };
-                    if t.building.is_some() { base } else { [base[0] * 0.75 + 0.1, base[1] * 0.75 + 0.1, base[2] * 0.75 + 0.1] }
-                }
-                _ => {
-                    let h = (w.ground(idx(x, y)) / 3.0).clamp(0.0, 1.0);
-                    let f = t.forest.clamp(0.0, 1.0);
-                    let g = [0.46 + 0.2 * h, 0.62 + 0.12 * h, 0.36 + 0.15 * h];
-                    [g[0] * (1.0 - 0.45 * f), g[1] * (1.0 - 0.3 * f), g[2] * (1.0 - 0.45 * f)]
-                }
-            };
             let o = (j * MINIMAP_PX + i) * 4;
-            // Land the town doesn't own is shown dimmer.
-            let dim = if w.owns(idx(x, y)) { 1.0 } else { 0.55 };
-            for k in 0..3 {
-                px[o + k] = (c[k].clamp(0.0, 1.0) * dim * 255.0) as u8;
-            }
+            px[o..o + 3].copy_from_slice(&era_sim::reports::map_colour(w, x, y));
             px[o + 3] = 255;
         }
     }
     px
 }
+
 
 /// A one-pixel line on the minimap, clipped to it.
 fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {

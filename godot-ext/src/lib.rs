@@ -1254,6 +1254,18 @@ impl INode3D for EraCity {
                 if n == 6 && std::env::args().any(|a| a == "--photo") {
                     self.take_photo();
                 }
+                // --dust [N] with --shot: the building nearest the view goes
+                // up again N frames (default 140) before the shot, to catch
+                // the dust.
+                let args: Vec<String> = std::env::args().collect();
+                let lead = args.iter().position(|a| a == "--dust").map(|k| args.get(k + 1).and_then(|v| v.parse::<u32>().ok()).unwrap_or(140));
+                if lead == Some(n) {
+                    let (x, z, t) = (self.target.x, self.target.z, self.clock);
+                    if let Some(i) = self.scene.rebuild_near(&self.world, x, z, t) {
+                        let c = era_art::scene::tile_centre(i);
+                        self.target = Vector3::new(c[0], self.target.y, c[2]);
+                    }
+                }
                 self.shot = Some((n - 1, path));
             }
         }

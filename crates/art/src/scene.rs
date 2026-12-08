@@ -32,6 +32,8 @@ impl Instance {
 
 /// Seconds a new building takes to rise.
 pub const BUILD_SECONDS: f32 = 1.5;
+/// How long the dust from a new building hangs about.
+pub const DUST_SECONDS: f32 = BUILD_SECONDS + 1.3;
 
 pub fn tile_centre(i: usize) -> V3 {
     [(i % W) as f32 + 0.5, 0.0, (i / W) as f32 + 0.5]
@@ -318,6 +320,21 @@ impl SceneState {
         }
     }
 
+    /// Put up again (from the ground, dust and all) the building nearest
+    /// (x, z), and say which tile it stands on: a test aid for screenshots.
+    pub fn rebuild_near(&mut self, w: &World, x: f32, z: f32, time: f32) -> Option<usize> {
+        let near = (0..N)
+            .filter(|&i| w.tiles[i].building.is_some() && self.seen.get(i).is_some_and(|s| s.is_some()))
+            .min_by(|&a, &b| {
+                let d = |i: usize| (tile_centre(i)[0] - x).hypot(tile_centre(i)[2] - z);
+                d(a).total_cmp(&d(b))
+            })?;
+        if let Some(s) = self.seen[near].as_mut() {
+            s.1 = time;
+        }
+        Some(near)
+    }
+
     /// Everything to draw this frame. `time` is a running clock in seconds.
     pub fn instances(&mut self, w: &World, ov: Overlay, time: f32) -> Vec<Instance> {
         let first = self.seen.is_empty();
@@ -354,6 +371,24 @@ impl SceneState {
                 // A building on a bigger footprint is drawn bigger, but
                 // not as much taller.
                 inst.scale = [size, grow * (1.0 + 0.35 * (size - 1.0)), size];
+                // Building-site dust: low puffs rolling out round the base
+                // while it goes up, settling just after it's done (not for
+                // what was already standing when the town was loaded).
+                let age = time - born;
+                if born > -50.0 && age >= 0.0 && age < DUST_SECONDS && model != Model::Smoke {
+                    let ph = age / DUST_SECONDS;
+                    let fade = (1.0 - ph) * (age * 5.0).min(1.0);
+                    for k in 0..12 {
+                        let a = k as f32 / 12.0 * std::f32::consts::TAU + hash01(i, 40 + k) * 0.6;
+                        let r = (0.28 + 0.3 * ph + 0.06 * hash01(i, 50 + k)) * size;
+                        let mut d = Instance::new(Model::Smoke, [c[0] + r * a.cos(), c[1] + 0.05 + 0.12 * ph, c[2] + r * a.sin()], 0.0);
+                        let sz = (1.6 + 2.4 * ph) * size.sqrt();
+                        d.scale = [sz * 1.3, sz * 0.8, sz * 1.3];
+                        let g = 0.85 + 0.1 * hash01(i, 60 + k);
+                        d.tint = [0.95 * g, 0.88 * g, 0.74 * g, fade];
+                        out.push(d);
+                    }
+                }
                 if let Some(b) = &t.building {
                     inst.tint = weathered(b.condition, b.abandoned && b.fire == 0, b.occ == 0);
                     // No two neighbours quite alike: a little brightness and warmth.

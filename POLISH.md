@@ -14,6 +14,12 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
+1. **Smooth river banks and shores** (Kyle: "smoothing on terrain edges,
+   especially rivers"). Water edges step tile by tile; draw them as
+   smooth curves.
+2. **Round road corners** (Kyle: "road corners would be awesome too").
+   Bends and junction kerbs are square; make them arcs, and let vehicles
+   follow.
 3. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
    map.

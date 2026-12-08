@@ -6,6 +6,7 @@ pub mod geom;
 pub mod ground;
 pub mod mapgen;
 pub mod net;
+pub mod plots;
 pub mod save;
 pub mod water;
 

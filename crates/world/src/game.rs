@@ -18,6 +18,8 @@ pub struct Game {
     pub money: f64,
     /// Months since January of `START_YEAR`.
     pub month: u32,
+    #[serde(default)]
+    pub plots: Vec<crate::plots::Plot>,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -38,7 +40,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0 };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new() };
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
@@ -47,6 +49,7 @@ impl Game {
                 g.settle(&segs);
             }
         }
+        g.refresh_plots();
         g
     }
 
@@ -144,6 +147,7 @@ impl Game {
             self.net = net;
             self.money -= plan.cost;
             self.settle(&segs);
+            self.refresh_plots();
         }
         plan
     }
@@ -159,6 +163,7 @@ impl Game {
         let l = length(&self.net.bez(s)) as f64;
         self.money += 0.25 * l * way.cost();
         self.net.remove_seg(s);
+        self.refresh_plots();
         Some(way)
     }
 

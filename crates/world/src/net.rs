@@ -525,6 +525,83 @@ impl Net {
             && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.985
     }
 
+    /// Whether a node joins two pieces of one way running on without a
+    /// real corner (one street for its plots).
+    pub fn smooth(&self, n: usize) -> bool {
+        let e = self.ends(n);
+        e.len() == 2 && self.segs[e[0].seg].way == self.segs[e[1].seg].way && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.9
+    }
+
+    /// Whether a segment has plots along it: roads on the ground that
+    /// aren't expressways.
+    pub fn fronted(&self, s: usize) -> bool {
+        let w = self.segs[s].way;
+        w.is_road() && w != Way::Expressway && !self.raised(s)
+    }
+
+    /// Ways at grade meeting at a node (what a street's end butts into).
+    pub fn grade_degree(&self, n: usize) -> usize {
+        self.ends(n).iter().filter(|e| !self.raised(e.seg)).count()
+    }
+
+    /// Streets: runs of fronted segments joined end to end through
+    /// `through` nodes. Each is its segments, its points in order
+    /// (sampled), and its end nodes.
+    pub fn streets(&self) -> Vec<(Vec<usize>, Vec<P>, usize, usize)> {
+        let mut done: Vec<bool> = (0..self.segs.len()).map(|s| !self.fronted(s)).collect();
+        let mut out = Vec::new();
+        for s0 in 0..self.segs.len() {
+            if done[s0] {
+                continue;
+            }
+            done[s0] = true;
+            let mut start = (s0, true);
+            let mut node = self.segs[s0].a;
+            let mut guard = 0;
+            while self.smooth(node) && guard < self.segs.len() {
+                guard += 1;
+                let Some(e) = self.ends(node).into_iter().find(|e| e.seg != start.0) else { break };
+                if e.seg == s0 || done[e.seg] {
+                    break;
+                }
+                done[e.seg] = true;
+                start = (e.seg, !e.at_a);
+                node = self.other(e);
+            }
+            let first_node = node;
+            let mut segs = Vec::new();
+            let mut pts: Vec<P> = Vec::new();
+            let (mut cur, mut fwd) = start;
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                done[cur] = true;
+                segs.push(cur);
+                let mut sm: Vec<P> = samples(&self.bez(cur)).into_iter().map(|(_, p)| p).collect();
+                if !fwd {
+                    sm.reverse();
+                }
+                if !pts.is_empty() {
+                    sm.remove(0);
+                }
+                pts.extend(sm);
+                let end = if fwd { self.segs[cur].b } else { self.segs[cur].a };
+                let next = if self.smooth(end) { self.ends(end).into_iter().find(|e| e.seg != cur) } else { None };
+                match next {
+                    Some(e) if !segs.contains(&e.seg) && self.fronted(e.seg) && guard <= self.segs.len() => {
+                        cur = e.seg;
+                        fwd = e.at_a;
+                    }
+                    _ => {
+                        out.push((segs, pts, first_node, end));
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Join two straight pieces of one way wherever a node does nothing
     /// but split them (left behind when a crossing way is removed).
     pub fn merge_through(&mut self) {

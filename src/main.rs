@@ -303,8 +303,9 @@ impl Game {
     fn input(&mut self) {
         let mouse = Vec2::from(mouse_position());
         // Keyboard
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         for (i, k) in TOOL_KEYS.iter().enumerate() {
-            if is_key_pressed(*k) {
+            if is_key_pressed(*k) && !ctrl {
                 self.select_tool(Tool::ALL[i]);
             }
         }
@@ -361,6 +362,10 @@ impl Game {
         }
         if is_key_pressed(KeyCode::F4) {
             self.world.adjust_service_budget(1);
+        }
+        if is_key_pressed(KeyCode::Z) && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)) {
+            let msg = self.world.undo().unwrap_or_else(|e| e);
+            self.toast(msg);
         }
         if is_key_pressed(KeyCode::F5) {
             let msg = self.world.save();
@@ -455,7 +460,7 @@ impl Game {
         {
             let b = self.tile_at(mouse).unwrap_or(a);
             let cells = self.drag_cells(a, b);
-            let p = self.world.apply(self.tool, &cells);
+            let p = self.world.apply_undoable(self.tool, &cells);
             if let Some(n) = p.note {
                 self.toast(n);
             }

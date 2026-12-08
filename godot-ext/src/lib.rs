@@ -60,6 +60,9 @@ void fragment() {
 "#;
 
 /// Keyboard shortcut for each tool, in `Tool::ALL` order.
+/// Width of a demand meter bar.
+const DEMAND_W: f32 = 44.0;
+
 const TOOL_KEYS: [Key; 26] = [
     Key::KEY_1,
     Key::KEY_2,
@@ -509,6 +512,10 @@ fn vertex_color_material() -> Gd<StandardMaterial3D> {
     mat
 }
 
+fn count_lots(w: &World) -> usize {
+    w.tiles.iter().filter(|t| t.kind == Kind::Lot(Zone::Res)).count()
+}
+
 fn label(text: &str, size: i32) -> Gd<Label> {
     let mut l = Label::new_alloc();
     l.set_text(text);
@@ -610,6 +617,12 @@ pub struct EraCity {
     tutorial_base: usize,
     // the game being started (perhaps after a confirm) wants the tutorial
     pending_tutorial: bool,
+    undo_button: Option<Gd<Button>>,
+    // selftest: home lots before Ctrl+Z
+    undo_lots: usize,
+    // the demand meter's bars, and when it was last read
+    demand_fills: Vec<Gd<godot::classes::ColorRect>>,
+    demand_t: f32,
     // --tutorial-run: frame counter, and where it put the depot
     tutorial_run: Option<u32>,
     tutorial_spot: usize,
@@ -745,6 +758,10 @@ impl INode3D for EraCity {
             tutorial: None,
             tutorial_base: 0,
             pending_tutorial: false,
+            undo_button: None,
+            undo_lots: 0,
+            demand_fills: Vec::new(),
+            demand_t: 0.0,
             tutorial_run: None,
             tutorial_spot: 0,
             tutorial_side: 1,
@@ -1184,7 +1201,13 @@ impl INode3D for EraCity {
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
             if k.is_pressed() && !k.is_echo() {
-                self.key(k.get_keycode());
+                if k.is_ctrl_pressed() && k.get_keycode() == Key::Z {
+                    if !self.menu_open() && !self.confirm_open() {
+                        self.undo_last();
+                    }
+                } else {
+                    self.key(k.get_keycode());
+                }
             }
             return;
         }
@@ -1197,7 +1220,7 @@ impl INode3D for EraCity {
                     } else if let Some(a) = self.drag.take() {
                         let b = self.pick(mb.get_position()).unwrap_or(a);
                         let cells = drag_cells(self.tool, a, b);
-                        let p = self.world.apply(self.build_tool(), &cells);
+                        let p = self.world.apply_undoable(self.build_tool(), &cells);
                         self.synth.play(match (self.tool, p.ops.is_empty()) {
                             (_, true) => sound::Sfx::Denied,
                             (Tool::Bulldoze, _) => sound::Sfx::Bulldoze,
@@ -1262,6 +1285,23 @@ impl EraCity {
         self.era_card_t = None;
         self.apply_theme(ui_era(&self.world));
         self.set_speed(0);
+    }
+
+    /// Ctrl+Z / the Undo button: take back the last build.
+    #[func]
+    pub fn undo_last(&mut self) {
+        match self.world.undo() {
+            Ok(msg) => {
+                self.synth.play(sound::Sfx::Cash);
+                self.terrain_key = None;
+                self.demand_t = 0.0;
+                self.show_toast(&msg);
+            }
+            Err(e) => {
+                self.synth.play(sound::Sfx::Denied);
+                self.show_toast(&e);
+            }
+        }
     }
 
     #[func]
@@ -1499,9 +1539,14 @@ impl EraCity {
     }
 
     fn push_key(&mut self, key: Key) {
+        self.push_key_mod(key, false);
+    }
+
+    fn push_key_mod(&mut self, key: Key, ctrl: bool) {
         for pressed in [true, false] {
             let mut k = InputEventKey::new_gd();
             k.set_keycode(key);
+            k.set_ctrl_pressed(ctrl);
             k.set_pressed(pressed);
             self.push(k.upcast());
         }
@@ -1570,6 +1615,14 @@ impl EraCity {
             42 => self.drag_tiles((31, 27), (34, 29)),
             44 => self.drag_tiles((26, 31), (29, 33)),
             46 => self.drag_tiles((31, 31), (34, 33)),
+            47 => {
+                self.undo_lots = count_lots(&self.world);
+                self.push_key_mod(Key::Z, true);
+            }
+            48 => {
+                godot_print!("[selftest] Ctrl+Z took back the zoning: {} lots -> {}", self.undo_lots, count_lots(&self.world));
+                self.drag_tiles((31, 31), (34, 33));
+            }
             50 => self.report("after zoning"),
             52 => self.push_key(Key::KEY_7),
             56 => self.drag_tiles((26, 27), (29, 29)),
@@ -1802,15 +1855,20 @@ impl EraCity {
         col.add_child(&speeds);
         col.add_child(&label("Tab hides this panel, H the whole HUD", 11));
         let mut files = HBoxContainer::new_alloc();
-        for (text, method) in [("Save  F5", "save_game"), ("Load  F9", "load_game"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up"), ("Reports  F1", "toggle_reports")] {
+        let mut money_row = HBoxContainer::new_alloc();
+        for (k, (text, method)) in [("Save  F5", "save_game"), ("Saves  F9", "load_game"), ("Undo  Ctrl+Z", "undo_last"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up"), ("Reports  F1", "toggle_reports")].into_iter().enumerate() {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.add_theme_font_size_override("font_size", 13);
             b.set_focus_mode(godot::classes::control::FocusMode::NONE);
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
-            files.add_child(&b);
+            if method == "undo_last" {
+                self.undo_button = Some(b.clone());
+            }
+            if k < 3 { files.add_child(&b) } else { money_row.add_child(&b) }
         }
         col.add_child(&files);
+        col.add_child(&money_row);
         // The town's books and the levers to mend them.
         let mut budget_box = VBoxContainer::new_alloc();
         let mut budget = label("", 13);
@@ -1886,7 +1944,36 @@ impl EraCity {
             gcol.add_theme_constant_override("separation", 1);
             let mut cap = label(title, 11);
             cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
-            gcol.add_child(&cap);
+            if *title == "Zone" {
+                // The demand meter: what the town wants zoned next.
+                let mut head = HBoxContainer::new_alloc();
+                head.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+                head.add_theme_constant_override("separation", 6);
+                cap.set_text("Zone · wanted:");
+                head.add_child(&cap);
+                for name in ["Homes", "Shops", "Mills"] {
+                    head.add_child(&label(name, 11));
+                    let mut track = godot::classes::ColorRect::new_alloc();
+                    track.set_custom_minimum_size(Vector2::new(DEMAND_W, 9.0));
+                    track.set_color(rgba(0.0, 0.0, 0.0, 0.18));
+                    track.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+                    track.set_tooltip_text(&format!("{name}: green, the town wants more lots zoned; red, enough are waiting"));
+                    let mut fill = godot::classes::ColorRect::new_alloc();
+                    fill.set_mouse_filter(MouseFilter::IGNORE);
+                    track.add_child(&fill);
+                    let mut mid = godot::classes::ColorRect::new_alloc();
+                    mid.set_mouse_filter(MouseFilter::IGNORE);
+                    mid.set_color(rgba(0.0, 0.0, 0.0, 0.5));
+                    mid.set_position(Vector2::new(DEMAND_W / 2.0 - 0.5, 0.0));
+                    mid.set_size(Vector2::new(1.0, 9.0));
+                    track.add_child(&mid);
+                    head.add_child(&track);
+                    self.demand_fills.push(fill);
+                }
+                gcol.add_child(&head);
+            } else {
+                gcol.add_child(&cap);
+            }
             let mut row = HBoxContainer::new_alloc();
             for &k in members.iter() {
                 row.add_child(&self.tool_buttons[k]);
@@ -2743,6 +2830,27 @@ impl EraCity {
     }
 
     fn update_ui(&mut self, dt: f32) {
+        // The demand meter and the Undo button, a few times a second.
+        self.demand_t -= dt;
+        if self.demand_t <= 0.0 {
+            self.demand_t = 0.4;
+            let d = self.world.demand();
+            for (fill, v) in self.demand_fills.iter_mut().zip(d) {
+                let half = DEMAND_W / 2.0;
+                let w = (v.abs() * half).max(1.0);
+                fill.set_position(Vector2::new(if v >= 0.0 { half } else { half - w }, 0.0));
+                fill.set_size(Vector2::new(w, 9.0));
+                fill.set_color(if v >= 0.0 { rgba(0.25, 0.62, 0.3, 1.0) } else { rgba(0.78, 0.3, 0.25, 1.0) });
+            }
+            let ready = self.world.undo_ready().map(|s| s.to_string());
+            if let Some(b) = self.undo_button.as_mut() {
+                b.set_disabled(ready.is_none());
+                b.set_tooltip_text(&match ready {
+                    Some(w) => format!("Undo: {w}"),
+                    None => "Nothing to undo (builds can be undone for six months)".to_string(),
+                });
+            }
+        }
         // A new era: the title card comes up and the UI changes its skin.
         let era = ui_era(&self.world);
         if era != self.ui_era && self.era_card_t.is_none() {

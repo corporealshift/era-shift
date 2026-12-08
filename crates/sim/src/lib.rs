@@ -23,6 +23,7 @@ pub mod reports;
 pub mod sewers;
 pub mod merge;
 pub mod saves;
+pub mod undo;
 use traffic::*;
 
 /// Set by `World::redirect_saves`.
@@ -203,7 +204,7 @@ pub fn level_capacity(kind: BKind, level: u8) -> u16 {
     (kind.capacity() as f32 * m).round() as u16
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Building {
     pub kind: BKind,
     /// 1..=MAX_LEVEL. Levels rise within an era; see `World::levels`.
@@ -289,7 +290,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tile {
     pub kind: Kind,
     pub wide: bool,
@@ -681,6 +682,9 @@ pub struct World {
     /// counted into the next month's departures.
     #[serde(default)]
     pub left_between: u32,
+    /// The player's recent builds, for Ctrl+Z (not saved).
+    #[serde(skip)]
+    pub undo: Vec<undo::UndoStep>,
     pub log: Vec<String>,
     pub stats: Stats,
     pub history: Vec<Stats>,
@@ -865,6 +869,7 @@ impl World {
             money: START_MONEY,
             town_id: 0,
             left_between: 0,
+            undo: Vec::new(),
             log: Vec::new(),
             stats: Stats::default(),
             history: Vec::new(),

@@ -819,6 +819,86 @@ fn remove_track_lifts_tram_lines_off_streets() {
     assert!(w.ledger().tramways < before * 0.1, "tram upkeep {before} -> {}", w.ledger().tramways);
 }
 
+#[test]
+fn undo_takes_back_a_bulldozed_street_of_homes() {
+    let mut w = World::new(9);
+    demo_town(&mut w);
+    for _ in 0..12 * 3 * STEPS_PER_MONTH {
+        w.tick();
+    }
+    let homes: Vec<usize> = (0..N).filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0)).take(6).collect();
+    assert_eq!(homes.len(), 6);
+    let (pop, money) = (w.population(), w.money);
+    let before: Vec<Tile> = w.tiles.clone();
+    let p = w.apply_undoable(Tool::Bulldoze, &homes);
+    assert!(!p.ops.is_empty() && w.population() <= pop && w.money < money);
+    assert!(w.undo_ready().is_some());
+    let msg = w.undo().expect("undoes");
+    assert!(msg.starts_with("Undid Bulldoze"), "{msg}");
+    assert_eq!(w.population(), pop, "the families are back");
+    assert!((w.money - money).abs() < 0.01, "money back: {} vs {money}", w.money);
+    for &i in &homes {
+        assert_eq!(w.tiles[i].building, before[i].building);
+    }
+    assert!(w.undo().is_err(), "nothing left to undo");
+
+    // Too long ago: refused.
+    let road: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Empty && w.owns(i)).take(1).collect();
+    w.apply_undoable(Tool::Road, &road);
+    for _ in 0..(undo::UNDO_MONTHS + 1) * STEPS_PER_MONTH {
+        w.tick();
+    }
+    assert!(w.undo_ready().is_none());
+    assert!(w.undo().is_err());
+}
+
+#[test]
+fn undo_returns_bought_land() {
+    let mut w = World::generated(4);
+    let p = (0..land::PW * land::PH).find(|&p| w.land_refused(p).is_none()).expect("a parcel for sale");
+    let i = land::parcel_tiles(p).next().unwrap();
+    let money = w.money;
+    assert!(!w.apply_undoable(Tool::BuyLand, &[i]).ops.is_empty());
+    assert!(w.owns(i) && w.land_bought == 1);
+    w.undo().unwrap();
+    assert!(!w.owns(i) && w.land_bought == 0 && (w.money - money).abs() < 0.01);
+}
+
+#[test]
+fn the_demand_meter_follows_what_the_town_needs() {
+    let mut w = World::new(2);
+    demo_town(&mut w);
+    for _ in 0..12 * STEPS_PER_MONTH {
+        w.tick();
+    }
+    let d = w.demand();
+    assert!(d.iter().all(|v| (-1.0..=1.0).contains(v)), "{d:?}");
+    // Families waiting, every home full and no empty lots: homes wanted.
+    w.housing_demand = 200.0;
+    for t in w.tiles.iter_mut() {
+        if let Some(b) = t.building.as_mut()
+            && b.kind.zone() == Zone::Res
+        {
+            b.occ = b.cap;
+        }
+    }
+    w.stats.housing = w.population();
+    for t in w.tiles.iter_mut() {
+        if t.kind == Kind::Lot(Zone::Res) && t.building.is_none() {
+            t.kind = Kind::Empty;
+        }
+    }
+    assert!(w.demand()[0] > 0.5, "{:?}", w.demand());
+    // Nobody waiting and plenty of empty home lots: no more homes wanted.
+    w.housing_demand = 0.0;
+    let spare: Vec<usize> = (0..N).filter(|&i| w.tiles[i].kind == Kind::Empty && w.owns(i)).filter(|&i| traffic::neighbors(i).any(|j| w.tiles[j].kind == Kind::Road && w.tiles[j].connected)).collect();
+    for &i in spare.iter().take(40) {
+        w.tiles[i].kind = Kind::Lot(Zone::Res);
+        w.tiles[i].connected = true;
+    }
+    assert!(w.demand()[0] < -0.3, "{:?}", w.demand());
+}
+
 fn grown_demo(seed: u64, until: i32) -> World {
     let mut w = World::new(seed);
     demo_town(&mut w);

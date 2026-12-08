@@ -54,11 +54,13 @@ I checked it in the code or by running the game; the rest are judgments.
    explained with a toast and a highlight), a main menu with new game,
    load and options, and a key-help overlay. Medium to large; the
    biggest return for a new player.
-5. **No demand indicator (confirmed for Godot).** The sim tracks housing
+5. **Done (8 Dec).** A homes/shops/mills demand meter over the Zone
+   tools. Was: **No demand indicator (confirmed for Godot).** The sim tracks housing
    demand, jobs and shop demand, but the HUD doesn't show what the town
    wants next, so players zone blind. Fix: a small residential,
    commercial and industrial demand meter by the zone tools. Small.
-6. **No undo and no bulldoze confirmation (confirmed).** One misdrag with
+6. **Done (8 Dec).** Ctrl+Z undoes the last 20 builds (for six months
+   each), people and money included. Was: **No undo and no bulldoze confirmation (confirmed).** One misdrag with
    the bulldozer can wipe out a street of homes and their people. Fix:
    undo of the last plan (the sim already applies `Plan` ops, so
    snapshot-and-restore is simple), or a confirm when a demolition

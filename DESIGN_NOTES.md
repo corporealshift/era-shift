@@ -452,6 +452,33 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: demand meter and undo (8 Dec 2026)
+
+Gap audit items 5 and 6.
+
+- `World::demand()` (crates/sim/src/undo.rs): homes, shops and mills,
+  each -1..1, from the same numbers `growth` uses, less the empty
+  connected lots of that kind already waiting. Homes: families waiting
+  (`housing_demand`) against empty lots (a cottage's worth each) and half
+  the empty flats. Shops: shop places against 12% of the people. Mills:
+  the jobless and a margin against open jobs (and negative when industry
+  already has 130% of the people in jobs). The Godot toolbar shows it over
+  the Zone tools as three centred bars, green for wanted, red for enough.
+- Undo: `apply_undoable` clones the tiles before a build (they hold no
+  heap data, so it's a copy of 16k tiles), applies it, and keeps only the
+  tiles that changed (with `Tile: PartialEq`), the cost and any land
+  bought. `undo` restores them, refunds the cost and re-runs
+  `fix_joins`, `refresh_network` and `build_net`. People a demolition
+  moved into other homes are in the changed tiles, so they move back.
+  Only the front ends use it (the scripted mayors call `apply`, which
+  costs nothing extra). Up to 20 builds, each for six months: after that a
+  restore would wipe out what grew on the tiles since.
+- Ctrl+Z in both front ends (the macroquad tool keys now ignore Ctrl, so
+  Ctrl+Z doesn't also pick the police tool) and an Undo button in the
+  Godot side panel, greyed when there's nothing to undo, with the build
+  in its tooltip. The selftest zones, presses Ctrl+Z (36 lots to 24) and
+  zones again.
+
 ## Done: main menu, tutorial and controls sheet (8 Dec 2026)
 
 Gap audit item 4 (Godot build). `godot-ext/src/menu.rs`.

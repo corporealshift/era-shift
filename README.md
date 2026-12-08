@@ -114,6 +114,8 @@ take a screenshot and quit), which are mainly for testing.
 | **I O P** | Police coverage, Fire danger, School coverage |
 | **A S D** | Water, Land value (what lots are worth to build on), Wear (roads and public buildings waiting for repairs) |
 | Side panel only | All services (average cover from the services the town can build now), Fire cover, Hospitals, Parks (Godot build) |
+| **Ctrl+Z** | Undo the last build (also a button in the side panel, Godot build): the tiles go back as they were, people moved out of demolished homes move back, and the cost is refunded, land purchases included. The last 20 builds can be undone, each for six months after it was made. |
+| Demand meter | Over the Zone tools (Godot build): Homes, Shops, Mills, each a bar from the middle. Green: the town wants more of that zoned; red: enough empty lots are already waiting. It reads the same numbers growth uses: families waiting for homes against empty lots and flats, shop places against people, and people out of work against open jobs. |
 | **F2** | The controls sheet (Godot build). |
 | **Esc** | Cancel the current drag; with nothing to cancel, the main menu (Godot build) |
 | **Enter** | Restart after a collapse |

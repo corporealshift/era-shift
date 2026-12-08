@@ -79,7 +79,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     let model = match (&t.building, t.kind) {
         (Some(b), _) if b.ruin => {
             let k = match b.kind {
-                BKind::Tenement | BKind::Apartment => 1,
+                BKind::Tenement | BKind::Apartment | BKind::Garden | BKind::Tower | BKind::Office => 1,
                 BKind::Mill | BKind::Factory => 2,
                 _ => 0,
             };
@@ -91,8 +91,8 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Store => 1,
                 BKind::Mill => 2,
                 BKind::Factory => 3,
-                BKind::Rowhouse | BKind::Tenement => 4,
-                BKind::Apartment => 5,
+                BKind::Rowhouse | BKind::Tenement | BKind::Townhouse => 4,
+                BKind::Apartment | BKind::Garden => 5,
                 BKind::Cottage => 6,
                 _ => 7,
             };
@@ -110,6 +110,7 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
         }
         (Some(b), _) => {
             let l = b.level.clamp(1, 3);
+            let k3 = variant(i) % crate::models::LATER_VARIANTS;
             match b.kind {
                 BKind::Rowhouse => Model::Rowhouse(variant(i), l),
                 BKind::Tenement => Model::Tenement(variant(i), l),
@@ -117,9 +118,11 @@ pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
                 BKind::Cottage if b.suburb => Model::Suburban(variant(i), l),
                 BKind::Cottage => Model::Cottage(variant(i), l),
                 BKind::Apartment => Model::Apartment(variant(i), l),
-                BKind::Townhouse => Model::Rowhouse(variant(i), l),
-                BKind::Garden | BKind::Tower => Model::Block(0, variant(i) % crate::models::LATER_VARIANTS, l),
-                BKind::Office => Model::Retail(0, variant(i) % crate::models::LATER_VARIANTS, l),
+                BKind::Townhouse => Model::Townhouse(b.style.saturating_sub(1).min(crate::models::TOWNHOUSE_STYLES - 1), k3, l),
+                // Garden apartments: the brick and the stucco garden courts.
+                BKind::Garden => Model::Block(if b.style >= 4 { 2 } else { 0 }, k3, l),
+                BKind::Tower => Model::Tower(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, l),
+                BKind::Office => Model::Office(b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1), k3, l),
                 BKind::Mill => Model::Mill(variant(i) % WORKS_VARIANTS, l),
                 BKind::Factory => Model::Factory(variant(i) % WORKS_VARIANTS, l),
                 BKind::Shop => Model::Shop(variant(i), l),
@@ -286,10 +289,10 @@ pub fn building_height(k: BKind, level: u8) -> f32 {
         BKind::Mill | BKind::Factory => 0.35 + 0.1 * l,
         BKind::Shop | BKind::Store => 0.25 + 0.1 * l,
         BKind::Farm => 0.3,
-        BKind::Townhouse => 0.3 + 0.08 * l,
-        BKind::Garden => 0.4 + 0.1 * l,
-        BKind::Tower => 1.6 + 0.6 * l,
-        BKind::Office => 1.2 + 0.5 * l,
+        BKind::Townhouse => 0.27 + 0.15 * l.min(2.0),
+        BKind::Garden => 0.17 + 0.17 * l,
+        BKind::Tower => 1.5 + 0.45 * l,
+        BKind::Office => 0.96 + 0.48 * l,
     }
 }
 
@@ -916,7 +919,7 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
         && b.kind.zone() == Zone::Res
         && !b.ruin
         && t.water < 0.25
-        && !matches!(b.kind, BKind::Apartment)
+        && !matches!(b.kind, BKind::Apartment | BKind::Garden | BKind::Tower | BKind::Office)
     {
         if let Some(j) = neighbors(i).find(|&j| w.tiles[j].kind.is_road()) {
             let d = sub(tile_centre(j), c);

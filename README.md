@@ -63,7 +63,7 @@ zoning, clicking the 3x button, toggling an overlay) and prints what the sim
 did, which is a quick check that picking and the HUD still work.
 
 Other flags after `--`: `--seed N`, `--skip-to YEAR` (with `--offers accept|decline|ask`), `--overlay N` (0-9),
-`--view yaw,pitch,dist,x,z`, `--shot file.png`.
+`--view yaw,pitch,dist,x,z`, `--shot file.png`. `--dense` shows the townhouses, garden apartments, towers and offices; `--load file.sav` opens a save file (for example one written by `SAVE_TO=file.sav cargo run --release --example report 4 steward long`).
 
 The first build takes about a minute. Other flags: `--seed N`, plus
 `--skip-to YEAR`, `--overlay Q..U` and `--shot out.png` (fast-forward,

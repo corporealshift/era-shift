@@ -630,6 +630,8 @@ pub struct EraCity {
     gallery: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
+    /// `--dense`: the townhouses, garden apartments, towers and offices.
+    dense_gallery: bool,
     /// Game speed during `--tour` (1 normally).
     tour_speed: u32,
     /// `--variants L`: every shape variant of every building type at level L.
@@ -768,6 +770,7 @@ impl INode3D for EraCity {
             orbit: None,
             gallery: false,
             later_gallery: false,
+            dense_gallery: false,
             tour_speed: 1,
             variants: None,
             tour: None,
@@ -826,7 +829,7 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // Scripted runs (selftest, screenshots, videos) save to a throwaway
         // folder, never over the player's towns, and don't autosave.
-        const SCRIPTED: [&str; 8] = ["--selftest", "--shot", "--gallery", "--later-gallery", "--variants", "--orbit", "--tour", "--tutorial-run"];
+        const SCRIPTED: [&str; 11] = ["--load", "--selftest", "--shot", "--gallery", "--later-gallery", "--later", "--dense", "--variants", "--orbit", "--tour", "--tutorial-run"];
         if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
             self.scripted = true;
             World::redirect_saves(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
@@ -993,6 +996,26 @@ impl INode3D for EraCity {
             self.terrain_key = None;
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.5, 0.0, 41.5), 0.2, 0.62, 13.5);
         }
+        // --load FILE: open a save file (a scripted town, for screenshots).
+        if let Some(path) = arg("--load") {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| World::decode(&b)) {
+                Ok(w) => {
+                    self.world = w;
+                    self.terrain_key = None;
+                    self.toast_left = 0.0; // no "1885, build a depot" over a loaded town
+                }
+                Err(e) => godot_print!("--load {path}: {e}"),
+            }
+        }
+        // --dense: the denser later homes and offices. Rows from the back:
+        // offices, towers; in front townhouses by decade, garden apartments.
+        if args.iter().any(|a| a == "--dense") {
+            self.dense_gallery = true;
+            self.world = World::new(1);
+            self.world.month = 6; // July
+            self.terrain_key = None;
+            (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(19.0, 0.8, 40.5), 0.15, 0.42, 13.0);
+        }
         if args.iter().any(|a| a == "--gallery") {
             // Every building at every level, on open land south of the railway.
             self.gallery = true;
@@ -1105,7 +1128,7 @@ impl INode3D for EraCity {
         } else if args.iter().any(|a| a == "--night") {
             self.tod = 22.0;
             self.day_cycle = false;
-        } else if self.shot.is_some() || self.selftest.is_some() || self.gallery || self.later_gallery || self.variants.is_some() {
+        } else if self.shot.is_some() || self.selftest.is_some() || self.gallery || self.later_gallery || self.dense_gallery || self.variants.is_some() {
             // Screenshots keep the old midday light unless asked otherwise.
             self.tod = 12.0;
             self.day_cycle = false;
@@ -1261,7 +1284,7 @@ impl EraCity {
     #[func]
     pub fn new_game(&mut self, seed: i64, demo: bool) {
         // The selftest's scripted clicks are laid out for the classic map.
-        let classic = demo || self.selftest.is_some() || self.gallery || self.later_gallery || self.variants.is_some();
+        let classic = demo || self.selftest.is_some() || self.gallery || self.later_gallery || self.dense_gallery || self.variants.is_some();
         self.world = if classic { World::new(seed as u64) } else { World::generated(seed as u64) };
         self.world.town_id = saves_ui::fresh_town_id(seed);
         self.slot = None;
@@ -2701,6 +2724,26 @@ impl EraCity {
             let civic = [Model::School, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2), Model::Mall(0), Model::Mall(1), Model::TownCentre];
             for (k, m) in civic.into_iter().enumerate() {
                 list.push(era_art::Instance::new(m, [13.6 + 2.3 * k as f32, 0.0, 44.0], 0.0));
+            }
+        }
+        if self.dense_gallery {
+            use era_art::models::{HIGHRISE_STYLES, LATER_VARIANTS, TOWNHOUSE_STYLES};
+            for st in 0..TOWNHOUSE_STYLES {
+                list.push(era_art::Instance::new(Model::Townhouse(st, st % LATER_VARIANTS, 2), [13.0 + 1.3 * st as f32, 0.0, 43.5], 0.0));
+            }
+            for (k, st) in [0u8, 2].into_iter().enumerate() {
+                for l in 1..=3u8 {
+                    list.push(era_art::Instance::new(Model::Block(st, l % LATER_VARIANTS, l), [20.5 + 1.25 * (3 * k as u8 + l - 1) as f32, 0.0, 43.5], 0.0));
+                }
+            }
+            let rows: [fn(u8, u8, u8) -> Model; 2] = [Model::Tower, Model::Office];
+            for (r, f) in rows.iter().enumerate() {
+                for st in 0..HIGHRISE_STYLES {
+                    for l in 1..=3u8 {
+                        let x = 13.0 + 4.2 * st as f32 + 1.3 * (l - 1) as f32;
+                        list.push(era_art::Instance::new(f(st, (st + l) % LATER_VARIANTS, l), [x, 0.0, 40.5 - 3.0 * r as f32], 0.0));
+                    }
+                }
             }
         }
         list.extend(self.traffic.instances());

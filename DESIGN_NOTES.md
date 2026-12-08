@@ -473,6 +473,12 @@ Part 2 of "arrivals + density". Four new building kinds:
   went up to 0.6.
 - Land value now keeps rising with town size past 2,500 people (+0.15 by
   12,500), so a growing town has more land dear enough for towers.
+- Art: townhouses in five looks (motor age, then the 1940s-50s, 1960s-70s,
+  1980s-90s and 2000s), towers and offices in three (1970s concrete or
+  black glass, 1980s-90s brick or granite postmodern, 2000s glass), 10-19
+  floors for towers. Garden apartments use the two garden-court designs
+  the later blocks already had. `--dense` shows them all; `--load FILE`
+  opens a save, and the report's `SAVE_TO=FILE` writes one.
 - Towers and offices don't merge; garden apartments and townhouses do.
   Towers count 1.5 for crowding (lowering land value next door).
 - Steward to 2020, 5 seeds: 3,788-5,483 people (was 2,485-2,937), all

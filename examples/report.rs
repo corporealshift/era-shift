@@ -133,6 +133,14 @@ fn main() {
         "buildings by era/level: rail L1-3 {:?}, motor L1-3 {:?}; level-ups {}, rebuilt in new style {}",
         lv[0], lv[1], w.levelups_total, w.renewed_total
     );
+    if let Ok(path) = std::env::var("SAVE_TO") {
+        std::fs::write(&path, w.encode()).expect("write the town");
+        let towers: Vec<String> = (0..N)
+            .filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| matches!(b.kind, BKind::Tower | BKind::Office)))
+            .map(|i| format!("({},{})", i % W, i / W))
+            .collect();
+        println!("  saved to {path}; towers and offices at {}", towers.join(" "));
+    }
     if std::env::var("CENSUS").is_ok() {
         // What the town is made of at the end, and what room it has left.
         let mut kinds: std::collections::BTreeMap<String, (u32, u32, u32)> = Default::default();

@@ -58,6 +58,7 @@ const float WATER = 27.0;
 const float LEAVES = 28.0;
 const float CROP_GRAIN = 29.0;
 const float CROP_ROW = 30.0;
+const float FOAM = 31.0;
 
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -147,10 +148,28 @@ void fragment() {
 	if (code == LEAVES && bare > 0.0 && bare >= seed_tree) {
 		discard;
 	}
+	// Surf along the shore: thick at the bank, breaking up into drifting
+	// flecks further out, washing in and out; none on winter ice.
+	if (code == FOAM) {
+		float k = COLOR.r;
+		float wash = 0.5 + 0.5 * sin(TIME * 0.9 + dot(wp.xz, vec2(1.7, 1.1)) + 3.0 * noise2(wp.xz * 0.7));
+		float n = 0.65 * noise2(wp.xz * 11.0 + vec2(TIME * 0.21, -TIME * 0.15)) + 0.35 * noise2(wp.xz * 29.0 - vec2(TIME * 0.33, TIME * 0.12));
+		float edge = k * k * (0.5 + 0.4 * wash) + 0.06 * k;
+		if (n > edge || snow > 0.75) {
+			discard;
+		}
+	}
 	vec3 c = to_linear(COLOR.rgb);
+	if (code == FOAM) {
+		c = mix(vec3(0.50, 0.62, 0.70), vec3(0.78, 0.84, 0.86), COLOR.r);
+	}
 	float rough = 0.9;
 	float metal = 0.0;
 	vec3 emit = vec3(0.0);
+	if (code == FOAM) {
+		// Churned water scatters light: pale even in a bank's shadow.
+		emit = c * 0.3 * (1.0 - lights);
+	}
 	float spec = 0.5;
 	vec2 xz = wp.xz;
 	if (code == GRASS) {

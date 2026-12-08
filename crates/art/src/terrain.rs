@@ -333,6 +333,28 @@ fn rail_viaduct(m: &mut Mesh, w: &World, i: usize, tint: &dyn Fn(Rgba) -> Rgba) 
 
 /// Height a vehicle, lamp or person stands at: a raised deck where there is
 /// one, else the ground.
+/// A strip of surf along a bank from `a` to `b`, reaching `inward` (a unit
+/// direction) into the water, just above the animated sea.
+fn foam(m: &mut Mesh, a: V3, b: V3, inward: [f32; 2]) {
+    const REACH: f32 = 0.16;
+    let y = WATER_Y + 0.02;
+    let o = [inward[0] * REACH, inward[1] * REACH];
+    let at_bank = with([1.0, 1.0, 1.0, 1.0], mat::FOAM);
+    let out = with([0.0, 0.0, 0.0, 1.0], mat::FOAM);
+    let base = m.positions.len() as u32;
+    for (p, c) in [
+        ([a[0], y, a[2]], at_bank),
+        ([b[0], y, b[2]], at_bank),
+        ([b[0] + o[0], y, b[2] + o[1]], out),
+        ([a[0] + o[0], y, a[2] + o[1]], out),
+    ] {
+        m.positions.push(p);
+        m.normals.push([0.0, 1.0, 0.0]);
+        m.colors.push(c);
+    }
+    m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
 pub fn surface_y(w: &World, x: f32, z: f32) -> f32 {
     let (tx, tz) = (
         x.clamp(0.0, W as f32 - 0.001) as usize,
@@ -722,6 +744,9 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                             bank,
                             [ex + dx, -0.1, ez + dz],
                         );
+                        if ov == Overlay::None {
+                            foam(&mut m, a, b, [-dx, -dz]);
+                        }
                     }
                 }
                 // Sandy fill in corners tucked between two land tiles, with a
@@ -745,6 +770,12 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                         tint(bank),
                         [c0[0], -1.0, c0[2]],
                     );
+                    if ov == Overlay::None {
+                        let k = std::f32::consts::FRAC_1_SQRT_2;
+                        let wl = -(WATER_Y + 0.015) / -SEABED_Y;
+                        let (w1, w2) = (add(p1, scale(inward, wl)), add(p2, scale(inward, wl)));
+                        foam(&mut m, w1, w2, [-(dx as f32) * k, -(dz as f32) * k]);
+                    }
                 }
             }
             Kind::Empty | Kind::Verge => {
@@ -820,6 +851,13 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                                 sand,
                                 [cx, -1.0, cz],
                             );
+                            // Surf where the beach slope meets the water.
+                            if ov == Overlay::None {
+                                let wl = -(WATER_Y + 0.015) / -SEABED_Y;
+                                let k = std::f32::consts::FRAC_1_SQRT_2;
+                                let (wa, wb) = (add(first, scale(out, wl)), add(second, scale(out, wl)));
+                                foam(&mut m, wa, wb, [dx as f32 * k, dz as f32 * k]);
+                            }
                         } else {
                             ring.push(corner);
                         }

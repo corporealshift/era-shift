@@ -14,6 +14,9 @@ mod icons;
 mod menu;
 mod reports;
 mod saves_ui;
+mod dsp;
+mod music;
+mod settings;
 mod sound;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
@@ -643,7 +646,8 @@ pub struct EraCity {
     offer_labels: Vec<Gd<Label>>,
     synth: sound::Synth,
     audio: Option<Gd<AudioStreamGeneratorPlayback>>,
-    muted: bool,
+    settings: settings::Settings,
+    sound_widgets: Option<(Gd<godot::classes::CheckButton>, Gd<godot::classes::HSlider>, Gd<godot::classes::CheckButton>, Gd<godot::classes::HSlider>)>,
     /// The money warning last shown (see `finance::Alarm`).
     alarm_seen: finance::Alarm,
     budget_label: Option<Gd<Label>>,
@@ -783,7 +787,8 @@ impl INode3D for EraCity {
             offer_labels: Vec::new(),
             synth: sound::Synth::new(),
             audio: None,
-            muted: false,
+            settings: settings::Settings::load(),
+            sound_widgets: None,
             alarm_seen: finance::Alarm::Fine,
             budget_label: None,
             keep_preview: false,
@@ -1259,7 +1264,9 @@ impl INode3D for EraCity {
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
             if k.is_pressed() && !k.is_echo() {
-                if k.is_ctrl_pressed() && k.get_keycode() == Key::Z {
+                if k.is_shift_pressed() && k.get_keycode() == Key::F8 {
+                    self.toggle_music();
+                } else if k.is_ctrl_pressed() && k.get_keycode() == Key::Z {
                     if !self.menu_open() && !self.confirm_open() {
                         self.undo_last();
                     }
@@ -1548,9 +1555,11 @@ impl EraCity {
         stream.set_buffer_length(0.2);
         let mut player = AudioStreamPlayer::new_alloc();
         player.set_stream(&stream);
-        player.set_volume_db(-4.0);
+        player.set_volume_db(0.0);
         self.base_mut().add_child(&player);
         player.play();
+        // Different tunes each time the game is started.
+        self.synth.music.reseed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(7));
         self.audio = player.get_stream_playback().and_then(|p| p.try_cast::<AudioStreamGeneratorPlayback>().ok());
     }
 
@@ -1567,8 +1576,16 @@ impl EraCity {
             trains,
             height: ((self.dist - 8.0) / 50.0).clamp(0.0, 1.0),
             paused: self.speed == 0,
+            night: self.lamps_on,
+            winter: era_art::snow_cover((w.month % 12) as f32 + self.month_frac()),
+            hour: self.tod,
+            year: w.year(),
         };
-        self.synth.master = if self.muted { 0.0 } else { 0.8 };
+        let st = self.settings;
+        self.synth.master = if st.sound_on { st.sound_volume } else { 0.0 };
+        self.synth.music.on = st.music_on && self.shot.is_none();
+        self.synth.music.volume = st.music_volume;
+        self.synth.music.year = w.year();
         let Some(pb) = self.audio.as_mut() else { return };
         let n = pb.get_frames_available();
         if n <= 0 {
@@ -2368,9 +2385,7 @@ impl EraCity {
         } else if key == Key::F7 {
             self.tax_up();
         } else if key == Key::F8 {
-            self.muted = !self.muted;
-            let msg = if self.muted { "Sound off (F8)" } else { "Sound on (F8)" };
-            self.show_toast(msg);
+            self.toggle_sound();
         } else if key == Key::F12 {
             self.take_photo();
         } else if key == Key::F10 {

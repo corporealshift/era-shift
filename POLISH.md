@@ -23,7 +23,7 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
    valley 46,22).
 3. **Iron truss ends.** The truss steps down to the road but leaves a
    couple of loose diagonal struts at its end.
-4. **Completion chime.** A soft sound when a building finishes rising, to
+4. **Completion chime.** (The new sound has the bell for it.) A soft sound when a building finishes rising, to
    go with the dust (placing already has a sound).
 5. **Timeline extras.** Click a decade's picture to see that decade's
    headlines from the town log; maybe a real 3D thumbnail instead of the
@@ -33,6 +33,23 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Sound and music** (Kyle: "the sounds are pretty mediocre, and could
+  use some ambient music (that can be disabled)"; screenshot 172 and
+  the five listening samples beside it on the page). All synthesized
+  in the game, no samples. Music (`godot-ext/src/music.rs`): a piece of
+  about 40 seconds composed as it plays, then 20-50 s of quiet, in the
+  era's style: a parlour waltz to 1914, a swung dance-band tune 1915-44,
+  a lounge piece with vibraphone 1945-69, synth pads and arpeggio
+  1970-99, an airy pad with piano and bells from 2000. Sound: wind in
+  gusts, real birdsong (four kinds of song) by day, crickets on summer
+  nights, none of either under snow; a crowd murmur in place of the
+  noise band; carriages trot past and cars pass and pan across instead
+  of a steady hum; a klaxon before 1935; a town clock at 9, 12, 3 and 6;
+  a woody click, mallet blows for building, falling rubble for
+  bulldozing, a soft "no", coins, marimba and tubular bells; a reverb
+  over it all. The menu has a switch and a volume slider for each,
+  saved in ~/.config/era-shift/settings.txt; F8 sound, Shift+F8 music.
+  Music is off in scripted screenshots. Costs under 4% of one core.
 - **Benches face the street** (Kyle: "close to buildings back to
   buildings"; screenshots 168-170). Street benches moved from the kerb
   to the back of the pavement and turned round, so they sit against the

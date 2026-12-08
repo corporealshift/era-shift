@@ -4,7 +4,7 @@
 
 use super::*;
 use era_sim::saves;
-use godot::classes::LineEdit;
+use godot::classes::{CheckButton, HSlider, LineEdit};
 
 /// One step of the tutorial: what to do, and when it's done.
 struct Step {
@@ -101,9 +101,10 @@ Page Up / Down: raised road (or rail)       TIME AND MONEY
 SERVICES                                    F6 / F7: tax down / up
 Z Police  X Fire  C School  V College       F3 / F4: service budgets
 M Hospital  N Park  B Port  G Waterworks    F10 / F11: borrow / repay a bond
-' Sewage works  K Mall                      F1: reports  F8: sound  F12: photo
+' Sewage works  K Mall                      F1: reports  F8: sound  ⇧F8: music
 R turns a building that isn't square        F5: save    F9: saves    Ctrl+Z: undo
                                             Enter / Backspace: accept / decline offers
+                                            F12: photo
 OVERLAYS
 Q Access  W Condition  E Desirability  R Occupancy
 T Traffic  Y Crime  U Pollution  I Police  O Fire danger
@@ -151,6 +152,35 @@ impl EraCity {
         col.add_child(&big("Demo town (a working rail-era town)", "menu_demo"));
         col.add_child(&big("Saves…", "menu_saves"));
         col.add_child(&big("Controls  (F2)", "toggle_help"));
+        // Sound and music: on or off, and how loud; kept between sessions.
+        let st = self.settings;
+        let mut grid = GridContainer::new_alloc();
+        grid.set_columns(2);
+        grid.add_theme_constant_override("h_separation", 12);
+        let mut row = |text: &str, on: bool, vol: f32, toggled: &str, moved: &str| {
+            let mut c = CheckButton::new_alloc();
+            c.set_text(text);
+            c.set_pressed_no_signal(on);
+            c.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            c.set_custom_minimum_size(Vector2::new(150.0, 0.0));
+            c.connect("toggled", &Callable::from_object_method(&me, toggled));
+            let mut v = HSlider::new_alloc();
+            v.set_min(0.0);
+            v.set_max(1.0);
+            v.set_step(0.05);
+            v.set_value_no_signal(vol as f64);
+            v.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+            v.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+            v.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            v.connect("value_changed", &Callable::from_object_method(&me, moved));
+            grid.add_child(&c);
+            grid.add_child(&v);
+            (c, v)
+        };
+        let (sc, sv) = row("Sound  (F8)", st.sound_on, st.sound_volume, "menu_sound_on", "menu_sound_volume");
+        let (mc, mv) = row("Music  (Shift F8)", st.music_on, st.music_volume, "menu_music_on", "menu_music_volume");
+        col.add_child(&grid);
+        self.sound_widgets = Some((sc, sv, mc, mv));
         col.add_child(&big("Quit", "menu_quit"));
         panel.add_child(&col);
         panel.set_visible(false);
@@ -238,6 +268,34 @@ impl EraCity {
         if let Some(p) = self.menu_panel.as_mut() {
             p.set_visible(true);
             p.reset_size();
+        }
+    }
+
+    /// F8: sound on or off (the music has its own switch).
+    pub(crate) fn toggle_sound(&mut self) {
+        self.settings.sound_on = !self.settings.sound_on;
+        self.settings.save();
+        self.sync_sound_widgets();
+        let msg = if self.settings.sound_on { "Sound on (F8)" } else { "Sound off (F8). Music: Shift+F8" };
+        self.show_toast(msg);
+    }
+
+    /// Shift+F8: music on or off.
+    pub(crate) fn toggle_music(&mut self) {
+        self.settings.music_on = !self.settings.music_on;
+        self.settings.save();
+        self.sync_sound_widgets();
+        let msg = if self.settings.music_on { "Music on (Shift+F8): a piece now and then, in the style of the era" } else { "Music off (Shift+F8)" };
+        self.show_toast(msg);
+    }
+
+    fn sync_sound_widgets(&mut self) {
+        let st = self.settings;
+        if let Some((sc, sv, mc, mv)) = self.sound_widgets.as_mut() {
+            sc.set_pressed_no_signal(st.sound_on);
+            sv.set_value_no_signal(st.sound_volume as f64);
+            mc.set_pressed_no_signal(st.music_on);
+            mv.set_value_no_signal(st.music_volume as f64);
         }
     }
 
@@ -360,6 +418,35 @@ impl EraCity {
     pub fn menu_saves(&mut self) {
         self.hide_menu();
         self.show_saves(true);
+    }
+
+    #[func]
+    pub fn menu_sound_on(&mut self, on: bool) {
+        self.settings.sound_on = on;
+        self.settings.save();
+    }
+
+    #[func]
+    pub fn menu_sound_volume(&mut self, v: f64) {
+        self.settings.sound_volume = v as f32;
+        self.settings.sound_on = true;
+        self.settings.save();
+        self.sync_sound_widgets();
+        self.synth.play(sound::Sfx::Click);
+    }
+
+    #[func]
+    pub fn menu_music_on(&mut self, on: bool) {
+        self.settings.music_on = on;
+        self.settings.save();
+    }
+
+    #[func]
+    pub fn menu_music_volume(&mut self, v: f64) {
+        self.settings.music_volume = v as f32;
+        self.settings.music_on = true;
+        self.settings.save();
+        self.sync_sound_widgets();
     }
 
     #[func]

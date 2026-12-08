@@ -4,6 +4,7 @@
 pub mod geom;
 pub mod ground;
 pub mod mapgen;
+pub mod save;
 pub mod water;
 
 use geom::P;

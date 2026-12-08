@@ -79,6 +79,7 @@ name = "era-art"
 version = "0.1.0"
 dependencies = [
  "era-sim",
+ "era-world",
 ]
 
 [[package]]
@@ -96,6 +97,7 @@ version = "0.1.0"
 dependencies = [
  "era-art",
  "era-sim",
+ "era-world",
  "godot",
 ]
 
@@ -112,6 +114,7 @@ dependencies = [
 name = "era-world"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
 ]

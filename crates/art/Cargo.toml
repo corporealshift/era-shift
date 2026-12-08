@@ -6,3 +6,4 @@ description = "Procedural low-poly models and visual-only animation for Era Shif
 
 [dependencies]
 era-sim = { path = "../sim" }
+era-world = { path = "../world" }

@@ -6,7 +6,7 @@
 use crate::geom::{dist, dot, len, lerp, sub, P};
 
 /// Spacing of the height samples.
-pub const STEP: f32 = 0.5;
+pub const STEP: f32 = 0.25;
 
 /// Values sampled on a regular lattice over the map, read anywhere by
 /// bilinear interpolation.

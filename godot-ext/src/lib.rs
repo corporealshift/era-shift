@@ -621,6 +621,12 @@ pub struct EraCity {
     tutorial_spot: usize,
     tutorial_side: i32,
     gallery: bool,
+    /// `--free`: the free world of stage 3 (no tiles), shown instead of the
+    /// tile town while it is being built; the point under the cursor.
+    free: Option<era_world::Map>,
+    free_hover: Option<[f32; 2]>,
+    free_trees: Vec<era_art::Instance>,
+    free_drawn: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
     /// `--dense`: the townhouses, garden apartments, towers and offices.
@@ -772,6 +778,10 @@ impl INode3D for EraCity {
             tutorial_side: 1,
             orbit: None,
             gallery: false,
+            free: None,
+            free_hover: None,
+            free_trees: Vec::new(),
+            free_drawn: false,
             later_gallery: false,
             dense_gallery: false,
             tour_speed: 1,
@@ -847,6 +857,33 @@ impl INode3D for EraCity {
         // The demo is the scripted classic town: same every time.
         let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(if demo { 1885 } else { clock_seed });
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
+        // --free: a free-world valley for this seed (stage 3), or the one
+        // in a free-world save given to --load; --save-free PATH saves it.
+        let free_save = arg("--load").and_then(|p| std::fs::read(p).ok()).filter(|b| b.starts_with(b"ERA-SHIFT FREE"));
+        if args.iter().any(|a| a == "--free") || free_save.is_some() {
+            let map = match free_save.as_deref().map(era_world::Map::decode) {
+                Some(Ok(m)) => m,
+                Some(Err(e)) => {
+                    godot_print!("[free] --load: {e}");
+                    era_world::Map::new(seed as u64)
+                }
+                None => era_world::Map::new(seed as u64),
+            };
+            if let Some(path) = arg("--save-free") {
+                match std::fs::write(&path, map.encode()) {
+                    Ok(()) => godot_print!("[free] saved to {path}"),
+                    Err(e) => godot_print!("[free] --save-free {path}: {e}"),
+                }
+            }
+            godot_print!("[free] seed {}: {:?}", map.seed, map.summary);
+            self.free_trees = era_art::freeworld::trees(&map);
+            self.free = Some(map);
+            self.toast_left = 0.0;
+            self.speed = 0;
+            if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
+                self.world.month = m.clamp(1, 12) - 1;
+            }
+        }
         if let Some(y) = arg("--skip-to").and_then(|s| s.parse::<i32>().ok()) {
             let policy = arg("--offers").unwrap_or_else(|| "decline".into());
             // `--month M` (1-12) goes on into that month of the year.
@@ -1004,7 +1041,7 @@ impl INode3D for EraCity {
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(20.5, 0.0, 41.5), 0.2, 0.62, 13.5);
         }
         // --load FILE: open a save file (a scripted town, for screenshots).
-        if let Some(path) = arg("--load") {
+        if let Some(path) = arg("--load").filter(|_| self.free.is_none()) {
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| World::decode(&b)) {
                 Ok(mut w) => {
                     // --month M: show the loaded town in that month (screenshots).
@@ -1213,7 +1250,7 @@ impl INode3D for EraCity {
         self.step(dt);
         // (A --clip shot keeps the traffic moving while the town stands still.)
         let clip = self.shot.is_some() && std::env::args().any(|a| a == "--clip");
-        if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() || clip {
+        if self.free.is_none() && (self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() || clip) {
             self.traffic.update(&self.world, if self.speed > 0 || clip { dt } else { 0.0 });
         }
         self.update_hover();
@@ -2560,7 +2597,12 @@ impl EraCity {
         // under the ground (or a deck), then refine.
         let above = |p: Vector3| -> bool {
             let inside = p.x >= 0.0 && p.z >= 0.0 && p.x < W as f32 && p.z < H as f32;
-            !inside || p.y > terrain::surface_y(&self.world, p.x, p.z)
+            !inside
+                || p.y
+                    > match &self.free {
+                        Some(m) => era_art::freeworld::surface_y(m, p.x, p.z),
+                        None => terrain::surface_y(&self.world, p.x, p.z),
+                    }
         };
         let t0 = ((o.y - 5.0) / -d.y).max(0.0);
         let t1 = o.y / -d.y + 0.5;
@@ -2582,12 +2624,46 @@ impl EraCity {
         (p.x >= 0.0 && p.z >= 0.0 && (p.x as usize) < W && (p.z as usize) < H).then(|| (p.x as usize, p.z as usize))
     }
 
+    /// The point on the free world's ground (or water) under a screen
+    /// position.
+    fn pick_free(&self, screen: Vector2) -> Option<[f32; 2]> {
+        let map = self.free.as_ref()?;
+        let cam = self.camera.as_ref()?;
+        let o = cam.project_ray_origin(screen);
+        let d = cam.project_ray_normal(screen);
+        if d.y >= -1e-6 {
+            return None;
+        }
+        let above = |p: Vector3| p.y > era_art::freeworld::surface_y(map, p.x, p.z);
+        let (t0, t1) = (((o.y - 6.0) / -d.y).max(0.0), (o.y + 1.0) / -d.y);
+        let (mut lo, mut hi, mut t) = (t0, t1, t0);
+        while t < t1 {
+            if !above(o + d * t) {
+                hi = t;
+                break;
+            }
+            lo = t;
+            t += 0.2;
+        }
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if above(o + d * mid) { lo = mid } else { hi = mid }
+        }
+        let p = o + d * hi;
+        map.ground.inside([p.x, p.z]).then_some([p.x, p.z])
+    }
+
     fn update_hover(&mut self) {
         let Some(vp) = self.base().get_viewport() else { return };
         let over_ui = vp.gui_get_hovered_control().is_some();
         let m = vp.get_mouse_position();
         // No cursor highlight while the HUD is hidden (clean screenshots).
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
+        if self.free.is_some() {
+            self.free_hover = if over_ui || !hud { None } else { self.pick_free(m) };
+            self.hover = None;
+            return;
+        }
         if !self.keep_preview {
             self.hover = if over_ui || !hud { None } else { self.pick(m) };
         }
@@ -2601,7 +2677,7 @@ impl EraCity {
     }
 
     fn step(&mut self, dt: f32) {
-        if self.world.collapsed.is_some() || self.speed == 0 {
+        if self.world.collapsed.is_some() || self.speed == 0 || self.free.is_some() {
             return;
         }
         // 1x: two steps every three seconds (a month every 4.5 s), 3x: two
@@ -2890,6 +2966,10 @@ impl EraCity {
             m.set_shader_parameter("bare", &era_art::bare_trees(month).to_variant());
             m.set_shader_parameter("season", &month.to_variant());
         }
+        if self.free.is_some() {
+            self.render_free();
+            return;
+        }
         let key = (self.world.month, self.overlay, self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.levee).count());
         if self.terrain_key != Some(key) {
             let mesh = to_array_mesh(&terrain::terrain(&self.world, self.overlay));
@@ -3095,6 +3175,64 @@ impl EraCity {
         }
     }
 
+    /// Draw the free world: its ground and water, the land around it, its
+    /// woods, and a marker at the point under the cursor.
+    fn render_free(&mut self) {
+        // --fps: report the frame rate now and then (free-world timing).
+        static FPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--fps"));
+        if *FPS && (self.clock % 2.0) < 0.02 && self.clock > 1.0 {
+            godot_print!("[free] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
+        }
+        let Some(map) = self.free.as_ref() else { return };
+        if !self.free_drawn {
+            let ground = to_array_mesh(&era_art::freeworld::terrain(map));
+            let around = to_array_mesh(&era_art::freeworld::surroundings(map));
+            if let Some(t) = self.terrain_node.as_mut() {
+                t.set_mesh(&ground);
+            }
+            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
+                n.set_mesh(&around);
+            }
+            self.free_drawn = true;
+        }
+        let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
+        for inst in &self.free_trees {
+            let (s, c) = inst.yaw.sin_cos();
+            let [sx, sy, sz] = inst.scale;
+            let [px, py, pz] = inst.pos;
+            let t = inst.tint;
+            by_model.entry(inst.model).or_default().extend_from_slice(&[
+                c * sx, 0.0, s * sz, px, 0.0, sy, 0.0, py, -s * sx, 0.0, c * sz, pz, t[0], t[1], t[2], t[3],
+            ]);
+        }
+        for (model, mm) in self.multis.iter_mut() {
+            let buf = by_model.remove(model).unwrap_or_default();
+            let n = (buf.len() / 16) as i32;
+            if mm.get_instance_count() != n {
+                mm.set_instance_count(n);
+            }
+            if n > 0 {
+                mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));
+            }
+        }
+        // A small disc on the ground under the cursor, draped over it.
+        let mut hm = ArtMesh::new();
+        if let Some(p) = self.free_hover {
+            let y = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z) + 0.04;
+            let (r, n) = (0.35, 20);
+            let c = [p[0], y(p[0], p[1]), p[1]];
+            for k in 0..n {
+                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                let (x0, z0) = (p[0] + r * a0.cos(), p[1] + r * a0.sin());
+                let (x1, z1) = (p[0] + r * a1.cos(), p[1] + r * a1.sin());
+                hm.tri_out(c, [x0, y(x0, z0), z0], [x1, y(x1, z1), z1], [1.0, 0.7, 0.15, 0.55], [c[0], c[1] - 1.0, c[2]]);
+            }
+        }
+        if let Some(h) = self.highlight.as_mut() {
+            h.set_mesh(&to_array_mesh(&hm));
+        }
+    }
+
     // ------------------------------------------------------------ hud
 
     fn show_toast(&mut self, msg: &str) {
@@ -3200,7 +3338,20 @@ impl EraCity {
             },
             if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
         );
-        let hover = self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default();
+        let hover = match (&self.free, self.free_hover) {
+            (Some(m), Some(p)) => {
+                let what = match m.water.kind_at(p) {
+                    Some(era_world::water::WaterKind::Sea) => "the sea",
+                    Some(era_world::water::WaterKind::River) => "the river",
+                    Some(era_world::water::WaterKind::Lake) => "a lake",
+                    None if m.wet(p) => "water",
+                    None if m.ground.woods.sample(p) > 0.4 => "woods",
+                    None => "open land",
+                };
+                format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - OX as f32, p[1] - OY as f32, m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0)
+            }
+            _ => self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default(),
+        };
         let log: Vec<&str> = w.log.iter().rev().take(5).map(|s| s.as_str()).collect();
         let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
         // Tooltip: cost and displacement of the current drag

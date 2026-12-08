@@ -7,3 +7,4 @@ description = "Era Shift's free world: continuous ground, water and (later) netw
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1"

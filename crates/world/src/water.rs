@@ -11,7 +11,7 @@ pub const WATER_LEVEL: f32 = 0.0;
 /// Height of the bed of open water.
 pub const BED: f32 = -0.6;
 /// Height of the land just back from a shore.
-pub const SHORE: f32 = 0.08;
+pub const SHORE: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaterKind {
@@ -71,23 +71,22 @@ impl Water {
         let size = g.size;
         g.height.each_near([0.0, 0.0], size, 0.0, |p, h| {
             let d = self.edge_distance(p);
+            // The height crosses the water line exactly at the edge (so the
+            // shore follows the shape, not the samples): shelving down to
+            // the bed inside, rising to the natural ground over the bank.
             if d < 0.0 {
-                // Shelving down to the bed over a unit from the edge.
-                let t = (-d).min(1.0);
-                *h = EDGE_UNDER + (BED - EDGE_UNDER) * t;
+                *h = (WATER_LEVEL + d * SHELF).max(BED);
             } else if d < bank {
                 let t = d / bank;
                 let t = t * t * (3.0 - 2.0 * t);
-                *h = EDGE_OVER + (*h - EDGE_OVER) * t;
+                *h = WATER_LEVEL + d * SHELF + (*h - WATER_LEVEL - d * SHELF) * t;
             }
         });
     }
 }
 
-/// Heights just under and just over the water line at its edge: a small
-/// step makes the shore.
-const EDGE_UNDER: f32 = WATER_LEVEL - 0.12;
-const EDGE_OVER: f32 = WATER_LEVEL + 0.02;
+/// How steeply a shore shelves, height per unit from the edge.
+const SHELF: f32 = 0.6;
 
 /// Is the ground at p under water?
 pub fn wet(g: &Ground, p: P) -> bool {

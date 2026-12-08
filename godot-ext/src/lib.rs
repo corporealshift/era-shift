@@ -623,10 +623,18 @@ pub struct EraCity {
     gallery: bool,
     /// `--free`: the free world of stage 3 (no tiles), shown instead of the
     /// tile town while it is being built; the point under the cursor.
-    free: Option<era_world::Map>,
+    free: Option<era_world::game::Game>,
     free_hover: Option<[f32; 2]>,
     free_trees: Vec<era_art::Instance>,
-    free_drawn: bool,
+    free_drawn: Option<u64>,
+    /// The free world's drawing tool: the way it lays, raised or not,
+    /// bulldozing, and the points of the way being drawn (its start and,
+    /// with shift, a bend).
+    free_way: era_world::net::Way,
+    free_raised: bool,
+    free_dozer: bool,
+    free_pts: Vec<[f32; 2]>,
+    free_traffic: era_art::freetraffic::FreeTraffic,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
     /// `--dense`: the townhouses, garden apartments, towers and offices.
@@ -781,7 +789,12 @@ impl INode3D for EraCity {
             free: None,
             free_hover: None,
             free_trees: Vec::new(),
-            free_drawn: false,
+            free_drawn: None,
+            free_way: era_world::net::Way::Street,
+            free_raised: false,
+            free_dozer: false,
+            free_pts: Vec::new(),
+            free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             later_gallery: false,
             dense_gallery: false,
             tour_speed: 1,
@@ -861,22 +874,47 @@ impl INode3D for EraCity {
         // in a free-world save given to --load; --save-free PATH saves it.
         let free_save = arg("--load").and_then(|p| std::fs::read(p).ok()).filter(|b| b.starts_with(b"ERA-SHIFT FREE"));
         if args.iter().any(|a| a == "--free") || free_save.is_some() {
-            let map = match free_save.as_deref().map(era_world::Map::decode) {
+            let mut map = match free_save.as_deref().map(era_world::game::Game::decode) {
                 Some(Ok(m)) => m,
                 Some(Err(e)) => {
                     godot_print!("[free] --load: {e}");
-                    era_world::Map::new(seed as u64)
+                    era_world::game::Game::new(seed as u64)
                 }
-                None => era_world::Map::new(seed as u64),
+                None => era_world::game::Game::new(seed as u64),
             };
+            // --ways "way:x0,z0[,bx,bz],x1,z1[,r];...": build ways (valley
+            // coordinates; r: raised), with money enough, for screenshots.
+            if let Some(spec) = arg("--ways") {
+                map.money = map.money.max(1e6);
+                if let Some(y) = arg("--year").and_then(|y| y.parse::<i32>().ok()) {
+                    map.month = ((y - era_world::game::START_YEAR).max(0) * 12) as u32;
+                }
+                for part in spec.split(';') {
+                    let Some((w, rest)) = part.split_once(':') else { continue };
+                    let way = era_world::net::Way::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&w.to_lowercase())).unwrap_or(era_world::net::Way::Street);
+                    let mut v: Vec<&str> = rest.split(',').collect();
+                    let raised = v.last() == Some(&"r");
+                    if raised {
+                        v.pop();
+                    }
+                    let n: Vec<f32> = v.iter().filter_map(|x| x.trim().parse().ok()).collect();
+                    let pt = |k: usize| [n[k] + OX as f32, n[k + 1] + OY as f32];
+                    let b = match n.len() {
+                        4 => era_world::geom::straight(pt(0), pt(2)),
+                        6 => era_world::geom::bent(pt(0), pt(2), pt(4)),
+                        _ => continue,
+                    };
+                    let p = map.build_way(&b, way, raised);
+                    godot_print!("[free] {} {:?}: ${:.0} {:?}", way.name(), n, p.cost, p.problem);
+                }
+            }
             if let Some(path) = arg("--save-free") {
                 match std::fs::write(&path, map.encode()) {
                     Ok(()) => godot_print!("[free] saved to {path}"),
                     Err(e) => godot_print!("[free] --save-free {path}: {e}"),
                 }
             }
-            godot_print!("[free] seed {}: {:?}", map.seed, map.summary);
-            self.free_trees = era_art::freeworld::trees(&map);
+            godot_print!("[free] seed {}: {:?}; rail at z {:.1}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary, map.map.rail[0][1] - OY as f32, map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
             self.free = Some(map);
             self.toast_left = 0.0;
             self.speed = 0;
@@ -1250,6 +1288,9 @@ impl INode3D for EraCity {
         self.step(dt);
         // (A --clip shot keeps the traffic moving while the town stands still.)
         let clip = self.shot.is_some() && std::env::args().any(|a| a == "--clip");
+        if let Some(g) = &self.free {
+            self.free_traffic.update(g, dt);
+        }
         if self.free.is_none() && (self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() || clip) {
             self.traffic.update(&self.world, if self.speed > 0 || clip { dt } else { 0.0 });
         }
@@ -1333,6 +1374,9 @@ impl INode3D for EraCity {
     }
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
+        if self.free.is_some() && self.free_input(&event) {
+            return;
+        }
         if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
             if k.is_pressed() && !k.is_echo() {
                 if k.is_shift_pressed() && k.get_keycode() == Key::F8 {
@@ -2600,7 +2644,7 @@ impl EraCity {
             !inside
                 || p.y
                     > match &self.free {
-                        Some(m) => era_art::freeworld::surface_y(m, p.x, p.z),
+                        Some(g) => era_art::freeworld::surface_y(&g.map, p.x, p.z),
                         None => terrain::surface_y(&self.world, p.x, p.z),
                     }
         };
@@ -2627,7 +2671,7 @@ impl EraCity {
     /// The point on the free world's ground (or water) under a screen
     /// position.
     fn pick_free(&self, screen: Vector2) -> Option<[f32; 2]> {
-        let map = self.free.as_ref()?;
+        let map = &self.free.as_ref()?.map;
         let cam = self.camera.as_ref()?;
         let o = cam.project_ray_origin(screen);
         let d = cam.project_ray_normal(screen);
@@ -3183,20 +3227,28 @@ impl EraCity {
         if *FPS && (self.clock % 2.0) < 0.02 && self.clock > 1.0 {
             godot_print!("[free] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
         }
-        let Some(map) = self.free.as_ref() else { return };
-        if !self.free_drawn {
-            let ground = to_array_mesh(&era_art::freeworld::terrain(map));
-            let around = to_array_mesh(&era_art::freeworld::surroundings(map));
+        let Some(game) = self.free.as_ref() else { return };
+        let key = era_art::ways::key(game);
+        if self.free_drawn != Some(key) {
+            let mut ground = era_art::freeworld::terrain(&game.map);
+            ground.append(&era_art::ways::ways(game), 0.0, [0.0, 0.0, 0.0]);
+            let ground = to_array_mesh(&ground);
+            let around = to_array_mesh(&era_art::freeworld::surroundings(&game.map));
+            let trees = era_art::freeworld::trees(&game.map, &game.way_mask(0.12));
             if let Some(t) = self.terrain_node.as_mut() {
                 t.set_mesh(&ground);
             }
             if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
                 n.set_mesh(&around);
             }
-            self.free_drawn = true;
+            self.free_trees = trees;
+            self.free_drawn = Some(key);
         }
+        let Some(game) = self.free.as_ref() else { return };
+        let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
-        for inst in &self.free_trees {
+        let moving = self.free_traffic.instances();
+        for inst in self.free_trees.iter().chain(moving.iter()) {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;
@@ -3215,9 +3267,31 @@ impl EraCity {
                 mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));
             }
         }
-        // A small disc on the ground under the cursor, draped over it.
+        // The way being drawn: its centre line (red where it can't be
+        // built) and its points; else a small disc under the cursor.
         let mut hm = ArtMesh::new();
-        if let Some(p) = self.free_hover {
+        if let Some(b) = self.free_curve() {
+            let (plan, _, _) = game.plan_way(&b, self.free_way, self.free_raised);
+            let col = if plan.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
+            let h = self.free_way.half();
+            let sm = era_world::geom::samples(&b);
+            let y = |p: [f32; 2], t: f32| {
+                let e = plan.elev.0 + (plan.elev.1 - plan.elev.0) * t;
+                era_art::freeworld::surface_y(map, p[0], p[1]) + 0.05 + e
+            };
+            for w in sm.windows(2) {
+                let (a, c) = (w[0].1, w[1].1);
+                let d = era_world::geom::norm(era_world::geom::sub(c, a));
+                let n = era_world::geom::left(d);
+                let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+                let (ya, yc) = (y(a, w[0].0), y(c, w[1].0));
+                let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
+                hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
+                let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
+                hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+            }
+        }
+        if let Some(p) = self.free_hover.map(|p| self.free_snap(p)) {
             let y = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z) + 0.04;
             let (r, n) = (0.35, 20);
             let c = [p[0], y(p[0], p[1]), p[1]];
@@ -3231,6 +3305,102 @@ impl EraCity {
         if let Some(h) = self.highlight.as_mut() {
             h.set_mesh(&to_array_mesh(&hm));
         }
+    }
+
+    /// Snap a point to a node of the network (within 0.45) or onto a way
+    /// (within 0.35) of the kind being drawn.
+    fn free_snap(&self, p: [f32; 2]) -> [f32; 2] {
+        let Some(g) = &self.free else { return p };
+        let road = self.free_way.is_road();
+        if let Some(n) = g.net.nearest_node(p, 0.45, |s| s.way.is_road() == road) {
+            return g.net.nodes[n].p;
+        }
+        if let Some((_, _, q, _)) = g.net.nearest_on(p, 0.35, |s| s.way.is_road() == road) {
+            return q;
+        }
+        p
+    }
+
+    /// The way being drawn, from its start (through a bend) to the point
+    /// under the cursor.
+    fn free_curve(&self) -> Option<era_world::geom::Bez> {
+        let end = self.free_snap(self.free_hover?);
+        match self.free_pts.as_slice() {
+            [a] => Some(era_world::geom::straight(*a, end)),
+            [a, via] => Some(era_world::geom::bent(*a, *via, end)),
+            _ => None,
+        }
+    }
+
+    /// The free world's mouse and keys: lay ways, bend them, bulldoze.
+    /// Returns whether the event was used.
+    fn free_input(&mut self, event: &Gd<InputEvent>) -> bool {
+        use era_world::net::Way;
+        if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
+            if !k.is_pressed() || k.is_echo() {
+                return false;
+            }
+            let pick = |w: Way| Some(w);
+            let way = match k.get_keycode() {
+                Key::KEY_1 => pick(Way::Lane),
+                Key::KEY_2 => pick(Way::Street),
+                Key::KEY_3 => pick(Way::Avenue),
+                Key::KEY_4 => pick(Way::Boulevard),
+                Key::KEY_5 => pick(Way::Expressway),
+                Key::KEY_6 => pick(Way::Rail),
+                _ => None,
+            };
+            if let Some(w) = way {
+                self.free_way = w;
+                self.free_dozer = false;
+                self.free_pts.clear();
+                return true;
+            }
+            match k.get_keycode() {
+                Key::R => self.free_raised = !self.free_raised,
+                Key::X => {
+                    self.free_dozer = !self.free_dozer;
+                    self.free_pts.clear();
+                }
+                Key::ESCAPE if !self.free_pts.is_empty() => self.free_pts.clear(),
+                _ => return false,
+            }
+            return true;
+        }
+        if let Ok(mb) = event.clone().try_cast::<InputEventMouseButton>()
+            && mb.get_button_index() == MouseButton::LEFT
+        {
+            if !mb.is_pressed() {
+                return true;
+            }
+            let Some(p) = self.pick_free(mb.get_position()) else { return true };
+            if self.free_dozer {
+                let gone = self.free.as_mut().and_then(|g| g.bulldoze_at(p));
+                self.synth.play(if gone.is_some() { sound::Sfx::Bulldoze } else { sound::Sfx::Denied });
+                return true;
+            }
+            let p = self.free_snap(p);
+            if self.free_pts.is_empty() {
+                self.free_pts.push(p);
+            } else if mb.is_shift_pressed() && self.free_pts.len() == 1 {
+                self.free_pts.push(p);
+            } else if let Some(b) = self.free_curve() {
+                let (way, raised) = (self.free_way, self.free_raised);
+                let plan = self.free.as_mut().map(|g| g.build_way(&b, way, raised)).unwrap_or_default();
+                match plan.problem {
+                    None => {
+                        self.synth.play(sound::Sfx::Build);
+                        self.free_pts = vec![b[3]];
+                    }
+                    Some(why) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                }
+            }
+            return true;
+        }
+        false
     }
 
     // ------------------------------------------------------------ hud
@@ -3338,7 +3508,7 @@ impl EraCity {
             },
             if self.overlay != Overlay::None { format!("\nOverlay: {}", self.overlay.legend()) } else { String::new() },
         );
-        let hover = match (&self.free, self.free_hover) {
+        let hover = match (self.free.as_ref().map(|g| &g.map), self.free_hover) {
             (Some(m), Some(p)) => {
                 let what = match m.water.kind_at(p) {
                     Some(era_world::water::WaterKind::Sea) => "the sea",
@@ -3348,7 +3518,31 @@ impl EraCity {
                     None if m.ground.woods.sample(p) > 0.4 => "woods",
                     None => "open land",
                 };
-                format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - OX as f32, p[1] - OY as f32, m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0)
+                let place = format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - OX as f32, p[1] - OY as f32, m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0);
+                let g = self.free.as_ref().unwrap();
+                let tool = if self.free_dozer {
+                    "Bulldoze (X)".to_string()
+                } else {
+                    let plan = self.free_curve().map(|b| g.plan_way(&b, self.free_way, self.free_raised).0);
+                    let what = match plan {
+                        Some(pl) => match pl.problem {
+                            Some(why) => format!(": {why}"),
+                            None => {
+                                let mut x = format!(": {:.1} long, ${:.0}", pl.length, pl.cost);
+                                if pl.bridge > 0.0 {
+                                    x += &format!(", {:.1} bridge", pl.bridge);
+                                }
+                                if pl.deck > 0.0 {
+                                    x += &format!(", {:.1} deck", pl.deck);
+                                }
+                                x
+                            }
+                        },
+                        None => " (click to start, shift-click to bend)".into(),
+                    };
+                    format!("{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" })
+                };
+                format!("{tool}\n${:.0} · {} · keys 1-6 ways, R raised, X bulldoze, Esc stop\n{place}", g.money, g.year())
             }
             _ => self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default(),
         };

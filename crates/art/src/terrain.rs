@@ -26,13 +26,13 @@ pub fn hash01(i: usize, salt: u32) -> f32 {
 const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
 const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
-const COBBLE: Rgba = with([0.50, 0.47, 0.43, 1.0], mat::SETTS);
-const SETTS: Rgba = with([0.52, 0.36, 0.30, 1.0], mat::SETTS);
-const DIRT: Rgba = with([0.56, 0.47, 0.34, 1.0], mat::DIRT);
-const RUT: Rgba = with([0.44, 0.36, 0.26, 1.0], mat::DIRT);
-const MACADAM: Rgba = with([0.38, 0.37, 0.36, 1.0], mat::MACADAM);
-const BOARDWALK: Rgba = with([0.52, 0.42, 0.32, 1.0], mat::PLANKS);
-const CLEARED: Rgba = with([0.60, 0.56, 0.40, 1.0], mat::DIRT);
+pub(crate) const COBBLE: Rgba = with([0.50, 0.47, 0.43, 1.0], mat::SETTS);
+pub(crate) const SETTS: Rgba = with([0.52, 0.36, 0.30, 1.0], mat::SETTS);
+pub(crate) const DIRT: Rgba = with([0.56, 0.47, 0.34, 1.0], mat::DIRT);
+pub(crate) const RUT: Rgba = with([0.44, 0.36, 0.26, 1.0], mat::DIRT);
+pub(crate) const MACADAM: Rgba = with([0.38, 0.37, 0.36, 1.0], mat::MACADAM);
+pub(crate) const BOARDWALK: Rgba = with([0.52, 0.42, 0.32, 1.0], mat::PLANKS);
+pub(crate) const CLEARED: Rgba = with([0.60, 0.56, 0.40, 1.0], mat::DIRT);
 
 /// What a street is surfaced with: what the player has paved it to
 /// (`modern`). Dirt until paved; setts on main streets (trams, shops, the
@@ -64,11 +64,11 @@ pub fn surface(w: &World, i: usize) -> Surface {
         });
     if main { Surface::Setts } else { Surface::Macadam }
 }
-const ASPHALT: Rgba = with([0.26, 0.26, 0.28, 1.0], mat::ASPHALT);
-const SIDEWALK: Rgba = with([0.70, 0.68, 0.64, 1.0], mat::PAVING);
-const BALLAST: Rgba = with([0.46, 0.42, 0.38, 1.0], mat::BALLAST);
-const TIE: Rgba = with([0.30, 0.22, 0.16, 1.0], mat::PLANKS);
-const STEEL: Rgba = with([0.55, 0.55, 0.58, 1.0], mat::METAL);
+pub(crate) const ASPHALT: Rgba = with([0.26, 0.26, 0.28, 1.0], mat::ASPHALT);
+pub(crate) const SIDEWALK: Rgba = with([0.70, 0.68, 0.64, 1.0], mat::PAVING);
+pub(crate) const BALLAST: Rgba = with([0.46, 0.42, 0.38, 1.0], mat::BALLAST);
+pub(crate) const TIE: Rgba = with([0.30, 0.22, 0.16, 1.0], mat::PLANKS);
+pub(crate) const STEEL: Rgba = with([0.55, 0.55, 0.58, 1.0], mat::METAL);
 
 /// Unit direction from tile i to neighbour j, as (dx, dz).
 fn dir(i: usize, j: usize) -> (f32, f32) {

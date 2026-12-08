@@ -3,6 +3,7 @@
 //! extension and the macroquad preview both consume these meshes.
 
 pub mod anim;
+pub mod freetraffic;
 pub mod freeworld;
 pub mod mesh;
 pub mod models;
@@ -10,6 +11,7 @@ pub mod overlay;
 pub mod scene;
 pub mod shops;
 pub mod terrain;
+pub mod ways;
 
 pub use anim::Traffic;
 pub use mesh::Mesh;

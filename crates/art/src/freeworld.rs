@@ -120,7 +120,8 @@ pub fn surroundings(map: &Map) -> Mesh {
 
 /// Trees in the woods: a few per unit of land, more where the woods are
 /// thick, conifers on the hills.
-pub fn trees(map: &Map) -> Vec<Instance> {
+/// `clear` marks where the ways run (no trees there).
+pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
     let mut out = Vec::new();
     for j in 0..SIZE[1] as usize {
         for i in 0..SIZE[0] as usize {
@@ -134,7 +135,7 @@ pub fn trees(map: &Map) -> Vec<Instance> {
             for t in 0..n {
                 let p = [c[0] + hash01(k, 20 + t as u32) * 0.9 - 0.45, c[1] + hash01(k, 30 + t as u32) * 0.9 - 0.45];
                 let h = map.height(p);
-                if h < SHORE + 0.01 || map.water.edge_distance(p) < 0.6 {
+                if h < SHORE + 0.01 || clear.sample(p) > 0.05 || map.water.edge_distance(p) < 0.6 {
                     continue;
                 }
                 let hill = h - SHORE;

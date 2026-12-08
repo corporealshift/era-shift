@@ -1,0 +1,257 @@
+//! Vehicles on the free world's network (visual only, for now): cars,
+//! carts and lorries driving the lanes of the roads, keeping to the right
+//! and turning through junctions on curves from lane to lane, and trains
+//! running the railway. Each picks its way at random at every junction.
+
+use crate::freeworld::draw_y;
+use crate::scene::Instance;
+use crate::Model;
+use era_world::game::Game;
+use era_world::geom::*;
+use era_world::net::{End, Turn, Way};
+
+/// A segment's lanes, ready to drive: its curve, the stretch between the
+/// junctions at its ends, distance along it, and heights.
+struct Track {
+    bez: Bez,
+    way: Way,
+    /// (t, distance from the start of the stretch, drawn height) along it.
+    table: Vec<(f32, f32, f32)>,
+}
+
+impl Track {
+    fn len(&self) -> f32 {
+        self.table.last().map(|q| q.1).unwrap_or(0.0)
+    }
+
+    /// The parameter and height at distance s along the stretch.
+    fn at(&self, s: f32) -> (f32, f32) {
+        let k = self.table.partition_point(|q| q.1 < s);
+        if k == 0 {
+            return (self.table[0].0, self.table[0].2);
+        }
+        if k >= self.table.len() {
+            let q = self.table[self.table.len() - 1];
+            return (q.0, q.2);
+        }
+        let (a, b) = (self.table[k - 1], self.table[k]);
+        let f = if b.1 > a.1 { (s - a.1) / (b.1 - a.1) } else { 0.0 };
+        (a.0 + (b.0 - a.0) * f, a.2 + (b.2 - a.2) * f)
+    }
+
+    /// Where lane `lane` of the direction `fwd` is at distance s along
+    /// the stretch (counted in the direction of travel): point, heading,
+    /// height.
+    fn pose(&self, fwd: bool, lane: usize, s: f32) -> (P, P, f32) {
+        let l = self.len();
+        let s = if fwd { s } else { l - s };
+        let (t, y) = self.at(s.clamp(0.0, l));
+        let mut d = norm(tangent(&self.bez, t));
+        if !fwd {
+            d = mul(d, -1.0);
+        }
+        let o = if self.way == Way::Rail { 0.0 } else { self.way.lane_offset(lane) };
+        (add(eval(&self.bez, t), mul(right(d), o)), d, y)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Car(u8),
+    Truck,
+    Wagon,
+    Train,
+}
+
+#[derive(Clone, Debug)]
+struct Vehicle {
+    kind: Kind,
+    seg: usize,
+    fwd: bool,
+    lane: usize,
+    s: f32,
+    speed: f32,
+    /// Going through a junction: the curve across it and how far along.
+    turning: Option<(Bez, f32, f32, f32, f32)>,
+}
+
+/// The traffic on the free world's network.
+#[derive(Default)]
+pub struct FreeTraffic {
+    key: u64,
+    tracks: Vec<Track>,
+    vehicles: Vec<Vehicle>,
+    seed: u64,
+}
+
+impl FreeTraffic {
+    pub fn new(seed: u64) -> Self {
+        FreeTraffic { seed: seed | 1, ..Default::default() }
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Rebuild the lanes when the network changes, and keep a few vehicles
+    /// on it (more on longer networks); then move them on by dt seconds.
+    pub fn update(&mut self, g: &Game, dt: f32) {
+        let key = crate::ways::key(g);
+        if key != self.key || self.tracks.len() != g.net.segs.len() {
+            self.key = key;
+            self.rebuild(g);
+        }
+        // Enough vehicles for the roads there are.
+        let road_len: f32 = self.tracks.iter().filter(|t| t.way.is_road()).map(|t| t.len()).sum();
+        let rail_len: f32 = self.tracks.iter().filter(|t| t.way == Way::Rail).map(|t| t.len()).sum();
+        let want_cars = (road_len / 6.0) as usize;
+        let want_trains = if rail_len > 20.0 { 1 + (rail_len / 150.0) as usize } else { 0 };
+        let year = g.year();
+        let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| if v.kind == Kind::Train { (c, t + 1) } else { (c + 1, t) });
+        if cars < want_cars || trains < want_trains {
+            let train = trains < want_trains;
+            let pick: Vec<usize> = (0..self.tracks.len()).filter(|&s| (self.tracks[s].way == Way::Rail) == train && self.tracks[s].len() > 0.3).collect();
+            if !pick.is_empty() {
+                let seg = pick[(self.rand() * pick.len() as f32) as usize % pick.len()];
+                let fwd = self.rand() < 0.5;
+                let lanes = self.tracks[seg].way.lanes();
+                let lane = (self.rand() * lanes as f32) as usize % lanes;
+                let r = self.rand();
+                let kind = if train {
+                    Kind::Train
+                } else if year < 1905 {
+                    if r < 0.85 { Kind::Wagon } else { Kind::Car((self.rand() * 4.0) as u8 % 4) }
+                } else if r < 0.15 {
+                    Kind::Truck
+                } else if year < 1915 && r < 0.5 {
+                    Kind::Wagon
+                } else {
+                    Kind::Car((self.rand() * 4.0) as u8 % 4)
+                };
+                let s = self.rand() * self.tracks[seg].len();
+                let speed = 0.75 + 0.5 * self.rand();
+                self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None });
+            }
+        } else if cars > want_cars + 2 {
+            if let Some(k) = self.vehicles.iter().position(|v| v.kind != Kind::Train) {
+                self.vehicles.swap_remove(k);
+            }
+        }
+        for k in 0..self.vehicles.len() {
+            self.step(g, k, dt);
+        }
+    }
+
+    fn rebuild(&mut self, g: &Game) {
+        let net = &g.net;
+        let (_, spans) = net.spans();
+        self.tracks = (0..net.segs.len())
+            .map(|s| {
+                let bez = net.bez(s);
+                let pr = net.profile(&g.map, s);
+                let (t0, t1) = spans[s];
+                let n = ((length(&piece(&bez, t0, t1)) / 0.1).ceil() as usize).max(1);
+                let mut table = Vec::with_capacity(n + 1);
+                let mut acc = 0.0;
+                let mut prev = eval(&bez, t0);
+                for k in 0..=n {
+                    let t = t0 + (t1 - t0) * k as f32 / n as f32;
+                    let p = eval(&bez, t);
+                    acc += dist(prev, p);
+                    prev = p;
+                    let kk = pr.partition_point(|q| q.t < t).min(pr.len() - 1);
+                    table.push((t, acc, draw_y(pr[kk].y)));
+                }
+                Track { bez, way: net.segs[s].way, table }
+            })
+            .collect();
+        // Vehicles on segments that are gone, or have changed, start again.
+        let n = self.tracks.len();
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train));
+        for v in self.vehicles.iter_mut() {
+            v.turning = None;
+            v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
+            v.s = v.s.min(self.tracks[v.seg].len());
+        }
+    }
+
+    fn step(&mut self, g: &Game, k: usize, dt: f32) {
+        let r = self.rand();
+        let v = &mut self.vehicles[k];
+        let tr = &self.tracks[v.seg];
+        let top = tr.way.speed() * if v.kind == Kind::Wagon { 0.45 } else { 1.0 } * 0.7;
+        let go = top * v.speed * dt;
+        if let Some(turn) = v.turning.as_mut() {
+            turn.2 += go;
+            if turn.2 >= turn.1 {
+                v.turning = None;
+                v.s = 0.0;
+            }
+            return;
+        }
+        v.s += go;
+        if v.s < tr.len() {
+            return;
+        }
+        // At the end of the stretch: on through the junction.
+        let from = End { seg: v.seg, at_a: !v.fwd };
+        let links = g.net.links_from(from);
+        let pick = links[(r * links.len() as f32) as usize % links.len()];
+        let (p0, d0, y0) = tr.pose(v.fwd, v.lane, tr.len());
+        let to = pick.to;
+        let nfwd = to.at_a;
+        let nt = &self.tracks[to.seg];
+        let lane = match pick.turn {
+            // Turning right keeps to the outside lane, left the inside.
+            Turn::Right => nt.way.lanes() - 1,
+            Turn::Left => 0,
+            _ => v.lane.min(nt.way.lanes() - 1),
+        };
+        let (p1, d1, y1) = nt.pose(nfwd, lane, 0.0);
+        let gap = dist(p0, p1).max(0.05);
+        let curve = [p0, add(p0, mul(d0, gap * 0.45)), sub(p1, mul(d1, gap * 0.45)), p1];
+        let len = length(&curve);
+        v.seg = to.seg;
+        v.fwd = nfwd;
+        v.lane = lane;
+        v.s = 0.0;
+        v.turning = Some((curve, len, 0.0, y0, y1));
+    }
+
+    /// Where every vehicle is, to draw.
+    pub fn instances(&self) -> Vec<Instance> {
+        let mut out = Vec::new();
+        for v in &self.vehicles {
+            let (p, d, y) = match &v.turning {
+                Some((c, len, s, y0, y1)) => {
+                    let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
+                    (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t)
+                }
+                None => self.tracks[v.seg].pose(v.fwd, v.lane, v.s),
+            };
+            let model = match v.kind {
+                Kind::Car(c) => Model::Car(c),
+                Kind::Truck => Model::Truck,
+                Kind::Wagon => Model::Wagon,
+                Kind::Train => Model::Locomotive,
+            };
+            let lift = if v.kind == Kind::Train { 0.035 } else { 0.006 };
+            out.push(Instance::new(model, [p[0], y + lift, p[1]], d[0].atan2(d[1])));
+            if v.kind == Kind::Train {
+                // Cars behind, back along the line.
+                for c in 1..=4 {
+                    let back = v.s - 0.5 * c as f32 - 0.2;
+                    if back < 0.0 || v.turning.is_some() {
+                        break;
+                    }
+                    let (q, dq, yq) = self.tracks[v.seg].pose(v.fwd, 0, back);
+                    out.push(Instance::new(Model::Boxcar((c % 4) as u8), [q[0], yq + lift, q[1]], dq[0].atan2(dq[1])));
+                }
+            }
+        }
+        out
+    }
+}

@@ -66,6 +66,33 @@ pub struct Site {
     pub corners: [P; 4],
     /// Toward the road (unit).
     pub face: P,
+    /// Staff who came to work last month.
+    #[serde(default)]
+    pub staff: u16,
+}
+
+impl Service {
+    /// Staff it needs (as in the tile game); it works as well as it's
+    /// staffed.
+    pub fn staff(self) -> u16 {
+        match self {
+            Service::Police => 8,
+            Service::Fire => 12,
+            Service::School => 10,
+            Service::Park => 2,
+            Service::Hospital => 25,
+        }
+    }
+    /// Minutes its crews or pupils travel (0: it serves by distance).
+    pub fn reach(self) -> f32 {
+        match self {
+            Service::Police => 8.0,
+            Service::Fire => 6.0,
+            Service::School => 10.0,
+            Service::Hospital => 12.0,
+            Service::Park => 0.0,
+        }
+    }
 }
 
 impl Site {
@@ -114,7 +141,7 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, 1.0)), add(f1, mul(n, 1.0))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0) }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
@@ -207,7 +234,7 @@ mod tests {
         assert!(g.build_service(Service::Police, [25.0, 20.1]).is_err());
         assert!(g.build_service(Service::Police, [25.6, 21.2]).is_err());
         let k = g.plot_at([22.5, 18.9]).unwrap();
-        g.plots[k].building = Some(crate::plots::Building { kind: crate::plots::BKind::Cottage, level: 1, age_months: 0, variant: 0, wide: 1 });
+        g.plots[k].building = Some(crate::plots::Building::new(crate::plots::BKind::Cottage, 0));
         assert!(g.build_service(Service::Park, [22.5, 18.9]).is_err());
         // A road can't be built through it; it can be bulldozed.
         assert!(g.plan_way(&straight([25.0, 20.0], [25.0, 26.0]), Way::Street, false).0.problem.is_some());

@@ -1,15 +1,17 @@
 //! Era Shift's free world (stage 3): continuous ground and water, and later
 //! spline networks and polygon plots. Nothing here is a tile.
 
+pub mod era;
 pub mod game;
 pub mod geom;
-pub mod grow;
 pub mod ground;
 pub mod mapgen;
 pub mod net;
 pub mod plots;
+pub mod route;
 pub mod save;
 pub mod services;
+pub mod sim;
 pub mod water;
 
 use geom::P;

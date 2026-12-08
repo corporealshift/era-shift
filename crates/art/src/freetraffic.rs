@@ -107,7 +107,10 @@ impl FreeTraffic {
         // Enough vehicles for the roads there are.
         let road_len: f32 = self.tracks.iter().filter(|t| t.way.is_road()).map(|t| t.len()).sum();
         let rail_len: f32 = self.tracks.iter().filter(|t| t.way == Way::Rail).map(|t| t.len()).sum();
-        let want_cars = (road_len / 6.0) as usize;
+        // A few carts and cars about town anywhere, and more where the
+        // sim's commuters and trucks drive (their volume on each segment).
+        let busy: f32 = g.net.segs.iter().enumerate().filter(|(s, sg)| sg.way.is_road() && *s < self.tracks.len()).map(|(s, sg)| sg.vol * self.tracks[s].len()).sum();
+        let want_cars = ((road_len / 12.0 + busy / 30.0) as usize).min(600);
         let want_trains = if rail_len > 20.0 { 1 + (rail_len / 150.0) as usize } else { 0 };
         let year = g.year();
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| if v.kind == Kind::Train { (c, t + 1) } else { (c + 1, t) });
@@ -115,7 +118,18 @@ impl FreeTraffic {
             let train = trains < want_trains;
             let pick: Vec<usize> = (0..self.tracks.len()).filter(|&s| (self.tracks[s].way == Way::Rail) == train && self.tracks[s].len() > 0.3).collect();
             if !pick.is_empty() {
-                let seg = pick[(self.rand() * pick.len() as f32) as usize % pick.len()];
+                // Busier segments get more (by volume along their length).
+                let weights: Vec<f32> = pick.iter().map(|&s| self.tracks[s].len() * (0.4 + g.net.segs.get(s).map(|x| x.vol).unwrap_or(0.0))).collect();
+                let total: f32 = weights.iter().sum();
+                let mut r = self.rand() * total;
+                let mut seg = pick[0];
+                for (&s, &w) in pick.iter().zip(&weights) {
+                    r -= w;
+                    seg = s;
+                    if r <= 0.0 {
+                        break;
+                    }
+                }
                 let fwd = self.rand() < 0.5;
                 let lanes = self.tracks[seg].way.lanes();
                 let lane = (self.rand() * lanes as f32) as usize % lanes;

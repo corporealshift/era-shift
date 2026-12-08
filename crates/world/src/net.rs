@@ -187,6 +187,13 @@ pub struct Seg {
     pub way: Way,
     /// The year it was built (its surface and bridge style go by it).
     pub built: i32,
+    /// Car trips along it a month (commuters and trucks), smoothed.
+    #[serde(default)]
+    pub vol: f32,
+    /// Laid with the map (the railway, the way in): kept up by the county
+    /// and the railway company, not the town.
+    #[serde(default)]
+    pub county: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -424,7 +431,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false });
         Some(self.segs.len() - 1)
     }
 
@@ -630,7 +637,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county });
                 merged = true;
                 break;
             }

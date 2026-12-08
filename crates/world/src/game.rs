@@ -22,6 +22,8 @@ pub struct Game {
     pub plots: Vec<crate::plots::Plot>,
     #[serde(default)]
     pub services: Vec<crate::services::Site>,
+    #[serde(default)]
+    pub town: crate::sim::Town,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -42,7 +44,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default() };
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
@@ -51,12 +53,25 @@ impl Game {
                 g.settle(&segs);
             }
         }
+        for s in g.net.segs.iter_mut() {
+            s.county = true;
+        }
         g.refresh_plots();
         g
     }
 
     pub fn year(&self) -> i32 {
         START_YEAR + (self.month / 12) as i32
+    }
+
+    /// The year with the months as a fraction.
+    pub fn year_f(&self) -> f32 {
+        START_YEAR as f32 + self.month as f32 / 12.0
+    }
+
+    /// Set the date to January of a year (for tests and screenshots).
+    pub fn year_set(&mut self, y: i32) {
+        self.month = ((y - START_YEAR).max(0) * 12) as u32;
     }
 
     /// The ways buildable now.

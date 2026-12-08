@@ -155,16 +155,24 @@ impl EraCity {
     pub(crate) fn free_top_text(&self) -> Option<String> {
         let g = self.free.as_ref()?;
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let (homes, jobs) = g.census();
-        let built = g.plots.iter().filter(|p| p.building.is_some()).count();
-        let net = self.free_last_month.as_ref().map(|m| m.income - m.upkeep).unwrap_or(0.0);
+        let st = &g.town.stats;
+        let net = st.income - st.expenses;
+        let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
+        let vacant = if st.housing > 0 { 100.0 * (1.0 - st.pop.min(st.housing) as f32 / st.housing as f32) } else { 0.0 };
+        let arrow = |d: f32| if d > 0.25 { "▲" } else if d < -0.25 { "▼" } else { "·" };
         Some(format!(
-            "{} {}    ${:.0} ({:+.0}/mo)    {homes} homes    {jobs} jobs    {built} buildings    {} services    (free world: F5 saves, F9 loads)",
+            "{} {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min    Wanted: homes {} shops {} mills {}",
             MONTHS[(g.month % 12) as usize],
             g.year(),
+            st.pop,
             g.money,
             net,
-            g.services.len()
+            g.town.tax_pct,
+            st.jobs,
+            st.avg_commute,
+            arrow(st.demand[0]),
+            arrow(st.demand[1]),
+            arrow(st.demand[2]),
         ))
     }
 
@@ -218,6 +226,14 @@ impl EraCity {
         }
         if key == Key::F9 {
             self.free_load();
+            return true;
+        }
+        if key == Key::F6 || key == Key::F7 {
+            if let Some(g) = self.free.as_mut() {
+                g.adjust_tax(if key == Key::F6 { -1.0 } else { 1.0 });
+                let t = g.town.tax_pct;
+                self.show_toast(&format!("Tax {t:.0}%"));
+            }
             return true;
         }
         let pass = [

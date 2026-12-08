@@ -651,7 +651,7 @@ pub struct EraCity {
     free_raised_last: bool,
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
-    free_last_month: Option<era_world::grow::Month>,
+    free_last_month: Option<era_world::sim::Stats>,
     free_painting: bool,
     free_plots_key: Option<u64>,
     free_trees_zoned: usize,
@@ -975,6 +975,26 @@ impl INode3D for EraCity {
                     }
                 }
             }
+            // --zone-area "homes:x0,z0,x1,z1;...": zone every plot whose
+            // centre lies in the rectangle (valley coordinates).
+            if let Some(spec) = arg("--zone-area") {
+                for part in spec.split(';') {
+                    let Some((z, rest)) = part.split_once(':') else { continue };
+                    let zone = era_world::plots::Zone::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&z.to_lowercase()));
+                    let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() != 4 {
+                        continue;
+                    }
+                    let (x0, x1) = (n[0].min(n[2]) + OX as f32, n[0].max(n[2]) + OX as f32);
+                    let (z0, z1) = (n[1].min(n[3]) + OY as f32, n[1].max(n[3]) + OY as f32);
+                    let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| {
+                        let c = map.plots[k].centre;
+                        c[0] >= x0 && c[0] <= x1 && c[1] >= z0 && c[1] <= z1
+                    }).collect();
+                    let done = ks.into_iter().filter(|&k| map.zone_plot(k, zone).is_some()).count();
+                    godot_print!("[free] zoned {done} plots {:?} in {n:?}", zone);
+                }
+            }
             // --services "school:x,z;park:x,z": build services beside the
             // road nearest each point.
             if let Some(spec) = arg("--services") {
@@ -993,7 +1013,11 @@ impl INode3D for EraCity {
                     self.free_last_month = Some(map.month_tick());
                 }
                 let (h, j) = map.census();
-                godot_print!("[free] grew to {}: {} buildings, {h} homes, {j} jobs, ${:.0}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money);
+                let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+                for b in map.plots.iter().filter_map(|p| p.building) {
+                    *kinds.entry(format!("{} {}", b.name(), b.level)).or_default() += 1;
+                }
+                godot_print!("[free] grew to {}: {} buildings, {h} people, {j} jobs, ${:.0}; {:?}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money, kinds);
             }
             if let Some(path) = arg("--save-free") {
                 match std::fs::write(&path, map.encode()) {
@@ -3870,15 +3894,7 @@ impl EraCity {
                     format!("{} (B for the next): {what}", kind.name())
                 } else if let Some(z) = self.free_zone {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
-                    let here = g.plot_at(p).map(|k| {
-                        let q = &g.plots[k];
-                        match (q.building, q.zone) {
-                            (Some(b), _) => format!("; here: {:?}, level {}{}", b.kind, b.level, if b.wide > 1 { ", merged" } else { "" }),
-                            (None, Some(z)) => format!("; here: zoned {}", z.name().to_lowercase()),
-                            (None, None) => format!("; plot of {} sides, {:.2} square", q.poly.len(), q.area()),
-                        }
-                    });
-                    format!("{what}: click a plot, drag to paint, shift-click a whole side{}", here.unwrap_or_default())
+                    format!("{what}: click a plot, drag to paint, shift-click a whole side")
                 } else {
                     let plan = self.free_curve().map(|b| g.plan_way(&b, self.free_way, self.free_raised).0);
                     let what = match plan {
@@ -3899,8 +3915,16 @@ impl EraCity {
                     };
                     format!("{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" })
                 };
-                let (homes, jobs) = g.census();
-                format!("{tool}\n${:.0} · {} · {homes} homes, {jobs} jobs · keys 1-6 ways, 7-0 zones, U unzone, B services, R raised, X bulldoze\n{place}", g.money, g.year())
+                // What stands here, if anything.
+                let here = if let Some(k) = g.service_at(p) {
+                    let s = &g.services[k];
+                    format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff())
+                } else if let Some(k) = g.plot_at(p) {
+                    g.plot_info(k)
+                } else {
+                    place
+                };
+                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, X bulldoze, F6/F7 tax")
             }
             _ => self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default(),
         };

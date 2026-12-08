@@ -1003,7 +1003,12 @@ impl INode3D for EraCity {
                     let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&k.to_lowercase())) else { continue };
                     let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if n.len() == 2 {
+                        // (Shots may place what the date hasn't unlocked yet.)
+                        let (y, fire) = (map.month, map.town.fire_unlocked);
+                        map.month = map.month.max(15 * 12);
+                        map.town.fire_unlocked = true;
                         let r = map.build_service(kind, [n[0] + OX as f32, n[1] + OY as f32]);
+                        (map.month, map.town.fire_unlocked) = (y, fire);
                         godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
                     }
                 }
@@ -1018,6 +1023,27 @@ impl INode3D for EraCity {
                     *kinds.entry(format!("{} {}", b.name(), b.level)).or_default() += 1;
                 }
                 godot_print!("[free] grew to {}: {} buildings, {h} people, {j} jobs, ${:.0}; {:?}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money, kinds);
+                godot_print!("[free] fires {} (burned out {}), crime {:.1}%; news: {:?}", map.town.fires_total, map.town.burned_total, map.town.stats.crime * 100.0, map.log.iter().rev().take(4).collect::<Vec<_>>());
+            }
+            // --ignite "x,z;...": set the buildings there alight (shown in
+            // their second month); --burnout "x,z;...": let a fire there
+            // run its course.
+            for (flag, whole) in [("--ignite", false), ("--burnout", true)] {
+                let Some(spec) = arg(flag) else { continue };
+                for part in spec.split(';') {
+                    let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let Some(k) = (n.len() == 2).then(|| map.plot_at([n[0] + OX as f32, n[1] + OY as f32])).flatten() else { continue };
+                    if whole {
+                        let r = map.ignite(k, 7);
+                        godot_print!("[free] burned out at {n:?}: {r:?}");
+                    } else {
+                        map.start_fire(k);
+                        if let Some(b) = map.plots[k].building.as_mut() {
+                            b.fire = 2;
+                        }
+                        godot_print!("[free] alight at {n:?}: {:?}", map.plots[k].building.map(|b| b.kind));
+                    }
+                }
             }
             if let Some(path) = arg("--save-free") {
                 match std::fs::write(&path, map.encode()) {
@@ -2154,6 +2180,10 @@ impl EraCity {
             mm.set_transform_format(TransformFormat::TRANSFORM_3D);
             mm.set_use_colors(true);
             mm.set_mesh(&to_array_mesh(&model.build()));
+            // A box over the whole map: the one Godot works out from the
+            // instances can go stale as small ones move (fires and smoke
+            // vanished from it).
+            mm.set_custom_aabb(godot::builtin::Aabb::new(Vector3::new(-20.0, -10.0, -20.0), Vector3::new(170.0, 60.0, 170.0)));
             let mut node = MultiMeshInstance3D::new_alloc();
             node.set_multimesh(&mm);
             match model {
@@ -3494,7 +3524,7 @@ impl EraCity {
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
-        let mut town = era_art::freetown::buildings(game);
+        let mut town = era_art::freetown::buildings(game, self.clock);
         town.extend(era_art::freetown::services(game));
         for inst in self.free_trees.iter().chain(moving.iter()).chain(town.iter()) {
             let (s, c) = inst.yaw.sin_cos();
@@ -3929,7 +3959,8 @@ impl EraCity {
             }
             _ => self.hover.map(|(x, y)| tile_text(w, idx(x, y))).unwrap_or_default(),
         };
-        let log: Vec<&str> = w.log.iter().rev().take(5).map(|s| s.as_str()).collect();
+        let news = self.free.as_ref().map(|g| &g.log).unwrap_or(&w.log);
+        let log: Vec<&str> = news.iter().rev().take(5).map(|s| s.as_str()).collect();
         let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
         // Tooltip: cost and displacement of the current drag
         let tip = match (self.drag, self.hover) {

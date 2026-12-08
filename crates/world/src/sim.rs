@@ -26,11 +26,10 @@ const APPEAL_NORM: f32 = 0.55;
 /// Rounds of newcomers and building a month (the tile game's steps).
 const STEPS_PER_MONTH: u32 = 3;
 const LEVEL_MONTHS: [u32; 2] = [8, 14];
-const SCHOOL_YEAR: f32 = 1900.0;
+use crate::hazards::SCHOOL_YEAR;
 const POLICE_CAPACITY: f32 = 1000.0;
 const SCHOOL_CAPACITY: f32 = 300.0;
 const HOSPITAL_CAPACITY: f32 = 1500.0;
-const FIRE_DEPT_JOBS: u32 = 150;
 const VIEW_HILL: f32 = 0.08;
 const VIEW_WATER: f32 = 0.05;
 const LV_ROWHOUSE: f32 = 0.35;
@@ -60,11 +59,18 @@ pub struct Town {
     pub service_budget: f32,
     #[serde(default)]
     pub stats: Stats,
+    /// The town has a fire department (fire stations can be built).
+    #[serde(default)]
+    pub fire_unlocked: bool,
+    #[serde(default)]
+    pub fires_total: u32,
+    #[serde(default)]
+    pub burned_total: u32,
 }
 
 impl Default for Town {
     fn default() -> Self {
-        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default() }
+        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0 }
     }
 }
 
@@ -87,6 +93,10 @@ pub struct Stats {
     pub expenses: f64,
     /// What the town wants zoned next, -1 to 1: homes, shops, mills.
     pub demand: [f32; 3],
+    pub fires: u32,
+    pub burned: u32,
+    /// Crime as residents feel it, on average (0..1).
+    pub crime: f32,
 }
 
 /// A place people work: a building on a plot or a service.
@@ -193,6 +203,7 @@ impl Game {
         st.levelled = self.levels();
         st.merged = self.merge_plots(&mut rng);
         self.farms();
+        self.fires(&mut st, &mut || rng.next());
         for _ in 1..STEPS_PER_MONTH {
             self.arrivals(&mut st, &mut rng);
             self.growth(&mut st, &mut rng);
@@ -284,11 +295,18 @@ impl Game {
                 if tc < tw {
                     cars += k;
                     minutes += tc * k as f32;
-                    let (a, b) = g.ends[works[w].spot.seg];
-                    let end = if at_a { a } else { b };
-                    new_vol[works[w].spot.seg] += k as f32 * 0.5;
-                    new_vol[sp.seg] += k as f32 * 0.5;
-                    s.trace(&g, end, CAR, |x| new_vol[x] += k as f32);
+                    // Volume is the average along a segment: a trip loads
+                    // the share of it that it drives.
+                    let ws = works[w].spot;
+                    let direct = (ws.seg == sp.seg).then(|| (ws.f - sp.f).abs());
+                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] <= tc + 1e-4) {
+                        new_vol[sp.seg] += k as f32 * d;
+                    } else {
+                        let (a, b) = g.ends[ws.seg];
+                        new_vol[ws.seg] += k as f32 * if at_a { ws.f } else { 1.0 - ws.f };
+                        let from = s.trace(&g, if at_a { a } else { b }, CAR, |x| new_vol[x] += k as f32);
+                        new_vol[sp.seg] += k as f32 * if from == g.ends[sp.seg].0 { sp.f } else { 1.0 - sp.f };
+                    }
                 } else {
                     minutes += tw * k as f32;
                     st.walk_trips += k;
@@ -343,8 +361,10 @@ impl Game {
                 let (t, at_a) = s.to_spot(&g, wk.spot, CAR);
                 if t.is_finite() && trucks > 0.0 {
                     let (a, bn) = g.ends[wk.spot.seg];
-                    new_vol[wk.spot.seg] += trucks * 1.5;
-                    s.trace(&g, if at_a { a } else { bn }, CAR, |x| new_vol[x] += trucks * 1.5);
+                    new_vol[wk.spot.seg] += trucks * 1.5 * if at_a { wk.spot.f } else { 1.0 - wk.spot.f };
+                    let from = s.trace(&g, if at_a { a } else { bn }, CAR, |x| new_vol[x] += trucks * 1.5);
+                    let e = sp0.seg;
+                    new_vol[e] += trucks * 1.5 * if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f };
                 }
             }
         }
@@ -470,6 +490,7 @@ impl Game {
             .collect();
         let school_matters = ((yf - SCHOOL_YEAR) / 15.0).clamp(0.0, 1.0) * (1.0 + 0.6 * ((yf - era::POSTWAR_YEAR as f32) / 40.0).clamp(0.0, 1.0));
         let tax = self.town.tax_felt;
+        self.update_crime();
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             let Some(zone) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
@@ -500,7 +521,7 @@ impl Game {
             if zone == Zone::Res && p.building.is_some_and(|b| b.occ > 0) {
                 access = 0.5 * access + 0.5 * emp * spots[k].is_some() as u8 as f32;
             }
-            let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion;
+            let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * st.crime;
             d += 0.05 * st.police + 0.03 * st.fire + 0.12 * st.park + 0.03 * st.health;
             d -= TAX_DESIRABILITY * (tax - BASE_TAX_PCT);
             if zone == Zone::Res {
@@ -787,13 +808,13 @@ impl Game {
     fn aging(&mut self) {
         let era2 = self.year() >= era::SHIFT_YEAR;
         for p in self.plots.iter_mut() {
-            let desir = p.st.desir;
+            let (desir, crime) = (p.st.desir, p.st.crime_level);
             let Some(b) = p.building.as_mut() else { continue };
             if b.abandoned {
                 continue;
             }
             b.age_months += 1;
-            let mut dc = -0.0012 + 0.0016 * b.occupancy() * (0.4 + desir);
+            let mut dc = -0.0012 + 0.0016 * b.occupancy() * (0.4 + desir) - 0.003 * crime; // vandalism
             if era2 && matches!(b.kind, BKind::Cottage | BKind::Rowhouse | BKind::Tenement | BKind::Shop | BKind::Mill) {
                 dc -= 0.0006;
             }
@@ -812,6 +833,12 @@ impl Game {
         let p = &self.plots[k];
         let b = p.building?;
         let st = p.st;
+        if b.fire > 0 {
+            return Some("on fire");
+        }
+        if b.ruin {
+            return Some("burned out");
+        }
         if b.abandoned {
             return Some("abandoned");
         }
@@ -829,10 +856,13 @@ impl Game {
         if b.condition < if next == 2 { 0.6 } else { 0.75 } {
             return Some("needs better upkeep (condition)");
         }
+        if st.crime_level > if next == 2 { 0.12 } else { 0.09 } {
+            return Some("too much crime");
+        }
         if st.police < 0.2 {
             return Some("needs police coverage");
         }
-        let fire_dept = self.town.stats.jobs >= FIRE_DEPT_JOBS;
+        let fire_dept = self.town.fire_unlocked;
         match (zone, next) {
             (Zone::Res, 2) if st.desir < 0.45 => Some("needs higher desirability"),
             (Zone::Com, 2) if st.desir < 0.4 => Some("needs higher desirability"),
@@ -1034,6 +1064,16 @@ impl Game {
         st.jobs = self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned).map(|b| b.cap as u32).sum::<u32>()
             + self.services.iter().map(|s| s.kind.staff() as u32).sum::<u32>();
         st.employed += self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind == BKind::Farmstead).map(|b| b.occ as u32).sum::<u32>();
+        let (mut cs, mut cw) = (0.0f32, 0.0f32);
+        for p in &self.plots {
+            if let Some(b) = p.building
+                && b.kind.zone() == Zone::Res
+            {
+                cs += b.occ as f32 * p.st.crime;
+                cw += b.occ as f32;
+            }
+        }
+        st.crime = if cw > 0.0 { cs / cw } else { 0.0 };
         // Demand: homes by people looking, shops and mills by what growth
         // would build.
         let pop = st.pop as f32;
@@ -1058,7 +1098,11 @@ impl Game {
                 if b.kind.zone() == Zone::Res && b.occ > 0 {
                     l += &format!(", {} working ({} drive, {:.0} min)", s.employed, s.cars, s.commute);
                 }
-                if b.abandoned {
+                if b.fire > 0 {
+                    l += ", ON FIRE";
+                } else if b.ruin {
+                    l += ", burned out";
+                } else if b.abandoned {
                     l += ", abandoned";
                 }
                 match self.level_blocker(k) {
@@ -1084,7 +1128,19 @@ impl Game {
                 s.school,
                 s.health,
                 s.park,
-                if s.pollution > 0.05 { format!(", pollution {:.2}", s.pollution) } else { String::new() }
+                {
+                    let mut x = String::new();
+                    if s.pollution > 0.05 {
+                        x += &format!(", pollution {:.2}", s.pollution);
+                    }
+                    if s.crime > 0.02 {
+                        x += &format!(", crime {:.0}%", s.crime * 100.0);
+                    }
+                    if p.building.is_some() {
+                        x += &format!(", fire risk {:.1}% a year", self.fire_risk(k) * 100.0);
+                    }
+                    x
+                }
             );
         }
         out

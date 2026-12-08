@@ -143,13 +143,14 @@ impl Search {
         if ta <= tb { (ta, true) } else { (tb, false) }
     }
 
-    /// The segments a trip to `node` by `mode` went along, last first.
-    pub fn trace(&self, g: &Graph, mut node: usize, mode: usize, mut f: impl FnMut(usize)) {
+    /// The segments a trip to `node` by `mode` went along, last first;
+    /// returns the node it set out from.
+    pub fn trace(&self, g: &Graph, mut node: usize, mode: usize, mut f: impl FnMut(usize)) -> usize {
         let mut guard = 0;
         loop {
             let s = self.prev[node * MODES + mode];
             if s == u32::MAX || guard > g.nodes {
-                break;
+                return node;
             }
             f(s as usize);
             let (a, b) = g.ends[s as usize];

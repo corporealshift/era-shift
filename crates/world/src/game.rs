@@ -24,6 +24,9 @@ pub struct Game {
     pub services: Vec<crate::services::Site>,
     #[serde(default)]
     pub town: crate::sim::Town,
+    /// News for the player, oldest first.
+    #[serde(default)]
+    pub log: Vec<String>,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -44,7 +47,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new() };
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
@@ -58,6 +61,19 @@ impl Game {
         }
         g.refresh_plots();
         g
+    }
+
+    /// Tell the player something.
+    pub fn say(&mut self, msg: &str) {
+        self.log.push(msg.to_string());
+        if self.log.len() > 60 {
+            self.log.remove(0);
+        }
+    }
+
+    /// Where a point lies, for messages (valley coordinates).
+    pub fn place_name(p: crate::geom::P) -> String {
+        format!("({:.0}, {:.0})", p[0] - crate::OX, p[1] - crate::OY)
     }
 
     pub fn year(&self) -> i32 {

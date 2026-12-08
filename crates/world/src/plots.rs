@@ -96,6 +96,16 @@ pub struct Building {
     pub streak: u32,
     #[serde(default)]
     pub abandoned: bool,
+    /// Months it has been burning (0: not on fire).
+    #[serde(default)]
+    pub fire: u8,
+    /// Burned out: a roofless shell until it is cleared.
+    #[serde(default)]
+    pub ruin: bool,
+    /// The fire station (site index) whose crew answered its last fire,
+    /// and the months they took to come.
+    #[serde(default)]
+    pub crew: Option<(u32, u8)>,
 }
 
 fn one() -> f32 {
@@ -155,7 +165,7 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false }
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None }
     }
     /// Room at its level (merged: a villa holds 1.3 houses, others two
     /// plots' worth and a quarter more).
@@ -180,6 +190,7 @@ impl Building {
 
 /// What the month's sums found for a plot (kept with the save).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PlotState {
     /// Joined by road to the way into the valley.
     pub linked: bool,
@@ -197,6 +208,11 @@ pub struct PlotState {
     pub school: f32,
     pub health: f32,
     pub park: f32,
+    /// Crime here (a stock that grows and fades), and as felt around.
+    pub crime_level: f32,
+    pub crime: f32,
+    /// Months the plot stays charred after a fire (24 for a ruin).
+    pub burn: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

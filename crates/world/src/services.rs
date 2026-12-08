@@ -147,6 +147,9 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
 /// Where a service would stand, fronting the road nearest p: (site,
 /// cost) or why not.
 pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
+    if let Some(why) = g.service_locked(kind) {
+        return Err(why);
+    }
     let (site, _) = site_at(&g.net, kind, p)?;
     let (corners, w) = (site.corners, kind.width());
     let c = site.centre();
@@ -223,6 +226,7 @@ mod tests {
         g.money = 1e6;
         g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false);
         let before = g.plots.len();
+        g.year_set(1900);
         g.build_service(Service::School, [25.0, 21.2]).unwrap();
         let s = g.services[0].clone();
         assert!((s.centre()[1] - 21.0).abs() < 0.01 && (s.centre()[0] - 25.0).abs() < 0.01, "{:?}", s.centre());

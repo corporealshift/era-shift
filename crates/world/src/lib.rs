@@ -5,6 +5,7 @@ pub mod era;
 pub mod game;
 pub mod geom;
 pub mod ground;
+pub mod hazards;
 pub mod mapgen;
 pub mod net;
 pub mod plots;

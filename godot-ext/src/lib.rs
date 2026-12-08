@@ -641,6 +641,9 @@ pub struct EraCity {
     variants: Option<u8>,
     /// `--tour`: seconds into a scripted camera flight (for recording video).
     tour: Option<f32>,
+    // The camera as drawn (target, yaw, pitch, distance), easing towards
+    // the fields the controls set.
+    cam_shown: Option<(Vector3, f32, f32, f32)>,
     /// Road tool draws raised roads (Page Up / Page Down).
     elevated: bool,
     ui_root: Option<Gd<Control>>,
@@ -782,6 +785,7 @@ impl INode3D for EraCity {
             tour_speed: 1,
             variants: None,
             tour: None,
+            cam_shown: None,
             elevated: false,
             ui_root: None,
             offer_panel: None,
@@ -1212,6 +1216,7 @@ impl INode3D for EraCity {
         self.poll_ui();
         self.camera_keys(dt);
         self.tour_step(dt);
+        self.place_camera(dt);
         self.step(dt);
         if self.speed > 0 && self.world.collapsed.is_none() || self.traffic.vehicles.is_empty() {
             self.traffic.update(&self.world, if self.speed > 0 { dt } else { 0.0 });
@@ -2470,14 +2475,27 @@ impl EraCity {
         }
         self.target.x = self.target.x.clamp(0.0, W as f32);
         self.target.z = self.target.z.clamp(0.0, H as f32);
-        let off = Vector3::new(
-            self.dist * self.pitch.cos() * self.yaw.sin(),
-            self.dist * self.pitch.sin(),
-            self.dist * self.pitch.cos() * self.yaw.cos(),
-        );
-        let (target, pos) = (self.target, self.target + off);
+    }
+
+    /// Move the camera towards where the controls put it: zoom, pan and
+    /// turn ease in over about a tenth of a second instead of jumping.
+    /// Scripted views (tours, shots, the selftest) snap.
+    fn place_camera(&mut self, dt: f32) {
+        let goal = (self.target, self.yaw, self.pitch, self.dist);
+        let snap = self.tour.is_some() || self.shot.is_some() || self.selftest.is_some();
+        let (target, yaw, pitch, dist) = match self.cam_shown {
+            Some((t, y, p, d)) if !snap => {
+                let k = 1.0 - (-dt * 14.0).exp();
+                // Zoom eases in log space, so each wheel notch feels the same.
+                let d = (d.ln() + (goal.3.ln() - d.ln()) * k).exp();
+                (t + (goal.0 - t) * k, y + (goal.1 - y) * k, p + (goal.2 - p) * k, d)
+            }
+            _ => goal,
+        };
+        self.cam_shown = Some((target, yaw, pitch, dist));
+        let off = Vector3::new(dist * pitch.cos() * yaw.sin(), dist * pitch.sin(), dist * pitch.cos() * yaw.cos());
         if let Some(cam) = self.camera.as_mut() {
-            cam.look_at_from_position(pos, target);
+            cam.look_at_from_position(target + off, target);
         }
     }
 

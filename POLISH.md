@@ -14,10 +14,6 @@ jitter.
 
 Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
-1. **Viaduct approach bend.** Seen side-on, a concrete viaduct's last
-   span still drops steeply onto the approach ramp, leaving a bend where
-   they meet (seed 12 with --bridges, looking along the river near
-   valley 46,22).
 2. **Iron truss ends.** The truss steps down to the road but leaves a
    couple of loose diagonal struts at its end.
 3. **Timeline extras.** Click a decade's picture to see that decade's
@@ -28,6 +24,11 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Viaduct approach bend** (shots 191-192). The deck between a ramp
+  tile and the next now climbs at one even grade over both, and the
+  profile is a smooth curve through the tile edges, so it rounds over at
+  the top and eases onto the road at its foot. Drawing only: deck
+  heights in the sim are unchanged.
 - **Upbeat music** (Kyle: "the music should be more upbeat. it's a
   bit...lacking"; samples 190 beside the old 171). Each era keeps its
   period but plays an upbeat version, with drums (all synthesized: kick,

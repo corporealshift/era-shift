@@ -219,35 +219,81 @@ pub fn tile_corners(w: &World, i: usize) -> (f32, f32) {
     )
 }
 
+/// The tile next to `i` in direction (dx, dz), if on the map.
+fn step(i: usize, dx: i32, dz: i32) -> Option<usize> {
+    let (nx, nz) = ((i % W) as i32 + dx, (i / W) as i32 + dz);
+    (nx >= 0 && nz >= 0 && nx < W as i32 && nz < H as i32).then(|| nz as usize * W + nx as usize)
+}
+
+/// Height of deck tile i's edge toward (dx, dz) before any ramp is evened
+/// out: halfway to a neighbouring deck, the ground where it lands on a road,
+/// its own height where no road goes on.
+fn plain_edge(w: &World, i: usize, dx: i32, dz: i32) -> f32 {
+    let d = w.tiles[i].deck.unwrap_or(0.0);
+    let Some(j) = step(i, dx, dz) else { return d };
+    let u = &w.tiles[j];
+    if !u.kind.is_road() {
+        return d;
+    }
+    match u.deck {
+        Some(dj) => 0.5 * (d + dj),
+        None => {
+            let (cx, cz) = ((i % W) as f32 + 0.5, (i / W) as f32 + 0.5);
+            ground_y(w, cx + 0.5 * dx as f32, cz + 0.5 * dz as f32)
+        }
+    }
+}
+
+/// Whether deck tile i's edge toward (dx, dz) comes down onto a road on
+/// the ground.
+fn lands(w: &World, i: usize, dx: i32, dz: i32) -> bool {
+    step(i, dx, dz).is_some_and(|j| w.tiles[j].kind.is_road() && w.tiles[j].deck.is_none())
+}
+
+/// Height of deck tile i's edge toward (dx, dz). The deck between a ramp
+/// tile (one that lands on the ground) and the next climbs at one even
+/// grade over both tiles, so the ramp doesn't rear up in its first tile and
+/// level off at once.
+fn deck_edge(w: &World, i: usize, dx: i32, dz: i32) -> f32 {
+    let Some(j) = step(i, dx, dz).filter(|&j| w.tiles[j].kind.is_road() && w.tiles[j].deck.is_some()) else {
+        return plain_edge(w, i, dx, dz);
+    };
+    let (li, lj) = (lands(w, i, -dx, -dz), lands(w, j, dx, dz));
+    match (li, lj) {
+        (true, false) => 0.5 * (plain_edge(w, i, -dx, -dz) + plain_edge(w, j, dx, dz)),
+        (false, true) => 0.5 * (plain_edge(w, j, dx, dz) + plain_edge(w, i, -dx, -dz)),
+        _ => plain_edge(w, i, dx, dz),
+    }
+}
+
+/// Height of the deck along one axis of tile i at u in -1..1 (edge to
+/// edge): a smooth curve through the edge heights, sloped at each edge as
+/// the edges either side of it are, so the deck rounds over the top of a
+/// ramp and eases onto the road at its foot instead of bending.
+fn deck_along(w: &World, i: usize, dx: i32, dz: i32, u: f32) -> f32 {
+    let (h0, h1) = (deck_edge(w, i, -dx, -dz), deck_edge(w, i, dx, dz));
+    // The edges one tile further out each way (flat where the deck stops).
+    let beyond = |sx: i32, sz: i32, near: f32| -> f32 {
+        match step(i, sx, sz).filter(|&j| w.tiles[j].kind.is_road() && w.tiles[j].deck.is_some()) {
+            Some(j) => deck_edge(w, j, sx, sz),
+            None => near,
+        }
+    };
+    let (hm, hp) = (beyond(-dx, -dz, h0), beyond(dx, dz, h1));
+    let (m0, m1) = (0.5 * (h1 - hm), 0.5 * (hp - h0));
+    let t = 0.5 * (u.clamp(-1.0, 1.0) + 1.0);
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * h0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * h1 + (t3 - t2) * m1
+}
+
 /// Height of a raised road's surface at (x, z) on deck tile i: level with
 /// its neighbours' decks at shared edges, meeting the ground where a ramp
 /// lands, flat toward sides with no road.
 pub fn deck_y(w: &World, i: usize, x: f32, z: f32) -> f32 {
     let d = w.tiles[i].deck.unwrap_or(0.0);
     let (cx, cz) = ((i % W) as f32 + 0.5, (i / W) as f32 + 0.5);
-    let edge = |dx: i32, dz: i32| -> f32 {
-        let (nx, nz) = ((i % W) as i32 + dx, (i / W) as i32 + dz);
-        if nx < 0 || nz < 0 || nx >= W as i32 || nz >= H as i32 {
-            return d;
-        }
-        let j = nz as usize * W + nx as usize;
-        let u = &w.tiles[j];
-        if !u.kind.is_road() {
-            return d;
-        }
-        match u.deck {
-            Some(dj) => 0.5 * (d + dj),
-            None => ground_y(w, cx + 0.5 * dx as f32, cz + 0.5 * dz as f32),
-        }
-    };
-    // Straight from edge to edge (not through the centre), so a ramp tile
-    // climbs evenly from the road it lands on instead of kinking in its
-    // middle.
-    let (u, v) = (((x - cx) * 2.0).clamp(-1.0, 1.0), ((z - cz) * 2.0).clamp(-1.0, 1.0));
-    let line = |a: f32, b: f32, t: f32| a + (b - a) * 0.5 * (t + 1.0);
-    let hx = line(edge(-1, 0), edge(1, 0), u);
-    let hz = line(edge(0, -1), edge(0, 1), v);
-    hx + hz - d
+    let (u, v) = ((x - cx) * 2.0, (z - cz) * 2.0);
+    deck_along(w, i, 1, 0, u) + deck_along(w, i, 0, 1, v) - d
 }
 
 /// Height of a raised railway's track at (x, z) on tile i, as `deck_y` for

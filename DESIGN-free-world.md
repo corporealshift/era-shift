@@ -102,7 +102,7 @@ tiles did in v1)".
 
 New design calls go back to Kyle as questions.
 
-## Milestone D: porting plan (8 Dec 2026, not started in code)
+## Milestone D: porting plan (8 Dec 2026, done)
 
 Port the tile sim's core (crates/sim/src/lib.rs commute, lot_numbers,
 migration, arrivals, growth, levels, aging; services.rs compute_services;
@@ -134,3 +134,43 @@ the way graph, replacing the stand-in `grow.rs`:
   stations/depots exist (E); the valley rect stands in for owned land.
 - Traffic drawing: spawn weighted by segment volume. HUD: population, jobs,
   unemployment, tax, demand meters; plot hover info with level blockers.
+
+## Milestone E: porting plan (8 Dec 2026)
+
+Kyle accepted D's stand-ins ("Yes to all, go on E"); E replaces each with
+the real system. Port the rest of the tile game in steps, each committed
+and playable, in this order:
+
+1. **Crime and fires** (services.rs update_crime, ignition, fire_month,
+   dispatch): crime as a stock per building, spreading between buildings
+   within 2 units; fires start by the tile odds (winter worse), crews come
+   from the nearest staffed fire station by road, fires spread to
+   buildings within about 1.5 units (2 across a narrow street, never
+   across wide roads or the railway), ruins stand two years. Fire stations
+   unlock at 150 mill jobs or after a blaze. A town log for news.
+2. **Stations, depots and freight** (rail_reach, freight): a depot is a
+   service on the railway beside a road; mills need freight by depot (or
+   lorries) instead of the 6-unit stand-in; passengers board at depots.
+3. **Streetcars** (Streetcar tool, transit mode in routing): track laid
+   along road segments from depots; a tram mode in the graph; homes on a
+   line in the horse age get the tile bonus.
+4. **Parking**: a plot use (zoning tool) that serves plots within the tile
+   radius; replaces the stand-in so car-obsolete kinds get the full motor
+   age penalty without it.
+5. **Water and sewers, floods and levees** (water.rs, sewers.rs,
+   floods.rs): mains and sewers along road segments from a waterworks or
+   sewage works within reach; foul water and epidemics; the floodplain as
+   ground below a height near the river; spring floods; levees as a way
+   kind along the bank.
+6. **Farms and food** (farms.rs): farm plots as fields with crops, the
+   grain elevator, food share.
+7. **Land** (land.rs): buy big squares as now in the tile game; upkeep and
+   building only on owned land (replaces the valley stand-in).
+8. **The later eras** (density.rs, merge.rs successors, modern.rs, wear.rs,
+   malls.rs): apartments, townhouses, garden apartments, towers, offices,
+   renewal and restyling; surfaces and paving, wear and repair, keeping up
+   with the times; malls and town centres.
+9. **Events, offers, finance and records** (events.rs, finance.rs bonds
+   and insolvency, reports.rs, college, port): landmarks by offer, the era
+   title cards, the timeline and reports.
+10. **Overlays and the minimap** for the free world.

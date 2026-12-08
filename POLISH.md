@@ -42,16 +42,17 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
   a lounge piece with vibraphone 1945-69, synth pads and arpeggio
   1970-99, an airy pad with piano and bells from 2000. Sound: real
   birdsong (four kinds of song) by day, crickets on summer
-  nights, none of either under snow; a crowd murmur in place of the
-  noise band; carriages trot past and cars pass and pan across instead
-  of a steady hum; a klaxon before 1935; a town clock at 9, 12, 3 and 6;
+  nights, none of either under snow; carriages trot past and cars
+  pass and pan across (an engine note) instead of a steady hum; a klaxon before 1935; a town clock at 9, 12, 3 and 6;
   a woody click, mallet blows for building, falling rubble for
   bulldozing, a soft "no", coins, marimba and tubular bells; a reverb
   over it all. The menu has a switch and a volume slider for each,
   saved in ~/.config/era-shift/settings.txt; F8 sound, Shift+F8 music.
   Music is off in scripted screenshots. Costs under 4% of one core.
   Wind was tried and taken out again (Kyle: "the wind is bizarre. that
-  should go").
+  should go"), and with it every steady bed of filtered noise (crowd
+  murmur, traffic rumble, tyre and wheel hiss), which sounded like wind
+  too: between sounds the town is now quiet.
 - **Benches face the street** (Kyle: "close to buildings back to
   buildings"; screenshots 168-170). Street benches moved from the kerb
   to the back of the pavement and turned round, so they sit against the

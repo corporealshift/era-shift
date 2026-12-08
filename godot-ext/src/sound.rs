@@ -3,12 +3,11 @@
 //! reverb. Plain Rust with no Godot types, so it can be tested; `lib.rs`
 //! pushes its frames into an `AudioStreamGenerator`.
 //!
-//! The bed: birdsong by day and
-//! crickets on summer nights (neither in winter); the murmur of a crowd as
-//! the town grows; carriages trotting past in the rail era and cars passing
-//! later, with a low traffic rumble and the odd horn (a klaxon before
-//! 1935); a town clock now and then; a steam whistle from the railway; the
-//! roar of a fire.
+//! The bed: birdsong by day and crickets on summer nights (neither in
+//! winter); carriages trotting past in the rail era and cars passing later,
+//! and the odd horn (a klaxon before 1935); a town clock now and then; a
+//! steam whistle from the railway; the roar of a fire. No steady noise
+//! beds (wind, murmur, traffic rumble): filtered noise reads as wind.
 
 use crate::dsp::{Lp, Reverb, Rng, Svf, sin1};
 pub use crate::dsp::RATE;
@@ -76,6 +75,7 @@ struct Pass {
     car: bool,
     next_clop: f32,
     clop_hi: bool,
+    phase: f32,
 }
 
 /// One bird's song: a run of syllables.
@@ -91,12 +91,9 @@ pub struct Synth {
     pub amb: Ambience,
     smooth: Ambience,
     voices: Vec<Voice>,
-    murmur: [(Svf, f32, f32, f32); 3], // (filter, formant, syllable env, syllable phase)
-    rumble: Svf,
     roar: Lp,
     crackle: Lp,
     passes: Vec<Pass>,
-    pass_f: [Svf; 2],
     clop_f: Svf,
     clop_env: f32,
     clop_fc: f32,
@@ -129,12 +126,9 @@ impl Synth {
             amb: Ambience::default(),
             smooth: Ambience::default(),
             voices: Vec::new(),
-            murmur: [(Svf::default(), 600.0, 0.0, 0.0), (Svf::default(), 900.0, 0.0, 0.3), (Svf::default(), 1300.0, 0.0, 0.6)],
-            rumble: Svf::default(),
             roar: Lp::default(),
             crackle: Lp::default(),
             passes: Vec::new(),
-            pass_f: [Svf::default(); 2],
             clop_f: Svf::default(),
             clop_env: 0.0,
             clop_fc: 1000.0,
@@ -255,36 +249,6 @@ impl Synth {
         let (mut l, mut r) = (0.0f32, 0.0f32);
         let mut send = 0.0f32;
 
-        // Crowd murmur: three far-off voices, each a formant of noise that
-        // comes and goes in syllables; quieter at night.
-        let crowd = 0.5 * s.town * detail * (0.3 + 0.7 * day);
-        if crowd > 0.002 {
-            let mut m = 0.0;
-            for i in 0..3 {
-                let n = self.rng.noise();
-                let r01 = self.rng.unit();
-                let v = &mut self.murmur[i];
-                v.3 += dt * (3.0 + 1.5 * i as f32);
-                if v.3 >= 1.0 {
-                    v.3 -= 1.0;
-                    v.2 = if r01 < 0.7 { 0.4 + 0.6 * r01 } else { 0.0 };
-                    v.1 = (v.1 * (0.85 + 0.3 * r01)).clamp(350.0, 1700.0);
-                }
-                let env = v.2 * sin1(v.3 * 0.5).max(0.0);
-                m += v.0.run(n, v.1, 3.0).1 * env;
-            }
-            l += m * crowd * 0.5;
-            r += m * crowd * 0.45;
-        }
-
-        // Traffic rumble: low noise, rising with cars.
-        let n = self.noise();
-        // (a band, not a sub-bass: small speakers can't play it and it
-        // only muddies headphones), and less of it at night.
-        let rumble = self.rumble.run(n, 150.0, 0.9).1 * 0.5 * s.cars * s.town.max(0.2) * detail * (0.35 + 0.65 * day);
-        l += rumble;
-        r += rumble;
-
         // Things passing: carriages in the rail era, cars later.
         self.next_pass -= dt;
         if self.next_pass <= 0.0 {
@@ -294,29 +258,32 @@ impl Synth {
                 let car = self.rand01() < s.cars / (s.cars + s.horses + 0.001);
                 let dir = if self.rand01() < 0.5 { 1.0 } else { -1.0 };
                 let len = if car { 2.5 + 2.0 * self.rand01() } else { 4.0 + 2.0 * self.rand01() };
-                self.passes.push(Pass { t: 0.0, len, dir, car, next_clop: 0.0, clop_hi: false });
+                self.passes.push(Pass { t: 0.0, len, dir, car, next_clop: 0.0, clop_hi: false, phase: 0.0 });
             }
         }
         let mut clop: Option<(f32, f32)> = None;
         let mut pass_out = (0.0f32, 0.0f32);
-        for (i, p) in self.passes.iter_mut().enumerate() {
+        for p in self.passes.iter_mut() {
             p.t += dt;
             let x = p.t / p.len;
             let env = (x * std::f32::consts::PI).sin().max(0.0).powi(2);
             let pan = p.dir * (2.0 * x - 1.0);
-            let n = self.rng.noise();
             let v = if p.car {
-                // Tyre and engine noise, the pitch dropping as it goes by.
-                self.pass_f[i % 2].run(n, 700.0 - 300.0 * x, 1.2).1 * env * 0.5
+                // An engine note dropping in pitch as it goes by. (No
+                // tyre or traffic noise: filtered noise reads as wind.)
+                let f = 95.0 * (1.0 + 0.06 * (1.0 - 2.0 * x).clamp(-1.0, 1.0));
+                p.phase += f / RATE;
+                let eng = sin1(p.phase) + 0.5 * sin1(2.0 * p.phase) + 0.25 * sin1(3.0 * p.phase);
+                eng * 0.14 * env
             } else {
-                // Hooves at a trot, louder as it comes near, over the wheels.
+                // Hooves at a trot, louder as it comes near.
                 p.next_clop -= dt;
                 if p.next_clop <= 0.0 {
                     p.next_clop = if p.clop_hi { 0.21 } else { 0.11 };
                     p.clop_hi = !p.clop_hi;
                     clop = Some((env.max(0.12), if p.clop_hi { 1250.0 } else { 950.0 }));
                 }
-                self.pass_f[i % 2].run(n, 180.0, 0.8).1 * env * 0.3
+                0.0
             };
             pass_out.0 += v * (0.5 - 0.4 * pan);
             pass_out.1 += v * (0.5 + 0.4 * pan);

@@ -11,6 +11,10 @@ pub struct Mesh {
     pub normals: Vec<V3>,
     pub colors: Vec<Rgba>,
     pub indices: Vec<u32>,
+    /// Paint for fascia boards (None: cream).
+    pub trim: Option<Rgba>,
+    /// Shutter colour beside windows of small buildings (None: no shutters).
+    pub shutters: Option<Rgba>,
 }
 
 pub fn sub(a: V3, b: V3) -> V3 {
@@ -346,7 +350,7 @@ impl Mesh {
             return;
         }
         let t = 0.012;
-        let board = [0.88, 0.86, 0.80, 1.0];
+        let board = self.trim.unwrap_or([0.88, 0.86, 0.80, 1.0]);
         self.quad_out([a[0], a[1] - t, a[2]], [b[0], b[1] - t, b[2]], b, a, board, inside);
         // A gutter along the bottom of the board, just proud of it.
         let mid = [0.5 * (a[0] + b[0]), 0.0, 0.5 * (a[2] + b[2])];
@@ -678,6 +682,17 @@ impl Mesh {
                             self.quad_out(p(ua, ya, d), p(ub, ya, d), p(ub, yb, d), p(ua, yb, d), frame, inside);
                         }
                         let sill = [0.70, 0.67, 0.60, 1.0];
+                        // Shutters either side on a small building.
+                        if let Some(sc) = self.shutters.filter(|_| floors <= 3 && n <= 4) {
+                            let sw = (u1 - u0) * 0.42;
+                            for (a, b) in [(u0 - sw - fw * 0.3, u0 - fw * 0.3), (u1 + fw * 0.3, u1 + sw + fw * 0.3)] {
+                                self.quad_out(p(a, wy0, d), p(b, wy0, d), p(b, wy1, d), p(a, wy1, d), sc, inside);
+                                // a rail across each, darker
+                                let rc = [sc[0] * 0.7, sc[1] * 0.7, sc[2] * 0.7, 1.0];
+                                let ym = 0.5 * (wy0 + wy1);
+                                self.quad_out(p(a, ym - fw * 0.3, d + 0.001), p(b, ym - fw * 0.3, d + 0.001), p(b, ym + fw * 0.3, d + 0.001), p(a, ym + fw * 0.3, d + 0.001), rc, inside);
+                            }
+                        }
                         // A lintel over the window.
                         let (la, lb) = (u0 - fw * 0.8, u1 + fw * 0.8);
                         let (ly0, ly1) = (wy1 + fw * 0.4, wy1 + fw * 1.5);

@@ -274,6 +274,23 @@ impl Model {
 
     pub fn build(self) -> Mesh {
         let mut m = Mesh::new();
+        // Houses: trim paint and shutters vary by variant.
+        let house = match self {
+            Model::Detached(v, _) | Model::Cottage(v, _) | Model::Rowhouse(v, _) => Some((v, 0u8)),
+            Model::House(s, v, _) | Model::Townhouse(s, v, _) => Some((v, s.wrapping_add(3))),
+            Model::Wide(7, v, _) => Some((v, 9)),
+            _ => None,
+        };
+        if let Some((v, k)) = house {
+            const TRIM: [Rgba; 5] = [[0.93, 0.92, 0.88, 1.0], [0.20, 0.33, 0.24, 1.0], [0.38, 0.26, 0.17, 1.0], [0.14, 0.14, 0.15, 1.0], [0.88, 0.86, 0.80, 1.0]];
+            const SHUTTERS: [Rgba; 4] = [[0.17, 0.30, 0.20, 1.0], [0.12, 0.12, 0.13, 1.0], [0.16, 0.21, 0.34, 1.0], [0.45, 0.17, 0.14, 1.0]];
+            let h = (v as usize).wrapping_mul(7) + k as usize * 3;
+            m.trim = Some(TRIM[h % 5]);
+            // About half of houses have shutters.
+            if (h / 2) % 2 == 0 {
+                m.shutters = Some(SHUTTERS[(h / 4) % 4]);
+            }
+        }
         match self {
             Model::Rowhouse(v, l) => rowhouse(&mut m, v, l),
             Model::Tenement(v, l) => tenement(&mut m, v, l),

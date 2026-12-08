@@ -452,6 +452,23 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: more detail in the buildings (8 Dec 2026)
+
+Kyle: "more detail in the models", "mostly the buildings. vehicles and
+people are fine". Detail added in the shared mesh helpers, so every era
+picks it up:
+
+- `windows`: a stone lintel over each window; a stone plinth round any
+  windowed box standing on the ground.
+- `door`: a painted frame, a fanlight, a step (kept on the lot) and a knob.
+- `gable` and `hip`: a white fascia board and a grey gutter along each
+  eave (gutters left off at the lot edge).
+- `cuboid`: tar roofs, and plain grey flat roofs of standing buildings,
+  get a coping, a hatch, and on bigger roofs two plant boxes and a vent.
+- `--gallery` now shows July (or `--month M`).
+- Selftest frame rate 140 -> 130 fps from the extra geometry.
+- Screenshots 134-139.
+
 ## Done: more building variety (8 Dec 2026)
 
 Kyle: "more graphics improvement. more building variety".

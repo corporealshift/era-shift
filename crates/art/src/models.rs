@@ -427,6 +427,21 @@ fn v(x: f32, y: f32, z: f32) -> V3 {
 /// A door on the front (+Z) face of a wall at z.
 fn door(m: &mut Mesh, cx: f32, z: f32, w: f32, h: f32, color: Rgba) {
     let e = 0.007;
+    if h >= 0.09 && w <= 0.12 {
+        // A frame, a fanlight over the door and a step in front.
+        let f = 0.012;
+        let frame = [0.86, 0.84, 0.78, 1.0];
+        let back = v(cx, h / 2.0, z - 1.0);
+        for (a, b, y0, y1) in [(cx - w / 2.0 - f, cx - w / 2.0, 0.0, h + f), (cx + w / 2.0, cx + w / 2.0 + f, 0.0, h + f), (cx - w / 2.0 - f, cx + w / 2.0 + f, h, h + f), (cx - w / 2.0 - f, cx + w / 2.0 + f, h + f + 0.022, h + 2.0 * f + 0.022)] {
+            m.quad_out(v(a, y0, z + e + 0.002), v(b, y0, z + e + 0.002), v(b, y1, z + e + 0.002), v(a, y1, z + e + 0.002), frame, back);
+        }
+        m.quad_out(v(cx - w / 2.0, h + f, z + e), v(cx + w / 2.0, h + f, z + e), v(cx + w / 2.0, h + f + 0.022, z + e), v(cx - w / 2.0, h + f + 0.022, z + e), WINDOW, back);
+        let depth = 0.035f32.min(0.495 - z);
+        if depth > 0.01 {
+            m.block(v(cx - w * 0.7, 0.0, z), v(cx + w * 0.7, 0.014, z + depth), [0.66, 0.64, 0.6, 1.0]);
+        }
+        m.block(v(cx + w * 0.28, h * 0.45, z + e), v(cx + w * 0.36, h * 0.5, z + e + 0.008), [0.80, 0.68, 0.30, 1.0]); // knob
+    }
     m.quad_out(
         v(cx - w / 2.0, 0.0, z + e),
         v(cx + w / 2.0, 0.0, z + e),

@@ -244,6 +244,11 @@ impl Mesh {
     pub fn cuboid(&mut self, min: V3, max: V3, side: Rgba, top: Rgba) {
         let [x0, y0, z0] = min;
         let [x1, y1, z1] = max;
+        // Tar roofs, and the plain grey flat roofs of standing buildings.
+        let grey_roof = y0.abs() < 0.005 && top != side && (top[0] - top[2]).abs() < 0.04 && (top[0] - top[1]).abs() < 0.04 && (0.35..0.62).contains(&top[0]);
+        if (code_of(top) == mat::TARROOF || grey_roof) && y1 - y0 >= 0.12 && x1 - x0 >= 0.14 && z1 - z0 >= 0.14 {
+            self.flat_roof_detail(min, max, side);
+        }
         let c = scale(add(min, max), 0.5);
         self.quad_out(
             [x0, y1, z0],
@@ -318,6 +323,8 @@ impl Mesh {
             self.quad_out([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], [x1 + o, y + h, zm], [x0 - o, y + h, zm], roof, inside);
             self.tri_out([x0, y, z0], [x0, y, z1], [x0, y + h, zm], wall, inside);
             self.tri_out([x1, y, z0], [x1, y, z1], [x1, y + h, zm], wall, inside);
+            self.fascia([x0 - o, ye, z1 + o], [x1 + o, ye, z1 + o], inside);
+            self.fascia([x0 - o, ye, z0 - o], [x1 + o, ye, z0 - o], inside);
             self.beam([x0 - o, y + h + 0.003, zm], [x1 + o, y + h + 0.003, zm], 0.007, ridge);
         } else {
             let xm = 0.5 * (x0 + x1);
@@ -326,14 +333,45 @@ impl Mesh {
             self.quad_out([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], [xm, y + h, z1 + o], [xm, y + h, z0 - o], roof, inside);
             self.tri_out([x0, y, z0], [x1, y, z0], [xm, y + h, z0], wall, inside);
             self.tri_out([x0, y, z1], [x1, y, z1], [xm, y + h, z1], wall, inside);
+            self.fascia([x1 + o, ye, z0 - o], [x1 + o, ye, z1 + o], inside);
+            self.fascia([x0 - o, ye, z0 - o], [x0 - o, ye, z1 + o], inside);
             self.beam([xm, y + h + 0.003, z0 - o], [xm, y + h + 0.003, z1 + o], 0.007, ridge);
         }
+    }
+
+    /// A painted fascia board under an eave, from a to b (level), facing
+    /// away from `inside`.
+    fn fascia(&mut self, a: V3, b: V3, inside: V3) {
+        if (a[0] - b[0]).abs() + (a[2] - b[2]).abs() < 0.08 {
+            return;
+        }
+        let t = 0.012;
+        let board = [0.88, 0.86, 0.80, 1.0];
+        self.quad_out([a[0], a[1] - t, a[2]], [b[0], b[1] - t, b[2]], b, a, board, inside);
+        // A gutter along the bottom of the board, just proud of it.
+        let mid = [0.5 * (a[0] + b[0]), 0.0, 0.5 * (a[2] + b[2])];
+        let (ox, oz) = (mid[0] - inside[0], mid[2] - inside[2]);
+        let along_x = (a[0] - b[0]).abs() > (a[2] - b[2]).abs();
+        let out = if along_x { [0.0, oz.signum() * 0.004] } else { [ox.signum() * 0.004, 0.0] };
+        let g = [0.42, 0.42, 0.44, 1.0];
+        let y = a[1] - t + 0.002;
+        if [a[0], a[2], b[0], b[2]].iter().any(|c| c.abs() > 0.485) {
+            return;
+        }
+        self.beam([a[0] + out[0], y, a[2] + out[1]], [b[0] + out[0], y, b[2] + out[1]], 0.006, g);
     }
 
     /// Hip roof: four slopes up to a short ridge.
     pub fn hip(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, roof: Rgba) {
         let (dx, dz) = (x1 - x0, z1 - z0);
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
+        if dx < 1.2 && dz < 1.2 && h > 0.02 {
+            let o = 0.004f32.min(0.5 - x0.abs().max(x1.abs()).max(z0.abs()).max(z1.abs())).max(0.0);
+            self.fascia([x0 - o, y, z1 + o], [x1 + o, y, z1 + o], inside);
+            self.fascia([x0 - o, y, z0 - o], [x1 + o, y, z0 - o], inside);
+            self.fascia([x0 - o, y, z0 - o], [x0 - o, y, z1 + o], inside);
+            self.fascia([x1 + o, y, z0 - o], [x1 + o, y, z1 + o], inside);
+        }
         let top = y + h;
         if dx >= dz {
             let i = dz * 0.5;
@@ -554,6 +592,31 @@ impl Mesh {
         }
     }
 
+    /// What sits on a flat tar roof: a coping round the parapet, and on a
+    /// big enough roof a hatch, plant boxes and a vent stack.
+    fn flat_roof_detail(&mut self, min: V3, max: V3, wall: Rgba) {
+        let [x0, _, z0] = min;
+        let [x1, y1, z1] = max;
+        let coping = [0.5 * wall[0] + 0.38, 0.5 * wall[1] + 0.37, 0.5 * wall[2] + 0.35, 1.0];
+        let (t, h) = (0.012, 0.018);
+        self.block([x0, y1, z0], [x1, y1 + h, z0 + t], coping);
+        self.block([x0, y1, z1 - t], [x1, y1 + h, z1], coping);
+        self.block([x0, y1, z0 + t], [x0 + t, y1 + h, z1 - t], coping);
+        self.block([x1 - t, y1, z0 + t], [x1, y1 + h, z1 - t], coping);
+        let (w, d) = (x1 - x0, z1 - z0);
+        let grey = [0.62, 0.63, 0.64, 1.0];
+        // A roof hatch near one corner.
+        let (hx, hz) = (x0 + 0.06 * w.min(1.0) + 0.03, z0 + 0.06 * d.min(1.0) + 0.03);
+        self.block([hx, y1, hz], [hx + 0.04, y1 + 0.025, hz + 0.04], [0.48, 0.46, 0.44, 1.0]);
+        if w >= 0.3 && d >= 0.25 {
+            // Plant: two boxes, and a vent stack.
+            let (cx, cz) = (x0 + w * 0.62, z0 + d * 0.55);
+            self.block([cx, y1, cz], [cx + 0.07, y1 + 0.04, cz + 0.05], grey);
+            self.block([cx + 0.09, y1, cz], [cx + 0.14, y1 + 0.035, cz + 0.05], grey);
+            self.block([x0 + w * 0.3, y1, z1 - 0.07], [x0 + w * 0.3 + 0.015, y1 + 0.06, z1 - 0.055], [0.30, 0.30, 0.32, 1.0]);
+        }
+    }
+
     /// A row of windows on the four walls of a box: `floors` storeys,
     /// `cols` windows per storey along X sides and `cols_z` along Z sides.
     pub fn windows(
@@ -570,6 +633,16 @@ impl Mesh {
         let fh = (y1 - y0) / floors as f32;
         let e = 0.006;
         let inside = scale(add(min, max), 0.5);
+        // A walled box standing on the ground gets a stone plinth.
+        if y0.abs() < 0.005 && fh > 0.08 {
+            let (ph, o) = ((fh * 0.16).min(0.03), 0.004);
+            let stone = [0.44, 0.42, 0.39, 1.0];
+            self.quad_out([x0 - o, 0.0, z1 + o], [x1 + o, 0.0, z1 + o], [x1 + o, ph, z1 + o], [x0 - o, ph, z1 + o], stone, inside);
+            self.quad_out([x0 - o, 0.0, z0 - o], [x1 + o, 0.0, z0 - o], [x1 + o, ph, z0 - o], [x0 - o, ph, z0 - o], stone, inside);
+            self.quad_out([x0 - o, 0.0, z0 - o], [x0 - o, 0.0, z1 + o], [x0 - o, ph, z1 + o], [x0 - o, ph, z0 - o], stone, inside);
+            self.quad_out([x1 + o, 0.0, z0 - o], [x1 + o, 0.0, z1 + o], [x1 + o, ph, z1 + o], [x1 + o, ph, z0 - o], stone, inside);
+            self.quad_out([x0 - o, ph, z0 - o], [x1 + o, ph, z0 - o], [x1 + o, ph, z1 + o], [x0 - o, ph, z1 + o], stone, scale(add(inside, [0.0, -10.0, 0.0]), 1.0));
+        }
         for f in 0..floors {
             let wy0 = y0 + fh * (f as f32 + 0.3);
             let wy1 = y0 + fh * (f as f32 + 0.75);
@@ -605,6 +678,10 @@ impl Mesh {
                             self.quad_out(p(ua, ya, d), p(ub, ya, d), p(ub, yb, d), p(ua, yb, d), frame, inside);
                         }
                         let sill = [0.70, 0.67, 0.60, 1.0];
+                        // A lintel over the window.
+                        let (la, lb) = (u0 - fw * 0.8, u1 + fw * 0.8);
+                        let (ly0, ly1) = (wy1 + fw * 0.4, wy1 + fw * 1.5);
+                        self.quad_out(p(la, ly0, d + 0.004), p(lb, ly0, d + 0.004), p(lb, ly1, d + 0.004), p(la, ly1, d + 0.004), sill, inside);
                         let (sa, sb, sy) = (u0 - fw, u1 + fw, wy0 - fw * 0.8);
                         self.quad_out(p(sa, sy, d + 0.008), p(sb, sy, d + 0.008), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);
                         self.quad_out(p(sa, wy0, 0.0), p(sb, wy0, 0.0), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);

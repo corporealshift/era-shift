@@ -1022,8 +1022,10 @@ impl INode3D for EraCity {
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(19.0, 0.8, 40.5), 0.15, 0.42, 13.0);
         }
         if args.iter().any(|a| a == "--gallery") {
-            // Every building at every level, on open land south of the railway.
+            // Every building at every level, on open land south of the railway
+            // (in July unless --month says otherwise).
             self.gallery = true;
+            self.world.month = arg("--month").and_then(|s| s.parse::<u32>().ok()).unwrap_or(7).clamp(1, 12) - 1;
             (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(23.0, 0.0, 44.0), 0.35, 0.55, 15.0);
         }
         if let Some(v) = arg("--view") {

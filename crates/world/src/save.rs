@@ -1,24 +1,24 @@
 //! Saving the free world: a header line naming the format and its version,
-//! then the map as gzipped JSON. Tile-game saves don't load (Kyle: old
+//! then the game (land, ways, money, date) as gzipped JSON. Tile-game saves don't load (Kyle: old
 //! saves may break), and these say so if the tile game is handed one.
 
-use crate::Map;
+use crate::game::Game;
 use std::io::{Read, Write};
 
 const MAGIC: &str = "ERA-SHIFT FREE WORLD";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
-impl Map {
+impl Game {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = format!("{MAGIC} {VERSION}\n").into_bytes();
-        let json = serde_json::to_vec(self).expect("the map serialises");
+        let json = serde_json::to_vec(self).expect("the game serialises");
         let mut z = flate2::write::GzEncoder::new(&mut out, flate2::Compression::new(6));
         z.write_all(&json).expect("writing to memory");
         z.finish().expect("writing to memory");
         out
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Map, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Game, String> {
         let nl = bytes.iter().position(|&b| b == b'\n').ok_or("not a free-world save")?;
         let head = std::str::from_utf8(&bytes[..nl]).map_err(|_| "not a free-world save")?;
         let version: u32 = head
@@ -36,14 +36,14 @@ impl Map {
 
 #[cfg(test)]
 mod tests {
-    use crate::Map;
+    use crate::game::Game;
 
     #[test]
-    fn a_map_saves_and_loads() {
-        let m = Map::new(7);
+    fn a_game_saves_and_loads() {
+        let m = Game::new(7);
         let b = m.encode();
         assert!(b.len() < 3_000_000, "{} bytes", b.len());
-        assert_eq!(Map::decode(&b).unwrap(), m);
-        assert!(Map::decode(b"ERA-SHIFT SAVE\n{}").unwrap_err().contains("tile-game"));
+        assert_eq!(Game::decode(&b).unwrap(), m);
+        assert!(Game::decode(b"ERA-SHIFT SAVE\n{}").unwrap_err().contains("tile-game"));
     }
 }

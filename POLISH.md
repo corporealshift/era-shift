@@ -33,6 +33,11 @@ Reviewed afresh on 8 Dec 2026 after the first list was finished.
 
 ## Done
 
+- **Benches face the street** (Kyle: "close to buildings back to
+  buildings"; screenshots 168-170). Street benches moved from the kerb
+  to the back of the pavement and turned round, so they sit against the
+  lot with their backs to it, looking out over the street. They were the
+  only benches with a back; the park's benches are backless.
 - **Signs end-on to the street** (Kyle: "shop signs should be
   perpendicular to the road, not parallel" and "the design can be
   improved on the earlier ones"; screenshots 162-167). Every style now

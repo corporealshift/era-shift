@@ -950,10 +950,12 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
                     0.0,
                 ));
             } else if r > 0.88 {
-                let yaw = d[0].atan2(d[2]);
+                // At the back of the pavement, its back to the building,
+                // looking out over the street.
+                let yaw = d[0].atan2(d[2]) + std::f32::consts::PI;
                 out.push(Instance::new(
                     Model::Prop(PROP_BENCH),
-                    add(kerb, scale(side, -0.1)),
+                    add(add(c, scale(d, 0.47)), scale(side, -0.1)),
                     yaw,
                 ));
             }

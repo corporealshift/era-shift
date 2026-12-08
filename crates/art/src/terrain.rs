@@ -1069,6 +1069,10 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
                     }
                 }
             }
+            Kind::Lot(_) if crate::scene::odd_parcel(w, i).is_some() => {
+                // Drawn on its lot's outline (`roadmesh::lots`).
+                m.flat(x0, z0, x1, z1, 0.0, tint(base));
+            }
             Kind::Lot(z) => {
                 m.flat(x0, z0, x1, z1, 0.0, tint(base));
                 if !w.built(i) && t.burn == 0 {
@@ -1478,6 +1482,7 @@ pub fn terrain(w: &World, ov: Overlay) -> Mesh {
             }
         }
     }
+    crate::roadmesh::lots(&mut m, w, ov);
     crate::roadmesh::roads(&mut m, w, ov);
     // Seabed under the water so the coast has depth
     m.flat(

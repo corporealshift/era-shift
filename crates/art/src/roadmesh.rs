@@ -70,6 +70,84 @@ fn face(m: &mut Mesh, a: (P, P), b: (P, P), o: f32, y0: f32, y1: f32, col: Rgba,
     m.quad_out(at(p0, y0), at(p1, y0), at(p1, y1), at(p0, y1), darken(col, 0.85), at(inside, 0.5 * (y0 + y1)));
 }
 
+/// The lots that aren't simply tiles (on curves, at angled corners):
+/// an empty one staked out in its zone's colour, a built one with its
+/// yard or pad, on its own outline.
+pub fn lots(m: &mut Mesh, w: &World, ov: Overlay) {
+    use era_sim::lots::clip;
+    let v0 = m.positions.len();
+    let i0 = m.indices.len();
+    for p in &w.parcels {
+        let i = p.tile;
+        let Kind::Lot(z) = w.tiles[i].kind else { continue };
+        if crate::scene::odd_parcel(w, i).is_none() {
+            continue;
+        }
+        let tint = |c: Rgba| -> Rgba {
+            match (ov, overlay::value(w, i, ov)) {
+                (Overlay::None, _) => c,
+                (Overlay::Traffic, _) => darken(c, 0.55),
+                (_, Some(v)) => mix(c, overlay::heat(v), 0.8),
+                (_, None) => darken(c, 0.55),
+            }
+        };
+        let base = terrain::grass_color(i);
+        // The outline drawn in by e.
+        let inset = |e: f32| -> Vec<P> {
+            let mut q = p.poly.clone();
+            let n = p.poly.len();
+            for k in 0..n {
+                let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                let inward = roads::left(roads::norm(roads::sub(b, a)));
+                q = clip(&q, roads::add(a, roads::mul(inward, e)), inward);
+            }
+            q
+        };
+        let c = era_sim::lots::centroid(&p.poly);
+        let fan = |m: &mut Mesh, poly: &[P], y: f32, col: Rgba| {
+            for k in 0..poly.len() {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                m.tri_out(at(c, y), at(a, y), at(b, y), col, at(c, y - 1.0));
+            }
+        };
+        fan(m, &p.poly, 0.0005, tint(base));
+        if !w.built(i) && w.tiles[i].burn == 0 {
+            let zc = match z {
+                Zone::Res => [0.45, 0.78, 0.35, 1.0],
+                Zone::Ind => [0.90, 0.72, 0.25, 1.0],
+                Zone::Com => [0.40, 0.62, 0.95, 1.0],
+                Zone::Farm => [0.86, 0.66, 0.28, 1.0],
+            };
+            let zc = tint(mix(base, zc, 0.55));
+            let (o, ii) = (inset(0.06), inset(0.072));
+            for k in 0..o.len().min(ii.len()) {
+                let n = o.len();
+                let (a, b) = (o[k], o[(k + 1) % n]);
+                let d = roads::norm(roads::sub(b, a));
+                let inward = roads::left(d);
+                let (a2, b2) = (roads::add(a, roads::mul(inward, 0.012)), roads::add(b, roads::mul(inward, 0.012)));
+                m.quad_out(at(a, 0.003), at(b, 0.003), at(b2, 0.003), at(a2, 0.003), zc, at(a, -1.0));
+                m.cuboid([a[0] - 0.007, 0.0, a[1] - 0.007], [a[0] + 0.007, 0.045, a[1] + 0.007], tint(with([0.62, 0.50, 0.34, 1.0], mat::PLANKS)), zc);
+            }
+        } else {
+            let pad = match (z, w.building_at(i)) {
+                (_, None) => with([0.14, 0.12, 0.10, 1.0], mat::DIRT),
+                (Zone::Res, _) => mix(base, [0.36, 0.60, 0.28, 1.0], 0.4),
+                (Zone::Ind, _) => with([0.52, 0.48, 0.42, 1.0], mat::MACADAM),
+                (Zone::Com, _) => with([0.66, 0.64, 0.60, 1.0], mat::PAVING),
+                (Zone::Farm, _) => mix(base, [0.30, 0.55, 0.22, 1.0], 0.35),
+            };
+            let e = if z == Zone::Farm { 0.015 } else { 0.04 };
+            fan(m, &inset(e), 0.002, tint(pad));
+        }
+    }
+    for v in v0..m.positions.len() {
+        let p = m.positions[v];
+        m.positions[v][1] += ground_y(w, p[0], p[2]);
+    }
+    m.renormal(i0);
+}
+
 /// Draw every road in the graph.
 pub fn roads(m: &mut Mesh, w: &World, ov: Overlay) {
     let net = &w.roads;

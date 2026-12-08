@@ -576,6 +576,118 @@ impl RoadNet {
         v
     }
 
+    /// Whether a node just joins two pieces of one street running on
+    /// smoothly (no junction, no corner).
+    pub fn through(&self, n: usize) -> bool {
+        let e = self.ends(n);
+        e.len() == 2 && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.85
+    }
+
+    /// Streets: runs of segments joined end to end through `through`
+    /// nodes. Each is its segments, its points in order (sampled), and
+    /// its end nodes.
+    pub fn streets(&self) -> Vec<(Vec<usize>, Vec<P>, usize, usize)> {
+        let mut done = vec![false; self.segs.len()];
+        let mut out = Vec::new();
+        for s0 in 0..self.segs.len() {
+            if done[s0] {
+                continue;
+            }
+            done[s0] = true;
+            // Walk back from a to the street's start, then forward.
+            let mut start = (s0, true); // (segment, entered at its a end)
+            let mut node = self.segs[s0].a;
+            let mut guard = 0;
+            while self.through(node) && guard < self.segs.len() {
+                guard += 1;
+                let e = self.ends(node).into_iter().find(|e| e.seg != start.0).unwrap();
+                if e.seg == s0 || done[e.seg] && e.seg != s0 {
+                    break;
+                }
+                done[e.seg] = true;
+                // Coming back along e: it's entered at its far end.
+                start = (e.seg, !e.at_a);
+                node = if e.at_a { self.segs[e.seg].b } else { self.segs[e.seg].a };
+            }
+            let first_node = node;
+            let mut segs = Vec::new();
+            let mut pts: Vec<P> = Vec::new();
+            let (mut cur, mut fwd) = start;
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                done[cur] = true;
+                segs.push(cur);
+                let mut sm: Vec<P> = samples(&self.bez(cur)).into_iter().map(|(_, p)| p).collect();
+                if !fwd {
+                    sm.reverse();
+                }
+                if !pts.is_empty() {
+                    sm.remove(0);
+                }
+                pts.extend(sm);
+                let end = if fwd { self.segs[cur].b } else { self.segs[cur].a };
+                if !self.through(end) || guard > self.segs.len() {
+                    out.push((segs, pts, first_node, end));
+                    break;
+                }
+                let Some(e) = self.ends(end).into_iter().find(|e| e.seg != cur) else {
+                    out.push((segs, pts, first_node, end));
+                    break;
+                };
+                if segs.contains(&e.seg) {
+                    out.push((segs, pts, first_node, end));
+                    break;
+                }
+                cur = e.seg;
+                fwd = e.at_a;
+            }
+        }
+        out
+    }
+
+    /// Join the two halves of a straight street wherever a node does
+    /// nothing but split it.
+    pub fn merge_straight(&mut self) {
+        loop {
+            let mut merged = false;
+            for n in 0..self.nodes.len() {
+                if !self.through(n) {
+                    continue;
+                }
+                let e = self.ends(n);
+                let (b1, b2) = (self.bez(e[0].seg), self.bez(e[1].seg));
+                let is_straight = |b: &Bez| {
+                    let d = norm(sub(b[3], b[0]));
+                    [b[1], b[2]].iter().all(|c| cross(sub(*c, b[0]), d).abs() < 1e-3)
+                };
+                if !is_straight(&b1) || !is_straight(&b2) {
+                    continue;
+                }
+                let far = |e: End| if e.at_a { self.segs[e.seg].b } else { self.segs[e.seg].a };
+                let (x, y) = (far(e[0]), far(e[1]));
+                if x == y {
+                    continue;
+                }
+                // Collinear: the far ends and the node on one line.
+                let (px, py, pn) = (self.nodes[x].p, self.nodes[y].p, self.nodes[n].p);
+                if cross(sub(pn, px), norm(sub(py, px))).abs() > 1e-3 {
+                    continue;
+                }
+                let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
+                self.segs.remove(s1);
+                self.segs.remove(s2);
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)] });
+                merged = true;
+                break;
+            }
+            if !merged {
+                break;
+            }
+        }
+        self.compact();
+    }
+
     /// The tiles a segment passes through.
     pub fn cells(&self, s: usize) -> Vec<usize> {
         curve_cells(&self.bez(s))
@@ -704,7 +816,23 @@ impl World {
         self.cut_roads();
         let mut cover = self.road_cover();
         self.convert_tile_roads(&mut cover);
+        self.roads.merge_straight();
         self.road_cover = self.road_cover();
+        let mut near: Vec<Option<(P, P, f32)>> = vec![None; N];
+        for s in 0..self.roads.segs.len() {
+            let sm = samples(&self.roads.bez(s));
+            for w in sm.windows(2) {
+                let (a, b) = (w[0].1, w[1].1);
+                let i = tile_of(lerp(a, b, 0.5));
+                let (q, _) = closest_on(a, b, tile_centre(i));
+                let d = dist(q, tile_centre(i));
+                if near[i].is_none_or(|n| d < n.2) {
+                    near[i] = Some((q, norm(sub(b, a)), d));
+                }
+            }
+        }
+        self.road_near = near.into_iter().map(|n| n.map(|(q, d, _)| (q, d))).collect();
+        self.refresh_parcels();
     }
 
     /// Tiles the graph's roads pass through.
@@ -840,19 +968,21 @@ impl World {
             let target = if graph_tile(&self.tiles[v]) {
                 // Meet the graph's road through the next tile.
                 let c = tile_centre(v);
-                match self.roads.nearest_node(c, 0.75) {
-                    Some(n) => Some(n),
-                    None => self.roads.nearest_on_road(c, 0.75).map(|(s, t, _, _)| {
-                        let b = self.roads.bez(s);
-                        let l = length(&b);
-                        if t * l < 0.3 {
-                            self.roads.segs[s].a
-                        } else if (1.0 - t) * l < 0.3 {
-                            self.roads.segs[s].b
-                        } else {
-                            self.roads.split_seg(s, t)
+                match self.roads.nearest_on_road(c, 0.75) {
+                    Some((s, t, q, _)) => Some(match self.roads.nearest_node(q, 0.1) {
+                        Some(n) => n,
+                        None => {
+                            let l = length(&self.roads.bez(s));
+                            if t * l < 0.1 {
+                                self.roads.segs[s].a
+                            } else if (1.0 - t) * l < 0.1 {
+                                self.roads.segs[s].b
+                            } else {
+                                self.roads.split_seg(s, t)
+                            }
                         }
                     }),
+                    None => self.roads.nearest_node(c, 0.75),
                 }
             } else {
                 None

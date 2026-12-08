@@ -25,6 +25,7 @@ pub mod merge;
 pub mod saves;
 pub mod undo;
 pub mod roads;
+pub mod lots;
 use traffic::*;
 
 /// Set by `World::redirect_saves`.
@@ -825,6 +826,21 @@ pub struct World {
     /// Tiles the road graph passes through (see `roads::World::roads_sync`).
     #[serde(skip)]
     pub road_cover: Vec<bool>,
+    /// On a tile the graph covers: the nearest point of a road's centre
+    /// line to the tile's centre, and the road's direction there.
+    #[serde(skip)]
+    pub road_near: Vec<Option<([f32; 2], [f32; 2])>>,
+    /// Lots along the roads (see `lots`), the one on each tile, and what
+    /// they were laid out from.
+    #[serde(skip)]
+    pub parcels: Vec<lots::Parcel>,
+    #[serde(skip)]
+    pub parcel_of: Vec<Option<u32>>,
+    #[serde(skip)]
+    pub parcels_key: u64,
+    /// Tiles covered by the lot of another tile (not to be zoned).
+    #[serde(skip)]
+    pub parcel_cover: Vec<bool>,
     /// Parcels of land the town owns (see `land`); it builds only there.
     #[serde(default = "land::all_owned")]
     pub owned: Vec<bool>,
@@ -968,6 +984,11 @@ impl World {
             ledger: finance::Ledger::default(),
             roads: roads::RoadNet::default(),
             road_cover: vec![false; N],
+            road_near: Vec::new(),
+            parcels: Vec::new(),
+            parcel_of: Vec::new(),
+            parcels_key: 0,
+            parcel_cover: Vec::new(),
             owned: land::valley_owned(),
             founded: 0,
             land_bought: 0,
@@ -1509,6 +1530,12 @@ impl World {
                     let t = &self.tiles[i];
                     let ok = t.kind == Kind::Empty
                         || (matches!(t.kind, Kind::Lot(zz) if zz != z) && !self.built(i));
+                    // A tile under another tile's lot (beside a curve, at an
+                    // angled corner) stays part of that lot.
+                    let free = self.parcel_of.is_empty() || self.parcel_of[i].is_some() || !self.parcel_cover[i];
+                    if ok && !free {
+                        continue;
+                    }
                     if ok && self.slope(i) > MAX_BUILD_SLOPE {
                         p.note = Some("Too steep to build on".into());
                         continue;

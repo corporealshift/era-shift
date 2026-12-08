@@ -71,6 +71,22 @@ fn block_yaw(w: &World, a: usize) -> f32 {
     0.0
 }
 
+/// The lot (see `era_sim::lots`) a building on tile i stands on, when it
+/// isn't simply the tile: a lot on a curve or at an angled corner.
+pub fn odd_parcel(w: &World, i: usize) -> Option<&era_sim::lots::Parcel> {
+    if !matches!(w.tiles[i].kind, Kind::Lot(_)) {
+        return None;
+    }
+    let p = w.parcel_at(i)?;
+    let (x0, z0) = ((i % W) as f32, (i / W) as f32);
+    let square = p.poly.len() == 4
+        && p.poly.iter().all(|v| {
+            let (fx, fz) = (v[0] - x0, v[1] - z0);
+            (fx.abs() < 0.02 || (fx - 1.0).abs() < 0.02) && (fz.abs() < 0.02 || (fz - 1.0).abs() < 0.02)
+        });
+    (!square).then_some(p)
+}
+
 /// The model that represents tile i's structure, if any, and which way it faces.
 pub fn structure(w: &World, i: usize) -> Option<(Model, f32)> {
     let t = &w.tiles[i];
@@ -405,7 +421,10 @@ impl SceneState {
                 let lay = layout(w, i, model, yaw);
                 let (c, yaw, size, long) = match &lay {
                     Some(l) => (l.centre, l.yaw, l.size, l.long),
-                    None => (c, yaw, 1.0, 1.0),
+                    None => match odd_parcel(w, i) {
+                        Some(p) => ([p.centre[0], 0.0, p.centre[1]], p.yaw(), 1.0, 1.0),
+                        None => (c, yaw, 1.0, 1.0),
+                    },
                 };
                 let mut inst = Instance::new(model, c, yaw);
                 // A building on a bigger footprint is drawn bigger, but
@@ -822,6 +841,10 @@ impl SceneState {
                 && hash01(i, 90) < w.car_share() / 0.7
                 && let Some((_, yaw)) = s
             {
+                let (c, yaw) = match odd_parcel(w, i) {
+                    Some(p) => ([p.centre[0], 0.0, p.centre[1]], p.yaw()),
+                    None => (c, yaw),
+                };
                 let p = add(c, rot_y([0.31, 0.0, 0.36], yaw));
                 out.push(Instance::new(Model::ParkedCar(variant(i)), p, yaw));
             }
@@ -972,7 +995,21 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
     };
     if t.kind == Kind::Road && !t.bridge {
         if let Some(j) = neighbors(i).find(|&j| built(j)) {
-            let d = sub(tile_centre(j), c);
+            let mut c = c;
+            let mut d = sub(tile_centre(j), c);
+            // On the graph's roads, the sidewalk of the curve itself (and
+            // none where the curve only clips the tile's corner).
+            if w.road_cover.get(i).copied().unwrap_or(false) {
+                match w.road_near.get(i).copied().flatten() {
+                    Some((q, dir)) if era_sim::roads::dist(q, [c[0], c[2]]) < 0.45 => {
+                        let n = era_sim::roads::left(dir);
+                        let sgn = if n[0] * d[0] + n[1] * d[2] >= 0.0 { 1.0 } else { -1.0 };
+                        c = [q[0], 0.0, q[1]];
+                        d = [n[0] * sgn, 0.0, n[1] * sgn];
+                    }
+                    _ => return,
+                }
+            }
             let side = [d[2], 0.0, -d[0]];
             let kerb = add(c, scale(d, 0.42));
             // A lamp on every other tile, a hydrant or a bench now and then.
@@ -1014,8 +1051,11 @@ fn props(w: &World, i: usize, out: &mut Vec<Instance>, era2: bool) {
         && t.water < 0.25
         && !matches!(b.kind, BKind::Apartment | BKind::Garden | BKind::Tower | BKind::Office)
     {
-        if let Some(j) = neighbors(i).find(|&j| w.tiles[j].kind.is_road()) {
-            let d = sub(tile_centre(j), c);
+        let front = match odd_parcel(w, i) {
+            Some(p) => Some(([p.centre[0], 0.0, p.centre[1]], [p.face[0], 0.0, p.face[1]])),
+            None => neighbors(i).find(|&j| w.tiles[j].kind.is_road()).map(|j| (c, sub(tile_centre(j), c))),
+        };
+        if let Some((c, d)) = front {
             let side = [d[2], 0.0, -d[0]];
             let s = if hash01(i, 390) < 0.5 { 1.0 } else { -1.0 };
             // At the front corner of the lot, clear of the house.

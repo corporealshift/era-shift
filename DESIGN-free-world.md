@@ -81,20 +81,23 @@ short report.
 - **F. Finish.** The demo town and tutorial rebuilt on the new world,
   walkers, undo, saves, performance, then balance.
 
-Estimate: longer than stage 3's 2 to 4 months, since every system is
-rewritten rather than bridged. Roughly 4 to 6 months of steady work.
-The road-graph and lot code from the first branch shortens B and C.
+## Kyle's calls (answered 8 Dec 2026)
 
-## Kyle's calls, needed before C and D
+His words: "1. both 2. your pick 3. sounds good 4. keep em 5. keep em
+all. I think lot merging is still an important dynamic. most lots should
+still be small (they should encompass roughly one small building like
+tiles did in v1)".
 
-1. **Zoning:** paint zones onto plots one by one, or zone a whole side of
-   a street at once and let plots fill it (Cities: Skylines)?
-2. **Road costs:** by length; should curves, bridges and viaducts cost
-   more, and does anything change with the era?
-3. **Eras and the budget:** should road types arrive with eras (dirt
-   lanes and setts early, wide boulevards and expressways later), and
-   should early roads be limited in curvature or width?
-4. **Land:** the tile game buys land in square parcels. Keep buying land
-   in big squares (like Cities: Skylines' map tiles), or something else?
-5. **Scope:** port every system as it is (sewers, floods and levees,
-   farms, merging), or simplify some on the way?
+1. **Zoning:** both. Paint single plots, or zone a whole side of a street
+   at once.
+2. **Road costs:** by length. Bridges and raised roads cost extra; curves
+   don't. Prices change with the era.
+3. **Era roads:** road types arrive with the eras (dirt lanes and setts
+   early, boulevards and expressways later). Early roads have tighter
+   limits on how sharply they may bend.
+4. **Land:** keep buying land in big squares.
+5. **Scope:** port every system, lot merging included. Plots start small,
+   about one small building each, as a v1 tile was; merging neighbouring
+   plots on one road makes bigger ones.
+
+New design calls go back to Kyle as questions.

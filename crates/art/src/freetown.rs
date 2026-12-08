@@ -1,0 +1,174 @@
+//! Drawing the free world's plots and the buildings on them: zoned plots
+//! staked out on their outlines in their zone's colour, buildings on their
+//! plots facing the road (on a plinth where the ground falls away), and,
+//! while zoning, every plot's outline.
+
+use crate::freeworld::ground_y;
+use crate::mesh::{darken, mat, with, Mesh, Rgba};
+use crate::models::{BUILDING_VARIANTS, WIDE_VARIANTS, WORKS_VARIANTS};
+use crate::scene::Instance;
+use crate::Model;
+use era_world::game::Game;
+use era_world::geom::*;
+use era_world::plots::{centroid, BKind, Plot, Zone};
+
+pub fn zone_colour(z: Zone) -> Rgba {
+    match z {
+        Zone::Res => [0.30, 0.72, 0.32, 1.0],
+        Zone::Com => [0.30, 0.52, 0.90, 1.0],
+        Zone::Ind => [0.92, 0.72, 0.22, 1.0],
+        Zone::Farm => [0.70, 0.52, 0.28, 1.0],
+    }
+}
+
+const FORECOURT: Rgba = with([0.58, 0.55, 0.50, 1.0], mat::PAVING);
+const STONE: Rgba = with([0.55, 0.52, 0.48, 1.0], mat::CONCRETE);
+
+/// The model for a plot's building.
+pub fn model(p: &Plot, year: i32) -> Option<Model> {
+    let b = p.building?;
+    let v = b.variant % BUILDING_VARIANTS;
+    let l = b.level.clamp(1, 3);
+    if b.wide > 1 {
+        let k = match b.kind {
+            BKind::Shop => 0,
+            BKind::Store => 1,
+            BKind::Mill => 2,
+            BKind::Factory => 3,
+            BKind::Rowhouse | BKind::Tenement => 4,
+            BKind::Cottage => 6,
+            _ => 7,
+        };
+        return Some(Model::Wide(k, b.variant % WIDE_VARIANTS, l));
+    }
+    Some(match b.kind {
+        BKind::Cottage => Model::Cottage(v, l),
+        BKind::Detached => Model::Detached(v, l),
+        BKind::Rowhouse => Model::Rowhouse(v, l),
+        BKind::Tenement => Model::Tenement(v, l),
+        BKind::Shop => Model::Shop(v, l),
+        BKind::Store => Model::Store(v, l),
+        BKind::Mill => Model::Mill(b.variant % WORKS_VARIANTS, l),
+        BKind::Factory => Model::Factory(b.variant % WORKS_VARIANTS, l),
+        BKind::Farmstead => Model::Farmstead(crate::scene::farm_era(year), b.variant % 4),
+    })
+}
+
+/// Every building, standing on its plot and facing its road.
+pub fn buildings(g: &Game) -> Vec<Instance> {
+    let year = g.year();
+    g.plots
+        .iter()
+        .filter_map(|p| {
+            let m = model(p, year)?;
+            let y = ground_y(&g.map, p.centre[0], p.centre[1]);
+            Some(Instance::new(m, [p.centre[0], y, p.centre[1]], p.yaw()))
+        })
+        .collect()
+}
+
+/// A thin strip along the edge a to b, `w` wide, inside the plot (toward
+/// `c`), draped on the ground.
+fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
+    let d = norm(sub(b, a));
+    let mut n = left(d);
+    if dot(sub(c, a), n) < 0.0 {
+        n = mul(n, -1.0);
+    }
+    let steps = ((dist(a, b) / 0.25).ceil() as usize).max(1);
+    let y = |p: P| ground_y(&g.map, p[0], p[1]) + 0.014;
+    for k in 0..steps {
+        let (p0, p1) = (lerp(a, b, k as f32 / steps as f32), lerp(a, b, (k + 1) as f32 / steps as f32));
+        let (q0, q1) = (add(p0, mul(n, w)), add(p1, mul(n, w)));
+        m.quad_out([p0[0], y(p0), p0[1]], [p1[0], y(p1), p1[1]], [q1[0], y(q1), q1[1]], [q0[0], y(q0), q0[1]], col, [p0[0], y(p0) - 1.0, p0[1]]);
+    }
+}
+
+/// Plots: zoned ones staked out (and paved in front of shops and mills),
+/// plinths under buildings on sloping ground, and with `all`, every bare
+/// plot's outline (while zoning).
+pub fn plots(g: &Game, all: bool) -> Mesh {
+    let mut m = Mesh::new();
+    for p in &g.plots {
+        let c = centroid(&p.poly);
+        let n = p.poly.len();
+        match (p.zone, p.building) {
+            (Some(z), None) => {
+                let col = zone_colour(z);
+                for k in 0..n {
+                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.03, col);
+                    // A stake at each corner.
+                    let q = lerp(a, c, 0.05);
+                    let y = ground_y(&g.map, q[0], q[1]);
+                    m.block([q[0] - 0.012, y, q[1] - 0.012], [q[0] + 0.012, y + 0.08, q[1] + 0.012], darken(col, 0.8));
+                }
+            }
+            (_, Some(b)) => {
+                if matches!(b.kind.zone(), Zone::Com | Zone::Ind) {
+                    // A paved forecourt between the front and the building.
+                    let y = |q: P| ground_y(&g.map, q[0], q[1]) + 0.008;
+                    let [f0, f1] = p.front;
+                    let (b0, b1) = (p.foot[0], p.foot[1]);
+                    if dist(f0, b0) > 0.02 || dist(f1, b1) > 0.02 {
+                        m.quad_out([f0[0], y(f0), f0[1]], [f1[0], y(f1), f1[1]], [b1[0], y(b1), b1[1]], [b0[0], y(b0), b0[1]], FORECOURT, [f0[0], y(f0) - 1.0, f0[1]]);
+                    }
+                }
+                // A plinth where the ground falls away under the building.
+                let top = ground_y(&g.map, p.centre[0], p.centre[1]);
+                let low = p.foot.iter().map(|q| ground_y(&g.map, q[0], q[1])).fold(top, f32::min);
+                if top - low > 0.04 {
+                    let f = p.foot.map(|q| lerp(q, p.centre, 0.2));
+                    for k in 0..4 {
+                        let (a, b2) = (f[k], f[(k + 1) % 4]);
+                        let (ya, yb) = (ground_y(&g.map, a[0], a[1]) - 0.02, ground_y(&g.map, b2[0], b2[1]) - 0.02);
+                        m.quad_out([a[0], ya, a[1]], [b2[0], yb, b2[1]], [b2[0], top, b2[1]], [a[0], top, a[1]], STONE, [p.centre[0], top, p.centre[1]]);
+                    }
+                    m.quad_out([f[0][0], top, f[0][1]], [f[1][0], top, f[1][1]], [f[2][0], top, f[2][1]], [f[3][0], top, f[3][1]], STONE, [p.centre[0], top - 1.0, p.centre[1]]);
+                }
+            }
+            (None, None) if all => {
+                for k in 0..n {
+                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.018, [0.93, 0.93, 0.88, 1.0]);
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+/// A key that changes whenever what `plots` draws does.
+pub fn key(g: &Game, all: bool) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ all as u64;
+    let mut eat = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    eat(g.plots.len() as u64);
+    for p in &g.plots {
+        eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
+        eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0));
+        eat(p.building.map(|b| b.kind as u64 * 16 + b.wide as u64).unwrap_or(99));
+    }
+    h
+}
+
+/// Where trees mayn't stand: on the ways and on zoned or built plots.
+pub fn clear_mask(g: &Game) -> era_world::ground::Field {
+    let mut f = g.way_mask(0.12);
+    for p in g.plots.iter().filter(|p| !p.bare()) {
+        let (mut lo, mut hi) = (p.poly[0], p.poly[0]);
+        for q in &p.poly {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        f.each_near(lo, hi, 0.5, |q, v| {
+            if era_world::ground::poly_distance(&p.poly, q) < 0.3 {
+                *v = 1.0;
+            }
+        });
+    }
+    f
+}

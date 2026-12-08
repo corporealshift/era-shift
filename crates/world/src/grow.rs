@@ -100,7 +100,15 @@ impl Game {
                 // Older buildings rise a level now and then.
                 let mut b = b;
                 b.age_months += 1;
-                if b.level < 3 && b.age_months > 8 && self.rand(k, 2) < 1.0 / 30.0 {
+                // A level every few years, and the third only once the
+                // town is into the new century.
+                let ready = match b.level {
+                    1 => b.age_months > 24,
+                    2 => b.age_months > 60 && year >= 1900,
+                    _ => false,
+                };
+                // ...as the town wants more of that kind of place.
+                if ready && self.rand(k, 2) < want(b.kind.zone()) / 4.0 {
                     b.level += 1;
                     m.levelled += 1;
                 }
@@ -166,7 +174,10 @@ impl Game {
         let mut gone = vec![false; n];
         for a in 0..n {
             let Some(ba) = self.plots[a].building else { continue };
-            if gone[a] || ba.level < 3 || ba.wide > 1 || ba.kind.zone() == Zone::Farm || self.rand(a, 5) > 1.0 / 40.0 {
+            // Rowhouses, shops and works only, from the new century: most
+            // plots keep one small building.
+            let merges = matches!(ba.kind, BKind::Rowhouse | BKind::Shop | BKind::Store | BKind::Mill | BKind::Factory);
+            if gone[a] || !merges || self.year() < 1900 || ba.level < 3 || ba.wide > 1 || self.rand(a, 5) > 1.0 / 120.0 {
                 continue;
             }
             let pa = self.plots[a].clone();
@@ -177,7 +188,7 @@ impl Game {
                     && pb.street == pa.street
                     && pb.left == pa.left
                     && dist(pa.front[1], pb.front[0]).min(dist(pa.front[0], pb.front[1])) < 0.08
-                    && pb.building.is_some_and(|bb| bb.level == 3 && bb.wide == 1 && bb.kind.zone() == ba.kind.zone())
+                    && pb.building.is_some_and(|bb| bb.level == 3 && bb.wide == 1 && bb.kind == ba.kind)
             }) else {
                 continue;
             };
@@ -240,7 +251,7 @@ mod tests {
         g.zone_side(a, Some(Zone::Res));
         let other: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].street == st && g.plots[k].left != side).collect();
         for (i, &k) in other.iter().enumerate() {
-            g.zone_plot(k, Some(if i % 2 == 0 { Zone::Com } else { Zone::Ind }));
+            g.zone_plot(k, Some(if i / 3 % 2 == 0 { Zone::Com } else { Zone::Ind }));
         }
         // A street not joined to anything stays empty.
         g.build_way(&straight([x + 4.0, y + 12.0], [x + 12.0, y + 12.0]), Way::Street, false);
@@ -248,7 +259,7 @@ mod tests {
         g.zone_side(lone, Some(Zone::Res));
         let lone_street = g.plots[lone].street;
         let start = g.money;
-        for _ in 0..12 * 15 {
+        for _ in 0..12 * 25 {
             g.month_tick();
         }
         let built = g.plots.iter().filter(|p| p.building.is_some()).count();
@@ -258,6 +269,13 @@ mod tests {
         assert!(g.plots.iter().any(|p| p.building.is_some_and(|b| b.level == 3)));
         assert!(g.plots.iter().filter(|p| p.street == lone_street).all(|p| p.building.is_none()), "nothing grows off the road network");
         assert!(g.money > start, "taxes outrun upkeep: {} -> {}", start, g.money);
+        // Into the new century some neighbours merge.
+        for _ in 0..12 * 20 {
+            g.month_tick();
+        }
+        let wide = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.wide > 1)).count();
+        let small = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.wide == 1)).count();
+        assert!(wide >= 1 && small > wide * 3, "{wide} merged, {small} not");
         // Merged plots are still convex polygons of 3 to 6 sides.
         for p in &g.plots {
             assert!(p.poly.len() >= 3 && p.poly.len() <= MAX_SIDES);

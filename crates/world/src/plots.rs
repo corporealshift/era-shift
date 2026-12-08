@@ -387,15 +387,56 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
         let len = *cum.last().unwrap();
         let u0 = if net.grade_degree(na) >= 2 { half } else { -half };
         let u1 = len - if net.grade_degree(nb) >= 2 { half } else { -half };
-        let n = ((u1 - u0) / MIN_FRONT + 1e-3).floor() as usize;
-        if n == 0 {
+        if u1 <= u0 {
             continue;
         }
-        let width = (u1 - u0) / n as f32;
         for left_side in [true, false] {
             let side = |d: P| if left_side { left(d) } else { right(d) };
+            // Measure this side along the shorter of its front edge and its
+            // back line, so plots on the inside of a bend are still a unit
+            // wide at the back. m[k]: that measure up to pts[k].
+            let off = |k: usize, w: f32| {
+                let d = norm(sub(pts[(k + 1).min(pts.len() - 1)], pts[k.saturating_sub(1)]));
+                add(pts[k], mul(side(d), w))
+            };
+            let mut m = vec![0.0f32; pts.len()];
+            for k in 1..pts.len() {
+                let f = dist(off(k - 1, half), off(k, half));
+                let b = dist(off(k - 1, half + PLOT_DEPTH), off(k, half + PLOT_DEPTH));
+                let c = cum[k] - cum[k - 1];
+                let r = if c > 0.0 { f.min(b) / c } else { 1.0 };
+                m[k] = m[k - 1] + c * if r > 0.999 { 1.0 } else { r };
+            }
+            // Arc length on the centre line <-> measure (straight past the
+            // ends, where they are alike).
+            let to_m = |s: f32| -> f32 {
+                if s <= 0.0 {
+                    return s;
+                }
+                if s >= len {
+                    return m[m.len() - 1] + s - len;
+                }
+                let k = cum.partition_point(|&c| c < s).clamp(1, pts.len() - 1);
+                let f = (s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9);
+                m[k - 1] + f * (m[k] - m[k - 1])
+            };
+            let to_s = |v: f32| -> f32 {
+                let last = m[m.len() - 1];
+                if v <= 0.0 {
+                    return v;
+                }
+                if v >= last {
+                    return len + v - last;
+                }
+                let k = m.partition_point(|&c| c < v).clamp(1, pts.len() - 1);
+                let f = (v - m[k - 1]) / (m[k] - m[k - 1]).max(1e-9);
+                cum[k - 1] + f * (cum[k] - cum[k - 1])
+            };
+            let (v0, v1) = (to_m(u0), to_m(u1));
+            let n = ((v1 - v0) / MIN_FRONT + 1e-3).floor() as usize;
+            let width = if n > 0 { (v1 - v0) / n as f32 } else { 0.0 };
             for k in 0..n {
-                let (mut s0, mut s1) = (u0 + k as f32 * width, u0 + (k + 1) as f32 * width);
+                let (mut s0, mut s1) = (to_s(v0 + k as f32 * width), to_s(v0 + (k + 1) as f32 * width));
                 if k == 0 {
                     s0 = s0.min(0.0);
                 }

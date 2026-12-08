@@ -13,6 +13,7 @@ use era_sim::*;
 mod icons;
 mod menu;
 mod reports;
+mod free_ui;
 mod saves_ui;
 mod dsp;
 mod music;
@@ -643,6 +644,14 @@ pub struct EraCity {
     free_zone: Option<Option<era_world::plots::Zone>>,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
+    free_bar: Option<Gd<PanelContainer>>,
+    free_buttons: Vec<(Gd<Button>, free_ui::FreeAct)>,
+    free_button_last: Option<usize>,
+    free_raised_button: Option<Gd<Button>>,
+    free_raised_last: bool,
+    free_speed_buttons: Vec<Gd<Button>>,
+    free_speed_last: Option<usize>,
+    free_last_month: Option<era_world::grow::Month>,
     free_painting: bool,
     free_plots_key: Option<u64>,
     free_trees_zoned: usize,
@@ -810,6 +819,14 @@ impl INode3D for EraCity {
             free_selftest: None,
             free_zone: None,
             free_service: None,
+            free_bar: None,
+            free_buttons: Vec::new(),
+            free_button_last: None,
+            free_raised_button: None,
+            free_raised_last: false,
+            free_speed_buttons: Vec::new(),
+            free_speed_last: None,
+            free_last_month: None,
             free_painting: false,
             free_plots_key: None,
             free_trees_zoned: 0,
@@ -891,12 +908,19 @@ impl INode3D for EraCity {
         self.new_game(seed, args.iter().any(|a| a == "--demo"));
         // --free: a free-world valley for this seed (stage 3), or the one
         // in a free-world save given to --load; --save-free PATH saves it.
-        let free_save = arg("--load").and_then(|p| std::fs::read(p).ok()).filter(|b| b.starts_with(b"ERA-SHIFT FREE"));
+        // On this branch a plain launch (no flags) is the free world, the
+        // last one saved if there is one; the tile game wants a flag
+        // (--tiles, or any other).
+        let plain = !args.iter().any(|a| a.starts_with("--"));
+        let free_save = arg("--load")
+            .and_then(|p| std::fs::read(p).ok())
+            .or_else(|| plain.then(|| std::fs::read(free_ui::free_save_path()).ok()).flatten())
+            .filter(|b| b.starts_with(b"ERA-SHIFT FREE"));
         if args.iter().any(|a| a == "--free-selftest") {
             self.free_selftest = Some(0);
             self.scripted = true;
         }
-        if args.iter().any(|a| a == "--free" || a == "--free-selftest") || free_save.is_some() {
+        if plain || args.iter().any(|a| a == "--free" || a == "--free-selftest") || free_save.is_some() {
             let mut map = match free_save.as_deref().map(era_world::game::Game::decode) {
                 Some(Ok(m)) => m,
                 Some(Err(e)) => {
@@ -966,7 +990,7 @@ impl INode3D for EraCity {
             }
             if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
                 for _ in 0..months {
-                    map.month_tick();
+                    self.free_last_month = Some(map.month_tick());
                 }
                 let (h, j) = map.census();
                 godot_print!("[free] grew to {}: {} buildings, {h} homes, {j} jobs, ${:.0}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money);
@@ -982,6 +1006,7 @@ impl INode3D for EraCity {
             }
             godot_print!("[free] seed {}: {:?}; rail at z {:.1}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary, map.map.rail[0][1] - OY as f32, map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
             self.free = Some(map);
+            self.free_ui_mode();
             if args.iter().any(|a| a == "--zone-tool") {
                 self.free_zone = Some(Some(era_world::plots::Zone::Res));
             }
@@ -1322,7 +1347,8 @@ impl INode3D for EraCity {
         // A plain start opens on the main menu, over a fresh valley. Any
         // flag that sets up a game goes straight in. `--menu`, `--tutorial`
         // and `--controls` show those (for screenshots).
-        let direct = args.iter().any(|a| a.starts_with("--"));
+        // (A plain launch on this branch is the free world: straight in.)
+        let direct = args.iter().any(|a| a.starts_with("--")) || self.free.is_some();
         self.in_game = direct;
         if args.iter().any(|a| a == "--tutorial-run") {
             self.tutorial_run = Some(0);
@@ -2406,6 +2432,7 @@ impl EraCity {
         self.build_reports(&mut root);
         self.build_saves_ui(&mut root);
         self.build_menu_ui(&mut root);
+        self.build_free_ui(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -2678,6 +2705,10 @@ impl EraCity {
 
     /// Follow button presses (toggle groups) made with the mouse.
     fn poll_ui(&mut self) {
+        if self.free.is_some() {
+            self.poll_free_ui();
+            return;
+        }
         for (head, content, title) in self.sections.iter_mut() {
             let open = head.is_pressed();
             if content.is_visible() != open {
@@ -2877,7 +2908,7 @@ impl EraCity {
                 };
                 while self.acc >= 3.0 {
                     self.acc -= 3.0;
-                    g.month_tick();
+                    self.free_last_month = Some(g.month_tick());
                 }
             }
             self.world.month = g.month;
@@ -3638,7 +3669,7 @@ impl EraCity {
                     self.free_zone = None;
                     self.free_service = None;
                 }
-                _ => return false,
+                _ => return self.free_swallow(&k),
             }
             return true;
         }
@@ -3900,6 +3931,9 @@ impl EraCity {
             _ => String::new(),
         };
         let mouse = self.base().get_viewport().map(|v| v.get_mouse_position()).unwrap_or(Vector2::ZERO);
+        if let Some(t) = self.free_top_text() {
+            top = t;
+        }
         if let Some(l) = self.hud.as_mut() {
             l.set_text(&top);
         }

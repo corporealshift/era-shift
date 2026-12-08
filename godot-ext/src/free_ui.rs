@@ -1,0 +1,238 @@
+//! The free world's HUD (stage 3): its own toolbar (ways, raised, zones,
+//! services, bulldoze, speed), the top bar's line, and saving the free
+//! world to a file of its own (F5, F9, an autosave every five minutes of
+//! play), never into the tile game's slots.
+
+use super::*;
+use era_world::net::Way;
+use era_world::plots::Zone;
+use era_world::services::Service;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FreeAct {
+    Way(Way),
+    Zone(Option<Zone>),
+    Service(Service),
+    Dozer,
+}
+
+/// The toolbar, in groups: (caption, [(label, act)]).
+fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
+    let ways = Way::ALL.iter().enumerate().map(|(k, &w)| (format!("{} {}", k + 1, w.name()), FreeAct::Way(w))).collect();
+    let zones = vec![
+        ("7 Homes".to_string(), FreeAct::Zone(Some(Zone::Res))),
+        ("8 Shops".to_string(), FreeAct::Zone(Some(Zone::Com))),
+        ("9 Mills".to_string(), FreeAct::Zone(Some(Zone::Ind))),
+        ("0 Farms".to_string(), FreeAct::Zone(Some(Zone::Farm))),
+        ("U Unzone".to_string(), FreeAct::Zone(None)),
+    ];
+    let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").to_string(), FreeAct::Service(s))).collect();
+    vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
+}
+
+/// Where the free world is saved: beside the tile game's saves, in a file
+/// of its own.
+pub(crate) fn free_save_path() -> std::path::PathBuf {
+    World::save_dir().join("free-world.sav")
+}
+
+impl EraCity {
+    pub(crate) fn build_free_ui(&mut self, root: &mut Gd<Control>) {
+        let mut bar = PanelContainer::new_alloc();
+        bar.set_anchors_preset(LayoutPreset::BOTTOM_WIDE);
+        bar.set_v_grow_direction(GrowDirection::BEGIN);
+        let mut row = HBoxContainer::new_alloc();
+        let group = ButtonGroup::new_gd();
+        for (g, (title, members)) in groups().into_iter().enumerate() {
+            if g > 0 {
+                row.add_child(&godot::classes::VSeparator::new_alloc());
+            }
+            let mut col = VBoxContainer::new_alloc();
+            col.add_theme_constant_override("separation", 1);
+            let mut cap = label(title, 11);
+            cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+            col.add_child(&cap);
+            let mut r = HBoxContainer::new_alloc();
+            for (text, act) in members {
+                let b = toggle(&text, Some(&group));
+                r.add_child(&b);
+                self.free_buttons.push((b, act));
+            }
+            if g == 0 {
+                let b = toggle("R Raised", None);
+                r.add_child(&b);
+                self.free_raised_button = Some(b);
+            }
+            col.add_child(&r);
+            row.add_child(&col);
+        }
+        row.add_child(&godot::classes::VSeparator::new_alloc());
+        let mut col = VBoxContainer::new_alloc();
+        col.add_theme_constant_override("separation", 1);
+        let mut cap = label("Time (Space, [ ])", 11);
+        cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+        col.add_child(&cap);
+        let mut r = HBoxContainer::new_alloc();
+        let sg = ButtonGroup::new_gd();
+        for t in ["Pause", "1x", "3x"] {
+            let b = toggle(t, Some(&sg));
+            r.add_child(&b);
+            self.free_speed_buttons.push(b);
+        }
+        col.add_child(&r);
+        row.add_child(&col);
+        bar.add_child(&row);
+        bar.set_visible(false);
+        root.add_child(&bar);
+        self.free_bar = Some(bar);
+    }
+
+    /// Show the free world's HUD in place of the tile game's.
+    pub(crate) fn free_ui_mode(&mut self) {
+        for p in [self.side.as_mut(), self.bottom_bar.as_mut(), self.minimap_panel.as_mut()].into_iter().flatten() {
+            p.set_visible(false);
+        }
+        if let Some(b) = self.free_bar.as_mut() {
+            b.set_visible(true);
+        }
+    }
+
+    fn free_act_now(&self) -> Option<FreeAct> {
+        if self.free_dozer {
+            Some(FreeAct::Dozer)
+        } else if let Some(s) = self.free_service {
+            Some(FreeAct::Service(s))
+        } else if let Some(z) = self.free_zone {
+            Some(FreeAct::Zone(z))
+        } else {
+            Some(FreeAct::Way(self.free_way))
+        }
+    }
+
+    /// Follow the free toolbar (clicked) and keep it showing the tool and
+    /// speed chosen by keys.
+    pub(crate) fn poll_free_ui(&mut self) {
+        let pressed = self.free_buttons.iter().position(|(b, _)| b.is_pressed());
+        if pressed.is_some() && pressed != self.free_button_last {
+            let act = self.free_buttons[pressed.unwrap()].1;
+            self.free_dozer = act == FreeAct::Dozer;
+            self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
+            self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };
+            if let FreeAct::Way(w) = act {
+                self.free_way = w;
+            }
+            self.free_pts.clear();
+        }
+        let now = self.free_act_now();
+        let want = self.free_buttons.iter().position(|(_, a)| Some(*a) == now);
+        if want != pressed {
+            for (i, (b, _)) in self.free_buttons.iter_mut().enumerate() {
+                b.set_pressed_no_signal(Some(i) == want);
+            }
+        }
+        self.free_button_last = want;
+        if let Some(b) = self.free_raised_button.as_mut() {
+            if b.is_pressed() != self.free_raised_last {
+                self.free_raised = b.is_pressed();
+            } else if b.is_pressed() != self.free_raised {
+                b.set_pressed_no_signal(self.free_raised);
+            }
+            self.free_raised_last = self.free_raised;
+        }
+        let sp = self.free_speed_buttons.iter().position(|b| b.is_pressed());
+        let cur = [0, 1, 3].iter().position(|&s| s == self.speed);
+        if sp.is_some() && sp != self.free_speed_last {
+            self.speed = [0, 1, 3][sp.unwrap()];
+        } else if sp != cur {
+            for (i, b) in self.free_speed_buttons.iter_mut().enumerate() {
+                b.set_pressed_no_signal(Some(i) == cur);
+            }
+        }
+        self.free_speed_last = [0, 1, 3].iter().position(|&s| s == self.speed);
+    }
+
+    /// The top bar's line in the free world.
+    pub(crate) fn free_top_text(&self) -> Option<String> {
+        let g = self.free.as_ref()?;
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let (homes, jobs) = g.census();
+        let built = g.plots.iter().filter(|p| p.building.is_some()).count();
+        let net = self.free_last_month.as_ref().map(|m| m.income - m.upkeep).unwrap_or(0.0);
+        Some(format!(
+            "{} {}    ${:.0} ({:+.0}/mo)    {homes} homes    {jobs} jobs    {built} buildings    {} services    (free world: F5 saves, F9 loads)",
+            MONTHS[(g.month % 12) as usize],
+            g.year(),
+            g.money,
+            net,
+            g.services.len()
+        ))
+    }
+
+    pub(crate) fn free_save(&mut self) {
+        let Some(g) = self.free.as_ref() else { return };
+        let path = free_save_path();
+        let r = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, g.encode()));
+        match r {
+            Ok(()) => self.show_toast(&format!("Saved the free world ({})", path.display())),
+            Err(e) => self.show_toast(&format!("Couldn't save: {e}")),
+        }
+    }
+
+    pub(crate) fn free_load(&mut self) {
+        let path = free_save_path();
+        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| era_world::game::Game::decode(&b).map_err(|e| e.to_string())) {
+            Ok(g) => {
+                self.free = Some(g);
+                self.free_drawn = None;
+                self.free_plots_key = None;
+                self.free_pts.clear();
+                self.show_toast("Loaded the free world");
+            }
+            Err(e) => self.show_toast(&format!("Couldn't load {}: {e}", path.display())),
+        }
+    }
+
+    /// Unpaused play counts towards the free world's autosave.
+    pub(crate) fn free_autosave_step(&mut self, dt: f32) {
+        if self.scripted || self.speed == 0 {
+            return;
+        }
+        self.autosave_t += dt;
+        if self.autosave_t >= saves_ui::AUTOSAVE_SECS {
+            self.autosave_t = 0.0;
+            if let Some(g) = self.free.as_ref() {
+                let _ = std::fs::write(free_save_path(), g.encode());
+                godot_print!("[autosave] free world");
+            }
+        }
+    }
+
+    /// Keys the tile game would take that mean nothing (or something
+    /// harmful) in the free world: swallow them. Speed, the camera, the
+    /// HUD, photos and music still pass.
+    pub(crate) fn free_swallow(&mut self, k: &Gd<InputEventKey>) -> bool {
+        let key = k.get_keycode();
+        if key == Key::F5 {
+            self.free_save();
+            return true;
+        }
+        if key == Key::F9 {
+            self.free_load();
+            return true;
+        }
+        let pass = [
+            Key::SPACE,
+            Key::BRACKETLEFT,
+            Key::BRACKETRIGHT,
+            Key::H,
+            Key::HOME,
+            Key::F12,
+            Key::F8,
+            Key::UP,
+            Key::DOWN,
+            Key::LEFT,
+            Key::RIGHT,
+        ];
+        !pass.contains(&key)
+    }
+}

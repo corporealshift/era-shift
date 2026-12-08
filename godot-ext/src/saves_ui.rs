@@ -221,6 +221,11 @@ impl EraCity {
     /// Unpaused play counts towards the next autosave; the town is written
     /// on a worker thread so play doesn't stall for the compression.
     pub(crate) fn autosave_step(&mut self, dt: f32) {
+        // The free world saves to a file of its own, never these slots.
+        if self.free.is_some() {
+            self.free_autosave_step(dt);
+            return;
+        }
         if let Some(job) = self.autosave_job.take_if(|j| j.is_finished()) {
             match job.join() {
                 Ok(Ok(name)) => godot_print!("[autosave] {name}"),

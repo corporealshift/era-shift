@@ -83,6 +83,11 @@ pub fn buildings(g: &Game, time: f32) -> Vec<Instance> {
     let year = g.year();
     let mut out = Vec::new();
     for (k, p) in g.plots.iter().enumerate() {
+        if p.parking {
+            let y = ground_y(&g.map, p.centre[0], p.centre[1]);
+            out.push(Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], y, p.centre[1]], p.yaw()));
+            continue;
+        }
         let Some(m) = model(p, year) else { continue };
         let b = p.building.unwrap();
         let y = ground_y(&g.map, p.centre[0], p.centre[1]);

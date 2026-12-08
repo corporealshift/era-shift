@@ -40,6 +40,9 @@ const CROWD_LV_MAX: f32 = 0.2;
 const MERGE_P: f32 = 0.04;
 /// Streetcar track: to lay, to take up, and to keep a unit a month.
 pub const TRAM_COST: f64 = 60.0;
+/// Minutes a driver loses finding a place to park in the motor age, where
+/// the workplace has no lot near and no wide road out front.
+pub const PARKING_PENALTY: f32 = 8.0;
 pub const TRAM_LIFT_COST: f64 = 10.0;
 pub const TRAM_UPKEEP: f64 = 1.5;
 const MERGE_MAX: usize = 2;
@@ -109,6 +112,8 @@ struct Work {
     jobs: u16,
     plot: Option<usize>,
     site: Option<usize>,
+    /// Car drivers park near it (else they lose `PARKING_PENALTY`).
+    parking: bool,
 }
 
 struct Rng(u64);
@@ -309,13 +314,15 @@ impl Game {
                 b.cap as f32 * demand * appeal
             };
             let jobs = (jobs.round() as u16).min(b.cap);
-            works.push(Work { spot, open: jobs, jobs, plot: Some(k), site: None });
+            let parking = self.car_ready_at(self.plots[k].centre, Some(spot.seg));
+            works.push(Work { spot, open: jobs, jobs, plot: Some(k), site: None, parking });
         }
         for (k, s) in self.services.iter().enumerate() {
             if let Some(spot) = site_spots[k]
                 && s.kind.staff() > 0
             {
-                works.push(Work { spot, open: s.kind.staff(), jobs: s.kind.staff(), plot: None, site: Some(k) });
+                let parking = self.car_ready_at(s.centre(), Some(spot.seg));
+                works.push(Work { spot, open: s.kind.staff(), jobs: s.kind.staff(), plot: None, site: Some(k), parking });
             }
         }
         works
@@ -355,6 +362,7 @@ impl Game {
     fn commute(&mut self, spots: &[Option<Spot>], mut works: Vec<Work>, st: &mut Stats, rng: &mut Rng) {
         let yf = self.year_f();
         let cs = era::car_share(yf);
+        let era2 = self.year() >= era::SHIFT_YEAR;
         let g = Graph::new(&self.net, route::CAR_MIN, true);
         let mut new_vol = vec![0.0f32; self.net.segs.len()];
         let mut riders = vec![0.0f32; self.net.segs.len()];
@@ -404,6 +412,10 @@ impl Game {
                     if owners > 0 {
                         tc = tc.min(d * g.cost[sp.seg][CAR]);
                     }
+                }
+                // Hunting for a place to leave the car.
+                if era2 && !wk.parking {
+                    tc += PARKING_PENALTY;
                 }
                 if tt.min(tc) <= COMMUTE_BUDGET {
                     cand.push(Cand { w, ws: wk.spot, tt, tmode, t_at, tc, c_at, direct });
@@ -459,7 +471,8 @@ impl Game {
                     // the share of it that it drives.
                     let ws = works[c.w].spot;
                     let direct = (ws.seg == sp.seg).then(|| (ws.f - sp.f).abs());
-                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] <= c.tc + 1e-4) {
+                    let pen = if era2 && !works[c.w].parking { PARKING_PENALTY } else { 0.0 };
+                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] + pen <= c.tc + 1e-4) {
                         new_vol[sp.seg] += k as f32 * d;
                     } else {
                         let (a, b) = g.ends[ws.seg];
@@ -718,12 +731,12 @@ impl Game {
             }
             if era2 {
                 let strength = cs / 0.7;
+                let parking = self.car_ready_at(p.centre, spots[k].map(|s| s.seg));
                 match p.building.map(|b| b.kind) {
-                    // (No parking lots on the free world yet: as the tile
-                    // game with parking nearby.)
-                    Some(k) if k.car_obsolete() => d -= strength * 0.04,
+                    Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
                     Some(BKind::Detached) => d += 0.05,
-                    Some(BKind::Cottage) => d += 0.03,
+                    Some(BKind::Cottage) => d += 0.03, // a yard with room for the car
+                    Some(BKind::Store) if !parking => d -= 0.1 * strength,
                     _ => {}
                 }
             }
@@ -1232,6 +1245,7 @@ impl Game {
                 out += over as f64 * deck;
             }
         }
+        out += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         // Streetcar track, wherever it runs.
         out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         out += self.services.iter().map(|s| s.kind.upkeep()).sum::<f64>() * self.town.service_budget as f64;
@@ -1434,6 +1448,23 @@ mod tests {
         assert_eq!(walk.transit_trips, 0);
         assert!(ride.transit_trips > 0 && riders > 0.0, "{ride:?}");
         assert!(ride.avg_commute < walk.avg_commute || ride.employed > walk.employed, "{ride:?} vs {walk:?}");
+    }
+
+    #[test]
+    fn parking_lots_come_with_the_motor_age_and_spare_drivers_the_hunt() {
+        let (mut g, [x, y]) = town(9);
+        let k = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
+        assert!(g.plan_parking(k).is_err(), "not before the motor age");
+        g.year_set(1930);
+        let c = g.plots[k].centre;
+        assert!(!g.car_ready_at(c, None));
+        g.make_parking(k).unwrap();
+        assert!(g.plots[k].parking && g.plots[k].zone.is_none());
+        assert!(g.car_ready_at(add(c, [2.0, 0.0]), None));
+        assert!(!g.car_ready_at(add(c, [4.0, 0.0]), None));
+        // Zoning it again makes it a plot like any other.
+        g.zone_plot(k, Some(Zone::Res)).unwrap();
+        assert!(!g.plots[k].parking);
     }
 
     #[test]

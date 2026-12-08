@@ -636,6 +636,8 @@ pub struct EraCity {
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
+    /// The parking tool: click a plot to make it a lot.
+    free_parking: bool,
     free_pts: Vec<[f32; 2]>,
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// `--free-selftest`: the frame of the scripted free-world run, and
@@ -817,6 +819,7 @@ impl INode3D for EraCity {
             free_raised: false,
             free_dozer: false,
             free_tram: false,
+            free_parking: false,
             free_pts: Vec::new(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_selftest: None,
@@ -997,6 +1000,24 @@ impl INode3D for EraCity {
                     let done = ks.into_iter().filter(|&k| map.zone_plot(k, zone).is_some()).count();
                     godot_print!("[free] zoned {done} plots {:?} in {n:?}", zone);
                 }
+            }
+            // --parking "x,z;x,z": parking lots on the plots at each point
+            // (shots may lay them before the motor age).
+            if let Some(spec) = arg("--parking") {
+                let y = map.month;
+                map.month = map.month.max(((era_world::era::SHIFT_YEAR - era_world::game::START_YEAR) * 12) as u32);
+                let mut laid = 0;
+                for part in spec.split(';') {
+                    let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() == 2
+                        && let Some(k) = map.plot_at([n[0] + OX as f32, n[1] + OY as f32])
+                        && map.make_parking(k).is_ok()
+                    {
+                        laid += 1;
+                    }
+                }
+                map.month = y;
+                godot_print!("[free] laid {laid} parking lots");
             }
             // --trams "x,z;x,z": lay streetcar track on the road at each
             // point.
@@ -3695,6 +3716,7 @@ impl EraCity {
                 self.free_way = w;
                 self.free_dozer = false;
                 self.free_tram = false;
+                self.free_parking = false;
                 self.free_zone = None;
                 self.free_service = None;
                 self.free_pts.clear();
@@ -3714,6 +3736,7 @@ impl EraCity {
                 self.free_service = None;
                 self.free_dozer = false;
                 self.free_tram = false;
+                self.free_parking = false;
                 self.free_pts.clear();
                 return true;
             }
@@ -3729,9 +3752,19 @@ impl EraCity {
                     self.free_zone = None;
                     self.free_dozer = false;
                 self.free_tram = false;
+                self.free_parking = false;
+                    self.free_pts.clear();
+                }
+                Key::P => {
+                    self.free_parking = !self.free_parking;
+                    self.free_tram = false;
+                    self.free_dozer = false;
+                    self.free_zone = None;
+                    self.free_service = None;
                     self.free_pts.clear();
                 }
                 Key::T => {
+                    self.free_parking = false;
                     self.free_tram = !self.free_tram;
                     self.free_dozer = false;
                     self.free_zone = None;
@@ -3740,6 +3773,7 @@ impl EraCity {
                 }
                 Key::X => {
                     self.free_tram = false;
+                self.free_parking = false;
                     self.free_dozer = !self.free_dozer;
                     self.free_zone = None;
                     self.free_service = None;
@@ -3792,6 +3826,21 @@ impl EraCity {
                         self.free_painting = true;
                     }
                     None => self.synth.play(sound::Sfx::Denied),
+                }
+                return true;
+            }
+            if self.free_parking {
+                let r = self.free.as_mut().map(|g| match g.plot_at(p) {
+                    Some(k) => g.make_parking(k),
+                    None => Err("Parking lots go on plots".to_string()),
+                });
+                match r {
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Err(why)) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                    None => {}
                 }
                 return true;
             }
@@ -3955,6 +4004,12 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     "Bulldoze (X)".to_string()
+                } else if self.free_parking {
+                    let what = match g.plot_at(p).ok_or("Parking lots go on plots".to_string()).and_then(|k| g.plan_parking(k)) {
+                        Ok(cost) => format!("${cost:.0}, ${:.1} a month; serves workplaces within {:.0} units", era_world::plots::PARKING_UPKEEP, era_world::plots::PARKING_REACH),
+                        Err(why) => why,
+                    };
+                    format!("Parking lot (P): {what}")
                 } else if self.free_tram {
                     let what = match g.plan_tram(p) {
                         Ok((s, lay, cost)) => {

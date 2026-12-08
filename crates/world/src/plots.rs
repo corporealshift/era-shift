@@ -238,6 +238,10 @@ pub struct Plot {
     pub left: bool,
     #[serde(default)]
     pub st: PlotState,
+    /// A parking lot (the motor age): serves workplaces within
+    /// `PARKING_REACH`.
+    #[serde(default)]
+    pub parking: bool,
 }
 
 impl Plot {
@@ -250,7 +254,7 @@ impl Plot {
     }
     /// Whether the plot is just laid out: nothing zoned or built.
     pub fn bare(&self) -> bool {
-        self.zone.is_none() && self.building.is_none()
+        self.zone.is_none() && self.building.is_none() && !self.parking
     }
 }
 
@@ -647,7 +651,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                     taken.add(q, 1, id);
                 }
                 taken.add(centroid(&poly), 1, id);
-                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default() });
+                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false });
             }
         }
     }
@@ -697,7 +701,7 @@ impl Game {
     /// cost, or None if nothing changed.
     pub fn zone_plot(&mut self, k: usize, zone: Option<Zone>) -> Option<f64> {
         let p = self.plots.get(k)?;
-        if p.zone == zone || p.building.is_some() {
+        if (p.zone == zone && !p.parking) || p.building.is_some() {
             return None;
         }
         let cost = if zone.is_some() { ZONE_COST * crate::net::price_index(self.year()) } else { 0.0 };
@@ -706,6 +710,7 @@ impl Game {
         }
         self.money -= cost;
         self.plots[k].zone = zone;
+        self.plots[k].parking = false;
         Some(cost)
     }
 
@@ -730,6 +735,47 @@ impl Game {
 
 /// Price of zoning a plot, in 1885 dollars.
 pub const ZONE_COST: f64 = 5.0;
+/// A parking lot: to lay, to keep a month, and how far it serves.
+pub const PARKING_COST: f64 = 250.0;
+pub const PARKING_UPKEEP: f64 = 0.5;
+pub const PARKING_REACH: f32 = 3.0;
+
+impl Game {
+    /// Make plot k a parking lot (clearing what stands there), as the
+    /// tile game: the cost, or why not.
+    pub fn plan_parking(&self, k: usize) -> Result<f64, String> {
+        let p = self.plots.get(k).ok_or("Parking lots go on plots")?;
+        if self.year() < crate::era::SHIFT_YEAR {
+            return Err(format!("Parking lots come with the motor age ({})", crate::era::SHIFT_YEAR));
+        }
+        if p.parking {
+            return Err("Already a parking lot".into());
+        }
+        let cost = (PARKING_COST * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok(cost)
+    }
+
+    pub fn make_parking(&mut self, k: usize) -> Result<f64, String> {
+        let cost = self.plan_parking(k)?;
+        let p = &mut self.plots[k];
+        p.building = None;
+        p.zone = None;
+        p.parking = true;
+        p.st = PlotState::default();
+        self.money -= cost;
+        Ok(cost)
+    }
+
+    /// Whether a place works in the motor age: it fronts a wide road
+    /// (avenue or wider) or has a parking lot within reach.
+    pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
+        front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
+            || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
+    }
+}
 
 #[cfg(test)]
 mod tests {

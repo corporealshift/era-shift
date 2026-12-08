@@ -52,7 +52,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "Start the clock",
-        text: "Press Space to start time ([ for 1x, ] for 3x). A month passes every second and a half at 1x.",
+        text: "Press Space to start time ([ for 1x, ] for 3x). A month passes every four and a half seconds at 1x.",
         tool: None,
         done: |c| c.speed > 0,
     },

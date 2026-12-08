@@ -2570,8 +2570,15 @@ impl EraCity {
         if self.world.collapsed.is_some() || self.speed == 0 {
             return;
         }
-        // 1x: 2 steps a second, 3x: 6; faster only for recorded tours.
-        self.acc += dt * if self.speed >= 3 { 2.0 * self.speed as f32 } else { 2.0 };
+        // 1x: two steps every three seconds (a month every 4.5 s), 3x: two
+        // a second (Kyle: a third of the old pace, which turned the months
+        // over too fast; traffic and people move on real time and keep
+        // theirs). Faster only for recorded tours.
+        self.acc += dt * match self.speed {
+            1 => 2.0 / 3.0,
+            3 => 2.0,
+            s => 2.0 * s as f32,
+        };
         let mut n = 0;
         while self.acc >= 1.0 && n < 4 {
             self.acc -= 1.0;

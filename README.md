@@ -109,7 +109,7 @@ take a screenshot and quit), which are mainly for testing.
 | **F9** | The Saves window (Godot build): five slots and three autosaves, each with its date, people, money and how long ago it was saved. Save into any slot (saving over a different town asks first) or load one; loading always asks first and says how many months of this town would be lost. The game autosaves every five minutes of unpaused play, taking turns over the three autosaves. Saves are gzipped (about 160 KB for a big town, from 11 MB) and carry a format version; a save from before slots shows as "Older save" and still loads. They live in `~/.local/share/era-shift` (or `$XDG_DATA_HOME/era-shift`, or `$ERA_SHIFT_SAVE_DIR`); scripted runs (`--selftest`, `--shot`, galleries, `--tour`, `--orbit`) use a temporary folder instead. In the macroquad build F5 saves to slot 1 and F9 loads the latest save after a second press. |
 | **Enter** / **Backspace** | Accept / decline a special offer (the game pauses when one arrives). |
 | **Space** | Pause / play |
-| **[** / **]** (or **Tab**) | 1x speed (a month every 1.5 s, a year in 18 s) / 3x speed (2 months/s) |
+| **[** / **]** (or **Tab**) | 1x speed (a month every 4.5 s, a year in 54 s) / 3x speed (a month every 1.5 s) |
 | **Q W E R** | Overlays for the four lot numbers: Access, Condition, Desirability, Occupancy. While placing a building that isn't square, **R** turns it instead. |
 | **T Y U** | Extra overlays: Traffic, Crime, Pollution |
 | **I O P** | Police coverage, Fire danger, School coverage |

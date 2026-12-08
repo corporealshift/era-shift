@@ -38,6 +38,8 @@ pub enum Model {
     Factory(u8, u8),
     Shop(u8, u8),
     Store(u8, u8),
+    /// A shop's sign by the street (see `crate::shops`): style, colour.
+    Sign(u8, u8),
     /// A building merged across two lots (see `era_sim::merge`): kind (0
     /// emporium, 1 department store, 2 mill complex, 3 factory works, 4
     /// mansion block, 5 apartment court, 6 villa, 7 estate house), variant
@@ -158,7 +160,8 @@ impl Model {
     }
 
     pub fn all() -> Vec<Model> {
-        let mut v = vec![
+        let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
+        v.extend([
             Model::Depot,
             Model::Police,
             Model::FireStation,
@@ -210,7 +213,7 @@ impl Model {
             Model::FireEngine,
             Model::FireWagon,
             Model::Ship,
-        ];
+        ]);
         for l in 1..=3 {
             for k in 0..WORKS_VARIANTS {
                 v.extend([Model::Mill(k, l), Model::Factory(k, l)]);
@@ -302,6 +305,7 @@ impl Model {
             Model::Factory(v, l) => factory(&mut m, v, l),
             Model::Shop(v, l) => shop(&mut m, v, l),
             Model::Store(v, l) => store(&mut m, v, l),
+            Model::Sign(st, c) => shop_sign_mesh(&mut m, st, c),
             Model::Wide(k, v, l) => wide(&mut m, k, v, l),
             Model::House(s, v, l) => later_house(&mut m, s, v, l),
             Model::Mall(d) => mall(&mut m, d > 0),
@@ -5398,5 +5402,61 @@ fn back_yard(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
         m.cuboid(v(a, 0.0, c), v(b, 0.06, d), wall, wall);
         m.gable(a - 0.01, c - 0.01, b + 0.01, d + 0.01, 0.06, 0.035, false, roof, wall);
         m.block(v(a + 0.03, 0.0, d), v(a + 0.065, 0.045, d + 0.004), darken(wall, 0.6));
+    }
+}
+
+/// A shop sign by the street, origin at the post's foot, face toward +Z.
+/// The lettering is drawn by the engine at `crate::shops::sign_face`.
+fn shop_sign_mesh(m: &mut Mesh, style: u8, colour: u8) {
+    let board = crate::shops::board_colour(style, colour);
+    let (c, w, h) = crate::shops::sign_face(style);
+    let (x0, x1, y0, y1) = (c[0] - w / 2.0, c[0] + w / 2.0, c[1] - h / 2.0, c[1] + h / 2.0);
+    let iron = [0.12, 0.12, 0.13, 1.0];
+    match style {
+        0 => {
+            // Wooden post, an arm, and a board hung on two chains.
+            m.block(v(-0.01, 0.0, -0.01), v(0.01, 0.34, 0.01), DARK_WOOD);
+            m.block(v(x0 - 0.01, 0.315, -0.006), v(0.01, 0.33, 0.006), DARK_WOOD);
+            for x in [x0 + 0.02, x1 - 0.02] {
+                m.beam(v(x, y1, 0.0), v(x, 0.315, 0.0), 0.0015, iron);
+            }
+            m.block(v(x0, y0, -0.006), v(x1, y1, 0.006), board);
+            let gilt = [0.80, 0.66, 0.32, 1.0];
+            m.block(v(x0 - 0.004, y0 - 0.004, -0.007), v(x1 + 0.004, y0, 0.007), gilt);
+            m.block(v(x0 - 0.004, y1, -0.007), v(x1 + 0.004, y1 + 0.004, 0.007), gilt);
+        }
+        1 => {
+            // Iron post and an enamel board with a dark rim.
+            m.beam(v(0.0, 0.0, 0.0), v(0.0, y0, 0.0), 0.006, iron);
+            m.block(v(x0 - 0.006, y0 - 0.006, -0.008), v(x1 + 0.006, y1 + 0.006, 0.006), iron);
+            m.block(v(x0, y0, -0.006), v(x1, y1, 0.008), board);
+        }
+        2 => {
+            // A tall pole and a board edged in neon tube, with a star on top.
+            let tube = with(crate::shops::ink(style, colour), mat::LAMP);
+            m.beam(v(0.0, 0.0, 0.0), v(0.0, y0, 0.0), 0.009, [0.75, 0.75, 0.78, 1.0]);
+            m.block(v(x0, y0, -0.01), v(x1, y1, 0.01), board);
+            let t = 0.006;
+            for (a, b) in [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))] {
+                m.beam(v(a.0, a.1, 0.012), v(b.0, b.1, 0.012), t * 0.5, tube);
+            }
+            m.beam(v(0.0, y1, 0.0), v(0.0, y1 + 0.05, 0.0), 0.003, [0.75, 0.75, 0.78, 1.0]);
+            m.block(v(-0.02, y1 + 0.05, -0.006), v(0.02, y1 + 0.09, 0.006), with([1.0, 0.85, 0.3, 1.0], mat::LAMP));
+        }
+        3 => {
+            // Pylon: two legs and a lit plastic box with coloured bands.
+            for x in [-0.09, 0.09] {
+                m.block(v(x - 0.012, 0.0, -0.012), v(x + 0.012, y0, 0.012), [0.55, 0.55, 0.57, 1.0]);
+            }
+            m.block(v(x0, y0, -0.022), v(x1, y1, 0.022), board);
+            let face = [0.97, 0.96, 0.92, 1.0];
+            m.block(v(x0 + 0.01, y0 + 0.018, -0.024), v(x1 - 0.01, y1 - 0.018, 0.024), face);
+        }
+        _ => {
+            // Monument: a stone base and a slim panel.
+            m.block(v(x0 - 0.01, 0.0, -0.03), v(x1 + 0.01, y0, 0.03), STONE);
+            m.block(v(x0, y0, -0.015), v(x1, y1, 0.015), board);
+            m.block(v(x0, y1, -0.017), v(x1, y1 + 0.006, 0.017), [0.7, 0.7, 0.72, 1.0]);
+        }
     }
 }

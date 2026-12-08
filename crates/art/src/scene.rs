@@ -395,6 +395,11 @@ impl SceneState {
                     inst.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
                 }
                 out.push(inst);
+                if lay.is_none() && grow > 0.99 && ov == Overlay::None {
+                    if let Some((si, _)) = shop_sign_at(w, i, model, c, yaw) {
+                        out.push(si);
+                    }
+                }
                 if let Some(l) = &lay {
                     for &(m, p, y) in &l.extras {
                         let mut e = Instance::new(m, p, y);
@@ -1075,4 +1080,59 @@ pub fn lift(w: &World, list: &mut Vec<Instance>) {
         }
     }
     list.extend(plinths);
+}
+
+/// The sign by the street for a shop on tile `i` (one-lot shops still
+/// trading): the sign instance and what it says.
+pub fn shop_sign_at(w: &World, i: usize, model: Model, c: V3, yaw: f32) -> Option<(Instance, crate::shops::ShopSign)> {
+    let b = w.tiles[i].building.as_ref()?;
+    if b.abandoned || b.ruin || b.fire > 0 || b.wide > 0 {
+        return None;
+    }
+    let sign = crate::shops::shop_sign(i, model)?;
+    // Front corner of the lot; the later strip shops already have a pylon
+    // on the right, so theirs goes on the left.
+    let sx = if matches!(model, Model::Retail(..)) { -0.40 } else { 0.40 };
+    let p = add(c, rot_y([sx, 0.0, 0.45], yaw));
+    Some((Instance::new(Model::Sign(sign.style, sign.colour), p, yaw), sign))
+}
+
+/// Lettering for shop signs near (x, z): where it goes, which way it faces,
+/// the face's width and height, the name, ink colour and sign style.
+pub struct SignLabel {
+    pub pos: V3,
+    pub yaw: f32,
+    pub width: f32,
+    pub height: f32,
+    pub name: String,
+    pub ink: Rgba,
+    pub style: u8,
+}
+
+pub fn shop_labels(w: &World, x: f32, z: f32, reach: f32, max: usize) -> Vec<SignLabel> {
+    let mut out: Vec<(f32, SignLabel)> = Vec::new();
+    for i in 0..N {
+        let c = tile_centre(i);
+        let d2 = (c[0] - x).powi(2) + (c[2] - z).powi(2);
+        if d2 > reach * reach || w.tiles[i].building.is_none() {
+            continue;
+        }
+        let Some((model, yaw)) = structure(w, i) else { continue };
+        if layout(w, i, model, yaw).is_some() {
+            continue;
+        }
+        let Some((inst, sign)) = shop_sign_at(w, i, model, c, yaw) else { continue };
+        let mut one = vec![inst];
+        lift(w, &mut one);
+        let inst = one[0];
+        let (f, width, height) = crate::shops::sign_face(sign.style);
+        let ink = crate::shops::ink(sign.style, sign.colour);
+        // Lettered on both faces.
+        for (dz, turn) in [(f[2] + 0.003, 0.0), (-(f[2] + 0.003), std::f32::consts::PI)] {
+            let pos = add(inst.pos, rot_y([f[0], f[1], dz], yaw));
+            out.push((d2, SignLabel { pos, yaw: yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style }));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().take(max).map(|p| p.1).collect()
 }

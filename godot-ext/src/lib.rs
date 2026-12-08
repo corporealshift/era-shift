@@ -694,6 +694,10 @@ pub struct EraCity {
     env: Option<Gd<Environment>>,
     sky_mat: Option<Gd<ProceduralSkyMaterial>>,
     smoke_mat: Option<Gd<godot::classes::ShaderMaterial>>,
+    /// Lettering on the shop signs nearest the camera, and a frame counter
+    /// to refresh it now and then.
+    sign_labels: Vec<Gd<godot::classes::Label3D>>,
+    sign_tick: u32,
     lamps_on: f32,
 }
 
@@ -819,6 +823,8 @@ impl INode3D for EraCity {
             env: None,
             sky_mat: None,
             smoke_mat: None,
+            sign_labels: Vec::new(),
+            sign_tick: 0,
             lamps_on: 0.0,
         }
     }
@@ -2733,6 +2739,65 @@ impl EraCity {
         }
     }
 
+    /// Names on the shop signs near the camera (Label3D, at most
+    /// `MAX_SIGNS`, refreshed every few frames; hidden when zoomed out).
+    fn shop_lettering(&mut self) {
+        use godot::classes::Label3D;
+        use godot::classes::label_3d::DrawFlags;
+        const MAX_SIGNS: usize = 120;
+        self.sign_tick = self.sign_tick.wrapping_add(1);
+        if self.sign_tick % 8 != 1 && !self.sign_labels.is_empty() {
+            return;
+        }
+        while self.sign_labels.len() < MAX_SIGNS {
+            let mut l = Label3D::new_alloc();
+            l.set_font_size(48);
+            l.set_outline_size(0);
+            l.set_draw_flag(DrawFlags::DOUBLE_SIDED, false);
+            l.set_draw_flag(DrawFlags::SHADED, false);
+            l.set_visible(false);
+            self.base_mut().add_child(&l);
+            self.sign_labels.push(l);
+        }
+        let near = if self.dist < 14.0 && !self.scripted_no_signs() {
+            era_art::scene::shop_labels(&self.world, self.target.x, self.target.z, (self.dist * 1.1).clamp(4.0, 12.0), MAX_SIGNS)
+        } else {
+            Vec::new()
+        };
+        let night = self.lamps_on;
+        for (k, l) in self.sign_labels.iter_mut().enumerate() {
+            let Some(s) = near.get(k) else {
+                l.set_visible(false);
+                continue;
+            };
+            let n = s.name.chars().count().max(4) as f32;
+            // Fit the name to the face: about 0.58 em per character.
+            let px = (s.width * 0.88 / (0.58 * 48.0 * n)).min(s.height * 0.62 / 48.0);
+            l.set_pixel_size(px);
+            l.set_text(s.name.as_str());
+            l.set_position(Vector3::new(s.pos[0], s.pos[1], s.pos[2]));
+            l.set_rotation(Vector3::new(0.0, s.yaw, 0.0));
+            // Neon and backlit signs glow after dark.
+            // Neon glows after dark; a backlit pylon's letters light up
+            // (warm white); painted and enamel signs fade into the dark.
+            let ink = match s.style {
+                2 => s.ink.map(|c| c * (1.0 + 1.6 * night)),
+                3 => {
+                    let lit = [1.6, 1.5, 1.3, 1.0];
+                    [0, 1, 2, 3].map(|k| s.ink[k] + (lit[k] - s.ink[k]) * night)
+                }
+                _ => s.ink.map(|c| c * (1.0 - 0.5 * night)),
+            };
+            l.set_modulate(Color::from_rgba(ink[0], ink[1], ink[2], 1.0));
+            l.set_visible(true);
+        }
+    }
+
+    /// Screenshots of the whole valley (`--nosigns`) skip the lettering.
+    fn scripted_no_signs(&self) -> bool {
+        std::env::args().any(|a| a == "--nosigns")
+    }
+
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
         let month = (self.world.month % 12) as f32 + self.month_frac();
@@ -2804,6 +2869,7 @@ impl EraCity {
         list.extend(self.traffic.instances());
         era_art::scene::lift(&self.world, &mut list);
         self.light_pools(&list);
+        self.shop_lettering();
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         for inst in &list {
             let (s, c) = inst.yaw.sin_cos();

@@ -39,6 +39,8 @@ fn main() {
     let (mut fires, mut burned) = (0u32, 0u32);
     println!("year   pop  hous  jobs  vac%  unemp%   money    net  walk/tram/car  commute aband jam   inc   exp crime fires burned tax");
     let end = if args.iter().any(|a| a == "long") { END_YEAR + 1 } else { 1941 };
+    // STOP_YEAR=Y: stop at the start of year Y (screenshot towns).
+    let end = std::env::var("STOP_YEAR").ok().and_then(|y| y.parse().ok()).unwrap_or(end);
     while w.year() < end && w.collapsed.is_none() {
         let t = Instant::now();
         w.tick();
@@ -142,6 +144,8 @@ fn main() {
         println!("  saved to {path}; towers and offices at {}", towers.join(" "));
         let fw: Vec<String> = (0..N).filter(|&i| w.tiles[i].freeway > 0).map(|i| format!("({},{})", i % W - OX, i / W - OY)).collect();
         println!("  expressway tiles (valley coords): {}", fw.join(" "));
+        let shops: Vec<String> = (0..N).filter(|&i| w.tiles[i].building.as_ref().is_some_and(|b| b.kind.is_shop() && b.wide == 0 && !b.abandoned)).map(|i| format!("({},{})", i % W - OX, i / W - OY)).collect();
+        println!("  shops (valley coords): {}", shops.join(" "));
     }
     if std::env::var("CENSUS").is_ok() {
         // What the town is made of at the end, and what room it has left.

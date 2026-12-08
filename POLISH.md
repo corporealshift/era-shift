@@ -15,12 +15,10 @@ jitter.
 1. **Smooth camera.** Zoom, pan and rotate ease to their targets instead
    of jumping.
 2. **Downspouts** at the eave corners of one- and two-storey houses.
-3. **Shop fronts.** Awning stripes and window displays (goods silhouettes)
-   on the rail- and motor-era shops.
-4. **Water edge.** Foam or a lighter band where water meets the shore.
-5. **Build feedback.** A small dust puff when a building finishes
+3. **Water edge.** Foam or a lighter band where water meets the shore.
+4. **Build feedback.** A small dust puff when a building finishes
    rising, and a soft placement sound.
-6. **Timeline.** A year-by-year strip in the reports screen with a
+5. **Timeline.** A year-by-year strip in the reports screen with a
    thumbnail of the town each decade (from autosaves' snapshots).
 
 ## Done
@@ -35,3 +33,16 @@ jitter.
   garden shed, or from the 1960s in better-off yards a pool with a
   lounger; skipped wherever the house or a tree already stands. (Older
   houses already had picket fences, gardens and washing lines.)
+- **Shop names and signs** (Kyle's idea; screenshots 144-147). Each
+  shop gets a trade and an invented name that fit its era
+  (`crates/art/src/shops.rs`): grocers, saloons, milliners and barbers in
+  the rail era; diners, five-and-dimes and radio shops 1915-44; drive-ins,
+  appliance stores, lounges and bowling 1945-69; pizza, video rental,
+  arcades 1970-99; coffee, sushi, gyms and taprooms from 2000. Chains
+  (invented: Zippy Burger, Brightpath Drug, Bean Theory...) take a growing
+  share in later eras. Signs by era: painted boards hung from a wooden
+  post, enamel boards on iron posts, neon-edged boards on tall poles,
+  backlit pylons, low monument signs. Names are lettered on both faces
+  (Label3D) for the 120 faces nearest the camera when zoomed in; backlit
+  letters light up at night. Visual only: the sim still has one kind of
+  shop. Giving each trade its own demand would be a bigger change.

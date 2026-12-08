@@ -7,6 +7,7 @@ pub mod mesh;
 pub mod models;
 pub mod overlay;
 pub mod scene;
+pub mod shops;
 pub mod terrain;
 
 pub use anim::Traffic;

@@ -11,6 +11,7 @@ use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, SceneState, Traffic, terrain};
 use era_sim::*;
 mod icons;
+mod menu;
 mod reports;
 mod saves_ui;
 mod sound;
@@ -591,6 +592,28 @@ pub struct EraCity {
     confirm_panel: Option<Gd<PanelContainer>>,
     confirm_label: Option<Gd<Label>>,
     confirm_yes_button: Option<Gd<Button>>,
+    menu_panel: Option<Gd<PanelContainer>>,
+    menu_resume_button: Option<Gd<Button>>,
+    menu_continue_button: Option<Gd<Button>>,
+    menu_seed: Option<Gd<godot::classes::LineEdit>>,
+    // the speed before Esc opened the menu
+    menu_speed: u32,
+    // a game is under way (the menu offers Resume rather than Continue)
+    in_game: bool,
+    help_panel: Option<Gd<PanelContainer>>,
+    tutorial_panel: Option<Gd<PanelContainer>>,
+    tutorial_labels: Vec<Gd<Label>>,
+    tutorial_skip: Option<Gd<Button>>,
+    // the tutorial step on screen
+    tutorial: Option<usize>,
+    // connected streets when the tutorial began
+    tutorial_base: usize,
+    // the game being started (perhaps after a confirm) wants the tutorial
+    pending_tutorial: bool,
+    // --tutorial-run: frame counter, and where it put the depot
+    tutorial_run: Option<u32>,
+    tutorial_spot: usize,
+    tutorial_side: i32,
     gallery: bool,
     /// `--later`: the later-decade building looks side by side.
     later_gallery: bool,
@@ -709,6 +732,22 @@ impl INode3D for EraCity {
             confirm_panel: None,
             confirm_label: None,
             confirm_yes_button: None,
+            menu_panel: None,
+            menu_resume_button: None,
+            menu_continue_button: None,
+            menu_seed: None,
+            menu_speed: 1,
+            in_game: false,
+            help_panel: None,
+            tutorial_panel: None,
+            tutorial_labels: Vec::new(),
+            tutorial_skip: None,
+            tutorial: None,
+            tutorial_base: 0,
+            pending_tutorial: false,
+            tutorial_run: None,
+            tutorial_spot: 0,
+            tutorial_side: 1,
             orbit: None,
             gallery: false,
             later_gallery: false,
@@ -770,7 +809,7 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // Scripted runs (selftest, screenshots, videos) save to a throwaway
         // folder, never over the player's towns, and don't autosave.
-        const SCRIPTED: [&str; 7] = ["--selftest", "--shot", "--gallery", "--later-gallery", "--variants", "--orbit", "--tour"];
+        const SCRIPTED: [&str; 8] = ["--selftest", "--shot", "--gallery", "--later-gallery", "--variants", "--orbit", "--tour", "--tutorial-run"];
         if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
             self.scripted = true;
             World::redirect_saves(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
@@ -1083,6 +1122,28 @@ impl INode3D for EraCity {
             let frames = arg("--shot-frames").and_then(|s| s.parse().ok());
             self.shot = Some((frames.unwrap_or(if self.selftest.is_some() { 260 } else { 30 }), path));
         }
+        // A plain start opens on the main menu, over a fresh valley. Any
+        // flag that sets up a game goes straight in. `--menu`, `--tutorial`
+        // and `--controls` show those (for screenshots).
+        let direct = args.iter().any(|a| a.starts_with("--"));
+        self.in_game = direct;
+        if args.iter().any(|a| a == "--tutorial-run") {
+            self.tutorial_run = Some(0);
+        }
+        if args.iter().any(|a| a == "--tutorial" || a == "--tutorial-run") {
+            self.pending_tutorial = true;
+            self.start_game(menu::TUTORIAL_SEED, false);
+            if let Some(n) = arg("--tutorial-step").and_then(|s| s.parse::<usize>().ok()) {
+                self.tutorial = Some(n);
+            }
+        }
+        if !direct || args.iter().any(|a| a == "--menu") {
+            self.show_menu(false);
+            self.toast_left = 0.0;
+        }
+        if args.iter().any(|a| a == "--controls") {
+            self.toggle_help();
+        }
     }
 
     fn process(&mut self, delta: f64) {
@@ -1090,6 +1151,8 @@ impl INode3D for EraCity {
         self.clock += dt;
         self.selftest_step();
         self.autosave_step(dt);
+        self.tutorial_step();
+        self.tutorial_run_step();
         self.poll_ui();
         self.camera_keys(dt);
         self.tour_step(dt);
@@ -1542,6 +1605,24 @@ impl EraCity {
                 self.autosave_now();
             }
             230 => godot_print!("[selftest] autosave written: {}", era_sim::saves::Slot::Auto(1).path().exists()),
+            252 => self.push_key(Key::ESCAPE),
+            254 => {
+                godot_print!("[selftest] Esc opened the menu: {}", self.menu_open());
+                self.push_key(Key::F2);
+            }
+            256 => {
+                godot_print!("[selftest] F2 controls open: {}", self.help_open());
+                self.push_key(Key::ESCAPE);
+            }
+            258 => {
+                self.push_key(Key::ESCAPE);
+                godot_print!("[selftest] controls closed: {}", !self.help_open());
+            }
+            260 => {
+                self.show_menu(true);
+                self.push_key(Key::ESCAPE);
+            }
+            262 => godot_print!("[selftest] Esc resumed: menu open {}", self.menu_open()),
             250 => {
                 self.report("end");
                 godot_print!("[selftest] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
@@ -1902,6 +1983,7 @@ impl EraCity {
         self.era_card = Some(card);
         self.build_reports(&mut root);
         self.build_saves_ui(&mut root);
+        self.build_menu_ui(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -2060,6 +2142,23 @@ impl EraCity {
         }
         if key == Key::ESCAPE && self.saves_open() {
             self.show_saves(false);
+            if !self.in_game {
+                self.show_menu(false);
+            }
+            return;
+        }
+        if key == Key::F2 || (key == Key::ESCAPE && self.help_open()) {
+            self.toggle_help();
+            if !self.help_open() && !self.in_game {
+                self.show_menu(false);
+            }
+            return;
+        }
+        // The menu holds the keys; Esc goes back to the game.
+        if self.menu_open() {
+            if key == Key::ESCAPE && self.in_game {
+                self.menu_resume();
+            }
             return;
         }
         if let Some(k) = TOOL_KEYS.iter().position(|x| *x == key) {
@@ -2140,6 +2239,11 @@ impl EraCity {
         } else if key == Key::F9 {
             self.load_game();
         } else if key == Key::ESCAPE {
+            // Esc backs out of a drag or the reports; with nothing to back
+            // out of, it opens the menu.
+            if self.drag.is_none() && !self.reports_open() {
+                self.show_menu(true);
+            }
             self.drag = None;
             self.show_reports(false);
         } else if key == Key::HOME {

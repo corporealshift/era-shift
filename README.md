@@ -38,12 +38,25 @@ scripts/seed-check.sh            # every scripted mayor on 5 seeds, to 2020
 ```sh
 sudo pacman -S godot           # Godot 4.7 on Arch; any 4.5+ works
 ./godot/build.sh               # builds the extension and copies it into godot/bin
-godot --path godot             # play
+godot --path godot             # play: opens on the main menu
 godot --path godot -- --demo   # demo town
 godot --path godot -- --demo --skip-to 1920 --shot /tmp/city.png   # screenshot and quit
 ```
 
-The Godot build has the same tools, keys and overlays as the macroquad build.
+A plain start opens on the main menu: Continue (the latest save), the
+tutorial, a new town (optionally a valley number: the same number always
+gives the same valley), the demo town, the Saves window, the controls sheet
+and Quit. Esc in play brings the menu back (and pauses); any command-line
+flag goes straight into a game. The tutorial is a guided first town in
+eleven steps (a depot, streets, homes, mills, shops, starting the clock, the
+first families, an overlay, the reports, saving), each with its tool lit up
+on the toolbar; it moves on by itself when a step is done, and can be
+skipped. `-- --tutorial-run` plays it through from a script and prints each
+step; `--menu`, `--tutorial` and `--controls` show those screens (for
+screenshots).
+
+The Godot build has the same tools, keys and overlays as the macroquad build
+(the menu, tutorial and Saves window are Godot only).
 Tested with Godot 4.7.2 (Forward+, Vulkan). `-- --selftest` plays the start
 of a new game purely through injected key and mouse events (depot, streets,
 zoning, clicking the 3x button, toggling an overlay) and prints what the sim
@@ -101,7 +114,8 @@ take a screenshot and quit), which are mainly for testing.
 | **I O P** | Police coverage, Fire danger, School coverage |
 | **A S D** | Water, Land value (what lots are worth to build on), Wear (roads and public buildings waiting for repairs) |
 | Side panel only | All services (average cover from the services the town can build now), Fire cover, Hospitals, Parks (Godot build) |
-| **Esc** | Cancel the current drag |
+| **F2** | The controls sheet (Godot build). |
+| **Esc** | Cancel the current drag; with nothing to cancel, the main menu (Godot build) |
 | **Enter** | Restart after a collapse |
 
 Hover over any tile to see its numbers in the side panel.

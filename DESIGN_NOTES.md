@@ -452,6 +452,31 @@ and grain elevators, 7) lot merging.
 - `--build N,x,y`: place tool N (toolbar order) at a valley tile, staffed,
   and look at it.
 
+## Done: main menu, tutorial and controls sheet (8 Dec 2026)
+
+Gap audit item 4 (Godot build). `godot-ext/src/menu.rs`.
+
+- A plain start opens on a main menu over a fresh valley: Continue (the
+  newest save, by its header), Tutorial, New town (with an optional valley
+  number), Demo town, Saves, Controls, Quit. Esc in play opens it as a
+  pause menu with Resume. Starting a game over a town in play goes through
+  the save confirm box ("never saved and will be lost"). Any command-line
+  flag skips the menu, so the dev and screenshot flows are unchanged.
+- The tutorial: eleven steps, each a short card (top left) with what to do
+  and why, and its tool pulsing orange on the toolbar. A step finishes on
+  the world's state, not on a click (a depot or port exists; ten more
+  connected streets; ten home lots; four mill lots; two shop lots; time
+  running; 40 people; an overlay on; the reports open; a save), so it
+  can't get stuck on how the player did it. It plays seed 1885, a valley
+  with a railway through flat land.
+- F2: the controls sheet, every key on one page.
+- `--tutorial-run` plays the tutorial through with direct tool calls and
+  prints each step (all eleven advance; 42 people by March 1885). The
+  selftest now also checks Esc opens the menu, F2 the sheet, and Esc
+  closes and resumes.
+- Found on the way: the depot goes on clear land beside the railway, not
+  on the track (the tutorial text first said otherwise).
+
 ## Done: the later eras get played (8 Dec 2026)
 
 Gap audit item 3. No scripted mayor had got past the 1940s, so 1945-2020

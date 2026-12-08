@@ -350,7 +350,7 @@ impl EraCity {
         match what {
             Pending::Load(s) => self.load_from(s),
             Pending::SaveOver(s) => self.save_into(s),
-            Pending::NewGame { seed, demo } => self.new_game(seed, demo),
+            Pending::NewGame { seed, demo } => self.start_game(seed, demo),
         }
     }
 

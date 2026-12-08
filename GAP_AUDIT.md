@@ -44,7 +44,9 @@ I checked it in the code or by running the game; the rest are judgments.
 
 ## 2. A new player can't learn it
 
-4. **No onboarding (confirmed).** There's no tutorial, no first-run hints
+4. **Done (8 Dec).** Main menu (also on Esc), an eleven-step tutorial
+   with the tool lit on the toolbar, and a controls sheet on F2. See
+   DESIGN_NOTES. Was: **No onboarding (confirmed).** There's no tutorial, no first-run hints
    and no main menu: seed, demo town and start year are command-line
    flags. The 25-plus tools sit on keys such as `; ' /` and Page Up, and
    the controls are documented only in the README. Fix: a short guided

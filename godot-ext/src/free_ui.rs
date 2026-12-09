@@ -178,13 +178,19 @@ impl EraCity {
         let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
         let vacant = if st.housing > 0 { 100.0 * (1.0 - st.pop.min(st.housing) as f32 / st.housing as f32) } else { 0.0 };
         let arrow = |d: f32| if d > 0.25 { "▲" } else if d < -0.25 { "▼" } else { "·" };
+        if let Some(why) = &g.credit.collapsed {
+            return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[(g.month % 12) as usize], g.year()));
+        }
+        let debt = if g.debt() > 0.0 { format!(", bonds ${:.0}", g.debt()) } else { String::new() };
+        let budget = if g.town.service_budget < 0.99 { format!("    Services {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
         Some(format!(
-            "{} {}    Pop {}    ${:.0} ({:+.0}/mo)    Tax {:.0}%    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min    Wanted: homes {} shops {} mills {}",
+            "{} {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min    Wanted: homes {} shops {} mills {}",
             MONTHS[(g.month % 12) as usize],
             g.year(),
             st.pop,
             g.money,
             net,
+            g.money_outlook(),
             g.town.tax_pct,
             st.jobs,
             st.avg_commute,
@@ -244,6 +250,20 @@ impl EraCity {
         }
         if key == Key::F9 {
             self.free_load();
+            return true;
+        }
+        if key == Key::F3 || key == Key::F4 {
+            if let Some(g) = self.free.as_mut() {
+                let b = g.adjust_service_budget(if key == Key::F3 { -1 } else { 1 });
+                self.show_toast(&format!("Services' budget {:.0}%", b * 100.0));
+            }
+            return true;
+        }
+        if key == Key::F10 || key == Key::F11 {
+            if let Some(g) = self.free.as_mut() {
+                let m = if key == Key::F10 { g.issue_bond() } else { g.repay_bond() };
+                self.show_toast(&m);
+            }
             return true;
         }
         if key == Key::F6 || key == Key::F7 {

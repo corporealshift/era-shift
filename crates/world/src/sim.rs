@@ -247,6 +247,10 @@ impl Game {
 
     /// One month passes.
     pub fn month_tick(&mut self) -> Stats {
+        // A town in its creditors' hands, or emptied, is finished.
+        if self.credit.collapsed.is_some() {
+            return self.town.stats.clone();
+        }
         self.month += 1;
         let mut rng = Rng(self.map.seed ^ (self.month as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut st = Stats::default();
@@ -298,6 +302,8 @@ impl Game {
         self.budget(&mut st);
         self.finish(&mut st);
         self.town.stats = st.clone();
+        self.finance_month();
+        self.offers_month();
         st
     }
 
@@ -899,7 +905,7 @@ impl Game {
         v
     }
 
-    fn population(&self) -> u32 {
+    pub fn population(&self) -> u32 {
         self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.kind.zone(), Zone::Res | Zone::Farm) && !b.abandoned).map(|b| b.occ as u32).sum()
     }
 
@@ -1327,6 +1333,9 @@ impl Game {
         out += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         out += self.utilities_upkeep();
         out += self.town.repairs;
+        let (fares, credit) = self.credit_lines();
+        income += fares;
+        out += credit;
         // Streetcar track, wherever it runs.
         out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         out += self

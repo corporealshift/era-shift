@@ -20,27 +20,113 @@ pub(crate) enum FreeAct {
     Dozer,
 }
 
-/// The toolbar, in groups: (caption, [(label, act)]).
-fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
-    let ways = Way::ALL.iter().enumerate().map(|(k, &w)| (format!("{} {}", k + 1, w.name()), FreeAct::Way(w))).collect();
+/// The toolbar, in groups: (caption, [(label, act, tooltip)]).
+fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
+    let short = |w: Way| match w {
+        Way::Lane => "Lane",
+        Way::Boulevard => "Blvd.",
+        Way::Rail => "Rail",
+        w => w.name(),
+    };
+    let ways = Way::ALL
+        .iter()
+        .enumerate()
+        .map(|(k, &w)| (format!("{} {}", k + 1, short(w)), FreeAct::Way(w), format!("{} ({}): click to start, click again to end; shift-click puts a bend in", w.name(), k + 1)))
+        .collect();
+    let zone = |key: &str, name: &str, z: Option<Zone>| (format!("{key} {name}"), FreeAct::Zone(z), format!("{name} ({key}): click a plot, drag to paint plots, shift-click a whole side of the street"));
     let zones = vec![
-        ("7 Homes".to_string(), FreeAct::Zone(Some(Zone::Res))),
-        ("8 Shops".to_string(), FreeAct::Zone(Some(Zone::Com))),
-        ("9 Mills".to_string(), FreeAct::Zone(Some(Zone::Ind))),
-        ("0 Farms".to_string(), FreeAct::Zone(Some(Zone::Farm))),
-        ("U Unzone".to_string(), FreeAct::Zone(None)),
-        ("P Parking".to_string(), FreeAct::Parking),
+        zone("7", "Homes", Some(Zone::Res)),
+        zone("8", "Shops", Some(Zone::Com)),
+        zone("9", "Mills", Some(Zone::Ind)),
+        zone("0", "Farms", Some(Zone::Farm)),
+        zone("U", "Unzone", None),
+        ("P Parking".to_string(), FreeAct::Parking, "Parking (P): make a plot a parking lot for the workplaces near it (the motor age)".to_string()),
     ];
-    let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").replace("Railway depot", "Depot").to_string(), FreeAct::Service(s))).collect();
-    vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Lines", vec![("T Streetcar".to_string(), FreeAct::Tram), ("Y Sewer".to_string(), FreeAct::Sewer), ("L Levee".to_string(), FreeAct::Levee)]), ("Land", vec![("K Buy land".to_string(), FreeAct::Land), ("J Pave".to_string(), FreeAct::Pave)]), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
+    let services = Service::ALL
+        .iter()
+        .map(|&s| {
+            let label = match s {
+                Service::Depot => "Depot",
+                Service::Waterworks => "Water",
+                Service::SewageWorks => "Sewage",
+                Service::GrainElevator => "Elevator",
+                Service::Mall => "Mall",
+                s => s.name().trim_end_matches(" station"),
+            };
+            (label.to_string(), FreeAct::Service(s), format!("{} (B goes through the services): click beside a road; on one of its own kind, bring it up to date", s.name()))
+        })
+        .collect();
+    let one = |label: &str, act: FreeAct, tip: &str| (label.to_string(), act, tip.to_string());
+    vec![
+        ("Build", ways),
+        ("Zone", zones),
+        ("Services (B)", services),
+        (
+            "Lines",
+            vec![
+                one("T Tram", FreeAct::Tram, "Streetcar track (T) along a road; again on it, take it up"),
+                one("Y Sewer", FreeAct::Sewer, "Sewer (Y) under a road"),
+                one("L Levee", FreeAct::Levee, "Levee (L) along a bank: click, then click where it ends"),
+            ],
+        ),
+        ("Land", vec![one("K Land", FreeAct::Land, "Buy land (K): a whole square next to the town's own"), one("J Pave", FreeAct::Pave, "Pave (J) a street to the era's surface")]),
+        ("Clear", vec![one("X Bulldoze", FreeAct::Dozer, "Bulldoze (X), on the town's own land")]),
+    ]
 }
+
+/// A tool's icon.
+fn icon_of(act: FreeAct) -> usize {
+    use crate::icons::*;
+    match act {
+        FreeAct::Way(w) => match w {
+            Way::Lane => LANE,
+            Way::Street => ROAD,
+            Way::Avenue => AVENUE,
+            Way::Boulevard => BOULEVARD,
+            Way::Expressway => EXPRESSWAY,
+            Way::Rail => RAIL,
+        },
+        FreeAct::Zone(z) => match z {
+            Some(Zone::Res) => HOMES,
+            Some(Zone::Com) => SHOPS,
+            Some(Zone::Ind) => MILLS,
+            Some(Zone::Farm) => FARMS,
+            None => UNZONE,
+        },
+        FreeAct::Service(s) => match s {
+            Service::Police => POLICE,
+            Service::Fire => FIRE,
+            Service::School => SCHOOL,
+            Service::Park => PARK,
+            Service::Hospital => HOSPITAL,
+            Service::Depot => DEPOT,
+            Service::Waterworks => WATERWORKS,
+            Service::SewageWorks => SEWAGE_WORKS,
+            Service::GrainElevator => GRAIN_ELEVATOR,
+            Service::Mall | Service::TownCentre => MALL,
+            // Landmarks come by offer, never from the toolbar.
+            Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
+        },
+        FreeAct::Tram => STREETCAR,
+        FreeAct::Sewer => SEWER,
+        FreeAct::Levee => LEVEE,
+        FreeAct::Parking => PARKING,
+        FreeAct::Land => LAND,
+        FreeAct::Pave => PAVE,
+        FreeAct::Dozer => BULLDOZE,
+    }
+}
+
+/// Width of a demand meter's track.
+const DEMAND_W: f32 = 30.0;
 
 impl EraCity {
     pub(crate) fn build_free_ui(&mut self, root: &mut Gd<Control>) {
         let mut bar = PanelContainer::new_alloc();
         bar.set_anchors_preset(LayoutPreset::BOTTOM_WIDE);
         bar.set_v_grow_direction(GrowDirection::BEGIN);
-        let mut row = HBoxContainer::new_alloc();
+        // Groups wrap onto a second row in a window too narrow for them.
+        let mut row = godot::classes::HFlowContainer::new_alloc();
         let group = ButtonGroup::new_gd();
         for (g, (title, members)) in groups().into_iter().enumerate() {
             if g > 0 {
@@ -50,15 +136,55 @@ impl EraCity {
             col.add_theme_constant_override("separation", 1);
             let mut cap = label(title, 11);
             cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
-            col.add_child(&cap);
+            if title == "Zone" {
+                // The demand meter: what the town wants zoned next.
+                let mut head = HBoxContainer::new_alloc();
+                head.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+                head.add_theme_constant_override("separation", 4);
+                cap.set_text("Wanted:");
+                head.add_child(&cap);
+                for name in ["Homes", "Shops", "Mills"] {
+                    head.add_child(&label(name, 10));
+                    let mut track = godot::classes::ColorRect::new_alloc();
+                    track.set_custom_minimum_size(Vector2::new(DEMAND_W, 9.0));
+                    track.set_color(rgba(0.0, 0.0, 0.0, 0.18));
+                    track.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+                    track.set_tooltip_text(&format!("{name}: green, the town wants more plots zoned; red, enough are waiting"));
+                    let mut fill = godot::classes::ColorRect::new_alloc();
+                    fill.set_mouse_filter(MouseFilter::IGNORE);
+                    track.add_child(&fill);
+                    let mut mid = godot::classes::ColorRect::new_alloc();
+                    mid.set_mouse_filter(MouseFilter::IGNORE);
+                    mid.set_color(rgba(0.0, 0.0, 0.0, 0.5));
+                    mid.set_position(Vector2::new(DEMAND_W / 2.0 - 0.5, 0.0));
+                    mid.set_size(Vector2::new(1.0, 9.0));
+                    track.add_child(&mid);
+                    head.add_child(&track);
+                    self.demand_fills.push(fill);
+                }
+                col.add_child(&head);
+            } else {
+                col.add_child(&cap);
+            }
             let mut r = HBoxContainer::new_alloc();
-            for (text, act) in members {
-                let b = toggle(&text, Some(&group));
+            for (text, act, tip) in members {
+                let mut b = toggle(&text, Some(&group));
+                b.add_theme_font_size_override("font_size", 12);
+                b.set_button_icon(&tool_icon(icon_of(act)));
+                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+                b.set_tooltip_text(&tip);
                 r.add_child(&b);
+                self.free_button_texts.push(text);
                 self.free_buttons.push((b, act));
             }
             if g == 0 {
-                let b = toggle("R Raised", None);
+                let mut b = toggle("R Raised", None);
+                b.add_theme_font_size_override("font_size", 12);
+                b.set_button_icon(&tool_icon(crate::icons::RAISED));
+                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+                b.set_tooltip_text("Raised (R): the next ways go up on a deck, over what's below");
                 r.add_child(&b);
                 self.free_raised_button = Some(b);
             }
@@ -68,13 +194,14 @@ impl EraCity {
         row.add_child(&godot::classes::VSeparator::new_alloc());
         let mut col = VBoxContainer::new_alloc();
         col.add_theme_constant_override("separation", 1);
-        let mut cap = label("Time (Space, [ ])", 11);
+        let mut cap = label("Time", 11);
         cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
         col.add_child(&cap);
         let mut r = HBoxContainer::new_alloc();
         let sg = ButtonGroup::new_gd();
-        for t in ["Pause", "1x", "3x"] {
-            let b = toggle(t, Some(&sg));
+        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "A month in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
+            let mut b = toggle(t, Some(&sg));
+            b.set_tooltip_text(tip);
             r.add_child(&b);
             self.free_speed_buttons.push(b);
         }
@@ -105,8 +232,6 @@ impl EraCity {
         }
     }
 
-    /// Follow the free toolbar (clicked) and keep it showing the tool and
-    /// speed chosen by keys.
     /// What the tool in hand builds, for the Undo button and its message.
     pub(crate) fn tool_label(&self) -> String {
         if let Some(s) = self.free_service {
@@ -147,6 +272,70 @@ impl EraCity {
         self.undo_t = 0.0;
     }
 
+    /// The demand meter: what the town wants zoned next, from last month.
+    fn show_demand(&mut self) {
+        let d = self.free.as_ref().map(|g| g.town.stats.demand).unwrap_or_default();
+        for (fill, v) in self.demand_fills.iter_mut().zip(d) {
+            let half = DEMAND_W / 2.0;
+            let w = (v.abs() * half).max(1.0);
+            fill.set_position(Vector2::new(if v >= 0.0 { half } else { half - w }, 0.0));
+            fill.set_size(Vector2::new(w, 9.0));
+            fill.set_color(if v >= 0.0 { rgba(0.25, 0.62, 0.3, 1.0) } else { rgba(0.78, 0.3, 0.25, 1.0) });
+        }
+    }
+
+    /// A toolbar too wide for the window shows only each tool's key under
+    /// its icon (the names are in the tooltips), and takes the names back
+    /// when there's room again. Narrower still, its groups wrap.
+    fn fit_toolbar(&mut self) {
+        let Some(bar) = self.free_bar.as_ref() else { return };
+        let Some(vp) = self.base().get_viewport() else { return };
+        let room = vp.get_visible_rect().size.x;
+        // Its width on one row: the groups side by side.
+        let need = bar
+            .get_child(0)
+            .map(|row| {
+                let kids: Vec<f32> = row.get_children().iter_shared().filter_map(|c| c.try_cast::<Control>().ok()).map(|c| c.get_combined_minimum_size().x).collect();
+                kids.iter().sum::<f32>() + 4.0 * kids.len().saturating_sub(1) as f32 + 16.0
+            })
+            .unwrap_or(0.0);
+        let compact = match self.free_bar_full {
+            // Labelled: drop them when it no longer fits.
+            None if need > room => {
+                self.free_bar_full = Some(need);
+                true
+            }
+            None => false,
+            // Compact: labels back once the labelled width fits.
+            Some(full) if full <= room => {
+                self.free_bar_full = None;
+                false
+            }
+            Some(_) => true,
+        };
+        // Compact: the key under each icon (the services have none).
+        for (k, (b, _)) in self.free_buttons.iter_mut().enumerate() {
+            let full = self.free_button_texts[k].as_str();
+            let want = if !compact {
+                full
+            } else {
+                match full.split_once(' ') {
+                    Some((key, _)) if key.chars().count() == 1 => key,
+                    _ => "",
+                }
+            };
+            if b.get_text().to_string() != want {
+                b.set_text(want);
+            }
+        }
+        if let Some(b) = self.free_raised_button.as_mut() {
+            let want = if compact { "R" } else { "R Raised" };
+            if b.get_text().to_string() != want {
+                b.set_text(want);
+            }
+        }
+    }
+
     /// The Undo button: what it would take back, a few times a second.
     pub(crate) fn poll_undo_button(&mut self) {
         self.undo_t -= 0.016;
@@ -154,6 +343,8 @@ impl EraCity {
             return;
         }
         self.undo_t = 0.4;
+        self.show_demand();
+        self.fit_toolbar();
         let ready = match (self.free.as_ref(), self.undo.last()) {
             (Some(g), Some(s)) if g.undo_ready(s) => Some(s.what.clone()),
             _ => None,
@@ -167,6 +358,8 @@ impl EraCity {
         }
     }
 
+    /// Follow the free toolbar (clicked) and keep it showing the tool and
+    /// speed chosen by keys.
     pub(crate) fn poll_free_ui(&mut self) {
         let pressed = self.free_buttons.iter().position(|(b, _)| b.is_pressed());
         if pressed.is_some() && pressed != self.free_button_last {

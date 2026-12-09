@@ -14,6 +14,7 @@ use era_world::game::Game;
 use era_world::{OX, OY, SIZE};
 mod dsp;
 mod free_ui;
+mod icons;
 mod menu;
 mod music;
 mod reports;
@@ -371,6 +372,13 @@ fn label(text: &str, size: i32) -> Gd<Label> {
     l
 }
 
+/// A tool's icon as a texture (white, tinted by the theme).
+fn tool_icon(k: usize) -> Gd<godot::classes::ImageTexture> {
+    let px = icons::draw(k, [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.55]);
+    let img = godot::classes::Image::create_from_data(icons::SIZE as i32, icons::SIZE as i32, false, godot::classes::image::Format::RGBA8, &PackedByteArray::from(px.as_slice())).expect("icon image");
+    godot::classes::ImageTexture::create_from_image(&img).expect("icon texture")
+}
+
 fn toggle(text: &str, group: Option<&Gd<ButtonGroup>>) -> Gd<Button> {
     let mut b = Button::new_alloc();
     b.set_text(text);
@@ -550,6 +558,12 @@ pub struct EraCity {
     free_buttons: Vec<(Gd<Button>, free_ui::FreeAct)>,
     free_button_last: Option<usize>,
     free_raised_button: Option<Gd<Button>>,
+    /// The toolbar's labels, and its labelled width while it's shown
+    /// without them (too wide for the window).
+    free_button_texts: Vec<String>,
+    free_bar_full: Option<f32>,
+    /// The demand meter's bars: homes, shops, mills.
+    demand_fills: Vec<Gd<godot::classes::ColorRect>>,
     free_raised_last: bool,
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
@@ -678,6 +692,9 @@ impl INode3D for EraCity {
             free_buttons: Vec::new(),
             free_button_last: None,
             free_raised_button: None,
+            free_button_texts: Vec::new(),
+            free_bar_full: None,
+            demand_fills: Vec::new(),
             free_raised_last: false,
             free_speed_buttons: Vec::new(),
             free_speed_last: None,

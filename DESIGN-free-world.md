@@ -79,7 +79,16 @@ short report.
   and crime, farms, streetcars and depots, the railway and its stations,
   events and offers, overlays, the minimap, the timeline.
 - **F. Finish.** The demo town and tutorial rebuilt on the new world,
-  walkers, undo, saves, performance, then balance.
+  walkers, undo, saves, performance, then balance (a full run from 1885
+  to 2020 that buys land as it grows, and fixes for what it shows), and
+  the open bugs: the toolbar running off the screen at 1600 px wide, and
+  sewers that can't be removed. Then what was lost in the port (Kyle,
+  9 Dec 2026: "I want those to be done too"):
+  - the chime when a building is finished;
+  - lettering on shop signs;
+  - cars giving way at junctions;
+  - street wear shown on the streets themselves, not only on its overlay;
+  - kerbs that end bluntly, finished properly.
 
 ## Kyle's calls (answered 8 Dec 2026)
 

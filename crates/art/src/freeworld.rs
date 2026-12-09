@@ -16,6 +16,8 @@ const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
 const BED: Rgba = with([0.55, 0.50, 0.38, 1.0], mat::SAND);
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
 const ROCK: Rgba = [0.52, 0.50, 0.46, 1.0];
+/// Muddy floodwater, silt-brown (see `flood`).
+const FLOODWATER: Rgba = with([0.40, 0.36, 0.27, 1.0], mat::FLOOD);
 
 /// Drawn height of a ground height: the shore line at 0.
 pub fn draw_y(h: f32) -> f32 {
@@ -78,6 +80,83 @@ pub fn terrain(map: &Map) -> Mesh {
     // stands above it.
     m.flat(-0.5, -0.5, SIZE[0] + 0.5, SIZE[1] + 0.5, WATER_Y, WATER);
     m
+}
+
+/// Floodwater while the river is up: one sheet at the flood's level over
+/// all the low ground it reaches, plots, streets, fields and bare land
+/// alike, meeting the ground where that rises out of it; kept off the sea
+/// and lakes and out from behind levees, and easing down into the ground
+/// at the edge of its reach.
+pub fn flood(g: &era_world::game::Game) -> Mesh {
+    let mut m = Mesh::new();
+    let Some(fw) = g.floodwater() else { return m };
+    let f = g.map.ground.drawn();
+    let w = &g.map.water;
+    let top = draw_y(fw.level);
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    let mut wide = 0.0f32;
+    for rv in &w.rivers {
+        wide = wide.max(rv.width);
+        for q in &rv.line {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+    }
+    if lo[0] > hi[0] {
+        return m;
+    }
+    let r = fw.reach + wide + f.step;
+    let cell = |v: f32, n: usize| ((v / f.step).floor().max(0.0) as usize).min(n - 1);
+    let (i0, i1) = (cell(lo[0] - r, f.nx), cell(hi[0] + r + f.step, f.nx));
+    let (j0, j1) = (cell(lo[1] - r, f.ny), cell(hi[1] + r + f.step, f.ny));
+    let ni = i1 - i0 + 1;
+    // Each sample: the water's height there, and whether the ground there
+    // is under it.
+    let mut at = Vec::with_capacity(ni * (j1 - j0 + 1));
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let p = f.pos(i, j);
+            let h = draw_y(f.at(i, j));
+            let open = !(w.sea.len() >= 3 && era_world::ground::poly_distance(&w.sea, p) < 0.0)
+                && !w.lakes.iter().any(|l| era_world::ground::poly_distance(l, p) < 0.0)
+                && g.flood_reaches(&fw, p);
+            at.push(if open { (top, h < top) } else { (top.min(h - 0.03), false) });
+        }
+    }
+    let mut index = vec![u32::MAX; at.len()];
+    for j in 0..(j1 - j0) {
+        for i in 0..ni - 1 {
+            let quad = [j * ni + i, j * ni + i + 1, (j + 1) * ni + i, (j + 1) * ni + i + 1];
+            if !quad.iter().any(|&k| at[k].1) {
+                continue;
+            }
+            let mut v = [0u32; 4];
+            for (n, &k) in quad.iter().enumerate() {
+                if index[k] == u32::MAX {
+                    index[k] = m.positions.len() as u32;
+                    let p = f.pos(i0 + k % ni, j0 + k / ni);
+                    m.positions.push([p[0], at[k].0, p[1]]);
+                    m.normals.push([0.0, 1.0, 0.0]);
+                    m.colors.push(FLOODWATER);
+                }
+                v[n] = index[k];
+            }
+            m.indices.extend_from_slice(&[v[0], v[2], v[1], v[1], v[2], v[3]]);
+        }
+    }
+    m
+}
+
+/// What `flood` draws from: the floodwater (if any) and the levees.
+pub fn flood_key(g: &era_world::game::Game) -> u64 {
+    let Some(fw) = g.floodwater() else { return 0 };
+    let mut h = 1469598103934665603u64 ^ fw.level.to_bits() as u64 ^ ((fw.reach.to_bits() as u64) << 32);
+    for l in &g.utilities.levees {
+        for q in l {
+            h = (h ^ q[0].to_bits() as u64 ^ ((q[1].to_bits() as u64) << 32)).wrapping_mul(1099511628211);
+        }
+    }
+    h.max(1)
 }
 
 /// How far each height sample lies from the water's edge. The water's
@@ -199,4 +278,34 @@ pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod flood_tests {
+    use super::*;
+
+    #[test]
+    fn floodwater_is_one_sheet_at_the_flood_level_over_bare_ground_too() {
+        let mut g = (1..40).map(era_world::game::Game::open).find(|g| !g.map.water.rivers.is_empty()).expect("a map with a river");
+        assert!(flood(&g).indices.is_empty(), "no flood, no water");
+        let mut r = 0.5f32;
+        g.flood_now(false, &mut || {
+            r = (r * 9.7).fract();
+            r
+        });
+        let m = flood(&g);
+        assert!(!m.indices.is_empty());
+        let top = draw_y(era_world::utilities::FLOOD_H);
+        let mut bare = 0;
+        for p in &m.positions {
+            // At the flood's level, or tucked under the ground at its edge.
+            let ground = ground_y(&g.map, p[0], p[2]);
+            assert!((p[1] - top).abs() < 1e-5 || p[1] < ground, "water at {p:?}, ground {ground}");
+            let q = [p[0], p[2]];
+            if (p[1] - top).abs() < 1e-5 && ground < top && !g.plots.iter().any(|pl| era_world::ground::poly_distance(&pl.poly, q) < 0.0) {
+                bare += 1;
+            }
+        }
+        assert!(bare > 100, "floodwater over ground with no plot on it: {bare}");
+    }
 }

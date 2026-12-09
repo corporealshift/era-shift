@@ -97,6 +97,21 @@ pub struct Utilities {
     pub sewage_warned: bool,
     #[serde(skip)]
     pub discharges: Vec<Discharge>,
+    /// The floodwater lying now, if the river is up (for drawing it: the
+    /// rules go by each plot's own `flooded`).
+    pub flood: Option<Floodwater>,
+}
+
+/// Floodwater over the low ground by a river: one level all over, out
+/// to the flood's reach from the river, kept out by levees.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Floodwater {
+    /// How high it stands (above the water line, as the ground's heights).
+    pub level: f32,
+    /// How far from a river's banks it reaches.
+    pub reach: f32,
+    /// How many more months it lies (as plots' `flooded`).
+    pub months: u8,
 }
 
 /// The nearest water within r of p: which body, and the nearest point of
@@ -541,10 +556,42 @@ impl Game {
             .collect()
     }
 
+    /// The floodwater lying now. A game saved before floods recorded it
+    /// has only its flooded plots to go by: a flood that reached land
+    /// above the ordinary flood line was a great one.
+    pub fn floodwater(&self) -> Option<Floodwater> {
+        if self.utilities.flood.is_some() {
+            return self.utilities.flood;
+        }
+        let wet: Vec<&crate::plots::Plot> = self.plots.iter().filter(|p| p.st.flooded > 0).collect();
+        let months = wet.iter().map(|p| p.st.flooded).max()?;
+        let great = wet.iter().any(|p| self.map.height(p.centre) >= FLOOD_H);
+        Some(if great { Floodwater { level: FLOOD_H + 0.25, reach: FLOOD_REACH + 2.0, months } } else { Floodwater { level: FLOOD_H, reach: FLOOD_REACH, months } })
+    }
+
+    /// Whether floodwater reaches `p`, whatever the ground's height there:
+    /// within its reach of a river's banks (or in the river), and not cut
+    /// off from it by a levee (as `floodplain` judges plots).
+    pub fn flood_reaches(&self, fw: &Floodwater, p: P) -> bool {
+        self.map.water.rivers.iter().any(|rv| {
+            if line_distance(&rv.line, p) - rv.width * 0.5 > fw.reach {
+                return false;
+            }
+            let (at, _) = nearest_on_line(&rv.line, p);
+            !self.utilities.levees.iter().any(|l| segments_cross(p, at, l[0], l[1]))
+        })
+    }
+
     /// Each April the river may rise.
     pub(crate) fn floods(&mut self, rand: &mut dyn FnMut() -> f32) {
         for p in self.plots.iter_mut() {
             p.st.flooded = p.st.flooded.saturating_sub(1);
+        }
+        if let Some(f) = self.utilities.flood.as_mut() {
+            f.months = f.months.saturating_sub(1);
+            if f.months == 0 {
+                self.utilities.flood = None;
+            }
         }
         if self.month % 12 != 3 || self.map.water.rivers.is_empty() || self.year() < crate::game::START_YEAR + 2 {
             return;
@@ -562,6 +609,7 @@ impl Game {
     pub fn flood_now(&mut self, severe: bool, rand: &mut dyn FnMut() -> f32) {
         let (reach, rise) = if severe { (FLOOD_REACH + 2.0, 0.25) } else { (FLOOD_REACH, 0.0) };
         let plain = self.floodplain(reach, rise);
+        self.utilities.flood = Some(Floodwater { level: FLOOD_H + rise, reach, months: 2 });
         let wet: Vec<P> = (0..self.plots.len()).filter(|&k| plain[k]).map(|k| self.plots[k].centre).collect();
         let near1 = crate::hazards::neighbours(self, 1.2);
         let (mut damaged, mut displaced) = (0u32, 0u32);
@@ -800,5 +848,51 @@ mod tests {
         };
         g.flood_now(true, &mut rand);
         assert_eq!(g.utilities.floods_total, 1);
+    }
+
+    #[test]
+    fn floodwater_lies_at_one_level_for_two_months_and_not_behind_a_levee() {
+        // Kyle: floods should be one level for every building, and show
+        // on streets and bare ground too: the water is the flood's, not
+        // each plot's.
+        let mut g = river_game();
+        assert_eq!(g.floodwater(), None);
+        let mut r = 0.5f32;
+        let mut rand = || {
+            r = (r * 9.7).fract();
+            r
+        };
+        g.flood_now(false, &mut rand);
+        let fw = g.floodwater().unwrap();
+        assert_eq!((fw.level, fw.reach, fw.months), (FLOOD_H, FLOOD_REACH, 2));
+        // It reaches out from the river, past where any plot is.
+        let rv = g.map.water.rivers[0].clone();
+        let (p0, p1) = (rv.line[50], rv.line[60]);
+        let n = left(norm(sub(p1, p0)));
+        let near = add(p0, mul(n, rv.width * 0.5 + 1.0));
+        let far = add(p0, mul(n, rv.width * 0.5 + FLOOD_REACH + 0.5));
+        assert!(g.flood_reaches(&fw, near) && !g.flood_reaches(&fw, far));
+        // A levee between it and the river keeps it off.
+        g.money = 1e7;
+        let lv = rv.width * 0.5 + 0.5;
+        g.build_levee(sub(add(p0, mul(n, lv)), mul(norm(sub(p1, p0)), 2.0)), add(add(p0, mul(n, lv)), mul(norm(sub(p1, p0)), 2.0))).unwrap();
+        assert!(!g.flood_reaches(&fw, near));
+        // It lies through April and May, gone in June, with the plots'.
+        g.month = 12 * 5 + 4;
+        g.floods(&mut || 0.99);
+        assert_eq!(g.floodwater().map(|f| f.months), Some(1));
+        g.month += 1;
+        g.floods(&mut || 0.99);
+        assert_eq!(g.floodwater(), None);
+        assert!(g.plots.iter().all(|p| p.st.flooded == 0));
+    }
+
+    #[test]
+    fn a_game_saved_mid_flood_before_floods_were_recorded_still_shows_one() {
+        let mut g = river_game();
+        assert!(!g.plots.is_empty());
+        let k = (0..g.plots.len()).min_by(|&a, &b| g.map.height(g.plots[a].centre).total_cmp(&g.map.height(g.plots[b].centre))).unwrap();
+        g.plots[k].st.flooded = 1;
+        assert_eq!(g.floodwater().map(|f| (f.level, f.months)), Some((if g.map.height(g.plots[k].centre) >= FLOOD_H { FLOOD_H + 0.25 } else { FLOOD_H }, 1)));
     }
 }

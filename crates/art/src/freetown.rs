@@ -201,15 +201,6 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     rise.finished.clear();
     let mut seen = HashMap::with_capacity(rise.seen.len());
     for (k, p) in g.plots.iter().enumerate() {
-        if p.st.flooded > 0 {
-            // Floodwater over the whole plot.
-            let c = crate::freetown::poly_centre(&p.poly);
-            let fm = lerp(p.front[0], p.front[1], 0.5);
-            let y = ground_y(&g.map, c[0], c[1]);
-            let mut w = Instance::new(Model::Grounds(crate::models::GROUNDS_FLOOD), [c[0], y, c[1]], p.yaw());
-            w.scale = [dist(p.front[0], p.front[1]) * 1.05, 1.0, 2.0 * dist(c, fm) * 1.05];
-            out.push(w);
-        }
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
             field(g, k, time, &mut out);
             continue;

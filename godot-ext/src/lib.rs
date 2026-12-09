@@ -567,6 +567,8 @@ pub struct EraCity {
     /// without them (too wide for the window).
     free_button_texts: Vec<String>,
     free_button_tips: Vec<String>,
+    /// The tool last in hand (picking another clicks).
+    free_act_last: Option<free_ui::FreeAct>,
     free_bar_full: Option<f32>,
     /// The demand meter's bars: homes, shops, mills.
     demand_fills: Vec<Gd<godot::classes::ColorRect>>,
@@ -703,6 +705,7 @@ impl INode3D for EraCity {
             free_raised_button: None,
             free_button_texts: Vec::new(),
             free_button_tips: Vec::new(),
+            free_act_last: None,
             free_bar_full: None,
             demand_fills: Vec::new(),
             free_raised_last: false,
@@ -2724,18 +2727,37 @@ impl EraCity {
         let st = &g.town.stats;
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let (water, sewers) = g.water_shares();
+        let yf = g.year_f();
+        let abandoned = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.abandoned)).count();
+        // Behind the times: services out of date, streets not paved to the era's surface.
+        let behind = {
+            let bill = g.modernise_bill();
+            let svc = (0..g.services.len()).filter(|&k| g.behind(k) > 0).count();
+            let (bad, all) = g.unpaved();
+            if bill >= 0.5 {
+                format!("\nBehind the times: {svc} service{}, {:.0}% of streets\n  ${bill:.0} to bring up to date", if svc == 1 { "" } else { "s" }, if all > 0.0 { bad * 100.0 / all } else { 0.0 })
+            } else {
+                String::new()
+            }
+        };
+        let tool = self.tool_label();
+        let tool = sentence(tool.strip_prefix("the ").unwrap_or(&tool));
         let info = format!(
-            "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nLand: {} squares bought{}",
+            "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {abandoned}\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nServices ${:.0}/mo   Peak pop {}\nLand: {} squares bought{behind}\nTool: {tool}{}",
             sentence(era_world::era::era_name_at(g.month)),
             st.walk_trips as f32 / trips * 100.0,
             st.transit_trips as f32 / trips * 100.0,
             st.car_trips as f32 / trips * 100.0,
             st.avg_commute,
+            era_world::era::car_share(yf) * 100.0,
+            era_world::era::truck_share(yf) * 100.0,
             st.crime * 100.0,
             g.town.fires_total,
             g.town.burned_total,
             water * 100.0,
             sewers * 100.0,
+            g.history.ledger.services,
+            g.credit.peak_pop,
             g.land.bought,
             if self.free_overlay != Overlay::None { format!("\nOverlay: {}", self.free_overlay.legend()) } else { String::new() },
         );

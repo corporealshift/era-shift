@@ -146,6 +146,7 @@ impl EraCity {
         bar.set_v_grow_direction(GrowDirection::BEGIN);
         // Groups wrap onto a second row in a window too narrow for them.
         let mut row = godot::classes::HFlowContainer::new_alloc();
+        row.add_theme_constant_override("h_separation", 3);
         let group = ButtonGroup::new_gd();
         for (g, (title, members)) in groups().into_iter().enumerate() {
             if g > 0 {
@@ -186,6 +187,7 @@ impl EraCity {
                 col.add_child(&cap);
             }
             let mut r = HBoxContainer::new_alloc();
+            r.add_theme_constant_override("separation", 2);
             for (text, act, tip) in members {
                 let mut b = toggle(&text, Some(&group));
                 b.add_theme_font_size_override("font_size", 12);
@@ -334,7 +336,7 @@ impl EraCity {
             .get_child(0)
             .map(|row| {
                 let kids: Vec<f32> = row.get_children().iter_shared().filter_map(|c| c.try_cast::<Control>().ok()).map(|c| c.get_combined_minimum_size().x).collect();
-                kids.iter().sum::<f32>() + 4.0 * kids.len().saturating_sub(1) as f32 + 16.0
+                kids.iter().sum::<f32>() + 3.0 * kids.len().saturating_sub(1) as f32 + 16.0
             })
             .unwrap_or(0.0);
         let compact = match self.free_bar_full {
@@ -422,6 +424,13 @@ impl EraCity {
             }
         }
         self.free_button_last = want;
+        // Picking a tool (a button or a key) clicks.
+        if now != self.free_act_last {
+            if self.free_act_last.is_some() {
+                self.synth.play(sound::Sfx::Click);
+            }
+            self.free_act_last = now;
+        }
         if let Some(b) = self.free_raised_button.as_mut() {
             if b.is_pressed() != self.free_raised_last {
                 self.free_raised = b.is_pressed();
@@ -450,16 +459,18 @@ impl EraCity {
         let net = st.income - st.expenses;
         let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
         let vacant = if st.housing > 0 { 100.0 * (1.0 - st.pop.min(st.housing) as f32 / st.housing as f32) } else { 0.0 };
-        let arrow = |d: f32| if d > 0.25 { "▲" } else if d < -0.25 { "▼" } else { "·" };
         if let Some(why) = &g.credit.collapsed {
             return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[(g.month % 12) as usize], g.year()));
         }
         let debt = if g.debt() > 0.0 { format!(", bonds ${:.0}", g.debt()) } else { String::new() };
         let budget = if g.town.service_budget < 0.99 { format!("    Services {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
-        Some(format!(
-            "{} {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min    Wanted: homes {} shops {} mills {}",
+        let mut top = format!(
+            "{} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
             MONTHS[(g.month % 12) as usize],
             g.year(),
+            self.tod as u32,
+            (self.tod.fract() * 60.0) as u32 / 10 * 10,
+            sentence(era_world::era::era_name_at(g.month)),
             st.pop,
             g.money,
             net,
@@ -467,10 +478,18 @@ impl EraCity {
             g.town.tax_pct,
             st.jobs,
             st.avg_commute,
-            arrow(st.demand[0]),
-            arrow(st.demand[1]),
-            arrow(st.demand[2]),
-        ))
+        );
+        // While the town lives on its own farms, how well they feed it.
+        let (_, food, matters) = g.food();
+        if matters > 0.3 {
+            top += &format!("    Food {:.0}% home-grown", food * 100.0);
+        }
+        // The motor age coming (the tile game's warning, from 1911).
+        let yf = g.year_f();
+        if yf >= 1911.0 && yf < era_world::era::SHIFT_YEAR as f32 {
+            top += &format!("    Motor age in {:.1} yrs", era_world::era::SHIFT_YEAR as f32 - yf);
+        }
+        Some(top)
     }
 
     /// The money and file keys; the rest go on to `key`.

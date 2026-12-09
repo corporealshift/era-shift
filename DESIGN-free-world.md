@@ -125,10 +125,20 @@ New design calls go back to Kyle as questions.
 
 ## Kyle's calls (answered 9 Dec 2026)
 
-- **Road capacity in the motor age:** "Leave it as is". The 1885–2020
-  balance run's towns go broke around 1932–1942 because every road jams;
-  doubling or tripling capacity would carry them to 2020. Kyle is playing
-  the build before deciding whether to change it.
+- **Road capacity in the motor age:** first "Leave it as is" while Kyle
+  played the build; then, the same day, "fix traffic". At the old
+  capacities every 1885–2020 balance run (seeds 1–4) went broke between
+  1937 and 1942 because every road jammed. Town roads now carry three
+  times as much (lane 45, street 75, avenue 210, boulevard 360 car trips
+  a month; the expressway stays at 1200). Dirt and setts, wear and
+  widening still change what a road carries, so paving and upkeep still
+  pull on the budget. Runs: ×1.5 and ×2 still went broke on every seed
+  (1943–2015); ×2.5 and ×3 carried three seeds of four to 2021, ×3 with
+  bigger towns (1,800–4,300 people in 2019) and money as tight (lows of
+  $5–$162). Seed 3 still goes broke in 2014, slowly, with short commutes:
+  jobs drain away, about a fifth of residents stay jobless and a third of
+  homes stand empty from the 1940s. That is the late-game economy, not
+  the roads; asked Kyle.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

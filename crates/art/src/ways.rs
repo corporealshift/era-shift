@@ -12,6 +12,8 @@ use era_world::net::{Bed, Junction, Net, Sample, Way};
 
 const ROAD_Y: f32 = 0.006;
 const TRAM_RAIL: Rgba = [0.30, 0.30, 0.33, 1.0];
+const MANHOLE: Rgba = [0.22, 0.21, 0.2, 1.0];
+const LEVEE: Rgba = [0.42, 0.5, 0.28, 1.0];
 const MARK_Y: f32 = 0.0085;
 const LINE: Rgba = with([0.92, 0.90, 0.84, 1.0], mat::PAINT);
 const DASH: Rgba = with([0.95, 0.85, 0.35, 1.0], mat::PAINT);
@@ -146,6 +148,9 @@ pub fn ways(g: &Game) -> Mesh {
         }
         structures(&mut m, net, s, &profiles[s]);
     }
+    for l in &g.utilities.levees {
+        levee(&mut m, g, l[0], l[1]);
+    }
     for j in &js {
         let y = draw_y(net.node_y(&g.map, j.node));
         match j.mouths.len() {
@@ -155,6 +160,34 @@ pub fn ways(g: &Game) -> Mesh {
         }
     }
     m
+}
+
+/// An earthen levee: a grassed bank, flat on top, from a to b.
+fn levee(m: &mut Mesh, g: &Game, a: P, b: P) {
+    let l = dist(a, b);
+    let d = norm(sub(b, a));
+    let n = ((l / 0.25).ceil() as usize).max(1);
+    let secs: Vec<Sec> = (0..=n)
+        .map(|k| {
+            let p = lerp(a, b, k as f32 / n as f32);
+            let y = draw_y(g.map.height(p));
+            Sec { p, d, y, bed: Bed::Ground, ground: y }
+        })
+        .collect();
+    let top = darken(LEVEE, 1.05);
+    for w in secs.windows(2) {
+        let (s0, s1) = (w[0], w[1]);
+        strip(m, s0, s1, -0.08, 0.08, 0.14, top);
+        // Sloping sides down to the ground.
+        let side = |o0: f32, o1: f32, y0: f32, y1: f32| {
+            let (p0, p1, p2, p3) = (off(s0.p, s0.d, o0), off(s0.p, s0.d, o1), off(s1.p, s1.d, o1), off(s1.p, s1.d, o0));
+            [at(p0, s0.y + y0), at(p1, s0.y + y1), at(p2, s1.y + y1), at(p3, s1.y + y0)]
+        };
+        let q = side(0.08, 0.32, 0.14, -0.02);
+        m.quad_out(q[0], q[1], q[2], q[3], LEVEE, at(s0.p, s0.y - 1.0));
+        let q = side(-0.32, -0.08, -0.02, 0.14);
+        m.quad_out(q[0], q[1], q[2], q[3], LEVEE, at(s0.p, s0.y - 1.0));
+    }
 }
 
 fn sections(net: &Net, s: usize, t0: f32, t1: f32, pr: &[Sample], step: f32) -> Vec<Sec> {
@@ -225,6 +258,18 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
             let o = if med > 0.0 { med + 0.12 } else { 0.0 };
             for r in [-0.06, 0.06] {
                 strip(m, a, c, o + r - 0.011, o + r + 0.011, MARK_Y + 0.001, TRAM_RAIL);
+            }
+        }
+        // Sewers: a manhole cover every so often down the middle.
+        if g.sewer && !raised {
+            let mut x = (along / 1.6).ceil() * 1.6 + 0.8;
+            while x < along + step {
+                let f = (x - along) / step.max(1e-4);
+                let q = Sec { p: lerp(a.p, c.p, f), d: a.d, y: a.y + (c.y - a.y) * f, ..a };
+                let e = Sec { p: add(q.p, mul(q.d, 0.09)), ..q };
+                let o = if g.tram && med == 0.0 { 0.2 } else { 0.0 };
+                strip(m, q, e, o - 0.045, o + 0.045, MARK_Y + 0.0015, MANHOLE);
+                x += 1.6;
             }
         }
         // Markings.
@@ -448,8 +493,11 @@ pub fn key(g: &Game) -> u64 {
         mixk(n.p[1].to_bits() as u64);
         mixk(n.elev.to_bits() as u64);
     }
+    for l in &g.utilities.levees {
+        mixk(l[0][0].to_bits() as u64 ^ ((l[1][1].to_bits() as u64) << 32));
+    }
     for s in &g.net.segs {
-        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48));
+        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49));
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
     }
     h

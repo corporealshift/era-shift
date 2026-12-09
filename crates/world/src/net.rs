@@ -199,6 +199,9 @@ pub struct Seg {
     pub tram: bool,
     #[serde(default)]
     pub riders: f32,
+    /// A sewer runs under it.
+    #[serde(default)]
+    pub sewer: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -441,7 +444,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0 });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false });
         Some(self.segs.len() - 1)
     }
 
@@ -647,7 +650,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer });
                 merged = true;
                 break;
             }

@@ -83,6 +83,15 @@ pub fn buildings(g: &Game, time: f32) -> Vec<Instance> {
     let year = g.year();
     let mut out = Vec::new();
     for (k, p) in g.plots.iter().enumerate() {
+        if p.st.flooded > 0 {
+            // Floodwater over the whole plot.
+            let c = crate::freetown::poly_centre(&p.poly);
+            let fm = lerp(p.front[0], p.front[1], 0.5);
+            let y = ground_y(&g.map, c[0], c[1]);
+            let mut w = Instance::new(Model::Grounds(crate::models::GROUNDS_FLOOD), [c[0], y, c[1]], p.yaw());
+            w.scale = [dist(p.front[0], p.front[1]) * 1.05, 1.0, 2.0 * dist(c, fm) * 1.05];
+            out.push(w);
+        }
         if p.parking {
             let y = ground_y(&g.map, p.centre[0], p.centre[1]);
             out.push(Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], y, p.centre[1]], p.yaw()));
@@ -282,6 +291,8 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Park => Model::Park,
             Service::Hospital => Model::Hospital,
             Service::Depot => Model::Depot,
+            Service::Waterworks => Model::Waterworks(s.tech.min(2)),
+            Service::SewageWorks => Model::SewageWorks,
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         out.push(Instance::new(m, at(sq[0]), s.yaw()));
@@ -295,4 +306,11 @@ pub fn services(g: &Game) -> Vec<Instance> {
         }
     }
     out
+}
+
+/// The middle of a plot's outline.
+pub fn poly_centre(poly: &[P]) -> P {
+    let n = poly.len().max(1) as f32;
+    let s = poly.iter().fold([0.0, 0.0], |a, q| add(a, *q));
+    mul(s, 1.0 / n)
 }

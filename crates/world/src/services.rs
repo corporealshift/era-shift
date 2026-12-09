@@ -19,10 +19,12 @@ pub enum Service {
     Hospital,
     /// A railway depot: goods leave by it, and it is a way into town.
     Depot,
+    Waterworks,
+    SewageWorks,
 }
 
 impl Service {
-    pub const ALL: [Service; 6] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot];
+    pub const ALL: [Service; 8] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks];
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",
@@ -31,6 +33,8 @@ impl Service {
             Service::Park => "Park",
             Service::Hospital => "Hospital",
             Service::Depot => "Railway depot",
+            Service::Waterworks => "Waterworks",
+            Service::SewageWorks => "Sewage works",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -42,6 +46,8 @@ impl Service {
             Service::Park => 250.0,
             Service::Hospital => 2200.0,
             Service::Depot => 800.0,
+            Service::Waterworks => 1600.0,
+            Service::SewageWorks => 1800.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -52,6 +58,8 @@ impl Service {
             Service::Park => 4.0,
             Service::Hospital => 35.0,
             Service::Depot => 20.0,
+            Service::Waterworks => 20.0,
+            Service::SewageWorks => 18.0,
         }
     }
     /// Units along the front (all are a unit deep).
@@ -74,6 +82,12 @@ pub struct Site {
     /// Staff who came to work last month.
     #[serde(default)]
     pub staff: u16,
+    /// A waterworks' technology (0..2), and months it stays foul after a
+    /// flood.
+    #[serde(default)]
+    pub tech: u8,
+    #[serde(default)]
+    pub fouled: u8,
 }
 
 impl Service {
@@ -87,6 +101,8 @@ impl Service {
             Service::Park => 2,
             Service::Hospital => 25,
             Service::Depot => 0,
+            Service::Waterworks => 10,
+            Service::SewageWorks => 8,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -96,7 +112,7 @@ impl Service {
             Service::Fire => 6.0,
             Service::School => 10.0,
             Service::Hospital => 12.0,
-            Service::Park | Service::Depot => 0.0,
+            Service::Park | Service::Depot | Service::Waterworks | Service::SewageWorks => 0.0,
         }
     }
 }
@@ -147,7 +163,7 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, 1.0)), add(f1, mul(n, 1.0))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0 }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
@@ -200,7 +216,8 @@ impl Game {
     /// Build a service fronting the road nearest p; empty plots under it
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
-        let (site, cost) = place(self, kind, p)?;
+        let (mut site, cost) = place(self, kind, p)?;
+        site.tech = self.water_tech();
         self.money -= cost;
         self.plots.retain(|pl| pl.building.is_some() || shared(&pl.poly, &site.corners) <= 0.05);
         self.services.push(site);

@@ -89,6 +89,10 @@ pub struct Stats {
     pub car_trips: u32,
     pub walk_trips: u32,
     pub transit_trips: u32,
+    #[serde(default)]
+    pub epidemics: u32,
+    #[serde(default)]
+    pub floods: u32,
     pub arrivals: u32,
     pub departures: u32,
     pub built: u32,
@@ -249,6 +253,8 @@ impl Game {
         self.commute(&spots, works, &mut st, &mut rng);
         self.freight();
         self.cover(&site_spots);
+        self.compute_sewers(&spots, &site_spots);
+        self.compute_water(&spots, &site_spots);
         self.desirability(&spots);
         self.land_value();
         self.migration(&mut st, &mut rng);
@@ -258,6 +264,12 @@ impl Game {
         st.merged = self.merge_plots(&mut rng);
         self.farms();
         self.fires(&mut st, &mut || rng.next());
+        st.epidemics = self.epidemics(&mut || rng.next());
+        let floods = self.utilities.floods_total;
+        self.floods(&mut || rng.next());
+        st.floods = self.utilities.floods_total - floods;
+        self.bridges_age(&mut || rng.next());
+        self.water_month();
         for _ in 1..STEPS_PER_MONTH {
             self.arrivals(&mut st, &mut rng);
             self.growth(&mut st, &mut rng);
@@ -635,6 +647,7 @@ impl Game {
         let yf = self.year_f();
         let cs = era::car_share(yf);
         let era2 = self.year() >= era::SHIFT_YEAR;
+        let plain = if self.utilities.floods_total > 0 { self.floodplain(crate::utilities::FLOOD_REACH, 0.0) } else { vec![false; self.plots.len()] };
         let g = Graph::new(&self.net, route::CAR_MIN, true);
         let seeds_of = |want_res: bool| {
             let mut seeds = Vec::new();
@@ -746,6 +759,19 @@ impl Game {
             // A streetcar out front: in the horse age, the way to get about.
             if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
                 d += 0.08;
+            }
+            // Piped water sells a house; by the motor age people expect it.
+            let pst = &self.plots[k].st;
+            d += 0.05 * pst.water;
+            if era2 && zone == Zone::Res {
+                d -= 0.05 * (1.0 - pst.water);
+            }
+            if pst.sick > 0 {
+                d -= 0.15;
+            }
+            if plain[k] {
+                // Once the river has risen, people remember where it went.
+                d -= crate::utilities::FLOODPLAIN_PENALTY;
             }
             let st = &mut self.plots[k].st;
             st.access = access;
@@ -1246,6 +1272,7 @@ impl Game {
             }
         }
         out += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
+        out += self.utilities_upkeep();
         // Streetcar track, wherever it runs.
         out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         out += self.services.iter().map(|s| s.kind.upkeep()).sum::<f64>() * self.town.service_budget as f64;
@@ -1336,6 +1363,19 @@ impl Game {
                     }
                     if p.building.is_some() {
                         x += &format!(", fire risk {:.1}% a year", self.fire_risk(k) * 100.0);
+                    }
+                    x += &if s.water > 0.0 { format!("\nPiped water {:.0}% ({:.0}% safe)", s.water * 100.0, s.water_q * 100.0) } else { "\nA yard well".to_string() };
+                    if s.sewered {
+                        x += ", on the sewer";
+                    }
+                    if s.fouled > 0 {
+                        x += ", the well is foul";
+                    }
+                    if s.sick > 0 {
+                        x += ", sickness here";
+                    }
+                    if s.flooded > 0 {
+                        x += ", flooded";
                     }
                     x
                 }

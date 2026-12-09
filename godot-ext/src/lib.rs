@@ -636,6 +636,8 @@ pub struct EraCity {
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
+    /// The sewer or levee tool.
+    free_line: Option<free_ui::FreeAct>,
     /// The parking tool: click a plot to make it a lot.
     free_parking: bool,
     free_pts: Vec<[f32; 2]>,
@@ -819,6 +821,7 @@ impl INode3D for EraCity {
             free_raised: false,
             free_dozer: false,
             free_tram: false,
+            free_line: None,
             free_parking: false,
             free_pts: Vec::new(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
@@ -1019,6 +1022,24 @@ impl INode3D for EraCity {
                 map.month = y;
                 godot_print!("[free] laid {laid} parking lots");
             }
+            // --lay-sewers "x,z;..": sewers under the road at each point;
+            // --lay-levees "x0,z0,x1,z1;..": levees.
+            if let Some(spec) = arg("--lay-sewers") {
+                let n = spec.split(';').filter(|part| {
+                    let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    n.len() == 2 && map.lay_sewer([n[0] + OX as f32, n[1] + OY as f32]).is_ok()
+                }).count();
+                godot_print!("[free] laid sewers under {n} stretches");
+            }
+            if let Some(spec) = arg("--lay-levees") {
+                for part in spec.split(';') {
+                    let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() == 4 {
+                        let r = map.build_levee([n[0] + OX as f32, n[1] + OY as f32], [n[2] + OX as f32, n[3] + OY as f32]);
+                        godot_print!("[free] levee {n:?}: {r:?}");
+                    }
+                }
+            }
             // --trams "x,z;x,z": lay streetcar track on the road at each
             // point.
             if let Some(spec) = arg("--trams") {
@@ -1060,11 +1081,22 @@ impl INode3D for EraCity {
                 }
                 godot_print!("[free] grew to {}: {} buildings, {h} people, {j} jobs, ${:.0}; {:?}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money, kinds);
                 godot_print!("[free] trips: {} walk, {} streetcar, {} car", map.town.stats.walk_trips, map.town.stats.transit_trips, map.town.stats.car_trips);
+                let (w, sw) = map.water_shares();
+                godot_print!("[free] water {:.0}%, sewers {:.0}%; floods {}, epidemics {} ({} waterborne)", w * 100.0, sw * 100.0, map.utilities.floods_total, map.utilities.epidemics_total, map.utilities.epidemics_water);
                 godot_print!("[free] fires {} (burned out {}), crime {:.1}%; news: {:?}", map.town.fires_total, map.town.burned_total, map.town.stats.crime * 100.0, map.log.iter().rev().take(4).collect::<Vec<_>>());
             }
             // --ignite "x,z;...": set the buildings there alight (shown in
             // their second month); --burnout "x,z;...": let a fire there
             // run its course.
+            // --river-flood: a great flood now (after growing).
+            if args.iter().any(|a| a == "--river-flood") {
+                let mut r = 0.37f32;
+                map.flood_now(true, &mut || {
+                    r = (r * 9.7 + 0.13).fract();
+                    r
+                });
+                godot_print!("[free] flood: {:?}", map.log.last());
+            }
             for (flag, whole) in [("--ignite", false), ("--burnout", true)] {
                 let Some(spec) = arg(flag) else { continue };
                 for part in spec.split(';') {
@@ -3716,6 +3748,7 @@ impl EraCity {
                 self.free_way = w;
                 self.free_dozer = false;
                 self.free_tram = false;
+                self.free_line = None;
                 self.free_parking = false;
                 self.free_zone = None;
                 self.free_service = None;
@@ -3736,6 +3769,7 @@ impl EraCity {
                 self.free_service = None;
                 self.free_dozer = false;
                 self.free_tram = false;
+                self.free_line = None;
                 self.free_parking = false;
                 self.free_pts.clear();
                 return true;
@@ -3752,12 +3786,25 @@ impl EraCity {
                     self.free_zone = None;
                     self.free_dozer = false;
                 self.free_tram = false;
+                self.free_line = None;
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
+                Key::Y | Key::L => {
+                    let act = if k.get_keycode() == Key::Y { free_ui::FreeAct::Sewer } else { free_ui::FreeAct::Levee };
+                    self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
+                    self.free_tram = false;
+                    self.free_parking = false;
+                    self.free_dozer = false;
+                    self.free_zone = None;
+                    self.free_service = None;
+                    self.free_pts.clear();
+                }
                 Key::P => {
+                    self.free_line = None;
                     self.free_parking = !self.free_parking;
                     self.free_tram = false;
+                self.free_line = None;
                     self.free_dozer = false;
                     self.free_zone = None;
                     self.free_service = None;
@@ -3766,6 +3813,7 @@ impl EraCity {
                 Key::T => {
                     self.free_parking = false;
                     self.free_tram = !self.free_tram;
+                    self.free_line = None;
                     self.free_dozer = false;
                     self.free_zone = None;
                     self.free_service = None;
@@ -3773,6 +3821,7 @@ impl EraCity {
                 }
                 Key::X => {
                     self.free_tram = false;
+                self.free_line = None;
                 self.free_parking = false;
                     self.free_dozer = !self.free_dozer;
                     self.free_zone = None;
@@ -3798,10 +3847,19 @@ impl EraCity {
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
             if let Some(kind) = self.free_service {
                 let g = self.free.as_mut().unwrap();
-                match g.build_service(kind, p) {
-                    Ok(cost) => {
+                // The waterworks tool on a waterworks upgrades it.
+                let on = g.service_at(p).filter(|&k| kind == era_world::services::Service::Waterworks && g.services[k].kind == kind);
+                let r = match on {
+                    Some(k) => g.upgrade_works(k).map(|c| {
+                        let t = g.services[k].tech as usize;
+                        (c, era_world::utilities::WATER_TECH_NAMES[t])
+                    }),
+                    None => g.build_service(kind, p).map(|c| (c, kind.name())),
+                };
+                match r {
+                    Ok((cost, what)) => {
                         self.synth.play(sound::Sfx::Build);
-                        self.show_toast(&format!("{}, ${cost:.0}", kind.name()));
+                        self.show_toast(&format!("{what}, ${cost:.0}"));
                     }
                     Err(why) => {
                         self.synth.play(sound::Sfx::Denied);
@@ -3828,6 +3886,38 @@ impl EraCity {
                     None => self.synth.play(sound::Sfx::Denied),
                 }
                 return true;
+            }
+            match self.free_line {
+                Some(free_ui::FreeAct::Sewer) => {
+                    match self.free.as_mut().map(|g| g.lay_sewer(p)) {
+                        Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
+                Some(free_ui::FreeAct::Levee) => {
+                    if let Some(&a) = self.free_pts.first() {
+                        match self.free.as_mut().map(|g| g.build_levee(a, p)) {
+                            Some(Ok(_)) => {
+                                self.synth.play(sound::Sfx::Build);
+                                self.free_pts = vec![p];
+                            }
+                            Some(Err(why)) => {
+                                self.synth.play(sound::Sfx::Denied);
+                                self.show_toast(&why);
+                            }
+                            None => {}
+                        }
+                    } else {
+                        self.free_pts = vec![p];
+                    }
+                    return true;
+                }
+                _ => {}
             }
             if self.free_parking {
                 let r = self.free.as_mut().map(|g| match g.plot_at(p) {
@@ -4004,6 +4094,21 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     "Bulldoze (X)".to_string()
+                } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
+                    let what = match g.plan_sewer(p) {
+                        Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),
+                        Err(why) => why,
+                    };
+                    format!("Sewer (Y): {what}")
+                } else if self.free_line == Some(free_ui::FreeAct::Levee) {
+                    let what = match self.free_pts.first() {
+                        Some(&a) => match g.plan_levee(a, p) {
+                            Ok(cost) => format!("{:.1} long, ${cost:.0}", era_world::geom::dist(a, p)),
+                            Err(why) => why,
+                        },
+                        None => "click to start it on the bank".into(),
+                    };
+                    format!("Levee (L): {what}")
                 } else if self.free_parking {
                     let what = match g.plot_at(p).ok_or("Parking lots go on plots".to_string()).and_then(|k| g.plan_parking(k)) {
                         Ok(cost) => format!("${cost:.0}, ${:.1} a month; serves workplaces within {:.0} units", era_world::plots::PARKING_UPKEEP, era_world::plots::PARKING_REACH),

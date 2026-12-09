@@ -27,6 +27,9 @@ pub struct Game {
     /// News for the player, oldest first.
     #[serde(default)]
     pub log: Vec<String>,
+    /// Levees and the records of floods and epidemics.
+    #[serde(default)]
+    pub utilities: crate::utilities::Utilities,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -47,7 +50,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default() };
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {

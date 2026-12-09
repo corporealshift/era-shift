@@ -93,6 +93,7 @@ impl Game {
             Service::Fire if !self.town.fire_unlocked => Some(format!("Fire stations come with industry ({FIRE_DEPT_JOBS} mill jobs) or after the first big fire")),
             Service::School if self.year() < SCHOOL_YEAR as i32 => Some(format!("Schools unlock in {}", SCHOOL_YEAR as i32)),
             Service::Hospital if self.year() < 1900 => Some("Hospitals unlock in 1900".into()),
+            Service::SewageWorks if self.year() < crate::utilities::SEWAGE_WORKS_YEAR => Some(format!("Sewage works come in {}", crate::utilities::SEWAGE_WORKS_YEAR)),
             _ => None,
         }
     }

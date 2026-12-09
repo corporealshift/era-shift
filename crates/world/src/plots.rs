@@ -215,6 +215,14 @@ pub struct PlotState {
     pub burn: u8,
     /// How well a mill's goods get away (0..1: rail, lorries).
     pub freight: f32,
+    /// Piped water (0..1) and how safe it is; on a working sewer.
+    pub water: f32,
+    pub water_q: f32,
+    pub sewered: bool,
+    /// Months the well stays foul, sickness lingers, floodwater lies.
+    pub fouled: u8,
+    pub sick: u8,
+    pub flooded: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

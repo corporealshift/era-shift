@@ -1,7 +1,10 @@
 //! Drawing the free world's plots and the buildings on them: zoned plots
 //! staked out on their outlines in their zone's colour, buildings on their
 //! plots facing the road (on a plinth where the ground falls away), and,
-//! while zoning, every plot's outline.
+//! while zoning, every plot's outline. New buildings rise out of the ground
+//! in a cloud of dust, as in the tile game.
+
+use std::collections::HashMap;
 
 use crate::freeworld::ground_y;
 use crate::mesh::{darken, mat, mix, with, Mesh, Rgba};
@@ -93,9 +96,42 @@ fn model_box(m: Model) -> [f32; 5] {
 /// Every building, standing on its plot and facing its road: glowing and
 /// smoking while it burns, scorched after, a smouldering shell when it
 /// burns out (`time` in seconds, for the flicker and the smoke).
-pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay) -> Vec<Instance> {
+/// Seconds a new building takes to rise (the tile game's).
+pub const BUILD_SECONDS: f32 = 1.5;
+/// How long the dust from a new building hangs about.
+pub const DUST_SECONDS: f32 = BUILD_SECONDS + 1.3;
+
+/// What a plot's building is, as far as going up again goes: a new kind,
+/// level, width, look or style is a new building.
+type Ident = (BKind, u8, u8, u8, u8);
+
+/// When each plot's building went up, so new ones rise out of the ground;
+/// and where buildings finished going up since the last frame (for the
+/// chime). What was standing when a town was loaded, or after a jump in
+/// time, is just there.
+#[derive(Default)]
+pub struct Rise {
+    seen: HashMap<(u32, u32), (Ident, f32)>,
+    month: Option<u32>,
+    last: f32,
+    /// Where buildings finished going up in the last call.
+    pub finished: Vec<P>,
+}
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &mut Rise) -> Vec<Instance> {
     let year = g.year();
     let mut out = Vec::new();
+    // Only a month's step on counts as building: a load, an undo or a
+    // jump leaves what's there standing.
+    let live = rise.month.is_some_and(|m| g.month == m || g.month == m + 1);
+    rise.month = Some(g.month);
+    rise.finished.clear();
+    let mut seen = HashMap::with_capacity(rise.seen.len());
     for (k, p) in g.plots.iter().enumerate() {
         if p.st.flooded > 0 {
             // Floodwater over the whole plot.
@@ -128,6 +164,39 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay) -> Vec<I
             inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
         } else if b.abandoned && !b.ruin {
             inst.scale[1] *= 0.92;
+        }
+        // Going up: when this building appeared.
+        let key = (p.centre[0].to_bits(), p.centre[1].to_bits());
+        let id = (b.kind, b.level, b.wide, b.variant, b.style);
+        let born = match rise.seen.get(&key) {
+            Some(&(id0, t0)) if id0 == id => t0,
+            Some(_) if live && !b.ruin => time,
+            None if live && !b.ruin && b.age_months == 0 => time,
+            _ => -100.0,
+        };
+        seen.insert(key, (id, born));
+        let age = time - born;
+        inst.scale[1] *= smoothstep(age / BUILD_SECONDS).max(0.02);
+        if born > -50.0 && rise.last - born < BUILD_SECONDS && age >= BUILD_SECONDS {
+            rise.finished.push(p.centre);
+        }
+        if born > -50.0 && (0.0..DUST_SECONDS).contains(&age) {
+            // Building-site dust: low puffs rolling out round the base,
+            // settling just after it's done.
+            let size = if b.wide > 1 { 1.4 } else { 1.0 };
+            let ph = age / DUST_SECONDS;
+            let fade = (1.0 - ph) * (age * 5.0).min(1.0);
+            let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
+            for q in 0..12 {
+                let a = q as f32 / 12.0 * std::f32::consts::TAU + h(40 + q) * 0.6;
+                let r = (0.28 + 0.3 * ph + 0.06 * h(50 + q)) * size;
+                let mut d = Instance::new(Model::Smoke, [p.centre[0] + r * a.cos(), y + 0.05 + 0.12 * ph, p.centre[1] + r * a.sin()], 0.0);
+                let sz = (1.6 + 2.4 * ph) * f32::sqrt(size);
+                d.scale = [sz * 1.3, sz * 0.8, sz * 1.3];
+                let gg = 0.85 + 0.1 * h(60 + q);
+                d.tint = [0.95 * gg, 0.88 * gg, 0.74 * gg, fade];
+                out.push(d);
+            }
         }
         inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
         let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
@@ -184,6 +253,8 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay) -> Vec<I
             }
         }
     }
+    rise.seen = seen;
+    rise.last = time;
     out
 }
 
@@ -487,5 +558,65 @@ fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
         let heading = (time * 0.12 + ph).cos() >= 0.0;
         let team = (g.year() >= 1915) as u8;
         out.push(Instance::new(Model::FarmTeam(team), at(-0.3 + 0.6 * h(591), s * 0.4), yaw + if heading { 0.0 } else { std::f32::consts::PI }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::Overlay;
+    use era_world::net::Way;
+    use era_world::plots::Building;
+
+    fn street() -> Game {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        g
+    }
+
+    /// The building on plot k, as drawn.
+    fn drawn(out: &[Instance], g: &Game, k: usize) -> Instance {
+        let c = g.plots[k].centre;
+        *out.iter().find(|i| i.model != Model::Smoke && (i.pos[0] - c[0]).abs() < 1e-3 && (i.pos[2] - c[1]).abs() < 1e-3).unwrap()
+    }
+
+    #[test]
+    fn a_new_building_rises_in_dust_and_says_when_its_done_but_a_loaded_one_is_just_there() {
+        let mut g = street();
+        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
+        assert!(g.plots.len() > 4, "{}", g.plots.len());
+        g.plots[0].building = Some(Building::new(BKind::Cottage, 0));
+        let mut rise = Rise::default();
+        // As loaded: standing, no dust.
+        let out = buildings(&g, 0.0, Overlay::None, &mut rise);
+        assert!((drawn(&out, &g, 0).scale[1] - 1.0).abs() < 0.2);
+        assert!(!out.iter().any(|i| i.model == Model::Smoke));
+        // A month on, a new one goes up: low at first, in dust.
+        g.month += 1;
+        g.plots[2].building = Some(Building::new(BKind::Cottage, 0));
+        let out = buildings(&g, 10.0, Overlay::None, &mut rise);
+        assert!(drawn(&out, &g, 2).scale[1] < 0.1);
+        assert!(out.iter().filter(|i| i.model == Model::Smoke).count() >= 12);
+        assert!(rise.finished.is_empty());
+        let out = buildings(&g, 11.0, Overlay::None, &mut rise);
+        let mid = drawn(&out, &g, 2).scale[1];
+        assert!(mid > 0.3 && mid < 1.0, "{mid}");
+        // Done: once, where it stands.
+        buildings(&g, 11.6, Overlay::None, &mut rise);
+        assert_eq!(rise.finished, vec![g.plots[2].centre]);
+        buildings(&g, 11.7, Overlay::None, &mut rise);
+        assert!(rise.finished.is_empty());
+        // A jump in time (a load, an undo) doesn't raise anything.
+        g.month += 12;
+        g.plots[4].building = Some(Building::new(BKind::Cottage, 0));
+        if let Some(b) = g.plots[0].building.as_mut() {
+            b.level = 2;
+        }
+        let out = buildings(&g, 12.0, Overlay::None, &mut rise);
+        assert!(drawn(&out, &g, 4).scale[1] > 0.8);
+        assert!(drawn(&out, &g, 0).scale[1] > 0.8);
     }
 }

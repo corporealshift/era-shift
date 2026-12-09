@@ -67,7 +67,8 @@ services as it grows, fourteen years at speed) and quits; record it with
 
 Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--overlay N`, `--reports N`, `--hour H` or `--night`, `--month M`,
-`--nohud`, `--shot FILE`, `--menu`, `--controls`, `--card`,
+`--nohud`, `--shot FILE` (with `--shot-frames N`), `--speed N` (start the
+clock), `--menu`, `--controls`, `--card`,
 `--orbit x,z,dist`. A town can be laid out and grown from the command
 line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 `--trams`, `--parking`, `--lay-sewers`, `--lay-levees`, `--grow MONTHS`

@@ -58,8 +58,6 @@ pub enum Sfx {
     Offer,
     Cash,
     /// A building near the view has finished going up.
-    /// A building finished (the tile game's; not played in the free world yet).
-    #[allow(dead_code)]
     Done,
 }
 

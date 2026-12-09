@@ -549,6 +549,9 @@ pub struct EraCity {
     free_parking: bool,
     free_pts: Vec<[f32; 2]>,
     free_traffic: era_art::freetraffic::FreeTraffic,
+    /// New buildings going up, and when the last chime for one rang.
+    free_rise: era_art::freetown::Rise,
+    last_chime: f32,
     /// `--free-selftest`: the frame of the scripted run, and what it has
     /// seen (segments, money, zoned plots, services) at each step.
     free_selftest: Option<u32>,
@@ -694,6 +697,8 @@ impl INode3D for EraCity {
             free_parking: false,
             free_pts: Vec::new(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
+            free_rise: Default::default(),
+            last_chime: 0.0,
             free_selftest: None,
             free_seen: Vec::new(),
             free_zone: None,
@@ -773,6 +778,10 @@ impl INode3D for EraCity {
             self.free_dozer = true;
         }
         // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B).
+        // `--speed N`: start the clock (screenshots of a town at work).
+        if let Some(n) = arg("--speed").and_then(|s| s.parse::<u32>().ok()) {
+            self.set_speed(n);
+        }
         if let Some(k) = arg("--key") {
             let key = match k.to_uppercase().as_str() {
                 "W" => Some(Key::W),
@@ -1117,6 +1126,7 @@ impl EraCity {
         self.undo.clear();
         self.undo_mark = None;
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
+        self.free_rise = Default::default();
         self.ui_era = ui_era(g.year());
         self.free = Some(g);
         self.free_drawn = None;
@@ -2256,7 +2266,17 @@ impl EraCity {
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
-        let mut town = era_art::freetown::buildings(game, self.clock, self.free_overlay);
+        let mut town = era_art::freetown::buildings(game, self.clock, self.free_overlay, &mut self.free_rise);
+        // A soft chime when a building near the middle of the view finishes
+        // going up, at most one a second, and only when zoomed in enough to
+        // see it (the tile game's).
+        if self.dist < 30.0 && self.clock - self.last_chime > 1.0 {
+            let (x, z) = (self.target.x, self.target.z);
+            if self.free_rise.finished.iter().any(|c| (c[0] - x).hypot(c[1] - z) < self.dist * 0.45) {
+                self.synth.play(sound::Sfx::Done);
+                self.last_chime = self.clock;
+            }
+        }
         town.extend(era_art::freetown::services(game));
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();

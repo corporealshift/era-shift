@@ -1,9 +1,7 @@
 //! The town's month on the free world: the tile game's sim (commuting,
 //! services, desirability and land value, people coming and going,
 //! building, levels, merging, the budget) on plots and the way graph.
-//! Formulas and constants follow the tile game's; what depends on systems
-//! not yet ported (crime, water and sewers, floods, streetcars, depots,
-//! parking, renewal) is left out until they are (milestone E).
+//! Formulas and constants follow the tile game's.
 
 use crate::era;
 use crate::game::Game;
@@ -281,6 +279,7 @@ impl Game {
         st.levelled = self.levels();
         st.merged = self.merge_plots(&mut rng);
         self.densify(&mut || rng.next());
+        self.renewal(&mut || rng.next());
         self.farm_month();
         self.farm_crisis(&mut || rng.next());
         self.fires(&mut st, &mut || rng.next());
@@ -1801,6 +1800,26 @@ mod density_tests {
     }
 
     #[test]
+    fn run_down_rail_era_shops_on_an_avenue_are_rebuilt_as_stores() {
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.year_set(1925);
+        g.build_way(&straight([x, y], [x + 16.0, y]), Way::Avenue, false);
+        for p in g.plots.iter_mut() {
+            p.zone = Some(Zone::Com);
+            let mut b = Building::new(BKind::Shop, 0);
+            b.condition = 0.4;
+            p.building = Some(b);
+            p.st.desir = 0.5;
+        }
+        let k = (0..g.plots.len()).find(|&k| g.renewal_blocker(k).is_none()).expect("a shop on the avenue can be renewed");
+        g.renewal(&mut || 0.0);
+        assert_eq!(g.plots[k].building.unwrap().kind, BKind::Store);
+        assert!(g.log.iter().any(|l| l.contains("motor-age style")));
+    }
+
+    #[test]
     fn a_streetcar_line_far_from_the_mills_grows_a_suburb() {
         let mut g = Game::open(9);
         g.money = 1e7;
@@ -1811,5 +1830,110 @@ mod density_tests {
         let k = g.plot_at([x + 8.0, y + 0.9]).or(g.plot_at([x + 8.0, y - 0.9])).unwrap();
         assert!(g.suburb_site(k));
         assert_eq!(g.home_for(k, false, false), BKind::Cottage);
+    }
+}
+
+impl BKind {
+    /// What a rail-era kind is rebuilt as in the motor age.
+    pub fn successor(self) -> Option<BKind> {
+        match self {
+            BKind::Rowhouse => Some(BKind::Townhouse),
+            BKind::Cottage => Some(BKind::Detached),
+            BKind::Tenement => Some(BKind::Apartment),
+            BKind::Mill => Some(BKind::Factory),
+            BKind::Shop => Some(BKind::Store),
+            _ => None,
+        }
+    }
+}
+
+impl Game {
+    /// Why plot k's building isn't rebuilt in the motor-age style (None:
+    /// it may be), as the tile game's renewal_blocker.
+    pub fn renewal_blocker(&self, k: usize) -> Option<&'static str> {
+        let p = &self.plots[k];
+        let Some(b) = p.building else { return Some("nothing to rebuild") };
+        if b.fire > 0 || b.ruin {
+            return Some("fire damage");
+        }
+        if b.kind.successor().is_none() || b.suburb {
+            return Some("current style");
+        }
+        if self.year_f() < era::SHIFT_YEAR as f32 + 2.0 {
+            return Some("builders are still learning the new style");
+        }
+        let fm = lerp(p.front[0], p.front[1], 0.5);
+        let front = route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg);
+        let suits = match b.kind.zone() {
+            Zone::Ind => self.net.nearest_on(p.centre, 2.5, |s| s.way.lanes() >= 2).is_some(),
+            _ => self.car_ready_at(p.centre, front),
+        };
+        if !suits {
+            return Some(match b.kind.zone() {
+                Zone::Ind => "doesn't suit trucks: needs a wide road close by",
+                _ => "doesn't suit cars: needs a wide road in front or parking close by",
+            });
+        }
+        if !b.abandoned && b.condition >= 0.55 && b.occupancy() >= 0.6 {
+            return Some("still in good use");
+        }
+        if p.st.desir < 0.35 {
+            return Some("land isn't valuable enough to rebuild");
+        }
+        None
+    }
+
+    /// Run-down or emptying rail-era buildings on land that suits cars are
+    /// rebuilt as their motor-age kind; from the sixties, motor-age ones
+    /// two decade-styles behind that are tired are rebuilt in the current
+    /// look.
+    pub(crate) fn renewal(&mut self, rand: &mut dyn FnMut() -> f32) {
+        let now = self.style_now();
+        let mut restyled = 0;
+        if now >= 3 {
+            for k in 0..self.plots.len() {
+                let p = &self.plots[k];
+                let Some(b) = p.building else { continue };
+                if b.kind.successor().is_some() || b.kind == BKind::Farmstead || b.fire > 0 || b.ruin {
+                    continue;
+                }
+                let tired = b.abandoned || b.condition < 0.45 || b.occupancy() < 0.5;
+                if b.style.max(1) + 2 > now || !tired || p.st.desir < 0.35 || rand() > 0.04 {
+                    continue;
+                }
+                let mut nb = Building::new(b.kind, b.variant);
+                nb.style = now;
+                nb.wide = b.wide;
+                nb.cap = nb.level_cap();
+                nb.occ = b.occ.min(nb.cap);
+                self.plots[k].building = Some(nb);
+                restyled += 1;
+            }
+        }
+        if restyled > 0 {
+            let look = ["", "", "postwar", "sixties", "eighties", "twenty-first-century"][now as usize];
+            self.say(&format!("{restyled} tired building(s) torn down and rebuilt in the {look} style."));
+        }
+        let mut n = 0;
+        for k in 0..self.plots.len() {
+            if self.renewal_blocker(k).is_some() || rand() > 0.06 {
+                continue;
+            }
+            let b = self.plots[k].building.unwrap();
+            let kind = b.kind.successor().unwrap();
+            let mut nb = Building::new(kind, b.variant);
+            nb.style = now;
+            nb.wide = b.wide;
+            nb.cap = nb.level_cap();
+            nb.occ = b.occ.min(nb.cap);
+            if kind.zone() == Zone::Res {
+                self.town.housing_demand += b.occ.saturating_sub(nb.occ) as f32;
+            }
+            self.plots[k].building = Some(nb);
+            n += 1;
+        }
+        if n > 0 {
+            self.say(&format!("{n} old building(s) rebuilt in the motor-age style."));
+        }
     }
 }

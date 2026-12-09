@@ -85,11 +85,14 @@ pub struct Town {
     pub fires_total: u32,
     #[serde(default)]
     pub burned_total: u32,
+    /// What the repair crews cost last month.
+    #[serde(default)]
+    pub repairs: f64,
 }
 
 impl Default for Town {
     fn default() -> Self {
-        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0 }
+        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0 }
     }
 }
 
@@ -288,6 +291,7 @@ impl Game {
         self.bridges_age(&mut || rng.next());
         self.water_month();
         self.modern_month();
+        self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {
             self.arrivals(&mut st, &mut rng);
             self.growth(&mut st, &mut rng);
@@ -350,10 +354,11 @@ impl Game {
         }
         for (k, s) in self.services.iter().enumerate() {
             if let Some(spot) = site_spots[k]
-                && s.kind.staff() > 0
+                && self.site_jobs(k) > 0
             {
                 let parking = self.car_ready_at(s.centre(), Some(spot.seg));
-                works.push(Work { spot, open: s.kind.staff(), jobs: s.kind.staff(), plot: None, site: Some(k), parking });
+                let n = self.site_jobs(k);
+                works.push(Work { spot, open: n, jobs: n, plot: None, site: Some(k), parking });
             }
         }
         works
@@ -601,7 +606,10 @@ impl Game {
             if site.kind.staff() == 0 {
                 continue;
             }
-            let staffing = site.staff as f32 / site.kind.staff() as f32 * self.town.service_budget * crate::modern::BEHIND_EFF[self.behind(k).min(2) as usize];
+            let staffing = site.staff as f32 / site.kind.staff() as f32
+                * self.town.service_budget
+                * crate::modern::BEHIND_EFF[self.behind(k).min(2) as usize]
+                * (1.0 - crate::wear::WORN_SERVICE * site.wear);
             if staffing <= 0.0 {
                 continue;
             }
@@ -787,6 +795,12 @@ impl Game {
                     d += 0.02;
                 }
             }
+            // Potholes out front; malls drain main street, dead ones
+            // blight, town centres lift.
+            if let Some(sp) = spots[k] {
+                d -= crate::wear::WORN_DESIR * self.net.segs[sp.seg].wear;
+            }
+            d += self.mall_desir(p.centre, zone);
             // A town that has fallen behind the times loses families and trade.
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
@@ -940,7 +954,7 @@ impl Game {
         let vac = self.vacancies(0.3);
         let pop = self.population() as f32;
         let jobs: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| !matches!(b.kind.zone(), Zone::Res | Zone::Farm)).map(|b| b.cap as f32).sum::<f32>()
-            + self.services.iter().map(|s| s.kind.staff() as f32).sum::<f32>();
+            + (0..self.services.len()).map(|k| self.site_jobs(k) as f32).sum::<f32>();
         let employed = self.plots.iter().map(|p| p.st.employed as f32).sum::<f32>();
         let open = jobs - employed;
         let unemployed = pop - employed;
@@ -1005,7 +1019,7 @@ impl Game {
                 _ => {}
             }
         }
-        jobs += self.services.iter().map(|s| s.kind.staff() as f32).sum::<f32>();
+        jobs += (0..self.services.len()).map(|k| self.site_jobs(k) as f32).sum::<f32>();
         let open = jobs - employed;
         let mut res_n = (self.town.housing_demand / 5.0).ceil() as i32;
         let mut ind_n = (((pop - employed) + 20.0 + pop * 0.05 - open) / 40.0).ceil() as i32;
@@ -1284,7 +1298,7 @@ impl Game {
                 _ => b.occ as f64 * 0.15 * lv * rate,
             };
         }
-        income += self.farm_book.food_income + self.farm_aid();
+        income += self.farm_book.food_income + self.farm_aid() + self.mall_income();
         let mut out = 0.0;
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
@@ -1313,6 +1327,7 @@ impl Game {
         }
         out += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         out += self.utilities_upkeep();
+        out += self.town.repairs;
         // Streetcar track, wherever it runs.
         out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         out += self
@@ -1332,7 +1347,7 @@ impl Game {
         st.pop = self.population();
         st.housing = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Res && !b.abandoned).map(|b| b.cap as u32).sum();
         st.jobs = self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned).map(|b| b.cap as u32).sum::<u32>()
-            + self.services.iter().map(|s| s.kind.staff() as u32).sum::<u32>();
+            + (0..self.services.len()).map(|k| self.site_jobs(k) as u32).sum::<u32>();
         st.employed += self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind == BKind::Farmstead).map(|b| b.occ as u32).sum::<u32>();
         let (mut cs, mut cw) = (0.0f32, 0.0f32);
         for p in &self.plots {
@@ -1419,7 +1434,11 @@ impl Game {
                     }
                     let fm = lerp(p.front[0], p.front[1], 0.5);
                     if let Some(sp) = route::spot_near(&self.net, fm, 1.6) {
-                        x += &format!("; the street is {}", crate::modern::SURFACE_NAMES[self.net.segs[sp.seg].surface() as usize]);
+                        let sg = &self.net.segs[sp.seg];
+                        x += &format!("; the street is {}", crate::modern::SURFACE_NAMES[sg.surface() as usize]);
+                        if sg.wear > 0.3 {
+                            x += &format!(", {:.0}% worn", sg.wear * 100.0);
+                        }
                     }
                     if s.fouled > 0 {
                         x += ", the well is foul";

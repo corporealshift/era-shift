@@ -12,6 +12,8 @@ pub mod plots;
 pub mod farms;
 pub mod land;
 pub mod modern;
+pub mod malls;
+pub mod wear;
 pub mod rail;
 pub mod utilities;
 pub mod route;

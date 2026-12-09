@@ -295,6 +295,11 @@ pub fn key(g: &Game, all: bool) -> u64 {
     };
     eat(g.plots.len() as u64);
     eat(g.services.len() as u64 * 7919);
+    // A mall dying, redeveloped or a service refitted changes its look.
+    eat(g.mall_dead() as u64);
+    for s in &g.services {
+        eat(s.kind as u64 * 31 + s.tech as u64);
+    }
     for (k, &o) in g.land.owned.iter().enumerate() {
         eat((k as u64) << 1 | o as u64);
     }
@@ -343,8 +348,28 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Waterworks => Model::Waterworks(s.tech.min(2)),
             Service::SewageWorks => Model::SewageWorks,
             Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
+            Service::Mall => Model::Mall(g.mall_dead() as u8),
+            Service::TownCentre => Model::TownCentre,
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
+        // A mall or town centre spreads over its whole site, its car park
+        // (or square) on the ground under it.
+        if matches!(s.kind, Service::Mall | Service::TownCentre) {
+            let c = s.centre();
+            let (w, d) = (s.kind.width(), s.kind.depth());
+            let grounds = match m {
+                Model::Mall(0) => GROUNDS_PARKING,
+                Model::Mall(_) => crate::models::GROUNDS_DEAD_LOT,
+                _ => crate::models::GROUNDS_PLAZA,
+            };
+            let mut gi = Instance::new(Model::Grounds(grounds), at(c), s.yaw());
+            gi.scale = [w, 1.0, d];
+            out.push(gi);
+            let mut mi = Instance::new(m, at(c), s.yaw());
+            mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
+            out.push(mi);
+            continue;
+        }
         out.push(Instance::new(m, at(sq[0]), s.yaw()));
         if let Some(&q) = sq.get(1) {
             let k = match s.kind {

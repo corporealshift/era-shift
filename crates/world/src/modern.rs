@@ -150,6 +150,9 @@ impl Game {
 
     /// Refit service k with this year's technology.
     pub fn modernise(&mut self, k: usize) -> Result<(f64, &'static str), String> {
+        if self.services[k].kind == Service::Mall {
+            return self.redevelop(k).map(|c| (c, "Town centre"));
+        }
         let r = self.plan_modernise(k)?;
         self.services[k].tech = self.tech_for(self.services[k].kind);
         self.money -= r.0;

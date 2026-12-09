@@ -93,8 +93,9 @@ impl Graph {
             // In the motor age dirt and setts slow cars and carry fewer.
             let surf = g.surface() as usize;
             let (cap_f, rough) = if car_min <= CAR_MIN { (crate::modern::SURFACE_CAPACITY[surf], crate::modern::SURFACE_CAR_COST[surf]) } else { (1.0, 1.0) };
-            let jamf = if jam { congestion_factor(g.vol, capacity(g.way) * cap_f) } else { 1.0 };
-            let car = l * car_min * car_factor(g.way) * jamf * rough;
+            let worn = 1.0 - crate::wear::WORN_CAPACITY * g.wear;
+            let jamf = if jam { congestion_factor(g.vol, capacity(g.way) * cap_f * worn) } else { 1.0 };
+            let car = l * car_min * car_factor(g.way) * jamf * rough * (1.0 + crate::wear::WORN_CAR_COST * g.wear);
             // Streetcars share the lane and jam with the traffic.
             let ride = if g.tram { l * RIDE_MIN * jamf.min(4.0) } else { f32::INFINITY };
             if g.tram {

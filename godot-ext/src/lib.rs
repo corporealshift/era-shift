@@ -1079,7 +1079,30 @@ impl INode3D for EraCity {
                 // surface and refit the services each January, as a careful
                 // player would (paid for).
                 let keep_up = arg("--keep-up").and_then(|y| y.parse::<i32>().ok());
+                // --later "Y:kind:x,z;..": place a service once year Y comes.
+                let mut later: Vec<(i32, era_world::services::Service, era_world::geom::P)> = arg("--later")
+                    .map(|spec| {
+                        spec.split(';')
+                            .filter_map(|part| {
+                                let mut it = part.splitn(3, ':');
+                                let y: i32 = it.next()?.trim().parse().ok()?;
+                                let k = it.next()?.to_lowercase();
+                                let kind = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k)))?;
+                                let n: Vec<f32> = it.next()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                                (n.len() == 2).then(|| (y, kind, [n[0] + OX as f32, n[1] + OY as f32]))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 for _ in 0..months {
+                    later.retain(|&(y, kind, p)| {
+                        if map.year() < y {
+                            return true;
+                        }
+                        let r = map.build_service(kind, p);
+                        godot_print!("[free] {} in {}: {r:?}", kind.name(), map.year());
+                        false
+                    });
                     if let Some(ky) = keep_up
                         && map.year() >= ky
                         && map.month % 12 == 0

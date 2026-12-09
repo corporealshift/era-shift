@@ -23,10 +23,13 @@ pub enum Service {
     SewageWorks,
     /// Stores farms' grain by the railway to sell when prices are better.
     GrainElevator,
+    /// The shopping mall (1956), and the town centre a dead one becomes.
+    Mall,
+    TownCentre,
 }
 
 impl Service {
-    pub const ALL: [Service; 9] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks, Service::GrainElevator];
+    pub const ALL: [Service; 10] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks, Service::GrainElevator, Service::Mall];
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",
@@ -38,6 +41,8 @@ impl Service {
             Service::Waterworks => "Waterworks",
             Service::SewageWorks => "Sewage works",
             Service::GrainElevator => "Grain elevator",
+            Service::Mall => "Shopping mall",
+            Service::TownCentre => "Town centre",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -52,6 +57,8 @@ impl Service {
             Service::Waterworks => 1600.0,
             Service::SewageWorks => 1800.0,
             Service::GrainElevator => 1100.0,
+            Service::Mall => 6000.0,
+            Service::TownCentre => crate::malls::REDEVELOP_COST,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -65,12 +72,22 @@ impl Service {
             Service::Waterworks => 20.0,
             Service::SewageWorks => 18.0,
             Service::GrainElevator => 6.0,
+            Service::Mall => 30.0,
+            Service::TownCentre => 20.0,
         }
     }
-    /// Units along the front (all are a unit deep).
+    /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
             Service::School | Service::Hospital => 2.0,
+            Service::Mall | Service::TownCentre => 3.0,
+            _ => 1.0,
+        }
+    }
+    /// Units back from the front.
+    pub fn depth(self) -> f32 {
+        match self {
+            Service::Mall | Service::TownCentre => 2.0,
             _ => 1.0,
         }
     }
@@ -93,6 +110,9 @@ pub struct Site {
     pub tech: u8,
     #[serde(default)]
     pub fouled: u8,
+    /// Wear, 0 (sound) to 1.
+    #[serde(default)]
+    pub wear: f32,
 }
 
 impl Service {
@@ -109,6 +129,8 @@ impl Service {
             Service::Waterworks => 10,
             Service::SewageWorks => 8,
             Service::GrainElevator => 4,
+            Service::Mall => 80,
+            Service::TownCentre => 40,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -118,7 +140,7 @@ impl Service {
             Service::Fire => 6.0,
             Service::School => 10.0,
             Service::Hospital => 12.0,
-            Service::Park | Service::Depot | Service::Waterworks | Service::SewageWorks | Service::GrainElevator => 0.0,
+            _ => 0.0,
         }
     }
 }
@@ -165,11 +187,12 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     let front = add(q, mul(n, half));
     let f0 = add(front, mul(dir, -0.5 * w));
     let f1 = add(front, mul(dir, 0.5 * w));
-    let mut corners = [f0, f1, add(f1, mul(n, 1.0)), add(f0, mul(n, 1.0))];
+    let dp = kind.depth();
+    let mut corners = [f0, f1, add(f1, mul(n, dp)), add(f0, mul(n, dp))];
     if crate::plots::area(&corners) < 0.0 {
-        corners = [f1, f0, add(f0, mul(n, 1.0)), add(f1, mul(n, 1.0))];
+        corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0 }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,

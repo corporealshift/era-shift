@@ -101,6 +101,8 @@ impl Game {
             Service::School if self.year() < SCHOOL_YEAR as i32 => Some(format!("Schools unlock in {}", SCHOOL_YEAR as i32)),
             Service::Hospital if self.year() < 1900 => Some("Hospitals unlock in 1900".into()),
             Service::SewageWorks if self.year() < crate::utilities::SEWAGE_WORKS_YEAR => Some(format!("Sewage works come in {}", crate::utilities::SEWAGE_WORKS_YEAR)),
+            Service::Mall if self.year() < crate::malls::MALL_YEAR => Some(format!("Shopping malls arrive in {}", crate::malls::MALL_YEAR)),
+            Service::TownCentre => Some("Redevelop a dead mall to make a town centre (the Mall tool on it)".into()),
             _ => None,
         }
     }

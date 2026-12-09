@@ -84,7 +84,8 @@ short report.
   with what the free world has, lacks or does differently, and every
   missing feature brought over (Kyle, 9 Dec 2026). The list goes to Kyle
   before the work starts; anything that no longer makes sense in the free
-  world is put to him as a question rather than dropped. Known so far: the
+  world is put to him as a question rather than dropped. The comparison is
+  in UI-COMPARISON.md (done 9 Dec 2026). Known before it: the
   tile game's toolbar icons (redrawn for the
   free world's tools, new ones for raised, levee, buy land, pave and
   parking) and its demand meters for homes, shops and mills (Kyle, 9 Dec

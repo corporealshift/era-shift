@@ -38,7 +38,8 @@ pub fn surface_y(map: &Map, x: f32, z: f32) -> f32 {
 pub fn terrain(map: &Map) -> Mesh {
     let mut m = Mesh::new();
     let f = &map.ground.height;
-    let shore = |p: [f32; 2]| map.water.edge_distance(p);
+    let shores = shore_distances(map);
+    let shore = |k: usize| shores[k];
     for j in 0..f.ny {
         for i in 0..f.nx {
             let p = f.pos(i, j);
@@ -47,14 +48,15 @@ pub fn terrain(map: &Map) -> Mesh {
             let n = era_art_norm([-g[0], 1.0, -g[1]]);
             let k = j * f.nx + i;
             let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], hash01(k, 1) * 0.15);
-            let d = shore(p);
+            let d = shore(k);
             let c = if h < WATER_LEVEL {
                 mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
             } else if d < 0.7 {
                 mix(grass, SAND, 0.75 * (1.0 - d / 0.7).clamp(0.0, 1.0) + 0.0)
             } else {
                 let woods = map.ground.woods.sample(p);
-                let steep = ((map.ground.slope(p) - 0.5) / 0.4).clamp(0.0, 1.0);
+                // The slope from the gradient already taken (as Ground::slope).
+                let steep = (((g[0] * g[0] + g[1] * g[1]).sqrt() - 0.5) / 0.4).clamp(0.0, 1.0);
                 mix(darken(grass, 1.0 - 0.18 * woods), ROCK, steep * 0.7)
             };
             m.positions.push([p[0], draw_y(h), p[1]]);
@@ -75,6 +77,50 @@ pub fn terrain(map: &Map) -> Mesh {
     // stands above it.
     m.flat(-0.5, -0.5, SIZE[0] + 0.5, SIZE[1] + 0.5, WATER_Y, WATER);
     m
+}
+
+/// How far each height sample lies from the water's edge. The water's
+/// shapes are fixed when the map is made, so this is worked out once per
+/// map and kept: it was two thirds of the ground's redraw, which comes
+/// round with every road built.
+fn shore_distances(map: &Map) -> std::rc::Rc<Vec<f32>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    thread_local! {
+        static KEPT: RefCell<Option<(u64, Rc<Vec<f32>>)>> = const { RefCell::new(None) };
+    }
+    let f = &map.ground.height;
+    let mut h: u64 = 1469598103934665603;
+    let mut mixk = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(1099511628211);
+    };
+    mixk(f.nx as u64 ^ ((f.ny as u64) << 32));
+    mixk(f.step.to_bits() as u64);
+    let w = &map.water;
+    for p in w.sea.iter().chain(w.rivers.iter().flat_map(|r| r.line.iter())).chain(w.lakes.iter().flatten()) {
+        mixk(p[0].to_bits() as u64 ^ ((p[1].to_bits() as u64) << 32));
+    }
+    for r in &w.rivers {
+        mixk(r.width.to_bits() as u64 ^ (r.line.len() as u64) << 32);
+    }
+    mixk(w.sea.len() as u64 ^ (w.lakes.len() as u64) << 32);
+    KEPT.with(|kept| {
+        if let Some((k, d)) = kept.borrow().as_ref()
+            && *k == h
+        {
+            return d.clone();
+        }
+        let mut d = Vec::with_capacity(f.nx * f.ny);
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                d.push(w.edge_distance(f.pos(i, j)));
+            }
+        }
+        let d = Rc::new(d);
+        *kept.borrow_mut() = Some((h, d.clone()));
+        d
+    })
 }
 
 fn era_art_norm(v: [f32; 3]) -> [f32; 3] {

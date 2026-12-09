@@ -93,6 +93,16 @@ fn v3(p: [f32; 3]) -> Vector3 {
 
 /// Convert an art mesh into a Godot ArrayMesh. Godot treats clockwise
 /// triangles as front faces, so the winding is reversed.
+/// A key for the free world's ground as drawn: its heights and woods.
+fn ground_key(map: &era_world::Map) -> u64 {
+    let mut h: u64 = 1469598103934665603 ^ map.seed;
+    for v in map.ground.height.v.iter().chain(map.ground.woods.v.iter()) {
+        h ^= v.to_bits() as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
 fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
     let verts: PackedVector3Array = m.positions.iter().map(|p| v3(*p)).collect();
     let normals: PackedVector3Array = m.normals.iter().map(|n| v3(*n)).collect();
@@ -547,6 +557,8 @@ pub struct EraCity {
     free_hover: Option<[f32; 2]>,
     free_trees: Vec<era_art::Instance>,
     free_drawn: Option<u64>,
+    /// The ground drawn: its heights' and woods' key.
+    free_ground: Option<u64>,
     /// The drawing tool: the way it lays, raised or not, bulldozing, and
     /// the points of the way being drawn (its start and, with shift, a bend).
     free_way: era_world::net::Way,
@@ -706,6 +718,7 @@ impl INode3D for EraCity {
             free_hover: None,
             free_trees: Vec::new(),
             free_drawn: None,
+            free_ground: None,
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_dozer: false,
@@ -1152,6 +1165,7 @@ impl EraCity {
         self.ui_era = ui_era(g.year());
         self.free = Some(g);
         self.free_drawn = None;
+        self.free_ground = None;
         self.free_wear_key = None;
         self.free_plots_key = None;
         self.free_overlay_key = None;
@@ -2283,21 +2297,43 @@ impl EraCity {
         let Some(game) = self.free.as_ref() else { return };
         let key = era_art::ways::key(game);
         if self.free_drawn != Some(key) {
-            let mut ground = era_art::freeworld::terrain(&game.map);
-            ground.append(&era_art::ways::ways(game), 0.0, [0.0, 0.0, 0.0]);
-            let ground = to_array_mesh(&ground);
-            let around = to_array_mesh(&era_art::freeworld::surroundings(&game.map));
+            let t0 = std::time::Instant::now();
+            // The ground only when its heights or woods have changed (a
+            // road laid levels its bed; paving, track or a sewer don't):
+            // it is by far the biggest mesh.
+            let gk = ground_key(&game.map);
+            let fresh = (self.free_ground != Some(gk)).then(|| (to_array_mesh(&era_art::freeworld::terrain(&game.map)), to_array_mesh(&era_art::freeworld::surroundings(&game.map))));
+            let ways = to_array_mesh(&era_art::ways::ways(game));
             let trees = era_art::freeworld::trees(&game.map, &era_art::freetown::clear_mask(game));
-            if let Some(t) = self.terrain_node.as_mut() {
-                t.set_mesh(&ground);
+            let what = if fresh.is_some() { "ground and ways" } else { "ways" };
+            if let Some((ground, around)) = fresh {
+                if let Some(t) = self.terrain_node.as_mut() {
+                    t.set_mesh(&ground);
+                }
+                if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
+                    n.set_mesh(&around);
+                }
+                self.free_ground = Some(gk);
             }
-            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
-                n.set_mesh(&around);
+            if self.base().try_get_node_as::<MeshInstance3D>("FreeWays").is_none() {
+                let mut n = MeshInstance3D::new_alloc();
+                n.set_name("FreeWays");
+                if let Some(m) = self.terrain_node.as_ref().and_then(|t| t.get_material_override()) {
+                    n.set_material_override(&m);
+                }
+                self.base_mut().add_child(&n);
+            }
+            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeWays") {
+                n.set_mesh(&ways);
             }
             self.free_trees = trees;
+            if *FPS {
+                godot_print!("[free] {what} redrawn in {:.0} ms", t0.elapsed().as_secs_f32() * 1e3);
+            }
             self.free_drawn = Some(key);
         }
         // Wear on the streets: its own layer, redrawn as it changes.
+        let game = self.free.as_ref().unwrap();
         let wk = era_art::ways::wear_key(game);
         if self.free_wear_key != Some(wk) {
             let mesh = to_array_mesh(&era_art::ways::wear(game));

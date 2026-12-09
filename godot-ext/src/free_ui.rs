@@ -556,6 +556,7 @@ impl EraCity {
             Ok(msg) => {
                 self.synth.play(sound::Sfx::Cash);
                 self.free_drawn = None;
+                self.free_ground = None;
                 self.free_plots_key = None;
                 self.free_overlay_key = None;
                 self.minimap_key = None;

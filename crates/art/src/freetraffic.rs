@@ -2,6 +2,12 @@
 //! carts and lorries driving the lanes of the roads, keeping to the right
 //! and turning through junctions on curves from lane to lane, and trains
 //! running the railway. Each picks its way at random at every junction.
+//!
+//! People on foot keep to the sidewalks (the verge of a country lane),
+//! crossing at the junctions, in numbers that follow how many people the
+//! sim has walking to work (most of the town before the streetcar and the
+//! car), as the tile game's did. They set out from where people live and
+//! work, and dress for the era.
 
 use crate::freeworld::draw_y;
 use crate::scene::Instance;
@@ -40,6 +46,12 @@ impl Track {
         (a.0 + (b.0 - a.0) * f, a.2 + (b.2 - a.2) * f)
     }
 
+    /// Distance along the stretch at parameter t.
+    fn s_at(&self, t: f32) -> f32 {
+        let k = self.table.partition_point(|q| q.0 < t).min(self.table.len() - 1);
+        self.table[k].1
+    }
+
     /// Where lane `lane` of the direction `fwd` is at distance s along
     /// the stretch (counted in the direction of travel): point, heading,
     /// height.
@@ -53,6 +65,13 @@ impl Track {
         }
         let o = if self.way == Way::Rail {
             0.0
+        } else if lane == WALK_LANE {
+            // The sidewalk on the right, or the verge of a lane.
+            let w = self.way.sidewalk();
+            if w > 0.0 { self.way.half() - w * 0.5 } else { self.way.half() - 0.06 }
+        } else if lane == WALK_LANE_LEFT {
+            let w = self.way.sidewalk();
+            -(if w > 0.0 { self.way.half() - w * 0.5 } else { self.way.half() - 0.06 })
         } else if lane == TRAM_LANE {
             // On the streetcar track: the middle, or by the median (on
             // the left of the way as drawn).
@@ -73,10 +92,24 @@ enum Kind {
     Wagon,
     Train,
     Tram,
+    /// Someone on foot, and their look (see `Model::Pedestrian`).
+    Walker(u8),
 }
 
 /// The lane a streetcar keeps to: its track.
 const TRAM_LANE: usize = usize::MAX;
+/// The sidewalks a walker keeps to: on the right of their way, or the left.
+const WALK_LANE: usize = usize::MAX - 1;
+const WALK_LANE_LEFT: usize = usize::MAX - 2;
+
+/// Walking pace, units a second (running looks go faster).
+const WALK_SPEED: f32 = 0.13;
+
+/// Where people walk: roads with sidewalks, and country lanes (not
+/// expressways or the railway).
+fn walkable(w: Way) -> bool {
+    w.is_road() && w != Way::Expressway
+}
 
 #[derive(Clone, Debug)]
 struct Vehicle {
@@ -88,6 +121,12 @@ struct Vehicle {
     speed: f32,
     /// Going through a junction: the curve across it and how far along.
     turning: Option<(Bez, f32, f32, f32, f32)>,
+    /// A walker's stride: walk cycles so far (the frame follows it, so
+    /// feet don't slide).
+    phase: f32,
+    /// Seconds left before a walker goes indoors (another sets out
+    /// somewhere else); vehicles keep going.
+    life: f32,
 }
 
 /// The traffic on the free world's network.
@@ -139,7 +178,7 @@ impl FreeTraffic {
             let fwd = self.rand() < 0.5;
             // Not on top of another.
             if !self.vehicles.iter().any(|v| v.kind == Kind::Tram && v.seg == seg && (v.s - s).abs() < 1.5) {
-                self.vehicles.push(Vehicle { kind: Kind::Tram, seg, fwd, lane: TRAM_LANE, s, speed: 0.9, turning: None });
+                self.vehicles.push(Vehicle { kind: Kind::Tram, seg, fwd, lane: TRAM_LANE, s, speed: 0.9, turning: None, phase: 0.0, life: f32::INFINITY });
             }
         } else if trams > want_trams
             && let Some(k) = self.vehicles.iter().position(|v| v.kind == Kind::Tram)
@@ -147,9 +186,10 @@ impl FreeTraffic {
             self.vehicles.swap_remove(k);
         }
         let year = g.year();
+        self.walkers(g, dt);
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
             Kind::Train => (c, t + 1),
-            Kind::Tram => (c, t),
+            Kind::Tram | Kind::Walker(_) => (c, t),
             _ => (c + 1, t),
         });
         if cars < want_cars || trains < want_trains {
@@ -185,10 +225,10 @@ impl FreeTraffic {
                 };
                 let s = self.rand() * self.tracks[seg].len();
                 let speed = 0.75 + 0.5 * self.rand();
-                self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None });
+                self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY });
             }
         } else if cars > want_cars + 2 {
-            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train | Kind::Tram)) {
+            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train | Kind::Tram | Kind::Walker(_))) {
                 self.vehicles.swap_remove(k);
             }
         }
@@ -196,7 +236,8 @@ impl FreeTraffic {
         let held: Vec<bool> = (0..self.vehicles.len())
             .map(|k| {
                 let v = &self.vehicles[k];
-                v.turning.is_none()
+                !matches!(v.kind, Kind::Walker(_))
+                    && v.turning.is_none()
                     && self.vehicles.iter().enumerate().any(|(j, o)| {
                         let gap = match (v.kind, o.kind) {
                             (Kind::Train, _) | (_, Kind::Train) => 2.6,
@@ -212,6 +253,65 @@ impl FreeTraffic {
                 self.step(g, k, dt);
             }
         }
+    }
+
+    /// Keep as many people on foot as the town has out walking, as the
+    /// tile game had: one for every 60 people (more where most walk), and
+    /// the walk to work (each walker to work counted along the eight or so
+    /// lengths they walk, one on the street for every 40), up to 220. A new
+    /// one sets out from a building, on the sidewalk in front of it, and
+    /// goes indoors again after half a minute or so.
+    fn walkers(&mut self, g: &Game, dt: f32) {
+        for v in self.vehicles.iter_mut().filter(|v| matches!(v.kind, Kind::Walker(_))) {
+            v.life -= dt;
+        }
+        self.vehicles.retain(|v| v.life > 0.0);
+        let st = &g.town.stats;
+        let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+        let walk_share = st.walk_trips as f32 / trips;
+        let want = ((st.pop as f32 * (0.2 + walk_share) / 60.0 + st.walk_trips as f32 * 8.0 / 40.0) as usize).min(220);
+        let have = self.vehicles.iter().filter(|v| matches!(v.kind, Kind::Walker(_))).count();
+        if have > want {
+            if let Some(k) = self.vehicles.iter().position(|v| matches!(v.kind, Kind::Walker(_))) {
+                self.vehicles.swap_remove(k);
+            }
+            return;
+        }
+        if have == want {
+            return;
+        }
+        let built: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].building.is_some()).collect();
+        if built.is_empty() {
+            return;
+        }
+        let k = built[(self.rand() * built.len() as f32) as usize % built.len()];
+        let p = &g.plots[k];
+        let front = lerp(p.front[0], p.front[1], 0.5);
+        let Some((seg, t, _, _)) = g.net.nearest_on(front, 1.6, |x| walkable(x.way)) else { return };
+        if seg >= self.tracks.len() || self.tracks[seg].len() < 0.3 {
+            return;
+        }
+        // The era's clothes (four looks an era), some people a few years
+        // behind; runners are the odd one out.
+        let y = g.year() as f32 - self.rand() * 8.0;
+        let era = [1915.0, 1945.0, 1970.0, 2000.0].iter().filter(|&&e| y >= e).count() as u8;
+        let mut look = era * 4 + (self.rand() * 4.0) as u8 % 4;
+        if crate::models::ped_runs(look) && self.rand() < 0.65 {
+            look = era * 4 + (self.rand() * 3.0) as u8 % 3;
+        }
+        let fwd = self.rand() < 0.5;
+        let sa = self.tracks[seg].s_at(t);
+        let len = self.tracks[seg].len();
+        let s = if fwd { sa } else { len - sa };
+        // On the side the building is on.
+        let tr = &self.tracks[seg];
+        let (q, d, _) = tr.pose(fwd, WALK_LANE, s.clamp(0.0, len));
+        let on_right = dot(sub(front, q), right(d)) > -0.2;
+        let lane = if on_right { WALK_LANE } else { WALK_LANE_LEFT };
+        let speed = 0.78 + 0.42 * self.rand();
+        let phase = self.rand();
+        let life = 12.0 + 20.0 * self.rand();
+        self.vehicles.push(Vehicle { kind: Kind::Walker(look), seg, fwd, lane, s: s.clamp(0.0, len), speed, turning: None, phase, life });
     }
 
     fn rebuild(&mut self, g: &Game) {
@@ -239,10 +339,10 @@ impl FreeTraffic {
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train) && (v.kind != Kind::Tram || self.tracks[v.seg].tram));
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Walker(_)) || walkable(self.tracks[v.seg].way)));
         for v in self.vehicles.iter_mut() {
             v.turning = None;
-            if v.kind != Kind::Tram {
+            if v.kind != Kind::Tram && !matches!(v.kind, Kind::Walker(_)) {
                 v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
             }
             v.s = v.s.min(self.tracks[v.seg].len());
@@ -253,12 +353,16 @@ impl FreeTraffic {
         let r = self.rand();
         let v = &mut self.vehicles[k];
         let tr = &self.tracks[v.seg];
-        let top = tr.way.speed() * match v.kind {
-            Kind::Wagon => 0.45,
-            Kind::Tram => 0.6,
-            _ => 1.0,
-        } * 0.7;
+        let top = match v.kind {
+            Kind::Walker(look) => WALK_SPEED * if crate::models::ped_runs(look) { 1.8 } else { 1.0 },
+            Kind::Wagon => tr.way.speed() * 0.45 * 0.7,
+            Kind::Tram => tr.way.speed() * 0.6 * 0.7,
+            _ => tr.way.speed() * 0.7,
+        };
         let go = top * v.speed * dt;
+        if let Kind::Walker(look) = v.kind {
+            v.phase += go / crate::models::ped_cycle(look);
+        }
         if let Some(turn) = v.turning.as_mut() {
             turn.2 += go;
             if turn.2 >= turn.1 {
@@ -283,6 +387,17 @@ impl FreeTraffic {
                 return;
             }
         }
+        if matches!(v.kind, Kind::Walker(_)) {
+            // On along the walkable ways; at a dead end, turn round on the
+            // same sidewalk (the same side of the street the other way).
+            links.retain(|l| walkable(self.tracks[l.to.seg].way) && self.tracks[l.to.seg].len() > 0.05);
+            if links.is_empty() {
+                v.fwd = !v.fwd;
+                v.lane = if v.lane == WALK_LANE { WALK_LANE_LEFT } else { WALK_LANE };
+                v.s = 0.0;
+                return;
+            }
+        }
         if links.is_empty() {
             v.s = tr.len();
             return;
@@ -294,6 +409,8 @@ impl FreeTraffic {
         let nt = &self.tracks[to.seg];
         let lane = match pick.turn {
             _ if v.kind == Kind::Tram => TRAM_LANE,
+            // Walkers keep to their side of the street.
+            _ if matches!(v.kind, Kind::Walker(_)) => v.lane,
             // Turning right keeps to the outside lane, left the inside.
             Turn::Right => nt.way.lanes() - 1,
             Turn::Left => 0,
@@ -322,13 +439,21 @@ impl FreeTraffic {
                 None => self.tracks[v.seg].pose(v.fwd, v.lane, v.s),
             };
             let model = match v.kind {
+                Kind::Walker(look) => {
+                    let f = (v.phase.fract() * crate::models::PED_FRAMES as f32) as u8 % crate::models::PED_FRAMES;
+                    Model::Pedestrian(look * crate::models::PED_FRAMES + f)
+                }
                 Kind::Car(c) => Model::Car(c),
                 Kind::Truck => Model::Truck,
                 Kind::Wagon => Model::Wagon,
                 Kind::Train => Model::Locomotive,
                 Kind::Tram => Model::Streetcar,
             };
-            let lift = if v.kind == Kind::Train { 0.035 } else { 0.006 };
+            let lift = match v.kind {
+                Kind::Train => 0.035,
+                Kind::Walker(_) => 0.016,
+                _ => 0.006,
+            };
             out.push(Instance::new(model, [p[0], y + lift, p[1]], d[0].atan2(d[1])));
             if v.kind == Kind::Train {
                 // Cars behind, back along the line.

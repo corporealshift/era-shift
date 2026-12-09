@@ -83,15 +83,76 @@ struct Sec {
 
 /// A strip between offsets o0 and o1, `dy` above the bed.
 fn strip(m: &mut Mesh, a: Sec, b: Sec, o0: f32, o1: f32, dy: f32, col: Rgba) {
-    let (p0, p1, p2, p3) = (off(a.p, a.d, o0), off(a.p, a.d, o1), off(b.p, b.d, o1), off(b.p, b.d, o0));
+    strip2(m, a, b, (o0, o1), (o0, o1), dy, col);
+}
+
+/// A strip whose offsets change from one section to the next.
+fn strip2(m: &mut Mesh, a: Sec, b: Sec, (a0, a1): (f32, f32), (b0, b1): (f32, f32), dy: f32, col: Rgba) {
+    let (p0, p1, p2, p3) = (off(a.p, a.d, a0), off(a.p, a.d, a1), off(b.p, b.d, b1), off(b.p, b.d, b0));
     let (ya, yb) = (a.y + dy, b.y + dy);
     m.quad_out(at(p0, ya), at(p1, ya), at(p2, yb), at(p3, yb), col, [p0[0], ya.min(yb) - 1.0, p0[1]]);
+}
+
+/// How far from its end a street's sidewalk tapers away into a road that
+/// has none.
+const TAPER: f32 = 0.8;
+
+/// The ends of streets that meet a road without sidewalks end to end (a
+/// street running on into a country lane): (segment, at its a end) to the
+/// other road's half-width, which the street narrows to there.
+fn taper_ends(net: &Net, js: &[Junction]) -> std::collections::HashMap<(usize, bool), f32> {
+    let mut out = std::collections::HashMap::new();
+    for j in js.iter().filter(|j| j.mouths.len() == 2) {
+        let (p, q) = (&j.mouths[0], &j.mouths[1]);
+        if p.way == Way::Rail || q.way == Way::Rail {
+            continue;
+        }
+        for (a, b) in [(p, q), (q, p)] {
+            if a.way.sidewalk() > 0.0 && b.way.sidewalk() == 0.0 && net.segs[a.end.seg].way == a.way {
+                out.insert((a.end.seg, a.end.at_a), b.half());
+            }
+        }
+    }
+    out
+}
+
+/// A street's kerb line and outer edge at each section (`hin`, `half`),
+/// narrowing over its last `TAPER` toward each end in `ends` (the a end,
+/// the b end) to that road's half-width.
+fn shape(secs: &[Sec], hin: f32, half: f32, ends: (Option<f32>, Option<f32>)) -> Vec<(f32, f32)> {
+    let mut cum = vec![0.0f32; secs.len()];
+    for k in 1..secs.len() {
+        cum[k] = cum[k - 1] + dist(secs[k - 1].p, secs[k].p);
+    }
+    let total = cum.last().copied().unwrap_or(0.0);
+    cum.iter()
+        .map(|&d| {
+            let (mut hi, mut ha) = (hin, half);
+            for (target, from_end) in [(ends.0, d), (ends.1, total - d)] {
+                if let Some(t) = target {
+                    let u = 1.0 - (from_end / TAPER.min(total * 0.45)).clamp(0.0, 1.0);
+                    let u = u * u * (3.0 - 2.0 * u);
+                    let (hi_end, ha_end) = (t.min(hin), t.max(t.min(hin)));
+                    hi = hi.min(hin + (hi_end - hin) * u);
+                    ha = ha.min(half + (ha_end - half) * u);
+                }
+            }
+            (hi, ha)
+        })
+        .collect()
 }
 
 /// A vertical face at offset o from dy0 to dy1 above the bed, facing
 /// `toward` (+1 left of the way, -1 right).
 fn face(m: &mut Mesh, a: Sec, b: Sec, o: f32, dy0: f32, dy1: f32, col: Rgba, toward: f32) {
-    let (p0, p1) = (off(a.p, a.d, o), off(b.p, b.d, o));
+    face2(m, a, b, (o, o), dy0, dy1, col, toward);
+}
+
+/// A face whose offset changes from one section to the next.
+#[allow(clippy::too_many_arguments)]
+fn face2(m: &mut Mesh, a: Sec, b: Sec, (oa, ob): (f32, f32), dy0: f32, dy1: f32, col: Rgba, toward: f32) {
+    let (p0, p1) = (off(a.p, a.d, oa), off(b.p, b.d, ob));
+    let o = 0.5 * (oa + ob);
     let inside = off(lerp(a.p, b.p, 0.5), lerp(a.d, b.d, 0.5), o - toward * 0.5);
     let ym = 0.5 * (a.y + b.y) + 0.5 * (dy0 + dy1);
     m.quad_out(at(p0, a.y + dy0), at(p1, b.y + dy0), at(p1, b.y + dy1), at(p0, a.y + dy1), darken(col, 0.85), at(inside, ym));
@@ -122,12 +183,13 @@ pub fn ways(g: &Game) -> Mesh {
     }
     let (js, spans) = net.spans();
     let profiles: Vec<Vec<Sample>> = (0..net.segs.len()).map(|s| net.profile(&g.map, s)).collect();
+    let tapers = taper_ends(net, &js);
     for s in 0..net.segs.len() {
         let way = net.segs[s].way;
         if way == Way::Rail {
             rail(&mut m, g, s, &profiles[s]);
         } else {
-            road(&mut m, net, s, spans[s], &profiles[s]);
+            road(&mut m, net, s, spans[s], &profiles[s], (tapers.get(&(s, true)).copied(), tapers.get(&(s, false)).copied()));
         }
         structures(&mut m, net, s, &profiles[s]);
     }
@@ -188,7 +250,7 @@ fn sections(net: &Net, s: usize, t0: f32, t1: f32, pr: &[Sample], step: f32) -> 
         .collect()
 }
 
-fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) {
+fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], ends: (Option<f32>, Option<f32>)) {
     let g = net.segs[s];
     let way = g.way;
     let secs = sections(net, s, t0, t1, pr, 0.125);
@@ -203,14 +265,16 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
     let walk = if surf == Surface::Dirt { BOARDWALK } else { SIDEWALK };
     let kh = if surf == Surface::Dirt { 0.012 } else { 0.02 };
     let med = way.median() * 0.5;
+    let widths = shape(&secs, hin, half, if walk_w > 0.0 { ends } else { (None, None) });
     let mut along = 0.0f32;
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
+        let ((hia, haa), (hic, hac)) = (widths[k], widths[k + 1]);
         let step = dist(a.p, c.p);
         let raised = a.bed != Bed::Ground || c.bed != Bed::Ground;
         if med > 0.0 {
-            strip(m, a, c, med, hin, ROAD_Y, col);
-            strip(m, a, c, -hin, -med, ROAD_Y, col);
+            strip2(m, a, c, (med, hia), (med, hic), ROAD_Y, col);
+            strip2(m, a, c, (-hia, -med), (-hic, -med), ROAD_Y, col);
             if way == Way::Boulevard {
                 strip(m, a, c, -med, med, kh, if raised { CONCRETE } else { VERGE });
                 face(m, a, c, med, ROAD_Y, kh, CONCRETE, -1.0);
@@ -222,15 +286,15 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
                 face(m, a, c, -0.025, ROAD_Y, 0.07, BARRIER, -1.0);
             }
         } else {
-            strip(m, a, c, -hin, hin, ROAD_Y, col);
+            strip2(m, a, c, (-hia, hia), (-hic, hic), ROAD_Y, col);
         }
         if walk_w > 0.0 {
-            strip(m, a, c, hin, half, kh, walk);
-            strip(m, a, c, -half, -hin, kh, walk);
-            face(m, a, c, hin, ROAD_Y, kh, walk, -1.0);
-            face(m, a, c, -hin, ROAD_Y, kh, walk, 1.0);
-            face(m, a, c, half, 0.0, kh, walk, 1.0);
-            face(m, a, c, -half, 0.0, kh, walk, -1.0);
+            strip2(m, a, c, (hia, haa), (hic, hac), kh, walk);
+            strip2(m, a, c, (-haa, -hia), (-hac, -hic), kh, walk);
+            face2(m, a, c, (hia, hic), ROAD_Y, kh, walk, -1.0);
+            face2(m, a, c, (-hia, -hic), ROAD_Y, kh, walk, 1.0);
+            face2(m, a, c, (haa, hac), 0.0, kh, walk, 1.0);
+            face2(m, a, c, (-haa, -hac), 0.0, kh, walk, -1.0);
         } else {
             face(m, a, c, half, -0.02, ROAD_Y, col, 1.0);
             face(m, a, c, -half, -0.02, ROAD_Y, col, -1.0);
@@ -269,7 +333,8 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
                     let f = (x - along) / step.max(1e-4);
                     let q = Sec { p: lerp(a.p, c.p, f), d: a.d, y: a.y + (c.y - a.y) * f, ..a };
                     let e = Sec { p: add(q.p, mul(q.d, 0.012)), ..q };
-                    strip(m, q, e, -hin, hin, ROAD_Y + 0.0015, c2);
+                    let h = hia + (hic - hia) * f;
+                    strip(m, q, e, -h, h, ROAD_Y + 0.0015, c2);
                     x += 0.17;
                 }
             }
@@ -307,16 +372,31 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
 fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample]) {
     let net = &g.net;
     let secs = sections(net, s, 0.0, 1.0, pr, 0.12);
-    // Where a road crosses the line, its planks cover the rails.
-    let crossing_roads: Vec<(P, f32)> = [net.segs[s].a, net.segs[s].b]
+    // Where a road crosses the line: the widest road there (its node,
+    // half-width, sidewalk, the sidewalk's colour and height, and how
+    // square it crosses).
+    let crossing_roads: Vec<(P, f32, f32, Rgba, f32, P)> = [net.segs[s].a, net.segs[s].b]
         .into_iter()
-        .filter_map(|n| net.ends(n).iter().filter(|e| net.segs[e.seg].way.is_road()).map(|e| net.segs[e.seg].way.half()).reduce(f32::max).map(|h| (net.nodes[n].p, h)))
+        .filter_map(|n| {
+            let e = net.ends(n).into_iter().filter(|e| net.segs[e.seg].way.is_road()).max_by(|x, y| net.segs[x.seg].way.half().total_cmp(&net.segs[y.seg].way.half()))?;
+            let g = net.segs[e.seg];
+            let surf = seg_surface(&g);
+            let (walk, kh) = if surf == Surface::Dirt { (BOARDWALK, 0.012) } else { (SIDEWALK, 0.02) };
+            Some((net.nodes[n].p, g.way.half(), g.way.sidewalk(), walk, kh, norm(net.dir_from(e))))
+        })
         .collect();
     let half = Way::Rail.half();
+    const DECK: f32 = 0.014;
+    let groove = with([0.16, 0.14, 0.12, 1.0], mat::PLAIN);
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
         let mid = lerp(a.p, c.p, 0.5);
-        let level = crossing_roads.iter().find(|(p, h)| dist(*p, mid) < h + 0.02);
+        // How far along the line the road reaches either side of the node.
+        let reach = |&(p, h, _, _, _, d): &(P, f32, f32, Rgba, f32, P)| (p, h / cross(a.d, d).abs().max(0.3));
+        let level = crossing_roads.iter().find(|r| {
+            let (p, l) = reach(r);
+            dist(p, mid) < l + 0.02
+        });
         if a.bed == Bed::Ground {
             strip(m, a, c, -half, half, 0.012, BALLAST);
             face(m, a, c, half, -0.02, 0.012, BALLAST, 1.0);
@@ -324,8 +404,36 @@ fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample]) {
         } else {
             strip(m, a, c, -half * 0.8, half * 0.8, 0.012, TIE);
         }
-        if level.is_some() {
-            strip(m, a, c, -0.2, 0.2, ROAD_Y + 0.02, TIMBER);
+        if let Some(r) = level {
+            // A level crossing: planks over the whole bed, level with the
+            // road either side, the rails' grooves in them, and the
+            // sidewalks carried across on boards of their own.
+            let (p, l) = reach(r);
+            let (_, h, w, walk, kh, _) = *r;
+            let wl = if h > 0.0 { w * l / h } else { 0.0 };
+            const SUB: usize = 6;
+            for q in 0..SUB {
+                let (f0, f1) = (q as f32 / SUB as f32, (q + 1) as f32 / SUB as f32);
+                let sa = Sec { p: lerp(a.p, c.p, f0), y: a.y + (c.y - a.y) * f0, ..a };
+                let sc = Sec { p: lerp(a.p, c.p, f1), y: a.y + (c.y - a.y) * f1, ..a };
+                let dm = dist(p, lerp(sa.p, sc.p, 0.5));
+                if dm > l + 0.02 {
+                    continue;
+                }
+                if w > 0.0 && dm > l - wl {
+                    let top = kh.max(DECK + 0.004);
+                    strip(m, sa, sc, -half, half, top, walk);
+                    face(m, sa, sc, half, ROAD_Y, top, walk, 1.0);
+                    face(m, sa, sc, -half, ROAD_Y, top, walk, -1.0);
+                } else {
+                    strip(m, sa, sc, -half, half, DECK, TIMBER);
+                    face(m, sa, sc, half, ROAD_Y, DECK, TIMBER, 1.0);
+                    face(m, sa, sc, -half, ROAD_Y, DECK, TIMBER, -1.0);
+                    for o in [-0.075, 0.075] {
+                        strip(m, sa, sc, o - 0.012, o + 0.012, DECK + 0.0006, groove);
+                    }
+                }
+            }
             continue;
         }
         // Sleepers across, rails along.
@@ -393,15 +501,35 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     let walk = if surf == Surface::Dirt { BOARDWALK } else { SIDEWALK };
     let kh = if surf == Surface::Dirt { 0.012 } else { 0.02 };
     const N: usize = 7;
-    let has_walk = |k: usize| j.mouths[k].way.sidewalk() > 0.0 && j.mouths[(k + 1) % j.mouths.len()].way.sidewalk() > 0.0;
-    let inset_of = |k: usize| if has_walk(k) { j.mouths[k].way.sidewalk().min(j.mouths[(k + 1) % j.mouths.len()].way.sidewalk()) } else { 0.0 };
+    let n = j.mouths.len();
+    let walk_of = |k: usize| j.mouths[k % n].way.sidewalk();
+    let has_walk = |k: usize| walk_of(k) > 0.0 && walk_of(k + 1) > 0.0;
+    let inset_of = |k: usize| if has_walk(k) { walk_of(k).min(walk_of(k + 1)) } else { 0.0 };
+    // Where a street with a sidewalk meets a road without (a country lane,
+    // say), the sidewalk runs on round the corner and tapers away to the
+    // other road's edge, instead of stopping short.
+    let tapers = |k: usize| n >= 3 && (walk_of(k) > 0.0) != (walk_of(k + 1) > 0.0) && j.mouths[k % n].way != Way::Rail && j.mouths[(k + 1) % n].way != Way::Rail;
+    // The kerb line round corner k (the sidewalk's inner edge).
+    let kerb = |k: usize| -> Vec<P> {
+        if !tapers(k) {
+            return j.corner(k, inset_of(k), N);
+        }
+        let w = walk_of(k).max(walk_of(k + 1));
+        let (inner, outer) = (j.corner(k, w, N), j.corner(k, 0.0, N));
+        (0..N)
+            .map(|q| {
+                let t = q as f32 / (N - 1) as f32;
+                let t = if walk_of(k) > 0.0 { t } else { 1.0 - t };
+                lerp(inner[q], outer[q], t)
+            })
+            .collect()
+    };
     // The surface: a fan from the node round the kerb line.
     let mut ring = Vec::new();
-    for k in 0..j.mouths.len() {
+    for k in 0..n {
         let mo = &j.mouths[k];
-        let ins = inset_of(k);
         ring.push(mo.edge(mo.half() - mo.way.sidewalk(), false));
-        ring.extend(j.corner(k, ins, N));
+        ring.extend(kerb(k));
     }
     for k in 0..ring.len() {
         let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
@@ -410,12 +538,13 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
         }
         m.tri_out(at(j.p, y + ROAD_Y), at(a, y + ROAD_Y), at(b, y + ROAD_Y), col, at(j.p, y - 1.0));
     }
-    // Sidewalks round the corners between streets that have them.
-    for k in 0..j.mouths.len() {
-        if !has_walk(k) {
+    // Sidewalks round the corners between streets that have them (and
+    // tapering away into a road that doesn't).
+    for k in 0..n {
+        if !has_walk(k) && !tapers(k) {
             continue;
         }
-        let inner = j.corner(k, inset_of(k), N);
+        let inner = kerb(k);
         let outer = j.corner(k, 0.0, N);
         for q in 0..N - 1 {
             let (a, b, c, d) = (inner[q], inner[q + 1], outer[q + 1], outer[q]);
@@ -463,7 +592,6 @@ fn dead_end(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     m.quad_out(at(q0, y), at(q1, y), at(q1, y + kh), at(q0, y + kh), darken(walk, 0.85), at(b.p, y));
 }
 
-/// A key that changes whenever the network does (to know when to redraw).
 /// How worn each street looks, in tenths, for redrawing `wear` (it
 /// changes a little every month; the streets themselves by `key`).
 pub fn wear_key(g: &Game) -> u64 {
@@ -487,7 +615,8 @@ pub fn wear(g: &Game) -> Mesh {
     if net.segs.iter().all(|x| x.wear < 0.2) {
         return m;
     }
-    let (_, spans) = net.spans();
+    let (js, spans) = net.spans();
+    let tapers = taper_ends(net, &js);
     for s in 0..net.segs.len() {
         let g0 = net.segs[s];
         let w = g0.wear.clamp(0.0, 1.0);
@@ -531,15 +660,18 @@ pub fn wear(g: &Game) -> Mesh {
             let o = med + 0.03 + room * r;
             if r * 1000.0 % 2.0 < 1.0 { o } else { -o }
         };
+        let ends = if way.sidewalk() > 0.0 { (tapers.get(&(s, true)).copied(), tapers.get(&(s, false)).copied()) } else { (None, None) };
+        let widths = shape(&secs, hin, way.half(), ends);
         let mut along = 0.0f32;
         for k in 0..secs.len() - 1 {
             let (a, c) = (secs[k], secs[k + 1]);
+            let (hia, hic) = (widths[k].0, widths[k + 1].0);
             let step = dist(a.p, c.p);
             if med > 0.0 {
-                strip(&mut m, a, c, med, hin, ROAD_Y + 0.0008, faded);
-                strip(&mut m, a, c, -hin, -med, ROAD_Y + 0.0008, faded);
+                strip2(&mut m, a, c, (med, hia), (med, hic), ROAD_Y + 0.0008, faded);
+                strip2(&mut m, a, c, (-hia, -med), (-hic, -med), ROAD_Y + 0.0008, faded);
             } else {
-                strip(&mut m, a, c, -hin, hin, ROAD_Y + 0.0008, faded);
+                strip2(&mut m, a, c, (-hia, hia), (-hic, hic), ROAD_Y + 0.0008, faded);
             }
             let id = s * 7919 + k;
             // Deep ruts in a worn dirt road.
@@ -573,6 +705,7 @@ pub fn wear(g: &Game) -> Mesh {
     m
 }
 
+/// A key that changes whenever the network does (to know when to redraw).
 pub fn key(g: &Game) -> u64 {
     let mut h: u64 = 1469598103934665603;
     let mut mixk = |v: u64| {

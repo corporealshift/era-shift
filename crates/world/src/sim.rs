@@ -262,7 +262,8 @@ impl Game {
         self.aging();
         st.levelled = self.levels();
         st.merged = self.merge_plots(&mut rng);
-        self.farms();
+        self.farm_month();
+        self.farm_crisis(&mut || rng.next());
         self.fires(&mut st, &mut || rng.next());
         st.epidemics = self.epidemics(&mut || rng.next());
         let floods = self.utilities.floods_total;
@@ -312,6 +313,7 @@ impl Game {
                 b.cap as f32 * f * (0.5 + 0.5 * b.condition) * econ
             } else {
                 let (mut people, mut shops) = (0.0f32, b.cap as f32);
+                people += self.farm_shoppers(p.centre);
                 for &(j, _) in &near8[k] {
                     if let Some(bj) = self.plots[j].building {
                         match bj.kind.zone() {
@@ -647,6 +649,7 @@ impl Game {
         let yf = self.year_f();
         let cs = era::car_share(yf);
         let era2 = self.year() >= era::SHIFT_YEAR;
+        let food = self.food();
         let plain = if self.utilities.floods_total > 0 { self.floodplain(crate::utilities::FLOOD_REACH, 0.0) } else { vec![false; self.plots.len()] };
         let g = Graph::new(&self.net, route::CAR_MIN, true);
         let seeds_of = |want_res: bool| {
@@ -759,6 +762,10 @@ impl Game {
             // A streetcar out front: in the horse age, the way to get about.
             if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
                 d += 0.08;
+            }
+            // Food brought in dear by rail while the farms can't feed the town.
+            if zone == Zone::Res {
+                d -= crate::farms::FOOD_PENALTY * (1.0 - food.1) * food.2;
             }
             // Piped water sells a house; by the motor age people expect it.
             let pst = &self.plots[k].st;
@@ -1013,18 +1020,6 @@ impl Game {
         }
     }
 
-    /// Farm hands come month by month.
-    fn farms(&mut self) {
-        for p in self.plots.iter_mut() {
-            if let Some(b) = p.building.as_mut()
-                && b.kind == BKind::Farmstead
-                && b.occ < b.cap
-            {
-                b.occ += 1;
-            }
-        }
-    }
-
     /// Age wears buildings, rents keep them up, empty ones rot.
     fn aging(&mut self) {
         let era2 = self.year() >= era::SHIFT_YEAR;
@@ -1244,6 +1239,7 @@ impl Game {
                 _ => b.occ as f64 * 0.15 * lv * rate,
             };
         }
+        income += self.farm_book.food_income + self.farm_aid();
         let mut out = 0.0;
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
@@ -1342,6 +1338,10 @@ impl Game {
                 None => "An empty plot".into(),
             },
         };
+        if p.building.is_some_and(|b| b.kind == BKind::Farmstead) {
+            let crop = format!("{:?}", self.crop(k)).to_lowercase();
+            out += &format!("\nA {crop} plot: feeds {:.0} people a month (soil {:.2}){}", self.farm_output(k), self.soil(p.centre), if s.crop_lost { "; the flood ruined this year's crop" } else { "" });
+        }
         if p.zone.is_some() || p.building.is_some() {
             out += &format!(
                 "\nDesirability {:.2}, land value {:.2}, access {:.2}\nPolice {:.1} fire {:.1} school {:.1} health {:.1} park {:.1}{}",

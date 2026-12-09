@@ -92,6 +92,10 @@ pub fn buildings(g: &Game, time: f32) -> Vec<Instance> {
             w.scale = [dist(p.front[0], p.front[1]) * 1.05, 1.0, 2.0 * dist(c, fm) * 1.05];
             out.push(w);
         }
+        if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
+            field(g, k, time, &mut out);
+            continue;
+        }
         if p.parking {
             let y = ground_y(&g.map, p.centre[0], p.centre[1]);
             out.push(Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], y, p.centre[1]], p.yaw()));
@@ -190,9 +194,11 @@ fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
 /// plot's outline (while zoning).
 pub fn plots(g: &Game, all: bool) -> Mesh {
     let mut m = Mesh::new();
-    for p in &g.plots {
+    for (k, p) in g.plots.iter().enumerate() {
         let c = centroid(&p.poly);
         let n = p.poly.len();
+        // A field has no building to stand a plinth under.
+        let field = p.building.is_some_and(|b| b.kind == BKind::Farmstead) && g.crop(k) != era_world::farms::Crop::Farmstead;
         match (p.zone, p.building) {
             (Some(z), None) => {
                 let col = zone_colour(z);
@@ -218,7 +224,7 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
                 // A plinth where the ground falls away under the building.
                 let top = ground_y(&g.map, p.centre[0], p.centre[1]);
                 let low = p.foot.iter().map(|q| ground_y(&g.map, q[0], q[1])).fold(top, f32::min);
-                if top - low > 0.04 {
+                if top - low > 0.04 && !field {
                     let f = p.foot.map(|q| lerp(q, p.centre, 0.2));
                     for k in 0..4 {
                         let (a, b2) = (f[k], f[(k + 1) % 4]);
@@ -293,6 +299,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Depot => Model::Depot,
             Service::Waterworks => Model::Waterworks(s.tech.min(2)),
             Service::SewageWorks => Model::SewageWorks,
+            Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         out.push(Instance::new(m, at(sq[0]), s.yaw()));
@@ -313,4 +320,78 @@ pub fn poly_centre(poly: &[P]) -> P {
     let n = poly.len().max(1) as f32;
     let s = poly.iter().fold([0.0, 0.0], |a, q| add(a, *q));
     mul(s, 1.0 / n)
+}
+
+/// A farm field through the year (as the tile game): corn coming up and
+/// ripening, wheat shocks after the harvest, cows on pasture, an orchard,
+/// a plough team or tractor at work in the spring and at harvest.
+fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
+    use era_world::farms::Crop;
+    let p = &g.plots[k];
+    let Some(b) = p.building else { return };
+    if b.abandoned {
+        return;
+    }
+    let h = |salt: u32| crate::terrain::hash01(k, salt);
+    let c = poly_centre(&p.poly);
+    let (w, d) = (dist(p.front[0], p.front[1]), 2.0 * dist(c, lerp(p.front[0], p.front[1], 0.5)));
+    let yaw = p.yaw();
+    let (sn, cs) = yaw.sin_cos();
+    // Local (across the front, back from it) in units of the plot.
+    let at = |lx: f32, lz: f32| {
+        let (x, z) = (lx * w, lz * d);
+        let q = [c[0] + cs * x + sn * z, c[1] - sn * x + cs * z];
+        [q[0], ground_y(&g.map, q[0], q[1]), q[1]]
+    };
+    let month = (g.month % 12) as f32 + 0.5;
+    let lost = p.st.crop_lost;
+    let crop = g.crop(k);
+    match crop {
+        Crop::Corn if (4.6..9.9).contains(&month) && !lost => {
+            let grow = ((month - 4.6) / 2.4).clamp(0.12, 1.0);
+            let mut inst = Instance::new(Model::CropRows(if month > 8.4 { 1 } else { 0 }), at(0.0, 0.0), yaw);
+            inst.scale = [w * 0.95, grow * 1.6, d * 0.95];
+            out.push(inst);
+        }
+        Crop::Wheat if (6.9..9.0).contains(&month) && !lost => {
+            for a in 0..4 {
+                for bb in 0..5 {
+                    let s = (a * 5 + bb) as u32;
+                    let (lx, lz) = (-0.33 + 0.22 * a as f32 + 0.04 * h(510 + s), -0.4 + 0.2 * bb as f32 + 0.03 * h(520 + s));
+                    out.push(Instance::new(Model::Sheaf, at(lx, lz), h(530 + s) * 6.0));
+                }
+            }
+        }
+        Crop::Pasture => {
+            if (3.5..11.0).contains(&month) {
+                for s in 0..3u32 {
+                    let ph = h(540 + s) * 6.28;
+                    let wander = (time * 0.03 + ph).sin() * 0.08;
+                    let (lx, lz) = (-0.25 + 0.25 * s as f32 + wander, -0.3 + 0.6 * h(550 + s));
+                    out.push(Instance::new(Model::Cow((h(560 + s) * 2.0) as u8 % 2), at(lx, lz), ph + (time * 0.02 + ph).sin() * 0.6));
+                }
+            }
+            if !(3.0..7.6).contains(&month) {
+                out.push(Instance::new(Model::Haystack, at(0.3, 0.35), 0.0));
+            }
+        }
+        Crop::Orchard => {
+            for a in 0..3 {
+                for bb in 0..5 {
+                    let mut inst = Instance::new(Model::FruitTree, at(-0.3 + 0.3 * a as f32, -0.4 + 0.2 * bb as f32), h(570 + a * 5 + bb) * 6.0);
+                    inst.scale = [1.3, 1.3, 1.3];
+                    out.push(inst);
+                }
+            }
+        }
+        _ => {}
+    }
+    let working = (3.0..4.3).contains(&month) || (crop == Crop::Wheat && (6.4..7.0).contains(&month)) || (crop == Crop::Corn && (9.0..9.8).contains(&month));
+    if matches!(crop, Crop::Wheat | Crop::Corn) && working && h(580) < 0.34 {
+        let ph = h(590) * 6.28;
+        let s = (time * 0.12 + ph).sin();
+        let heading = (time * 0.12 + ph).cos() >= 0.0;
+        let team = (g.year() >= 1915) as u8;
+        out.push(Instance::new(Model::FarmTeam(team), at(-0.3 + 0.6 * h(591), s * 0.4), yaw + if heading { 0.0 } else { std::f32::consts::PI }));
+    }
 }

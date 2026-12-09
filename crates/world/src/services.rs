@@ -21,10 +21,12 @@ pub enum Service {
     Depot,
     Waterworks,
     SewageWorks,
+    /// Stores farms' grain by the railway to sell when prices are better.
+    GrainElevator,
 }
 
 impl Service {
-    pub const ALL: [Service; 8] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks];
+    pub const ALL: [Service; 9] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks, Service::GrainElevator];
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",
@@ -35,6 +37,7 @@ impl Service {
             Service::Depot => "Railway depot",
             Service::Waterworks => "Waterworks",
             Service::SewageWorks => "Sewage works",
+            Service::GrainElevator => "Grain elevator",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -48,6 +51,7 @@ impl Service {
             Service::Depot => 800.0,
             Service::Waterworks => 1600.0,
             Service::SewageWorks => 1800.0,
+            Service::GrainElevator => 1100.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -60,6 +64,7 @@ impl Service {
             Service::Depot => 20.0,
             Service::Waterworks => 20.0,
             Service::SewageWorks => 18.0,
+            Service::GrainElevator => 6.0,
         }
     }
     /// Units along the front (all are a unit deep).
@@ -103,6 +108,7 @@ impl Service {
             Service::Depot => 0,
             Service::Waterworks => 10,
             Service::SewageWorks => 8,
+            Service::GrainElevator => 4,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -112,7 +118,7 @@ impl Service {
             Service::Fire => 6.0,
             Service::School => 10.0,
             Service::Hospital => 12.0,
-            Service::Park | Service::Depot | Service::Waterworks | Service::SewageWorks => 0.0,
+            Service::Park | Service::Depot | Service::Waterworks | Service::SewageWorks | Service::GrainElevator => 0.0,
         }
     }
 }
@@ -195,6 +201,9 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
+    }
+    if kind == Service::GrainElevator && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+        return Err("A grain elevator backs onto the railway".into());
     }
     if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A depot backs onto the railway".into());

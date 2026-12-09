@@ -223,6 +223,8 @@ pub struct PlotState {
     pub fouled: u8,
     pub sick: u8,
     pub flooded: u8,
+    /// A flood ruined this season's crop.
+    pub crop_lost: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

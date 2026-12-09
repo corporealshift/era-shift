@@ -547,6 +547,9 @@ impl Game {
             let p = &mut self.plots[k];
             p.st.fouled = FOUL_MONTHS;
             p.st.flooded = 2;
+            if p.building.is_some_and(|b| b.kind == BKind::Farmstead) {
+                p.st.crop_lost = true;
+            }
             if let Some(b) = p.building.as_mut() {
                 b.condition = (b.condition - if severe { 0.3 } else { 0.18 }).max(0.0);
                 let out = (b.occ as f32 * if severe { 0.35 } else { 0.2 }).round() as u16;

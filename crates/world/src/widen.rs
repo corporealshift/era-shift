@@ -33,9 +33,8 @@ impl Game {
         if d > seg.way.half() + 0.1 {
             return Err("Click on a road to widen it".into());
         }
-        if seg.county {
-            return Err("The county keeps that road".into());
-        }
+        // The county's ways too, where they cross the town's own land (as
+        // the tile game): once widened, the town keeps them up.
         let bz = self.net.bez(s);
         if !self.owns_line(&bz) {
             return Err("The town doesn't own that land (buy it with the Land tool)".into());
@@ -51,6 +50,7 @@ impl Game {
         {
             let g = &mut net.segs[s];
             g.way = to;
+            g.county = false;
             g.built = year;
             g.wear = 0.0;
             g.paved = 0;
@@ -83,7 +83,7 @@ impl Game {
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }
-        let upkeep = self.seg_upkeep(&net, s) - self.seg_upkeep(&self.net, s);
+        let upkeep = self.seg_upkeep(&net, s) - if seg.county { 0.0 } else { self.seg_upkeep(&self.net, s) };
         let loss = self.way_loss(&net, &[s]);
         Ok(Widen { seg: s, from: seg.way, to, cost, upkeep, loss, net })
     }
@@ -106,6 +106,30 @@ mod tests {
     use crate::plots::Zone;
 
     #[test]
+    fn the_county_lane_widens_on_the_towns_land_and_becomes_the_towns() {
+        let mut g = Game::new(1);
+        g.money = 1e6;
+        let n = g.map.road.len();
+        let (end, back) = (g.map.road[n - 1], g.map.road[n - 2]);
+        // Off the town's land the county keeps it as it is.
+        assert!(g.plan_widen(g.map.road[0]).unwrap_err().contains("own"));
+        // A street meeting the lane near its end makes a piece of its own.
+        let p = crate::geom::lerp(end, back, 4.0 / crate::geom::dist(end, back));
+        let side = crate::geom::left(crate::geom::norm(crate::geom::sub(end, back)));
+        assert!(g.build_way(&straight(p, crate::geom::add(p, crate::geom::mul(side, 6.0))), Way::Street, false).problem.is_none());
+        let mid = crate::geom::lerp(p, end, 0.5);
+        let s = g.net.nearest_on(mid, 0.5, |_| true).unwrap().0;
+        assert!(g.net.segs[s].county && g.owns_line(&g.net.bez(s)));
+        let plan = g.plan_widen(mid).unwrap();
+        assert_eq!((plan.from, plan.to), (Way::Lane, Way::Street));
+        assert!(plan.upkeep > 0.0, "the town keeps it up now");
+        g.widen(mid).unwrap();
+        let s = g.net.nearest_on(mid, 0.5, |_| true).unwrap().0;
+        assert_eq!(g.net.segs[s].way, Way::Street);
+        assert!(!g.net.segs[s].county);
+    }
+
+    #[test]
     fn a_street_widens_to_an_avenue_once_avenues_have_come() {
         let mut g = Game::open(9);
         g.money = 1e6;
@@ -119,7 +143,6 @@ mod tests {
         let mid = [x + 8.0, y];
         // 1888: no avenues yet.
         assert!(g.plan_widen(mid).unwrap_err().contains("1900"));
-        assert!(g.plan_widen(g.map.road[0]).unwrap_err().contains("county"));
         g.year_set(1901);
         let plan = g.plan_widen(mid).unwrap();
         assert_eq!((plan.from, plan.to), (Way::Street, Way::Avenue));

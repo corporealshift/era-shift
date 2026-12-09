@@ -401,7 +401,7 @@ fn balance_1885_to_2020() {
             // low; back down when it's plentiful.
             if year_net < 0.0 && g.money < 5000.0 && g.town.tax_pct < 12.0 {
                 g.adjust_tax(1.0);
-            } else if year_net > 0.0 && g.money > 30_000.0 && g.town.tax_pct > 8.0 {
+            } else if year_net > 0.0 && g.money > 60_000.0 && g.town.tax_pct > 10.0 {
                 g.adjust_tax(-1.0);
             }
             if year >= 1900 {

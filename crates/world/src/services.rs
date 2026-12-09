@@ -229,7 +229,7 @@ impl Game {
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
         let (mut site, cost) = place(self, kind, p)?;
-        site.tech = self.water_tech();
+        site.tech = self.tech_for(kind);
         self.money -= cost;
         self.plots.retain(|pl| pl.building.is_some() || shared(&pl.poly, &site.corners) <= 0.05);
         self.services.push(site);

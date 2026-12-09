@@ -1075,7 +1075,27 @@ impl INode3D for EraCity {
                 }
             }
             if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
+                // --keep-up Y: from year Y, pave every street with the best
+                // surface and refit the services each January, as a careful
+                // player would (paid for).
+                let keep_up = arg("--keep-up").and_then(|y| y.parse::<i32>().ok());
                 for _ in 0..months {
+                    if let Some(ky) = keep_up
+                        && map.year() >= ky
+                        && map.month % 12 == 0
+                    {
+                        let want = era_world::modern::surface_in(map.year());
+                        let fix: Vec<era_world::geom::P> = (0..map.net.segs.len())
+                            .filter(|&s| map.net.segs[s].way.is_road() && !map.net.segs[s].county && map.net.segs[s].surface() < want)
+                            .map(|s| era_world::geom::eval(&map.net.bez(s), 0.5))
+                            .collect();
+                        for p in fix {
+                            let _ = map.pave(p);
+                        }
+                        for k in 0..map.services.len() {
+                            let _ = map.modernise(k);
+                        }
+                    }
                     self.free_last_month = Some(map.month_tick());
                 }
                 let (h, j) = map.census();
@@ -3794,10 +3814,11 @@ impl EraCity {
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
-                Key::Y | Key::L | Key::K => {
+                Key::Y | Key::L | Key::K | Key::J => {
                     let act = match k.get_keycode() {
                         Key::Y => free_ui::FreeAct::Sewer,
                         Key::L => free_ui::FreeAct::Levee,
+                        Key::J => free_ui::FreeAct::Pave,
                         _ => free_ui::FreeAct::Land,
                     };
                     self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
@@ -3855,13 +3876,10 @@ impl EraCity {
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
             if let Some(kind) = self.free_service {
                 let g = self.free.as_mut().unwrap();
-                // The waterworks tool on a waterworks upgrades it.
-                let on = g.service_at(p).filter(|&k| kind == era_world::services::Service::Waterworks && g.services[k].kind == kind);
+                // A service's tool on one of its own refits it.
+                let on = g.service_at(p).filter(|&k| g.services[k].kind == kind);
                 let r = match on {
-                    Some(k) => g.upgrade_works(k).map(|c| {
-                        let t = g.services[k].tech as usize;
-                        (c, era_world::utilities::WATER_TECH_NAMES[t])
-                    }),
+                    Some(k) => g.modernise(k),
                     None => g.build_service(kind, p).map(|c| (c, kind.name())),
                 };
                 match r {
@@ -3899,6 +3917,20 @@ impl EraCity {
                 Some(free_ui::FreeAct::Sewer) => {
                     match self.free.as_mut().map(|g| g.lay_sewer(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
+                Some(free_ui::FreeAct::Pave) => {
+                    match self.free.as_mut().map(|g| g.pave(p)) {
+                        Some(Ok((cost, what))) => {
+                            self.synth.play(sound::Sfx::Build);
+                            self.show_toast(&format!("Paved with {what}, ${cost:.0}"));
+                        }
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
                             self.show_toast(&why);
@@ -4127,6 +4159,13 @@ impl EraCity {
                         None => String::new(),
                     };
                     format!("Buy land (K): {what}{left}")
+                } else if self.free_line == Some(free_ui::FreeAct::Pave) {
+                    let what = match g.plan_pave(p) {
+                        Ok((_, surf, cost)) => format!("{} for ${cost:.0}", era_world::modern::SURFACE_NAMES[surf as usize]),
+                        Err(why) => why,
+                    };
+                    let (bad, all) = g.unpaved();
+                    format!("Pave (J): {what}; {:.0}% of streets behind", if all > 0.0 { bad * 100.0 / all } else { 0.0 })
                 } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
                     let what = match g.plan_sewer(p) {
                         Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),
@@ -4194,7 +4233,16 @@ impl EraCity {
                         let live = rail.depots(g).iter().any(|d| d.0 == k);
                         format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
                     } else {
-                        format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff())
+                        use era_world::modern::*;
+                        let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff());
+                        if modernises(s.kind) || s.kind == era_world::services::Service::Waterworks {
+                            t += &format!("; runs {}", tech_name(s.kind, s.tech.max(tech_floor(s.kind))));
+                            let behind = g.behind(k);
+                            if behind > 0 {
+                                t += &format!("; OUT OF DATE, cover {:.0}%: its tool again refits it for ${:.0}", BEHIND_EFF[behind.min(2) as usize] * 100.0, g.modernise_cost(k));
+                            }
+                        }
+                        t
                     }
                 } else if let Some(k) = g.plot_at(p) {
                     g.plot_info(k)

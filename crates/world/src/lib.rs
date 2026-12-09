@@ -11,6 +11,7 @@ pub mod net;
 pub mod plots;
 pub mod farms;
 pub mod land;
+pub mod modern;
 pub mod rail;
 pub mod utilities;
 pub mod route;

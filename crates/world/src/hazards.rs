@@ -188,16 +188,22 @@ impl Game {
     /// how many months its crew takes to get there (1 to 4).
     pub fn dispatch(&self, k: usize) -> Option<(u32, u8)> {
         let reach = Service::Fire.reach();
-        let car_min = if self.year() < era::SHIFT_YEAR { route::HORSE_MIN } else { route::CAR_MIN };
         let p = &self.plots[k];
         let to = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
-        let g = Graph::new(&self.net, car_min, false);
+        // Horse-drawn pumpers until a station is refitted with motors
+        // (1915 on).
+        let horse = Graph::new(&self.net, route::HORSE_MIN, false);
+        let motor = (self.year() >= era::SHIFT_YEAR).then(|| Graph::new(&self.net, route::CAR_MIN, false));
         let mut best: Option<(u32, f32)> = None;
         for (s, site) in self.services.iter().enumerate() {
             if site.kind != Service::Fire || site.staff == 0 {
                 continue;
             }
             let Some(sp) = route::spot_near(&self.net, lerp(site.corners[0], site.corners[1], 0.5), 1.6) else { continue };
+            let g = match &motor {
+                Some(m) if self.motorised(s) => m,
+                _ => &horse,
+            };
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, &[CAR], &mut seeds);
             let srch = Search::run(&g, &seeds, reach);

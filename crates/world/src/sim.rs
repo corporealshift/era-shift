@@ -287,6 +287,7 @@ impl Game {
         st.floods = self.utilities.floods_total - floods;
         self.bridges_age(&mut || rng.next());
         self.water_month();
+        self.modern_month();
         for _ in 1..STEPS_PER_MONTH {
             self.arrivals(&mut st, &mut rng);
             self.growth(&mut st, &mut rng);
@@ -600,7 +601,7 @@ impl Game {
             if site.kind.staff() == 0 {
                 continue;
             }
-            let staffing = site.staff as f32 / site.kind.staff() as f32 * self.town.service_budget;
+            let staffing = site.staff as f32 / site.kind.staff() as f32 * self.town.service_budget * crate::modern::BEHIND_EFF[self.behind(k).min(2) as usize];
             if staffing <= 0.0 {
                 continue;
             }
@@ -706,6 +707,7 @@ impl Game {
             .collect();
         let school_matters = ((yf - SCHOOL_YEAR) / 15.0).clamp(0.0, 1.0) * (1.0 + 0.6 * ((yf - era::POSTWAR_YEAR as f32) / 40.0).clamp(0.0, 1.0));
         let tax = self.town.tax_felt;
+        let backward = self.backwardness();
         self.update_crime();
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
@@ -774,6 +776,20 @@ impl Game {
             }
             if zone == Zone::Ind {
                 d += 0.5 * pollution;
+            }
+            // The street out front: paved streets are cleaner in the horse
+            // age; in the motor age dirt and setts are a nuisance.
+            if let Some(sp) = spots[k] {
+                let surf = self.net.segs[sp.seg].surface();
+                if era2 {
+                    d -= crate::modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);
+                } else if surf >= crate::modern::SETTS {
+                    d += 0.02;
+                }
+            }
+            // A town that has fallen behind the times loses families and trade.
+            if matches!(zone, Zone::Res | Zone::Com) {
+                d -= crate::modern::BACKWARD_DESIR * backward;
             }
             // A streetcar out front: in the horse age, the way to get about.
             if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
@@ -1280,8 +1296,7 @@ impl Game {
             }
             let l = length(&bz) as f64;
             out += l * match g.way {
-                Way::Lane => 0.4,
-                Way::Street => 0.7,
+                Way::Lane | Way::Street => crate::modern::ROAD_UPKEEP[g.surface() as usize],
                 Way::Avenue => 1.0,
                 Way::Boulevard => 1.5,
                 Way::Expressway => 4.0,
@@ -1300,7 +1315,12 @@ impl Game {
         out += self.utilities_upkeep();
         // Streetcar track, wherever it runs.
         out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
-        out += self.services.iter().map(|s| s.kind.upkeep()).sum::<f64>() * self.town.service_budget as f64;
+        out += self
+            .services
+            .iter()
+            .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { 1.0 })
+            .sum::<f64>()
+            * self.town.service_budget as f64;
         self.money += income - out;
         st.income = income;
         st.expenses = out;
@@ -1397,6 +1417,10 @@ impl Game {
                     if s.sewered {
                         x += ", on the sewer";
                     }
+                    let fm = lerp(p.front[0], p.front[1], 0.5);
+                    if let Some(sp) = route::spot_near(&self.net, fm, 1.6) {
+                        x += &format!("; the street is {}", crate::modern::SURFACE_NAMES[self.net.segs[sp.seg].surface() as usize]);
+                    }
                     if s.fouled > 0 {
                         x += ", the well is foul";
                     }
@@ -1474,6 +1498,10 @@ mod tests {
     fn commuters_load_the_road_and_cars_come_with_the_motor_age() {
         let (mut g, [x, y]) = town(9);
         g.year_set(1935);
+        // A motor-age town paves its streets (dirt puts people off).
+        for sg in g.net.segs.iter_mut() {
+            sg.paved = crate::modern::ASPHALT;
+        }
         let a = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
         g.zone_side(a, Some(Zone::Res));
         let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();

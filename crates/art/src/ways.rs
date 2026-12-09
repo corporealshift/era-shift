@@ -32,31 +32,13 @@ pub enum Surface {
     Asphalt,
 }
 
-/// The surface of a way built in `year`: dirt lanes and early streets,
-/// setts and macadam in the rail era, asphalt in the motor age.
-pub fn surface(way: Way, year: i32) -> Surface {
-    match way {
-        Way::Lane => {
-            if year >= 1930 {
-                Surface::Macadam
-            } else {
-                Surface::Dirt
-            }
-        }
-        Way::Street => match year {
-            ..1895 => Surface::Dirt,
-            ..1915 => Surface::Setts,
-            ..1935 => Surface::Macadam,
-            _ => Surface::Asphalt,
-        },
-        Way::Avenue | Way::Boulevard => {
-            if year < 1925 {
-                Surface::Setts
-            } else {
-                Surface::Asphalt
-            }
-        }
-        Way::Expressway | Way::Rail => Surface::Asphalt,
+/// What a segment is laid with now (built with, or paved since).
+pub fn seg_surface(g: &era_world::net::Seg) -> Surface {
+    match g.surface() {
+        0 => Surface::Dirt,
+        1 if g.way == Way::Lane || (g.paved == 0 && g.built >= 1915) => Surface::Macadam,
+        1 => Surface::Setts,
+        _ => Surface::Asphalt,
     }
 }
 
@@ -212,7 +194,7 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) 
     if secs.len() < 2 {
         return;
     }
-    let surf = surface(way, g.built);
+    let surf = seg_surface(&g);
     let col = road_colour(surf, s);
     let half = way.half();
     let walk_w = way.sidewalk();
@@ -405,7 +387,7 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     // The surface and kerbs follow the oldest, widest street meeting here.
     let main = j.mouths.iter().max_by(|a, b| a.half().total_cmp(&b.half())).unwrap();
     let g = net.segs[main.end.seg];
-    let surf = surface(g.way, g.built);
+    let surf = seg_surface(&g);
     let col = road_colour(surf, j.node);
     let walk = if surf == Surface::Dirt { BOARDWALK } else { SIDEWALK };
     let kh = if surf == Surface::Dirt { 0.012 } else { 0.02 };
@@ -464,7 +446,7 @@ fn dead_end(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     if g.way.sidewalk() == 0.0 {
         return;
     }
-    let surf = surface(g.way, g.built);
+    let surf = seg_surface(&g);
     let walk = if surf == Surface::Dirt { BOARDWALK } else { SIDEWALK };
     let kh = if surf == Surface::Dirt { 0.012 } else { 0.02 };
     let a = Sec { p: mo.at, d: mo.along, y, bed: Bed::Ground, ground: y };
@@ -497,7 +479,7 @@ pub fn key(g: &Game) -> u64 {
         mixk(l[0][0].to_bits() as u64 ^ ((l[1][1].to_bits() as u64) << 32));
     }
     for s in &g.net.segs {
-        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49));
+        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50));
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
     }
     h

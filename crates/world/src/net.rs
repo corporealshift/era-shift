@@ -202,6 +202,9 @@ pub struct Seg {
     /// A sewer runs under it.
     #[serde(default)]
     pub sewer: bool,
+    /// Paved since it was built (modern::DIRT, SETTS or ASPHALT).
+    #[serde(default)]
+    pub paved: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -444,7 +447,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0 });
         Some(self.segs.len() - 1)
     }
 
@@ -647,10 +650,11 @@ impl Net {
                 }
                 let g = self.segs[e[0].seg];
                 let built = g.built.min(self.segs[e[1].seg].built);
+                let paved = g.paved.min(self.segs[e[1].seg].paved);
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved });
                 merged = true;
                 break;
             }

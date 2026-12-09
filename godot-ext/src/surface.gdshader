@@ -67,6 +67,23 @@ const float NEON = 32.0;
 const float BACKLIT = 33.0;
 
 void vertex() {
+	// Standing on the ground (INSTANCE_CUSTOM: the ground's rise along x
+	// and z, its height at the origin, and how high above the base a
+	// point follows it; 0 for none). A building's foot is carried down
+	// the slope to the ground where it falls away, a little under it so
+	// no seam shows; a lawn or lot (a big reach) lies on the ground whole.
+	float reach = INSTANCE_CUSTOM.w;
+	if (reach > 0.0 && VERTEX.y < reach) {
+		vec3 o = MODEL_MATRIX[3].xyz;
+		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		float g = INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
+		float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
+		float shift = g - o.y;
+		if (reach < 100.0) {
+			shift = min(shift - (VERTEX.y <= 0.001 ? 0.03 : 0.0), 0.0);
+		}
+		VERTEX.y += shift / sy;
+	}
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);

@@ -1,6 +1,7 @@
 //! Drawing the free world's plots and the buildings on them: zoned plots
 //! staked out on their outlines in their zone's colour, buildings on their
-//! plots facing the road (on a plinth where the ground falls away), and,
+//! plots facing the road (their walls carried down to the ground where it
+//! falls away: see `stand`), and,
 //! while zoning, every plot's outline. New buildings rise out of the ground
 //! in a cloud of dust, as in the tile game.
 
@@ -25,7 +26,62 @@ pub fn zone_colour(z: Zone) -> Rgba {
 }
 
 const FORECOURT: Rgba = with([0.58, 0.55, 0.50, 1.0], mat::PAVING);
-const STONE: Rgba = with([0.55, 0.52, 0.48, 1.0], mat::CONCRETE);
+
+/// A building's points this close to its base (its walls' feet, doorsteps,
+/// paths) follow the ground down where it falls away under it.
+pub const HUG: f32 = 0.03;
+/// Lawns, lots and yards lie on the ground whole, with what stands on them.
+pub const LAY: f32 = 1000.0;
+
+/// The ground under an outline, fitted with a plane in drawn heights: its
+/// rise along x and along z, and its height at `o`.
+fn ground_plane(g: &Game, foot: &[P], o: P) -> (f32, f32, f32) {
+    let n = foot.len();
+    let mut pts = vec![centroid(foot)];
+    for k in 0..n {
+        let (a, b) = (foot[k], foot[(k + 1) % n]);
+        pts.push(lerp(a, centroid(foot), 0.04));
+        pts.push(lerp(lerp(a, b, 0.5), centroid(foot), 0.04));
+    }
+    let hs: Vec<(f32, f32, f32)> = pts.iter().map(|q| (q[0] - o[0], q[1] - o[1], ground_y(&g.map, q[0], q[1]))).collect();
+    let m = hs.len() as f32;
+    let (mx, mz, mh) = hs.iter().fold((0.0, 0.0, 0.0), |a, h| (a.0 + h.0 / m, a.1 + h.1 / m, a.2 + h.2 / m));
+    let (mut sxx, mut sxz, mut szz, mut sxh, mut szh) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for &(x, z, h) in &hs {
+        let (x, z, h) = (x - mx, z - mz, h - mh);
+        (sxx, sxz, szz, sxh, szh) = (sxx + x * x, sxz + x * z, szz + z * z, sxh + x * h, szh + z * h);
+    }
+    let det = sxx * szz - sxz * sxz;
+    let (gx, gz) = if det.abs() > 1e-6 { ((sxh * szz - szh * sxz) / det, (szh * sxx - sxh * sxz) / det) } else { (0.0, 0.0) };
+    (gx, gz, mh - gx * mx - gz * mz)
+}
+
+/// Stand a building on the ground under its outline: its floor at the
+/// ground's height under its middle, its walls' feet carried down the
+/// slope to the ground wherever it falls away below that, and set into
+/// the ground where it rises. Nothing floats, and no plinth is needed.
+pub fn stand(inst: &mut Instance, g: &Game, foot: &[P]) {
+    let o = [inst.pos[0], inst.pos[2]];
+    let (gx, gz, h0) = ground_plane(g, foot, o);
+    inst.pos[1] = h0;
+    inst.ground = [gx, gz, h0, HUG];
+}
+
+/// Lay a lawn, lot or yard (and what stands on it) on the ground under
+/// its outline.
+pub fn lay(inst: &mut Instance, g: &Game, foot: &[P]) {
+    let o = [inst.pos[0], inst.pos[2]];
+    let (gx, gz, h0) = ground_plane(g, foot, o);
+    inst.pos[1] = h0;
+    inst.ground = [gx, gz, h0, LAY];
+}
+
+/// The outline of square k of n across a service's site.
+fn square_of(s: &era_world::services::Site, k: usize, n: usize) -> [P; 4] {
+    let [f0, f1, b1, b0] = s.corners;
+    let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+    [lerp(f0, f1, t0), lerp(f0, f1, t1), lerp(b0, b1, t1), lerp(b0, b1, t0)]
+}
 
 /// The model for a plot's building.
 pub fn model(p: &Plot, year: i32) -> Option<Model> {
@@ -159,14 +215,16 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             continue;
         }
         if p.parking {
-            let y = ground_y(&g.map, p.centre[0], p.centre[1]);
-            out.push(Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], y, p.centre[1]], p.yaw()));
+            let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+            lay(&mut lot, g, &p.foot);
+            out.push(lot);
             continue;
         }
         let Some(m) = model(p, year) else { continue };
         let b = p.building.unwrap();
-        let y = ground_y(&g.map, p.centre[0], p.centre[1]);
-        let mut inst = Instance::new(m, [p.centre[0], y, p.centre[1]], p.yaw());
+        let mut inst = Instance::new(m, [p.centre[0], 0.0, p.centre[1]], p.yaw());
+        stand(&mut inst, g, &p.foot);
+        let y = inst.pos[1];
         let burn = p.st.burn;
         if b.fire > 0 {
             let flick = 0.5 + 0.5 * (time * 7.0 + k as f32).sin();
@@ -380,15 +438,12 @@ fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
 }
 
 /// Plots: zoned ones staked out (and paved in front of shops and mills),
-/// plinths under buildings on sloping ground, and with `all`, every bare
-/// plot's outline (while zoning).
+/// and with `all`, every bare plot's outline (while zoning).
 pub fn plots(g: &Game, all: bool) -> Mesh {
     let mut m = Mesh::new();
-    for (k, p) in g.plots.iter().enumerate() {
+    for p in &g.plots {
         let c = centroid(&p.poly);
         let n = p.poly.len();
-        // A field has no building to stand a plinth under.
-        let field = p.building.is_some_and(|b| b.kind == BKind::Farmstead) && g.crop(k) != era_world::farms::Crop::Farmstead;
         match (p.zone, p.building) {
             (Some(z), None) => {
                 let col = zone_colour(z);
@@ -410,18 +465,6 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
                     if dist(f0, b0) > 0.02 || dist(f1, b1) > 0.02 {
                         m.quad_out([f0[0], y(f0), f0[1]], [f1[0], y(f1), f1[1]], [b1[0], y(b1), b1[1]], [b0[0], y(b0), b0[1]], FORECOURT, [f0[0], y(f0) - 1.0, f0[1]]);
                     }
-                }
-                // A plinth where the ground falls away under the building.
-                let top = ground_y(&g.map, p.centre[0], p.centre[1]);
-                let low = p.foot.iter().map(|q| ground_y(&g.map, q[0], q[1])).fold(top, f32::min);
-                if top - low > 0.04 && !field {
-                    let f = p.foot.map(|q| lerp(q, p.centre, 0.2));
-                    for k in 0..4 {
-                        let (a, b2) = (f[k], f[(k + 1) % 4]);
-                        let (ya, yb) = (ground_y(&g.map, a[0], a[1]) - 0.02, ground_y(&g.map, b2[0], b2[1]) - 0.02);
-                        m.quad_out([a[0], ya, a[1]], [b2[0], yb, b2[1]], [b2[0], top, b2[1]], [a[0], top, a[1]], STONE, [p.centre[0], top, p.centre[1]]);
-                    }
-                    m.quad_out([f[0][0], top, f[0][1]], [f[1][0], top, f[1][1]], [f[2][0], top, f[2][1]], [f[3][0], top, f[3][1]], STONE, [p.centre[0], top - 1.0, p.centre[1]]);
                 }
             }
             (None, None) if all => {
@@ -562,11 +605,13 @@ pub fn services(g: &Game) -> Vec<Instance> {
             if let Some(gk) = grounds {
                 let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
                 gi.scale = [w, 1.0, d];
+                lay(&mut gi, g, &s.corners);
                 out.push(gi);
             }
             // The rail yard's tracks lie along the railway behind it.
             let mut mi = Instance::new(m, at(c), if m == Model::RailYard { s.yaw() + std::f32::consts::PI } else { s.yaw() });
             mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
+            stand(&mut mi, g, &s.corners);
             if m == Model::Fairground && g.offers.fair_until.is_none() {
                 mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
             }
@@ -584,7 +629,11 @@ pub fn services(g: &Game) -> Vec<Instance> {
             let water_y = crate::terrain::WATER_Y;
             for (k, &q) in sq.iter().enumerate() {
                 let front = add(q, mul(s.face, depth / 2.0));
-                out.push(Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI));
+                // The warehouse and quay: the street half of its square.
+                let [a, b, c, d] = square_of(s, k, sq.len());
+                let mut wh = Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI);
+                stand(&mut wh, g, &[a, b, lerp(b, c, 0.5), lerp(a, d, 0.5)]);
+                out.push(wh);
                 // Where the water starts, back from the street.
                 let Some(wd) = (0..=(reach * 20.0) as usize).map(|i| i as f32 * 0.05).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d)))) else { continue };
                 let edge = add(front, mul(away, wd - 0.3));
@@ -598,14 +647,24 @@ pub fn services(g: &Game) -> Vec<Instance> {
             }
             continue;
         }
-        out.push(Instance::new(m, at(sq[0]), s.yaw()));
+        // The main building on its square (a park, being a lawn with
+        // trees, lies on the ground whole), and its grounds beside it.
+        let mut main = Instance::new(m, at(sq[0]), s.yaw());
+        if s.kind == Service::Park {
+            lay(&mut main, g, &square_of(s, 0, sq.len()));
+        } else {
+            stand(&mut main, g, &square_of(s, 0, sq.len()));
+        }
+        out.push(main);
         if let Some(&q) = sq.get(1) {
             let k = match s.kind {
                 Service::School => GROUNDS_FIELD,
                 Service::Hospital if g.year() >= 1950 => GROUNDS_PARKING,
                 _ => GROUNDS_GREEN,
             };
-            out.push(Instance::new(Model::Grounds(k), at(q), s.yaw()));
+            let mut gi = Instance::new(Model::Grounds(k), at(q), s.yaw());
+            lay(&mut gi, g, &square_of(s, 1, sq.len()));
+            out.push(gi);
         }
     }
     out

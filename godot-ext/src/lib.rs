@@ -1475,6 +1475,8 @@ impl EraCity {
             let mut mm = MultiMesh::new_gd();
             mm.set_transform_format(TransformFormat::TRANSFORM_3D);
             mm.set_use_colors(true);
+            // The ground under each one (see `Instance::ground`).
+            mm.set_use_custom_data(true);
             mm.set_mesh(&to_array_mesh(&model.build()));
             // A box over the whole map: the one Godot works out from the
             // instances can go stale as small ones move (fires and smoke
@@ -2435,14 +2437,14 @@ impl EraCity {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;
-            let t = inst.tint;
+            let (t, gd) = (inst.tint, inst.ground);
             by_model.entry(inst.model).or_default().extend_from_slice(&[
-                c * sx, 0.0, s * sz, px, 0.0, sy, 0.0, py, -s * sx, 0.0, c * sz, pz, t[0], t[1], t[2], t[3],
+                c * sx, 0.0, s * sz, px, 0.0, sy, 0.0, py, -s * sx, 0.0, c * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3],
             ]);
         }
         for (model, mm) in self.multis.iter_mut() {
             let buf = by_model.remove(model).unwrap_or_default();
-            let n = (buf.len() / 16) as i32;
+            let n = (buf.len() / 20) as i32;
             if mm.get_instance_count() != n {
                 mm.set_instance_count(n);
             }

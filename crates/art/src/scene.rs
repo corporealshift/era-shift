@@ -10,6 +10,12 @@ pub struct Instance {
     pub yaw: f32,
     pub scale: V3,
     pub tint: Rgba,
+    /// The ground under it, for the surface shader: its rise along x and
+    /// z, its drawn height at `pos`, and how high above its base a point
+    /// follows that slope down to meet it (`freetown::HUG` for a
+    /// building's foot; `freetown::LAY` for lawns and lots, which lie on
+    /// it whole). Zero: drawn as placed.
+    pub ground: [f32; 4],
 }
 
 impl Instance {
@@ -20,6 +26,7 @@ impl Instance {
             yaw,
             scale: [1.0; 3],
             tint: [1.0; 4],
+            ground: [0.0; 4],
         }
     }
 }

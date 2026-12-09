@@ -841,23 +841,59 @@ impl Net {
                     out[k].y = out[k].y.max(out[k + 1].y - MAX_GRADE * ds);
                 }
             }
-            // That can lift an end off its node, where the ground falls
-            // away faster than the grade allows: the way would stop short
-            // in the air over its junction. Bring each end down to its
-            // node, the way coming down more steeply over its last stretch
-            // (cutting into the ground there if it must).
-            let l = out[n].s.max(1e-4);
-            for (end, lift) in [(0usize, out[0].y - ya), (n, out[n].y - yb)] {
-                if !pin || lift <= 1e-4 {
-                    continue;
-                }
-                let reach = (lift / (0.5 * MAX_GRADE)).min(l);
-                for q in out.iter_mut() {
-                    let from_end = if end == 0 { q.s } else { l - q.s };
-                    let f = (1.0 - from_end / reach).max(0.0);
-                    q.y -= lift * f;
-                    if wet(&map.ground, q.p) {
-                        q.y = q.y.max(WATER_LEVEL + CLEARANCE);
+            // As drawn, a street lies level with its junctions (drawn flat
+            // at their node's height) out to where each ends, and comes
+            // away from there. The grade can lift it off a junction
+            // where the ground falls faster than it allows, and the
+            // ground can drop away just past one: bring it to the
+            // junction's height there, the difference taken up over the
+            // stretch beyond (more steeply, cutting into the ground or
+            // banked up on it if it must).
+            if pin {
+                let l = out[n].s.max(1e-4);
+                let road = g.way != Way::Rail;
+                let trim = |node: usize, at_a: bool| -> f32 {
+                    if !road {
+                        return 0.0;
+                    }
+                    self.junction(node, false).mouths.iter().find(|m| m.end.seg == s && m.end.at_a == at_a).map_or(0.0, |m| m.trim.max(0.0))
+                };
+                // Out to the first sample past the junction's edge, so the
+                // street meets it exactly level there.
+                let past = |tr: f32, at_a: bool| -> f32 {
+                    if tr <= 0.0 {
+                        return 0.0;
+                    }
+                    out.iter().map(|q| if at_a { q.s } else { l - q.s }).filter(|&d| d >= tr - 1e-4).fold(l, f32::min)
+                };
+                let (ta, tb) = (past(trim(g.a, true), true), past(trim(g.b, false), false));
+                let y_at = |out: &[Sample], d: f32| -> f32 {
+                    let k = out.partition_point(|q| q.s < d).clamp(1, n);
+                    let (a, b) = (out[k - 1], out[k]);
+                    let f = if b.s > a.s { ((d - a.s) / (b.s - a.s)).clamp(0.0, 1.0) } else { 0.0 };
+                    a.y + (b.y - a.y) * f
+                };
+                if ta + tb >= l {
+                    for q in out.iter_mut() {
+                        q.y = ya + (yb - ya) * q.s / l;
+                    }
+                } else {
+                    for (at_a, node_y, tr) in [(true, ya, ta), (false, yb, tb)] {
+                        let edge = if at_a { tr } else { l - tr };
+                        let lift = y_at(&out, edge) - node_y;
+                        let room = (l - ta - tb).max(1e-4);
+                        let reach = (lift.abs() / (0.5 * MAX_GRADE)).clamp(1e-4, room);
+                        for q in out.iter_mut() {
+                            let from_end = if at_a { q.s } else { l - q.s };
+                            if from_end <= tr {
+                                q.y = node_y;
+                            } else {
+                                q.y -= lift * (1.0 - (from_end - tr) / reach).max(0.0);
+                            }
+                            if wet(&map.ground, q.p) {
+                                q.y = q.y.max(WATER_LEVEL + CLEARANCE);
+                            }
+                        }
                     }
                 }
             }

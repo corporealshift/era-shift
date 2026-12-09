@@ -60,6 +60,14 @@ pub const GROUND_LAID: u8 = 1;
 pub const VERGE: f32 = 0.08;
 /// Over how far beyond that the ground eases back to its own slope.
 pub const BANK: f32 = 0.9;
+/// How far under a way the ground is drawn where the way bends up, for
+/// each unit its grade rises by there: as far as a straight triangle of
+/// the ground can cut the corner across such a bend (a quarter of its
+/// longest side, and a little more). Where a way runs straight the
+/// ground lies right at its surface.
+const SAG: f32 = 0.1;
+/// How far from a bend a triangle of the ground can reach across it.
+const SPAN: f32 = 0.36;
 
 /// How far toward a way's height the ground is drawn `e` past the edge
 /// of its bed: level with it for the first 0.3 or so (wider than the
@@ -341,11 +349,30 @@ impl Game {
         // Each lattice point: how far past the nearest bed's edge it lies
         // (`BANK` or more: too far to matter), and that way's height there.
         let mut best: Vec<(f32, f32)> = vec![(BANK, 0.0); nx * ny];
+        let mut sag = vec![0.0f32; best.len()];
+        // Under ways where they overlap (where they meet, cross or end at
+        // each other), the lowest of them, so none comes up through another.
+        let mut under = vec![f32::INFINITY; best.len()];
         let mut any = false;
         for s in 0..self.net.segs.len() {
             let pr = self.net.profile(&self.map, s);
             let h = self.net.segs[s].way.half() + VERGE;
-            for w in pr.windows(2) {
+            // A bed stops square where other ways meet it (the junction
+            // takes over there), and round at a dead end.
+            let sg = self.net.segs[s];
+            let open = |n: usize| self.net.ends(n).len() >= 2;
+            let n = pr.len();
+            // Each cut end: a point on it and the way out past it.
+            let cuts: Vec<(P, P)> = [(open(sg.a), 0, 1), (open(sg.b), n - 1, n - 2)]
+                .into_iter()
+                .filter(|&(cut, _, _)| cut && n >= 2)
+                .map(|(_, e, i)| (pr[e].p, norm(sub(pr[e].p, pr[i].p))))
+                .collect();
+            // How sharply it bends up from falling to rising (or from
+            // level to climbing) at each of its samples.
+            let grade = |k: usize| (pr[k + 1].y - pr[k].y) / (pr[k + 1].s - pr[k].s).max(1e-4);
+            let bend: Vec<f32> = (0..n).map(|k| if k == 0 || k + 1 >= n { 0.0 } else { (grade(k) - grade(k - 1)).max(0.0) }).collect();
+            for (wk, w) in pr.windows(2).enumerate() {
                 if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
                     continue;
                 }
@@ -359,22 +386,39 @@ impl Game {
                 for j in j0..=j1 {
                     for i in i0..=i1 {
                         let p = [i as f32 * step, j as f32 * step];
-                        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+                        if cuts.iter().any(|&(c, out)| dot(sub(p, c), out) > 0.0) {
+                            continue;
+                        }
+                        let raw = dot(sub(p, a), ab) / dot(ab, ab).max(1e-12);
+                        let t = raw.clamp(0.0, 1.0);
                         let e = dist(p, lerp(a, b, t)) - h;
                         if e >= BANK {
                             continue;
                         }
                         let k = j * nx + i;
+                        let y = ya + (yb - ya) * t;
+                        if e < 0.0 {
+                            // (Only beside the window: past its ends its
+                            // height is the next window's to say.)
+                            if raw == t {
+                                under[k] = under[k].min(y);
+                            }
+                            // The bends near enough that a triangle of the
+                            // ground reaching from here could span them.
+                            let at = w[0].s + (w[1].s - w[0].s) * t;
+                            let near = (wk.saturating_sub(1)..(wk + 3).min(n)).filter(|&q| (pr[q].s - at).abs() <= SPAN).map(|q| bend[q]).fold(0.0, f32::max);
+                            sag[k] = sag[k].max(near);
+                        }
                         if e < best[k].0 {
-                            best[k] = (e, ya + (yb - ya) * t);
+                            best[k] = (e, y);
                             any = true;
                         }
                     }
                 }
             }
         }
-        // The junctions, drawn flat at their node's height: inside, that
-        // height wins over the ways leaving them.
+        // The junctions, drawn flat at their node's height (the streets
+        // leaving them are held level with them out to their edges).
         for n in 0..self.net.nodes.len() {
             let j = self.net.junction(n, false);
             if j.mouths.len() < 2 || wet(&self.map.ground, j.p) {
@@ -391,12 +435,14 @@ impl Game {
             for jj in j0..=j1 {
                 for ii in i0..=i1 {
                     let p = [ii as f32 * step, jj as f32 * step];
-                    let d = crate::ground::poly_distance(&poly, p);
-                    let e = if d <= 0.0 { -1e3 } else { d - VERGE };
+                    let e = crate::ground::poly_distance(&poly, p) - VERGE;
                     if e >= BANK {
                         continue;
                     }
                     let k = jj * nx + ii;
+                    if e < 0.0 {
+                        under[k] = under[k].min(y);
+                    }
                     if e < best[k].0 {
                         best[k] = (e, y);
                         any = true;
@@ -411,6 +457,10 @@ impl Game {
         let mut look = self.map.ground.height.clone();
         for (k, &(e, y)) in best.iter().enumerate() {
             if e < BANK {
+                // A little under a way where it bends up, so the ground's
+                // straight triangles can't cut the corner through it (but
+                // not beyond its edges, so its kerbs stay on the ground).
+                let y = under[k].min(y) - if e <= -VERGE { SAG * sag[k] } else { 0.0 };
                 look.v[k] += (y - look.v[k]) * bank_pull(e);
             }
         }
@@ -534,12 +584,54 @@ mod tests {
                         continue; // where two ways meet, the nearer one's height
                     }
                     let h = g.map.ground.drawn().sample(q);
-                    assert!((h - y).abs() < 0.012, "the ground {h} drawn under street {s} at {q:?} is off its height {y}");
+                    // Never up through its surface (0.006 over its height),
+                    // never far enough under to show a gap at its kerbs.
+                    assert!(h < y + 0.005 && h > y - 0.08, "the ground {h} drawn under street {s} at {q:?} is off its height {y}");
                     checked += 1;
                 }
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn a_street_climbing_away_from_a_junction_starts_level_with_it() {
+        // Kyle: "streets still aren't perfect" (fw-65): a street up a hill
+        // from a crossroads began part way up, above the junction (drawn
+        // flat at its node's height), with grass showing between.
+        let mut g = hillside();
+        assert_eq!(g.build_way(&straight([14.0, 30.0], [26.0, 30.0]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([20.0, 26.0], [20.0, 34.0]), Way::Street, false).problem, None);
+        let (js, _) = g.net.spans();
+        let j = js.iter().find(|j| j.mouths.len() == 4).expect("a crossroads");
+        let y = g.net.node_y(&g.map, j.node);
+        for m in &j.mouths {
+            let pr = g.net.profile(&g.map, m.end.seg);
+            let k = pr.partition_point(|q| q.t < m.t).clamp(1, pr.len() - 1);
+            let (a, b) = (pr[k - 1], pr[k]);
+            let f = if b.t > a.t { (m.t - a.t) / (b.t - a.t) } else { 0.0 };
+            let at_mouth = a.y + (b.y - a.y) * f;
+            assert!((at_mouth - y).abs() < 1e-3, "street {} meets its junction at {at_mouth}, the junction is at {y}", m.end.seg);
+        }
+    }
+
+    #[test]
+    fn a_wider_way_doesnt_hold_down_the_edges_of_a_street_running_on_from_it() {
+        // A street climbing straight on from an avenue: the avenue's bed
+        // reached round its end onto the street's edges, holding them at
+        // the node's height as the street climbed, a gap under its kerbs.
+        let mut g = hillside();
+        g.year_set(1900);
+        assert_eq!(g.build_way(&straight([20.0, 24.0], [20.0, 30.0]), Way::Avenue, false).problem, None);
+        assert_eq!(g.build_way(&straight([20.0, 30.0], [20.0, 33.0]), Way::Street, false).problem, None);
+        let s = g.net.segs.iter().position(|sg| sg.way == Way::Street).unwrap();
+        let half = Way::Street.half();
+        for q in g.net.profile(&g.map, s).iter().filter(|q| q.s > 0.1 && q.s < 1.0) {
+            for o in [-half, half] {
+                let h = g.map.ground.drawn().sample([q.p[0] + o, q.p[1]]);
+                assert!(h > q.y - 0.03 && h < q.y + 0.02, "the ground {h} at the street's edge at {:?} against its height {}", q.p, q.y);
+            }
+        }
     }
 
     #[test]

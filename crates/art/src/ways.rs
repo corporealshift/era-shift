@@ -12,6 +12,10 @@ use era_world::geom::*;
 use era_world::net::{Bed, Junction, Net, Sample, Way};
 
 const ROAD_Y: f32 = 0.006;
+/// How far ways' edges and kerbs reach down into the ground (which is
+/// drawn a little under them where they bend up, and falls away beside
+/// them on banks), so no sliver shows under them.
+const SKIRT: f32 = 0.12;
 const TRAM_RAIL: Rgba = [0.30, 0.30, 0.33, 1.0];
 const MANHOLE: Rgba = [0.22, 0.21, 0.2, 1.0];
 const LEVEE: Rgba = [0.42, 0.5, 0.28, 1.0];
@@ -293,13 +297,12 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
             strip2(m, a, c, (-haa, -hia), (-hac, -hic), kh, walk);
             face2(m, a, c, (hia, hic), ROAD_Y, kh, walk, -1.0);
             face2(m, a, c, (-hia, -hic), ROAD_Y, kh, walk, 1.0);
-            // The outer kerbs reach a little into the ground, so no
-            // sliver of sky shows under them where it dips.
-            face2(m, a, c, (haa, hac), -0.05, kh, walk, 1.0);
-            face2(m, a, c, (-haa, -hac), -0.05, kh, walk, -1.0);
+            // The outer kerbs reach into the ground (see `SKIRT`).
+            face2(m, a, c, (haa, hac), -SKIRT, kh, walk, 1.0);
+            face2(m, a, c, (-haa, -hac), -SKIRT, kh, walk, -1.0);
         } else {
-            face(m, a, c, half, -0.05, ROAD_Y, col, 1.0);
-            face(m, a, c, -half, -0.05, ROAD_Y, col, -1.0);
+            face(m, a, c, half, -SKIRT, ROAD_Y, col, 1.0);
+            face(m, a, c, -half, -SKIRT, ROAD_Y, col, -1.0);
         }
         // Streetcar track: a pair of rails down the middle (by the median
         // on a divided way).
@@ -401,8 +404,8 @@ fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample]) {
         });
         if a.bed == Bed::Ground {
             strip(m, a, c, -half, half, 0.012, BALLAST);
-            face(m, a, c, half, -0.02, 0.012, BALLAST, 1.0);
-            face(m, a, c, -half, -0.02, 0.012, BALLAST, -1.0);
+            face(m, a, c, half, -SKIRT, 0.012, BALLAST, 1.0);
+            face(m, a, c, -half, -SKIRT, 0.012, BALLAST, -1.0);
         } else {
             strip(m, a, c, -half * 0.8, half * 0.8, 0.012, TIE);
         }
@@ -544,6 +547,13 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     // tapering away into a road that doesn't).
     for k in 0..n {
         if !has_walk(k) && !tapers(k) {
+            // A plain edge reaching into the ground (see `SKIRT`), as
+            // the roads' own edges do.
+            let edge = j.corner(k, 0.0, N);
+            for q in 0..N - 1 {
+                let (a, b) = (edge[q], edge[q + 1]);
+                m.quad_out(at(a, y - SKIRT), at(b, y - SKIRT), at(b, y + ROAD_Y), at(a, y + ROAD_Y), col, at(j.p, y));
+            }
             continue;
         }
         let inner = kerb(k);
@@ -552,7 +562,7 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
             let (a, b, c, d) = (inner[q], inner[q + 1], outer[q + 1], outer[q]);
             m.quad_out(at(a, y + kh), at(b, y + kh), at(c, y + kh), at(d, y + kh), walk, at(a, y + kh - 1.0));
             m.quad_out(at(a, y + ROAD_Y), at(b, y + ROAD_Y), at(b, y + kh), at(a, y + kh), darken(walk, 0.85), at(lerp(c, d, 0.5), y));
-            m.quad_out(at(d, y), at(c, y), at(c, y + kh), at(d, y + kh), darken(walk, 0.85), at(lerp(a, b, 0.5), y));
+            m.quad_out(at(d, y - SKIRT), at(c, y - SKIRT), at(c, y + kh), at(d, y + kh), darken(walk, 0.85), at(lerp(a, b, 0.5), y));
         }
     }
     // Zebra crossings over each paved street into a busy junction.
@@ -585,13 +595,13 @@ fn dead_end(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
     let b = Sec { p: add(mo.at, mul(mo.along, g.way.sidewalk())), ..a };
     let h = g.way.half();
     strip(m, a, b, -h, h, kh, walk);
-    face(m, a, b, h, 0.0, kh, walk, 1.0);
-    face(m, a, b, -h, 0.0, kh, walk, -1.0);
+    face(m, a, b, h, -SKIRT, kh, walk, 1.0);
+    face(m, a, b, -h, -SKIRT, kh, walk, -1.0);
     let hin = h - g.way.sidewalk();
     let (p0, p1) = (off(b.p, b.d, -hin), off(b.p, b.d, hin));
     m.quad_out(at(p0, y + ROAD_Y), at(p1, y + ROAD_Y), at(p1, y + kh), at(p0, y + kh), darken(walk, 0.85), at(mo.at, y));
     let (q0, q1) = (off(a.p, a.d, -h), off(a.p, a.d, h));
-    m.quad_out(at(q0, y), at(q1, y), at(q1, y + kh), at(q0, y + kh), darken(walk, 0.85), at(b.p, y));
+    m.quad_out(at(q0, y - SKIRT), at(q1, y - SKIRT), at(q1, y + kh), at(q0, y + kh), darken(walk, 0.85), at(b.p, y));
 }
 
 /// How worn each street looks, in tenths, for redrawing `wear` (it

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::freeworld::ground_y;
-use crate::mesh::{darken, mat, mix, with, Mesh, Rgba};
+use crate::mesh::{darken, mat, mix, rot_y, with, Mesh, Rgba};
 use crate::models::{BUILDING_VARIANTS, WIDE_VARIANTS, WORKS_VARIANTS};
 use crate::scene::Instance;
 use crate::Model;
@@ -43,6 +43,17 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     let k3 = b.variant % crate::models::LATER_VARIANTS;
     let high = b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1);
     let long = b.wide > 1;
+    // From the postwar era, houses, apartments, stores and works go up
+    // in their era's style (the tile game's).
+    if b.style >= 2 && !long && matches!(b.kind, BKind::Detached | BKind::Apartment | BKind::Store | BKind::Factory) {
+        let st = (b.style - 2).min(crate::models::LATER_STYLES - 1);
+        return Some(match b.kind {
+            BKind::Detached => Model::House(st, k3, l),
+            BKind::Apartment => Model::Block(st, k3, l),
+            BKind::Store => Model::Retail(st, k3, l),
+            _ => Model::Works(st, k3, l),
+        });
+    }
     match b.kind {
         BKind::Apartment => return Some(Model::Apartment(v, l)),
         BKind::Townhouse => return Some(Model::Townhouse(b.style.saturating_sub(1).min(crate::models::TOWNHOUSE_STYLES - 1), k3, l)),
@@ -93,9 +104,6 @@ fn model_box(m: Model) -> [f32; 5] {
     })
 }
 
-/// Every building, standing on its plot and facing its road: glowing and
-/// smoking while it burns, scorched after, a smouldering shell when it
-/// burns out (`time` in seconds, for the flicker and the smoke).
 /// Seconds a new building takes to rise (the tile game's).
 pub const BUILD_SECONDS: f32 = 1.5;
 /// How long the dust from a new building hangs about.
@@ -123,6 +131,10 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Every building, standing on its plot and facing its road: rising in
+/// dust when new, glowing and smoking while it burns, scorched after, a
+/// smouldering shell when it burns out (`time` in seconds, for the flicker
+/// and the smoke); and the shops' signs.
 pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &mut Rise) -> Vec<Instance> {
     let year = g.year();
     let mut out = Vec::new();
@@ -201,6 +213,13 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
         let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
         out.push(inst);
+        // The shop's sign, once it's up.
+        if age >= BUILD_SECONDS
+            && let Some((sign, emblem, _)) = sign_at(g, p, m)
+        {
+            out.push(sign);
+            out.extend(emblem);
+        }
         // A fire: flames from the roof and windows, a column of black
         // smoke (the tile game's).
         let c = [p.centre[0], y, p.centre[1]];
@@ -256,6 +275,91 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     rise.seen = seen;
     rise.last = time;
     out
+}
+
+/// A number for a plot that stays put while it does (its centre), so a
+/// shop keeps its name until it is rebuilt.
+fn plot_id(p: &Plot) -> usize {
+    (p.centre[0].to_bits() as usize).wrapping_mul(0x9E37_79B9) ^ p.centre[1].to_bits() as usize
+}
+
+/// The sign by the street for a shop drawn as `m` on plot `p` (one-plot
+/// shops still trading): the sign, the trade's emblem, and what it says
+/// (the tile game's).
+pub fn sign_at(g: &Game, p: &Plot, m: Model) -> Option<(Instance, Option<Instance>, crate::shops::ShopSign)> {
+    let b = p.building.as_ref()?;
+    if b.abandoned || b.ruin || b.fire > 0 || b.wide > 1 {
+        return None;
+    }
+    let sign = crate::shops::shop_sign(plot_id(p), m)?;
+    let yaw = p.yaw();
+    let y = ground_y(&g.map, p.centre[0], p.centre[1]);
+    let c = [p.centre[0], y, p.centre[1]];
+    // Signs stand end-on to the street, so passing traffic reads them: the
+    // board's +X runs out from the shop towards the road.
+    let turn = yaw - std::f32::consts::FRAC_PI_2;
+    if crate::shops::wall_mounted(sign.style) {
+        // A bracket off the front wall near the right-hand corner, above
+        // the shop window; the barber's pole by the other corner.
+        let (front, top) = crate::shops::shopfront(m);
+        let hy = (top - 0.05).clamp(0.22, 0.36);
+        let at = add3(c, rot_y([0.36, hy, front], yaw));
+        let emblem = crate::shops::emblem(sign.kind).map(|k| {
+            if k == 0 {
+                Instance::new(Model::Emblem(0), add3(c, rot_y([-0.36, hy - 0.02, front], yaw)), turn)
+            } else {
+                // Hung under the middle of the board.
+                let (f, _, h) = crate::shops::sign_face(sign.style);
+                Instance::new(Model::Emblem(k), add3(at, rot_y([f[0], f[1] - h / 2.0 - 0.012, 0.0], turn)), turn)
+            }
+        });
+        return Some((Instance::new(Model::Sign(sign.style, sign.colour), at, turn), emblem, sign));
+    }
+    // Post signs stand at the front corner (the later strip shops have a
+    // pylon on the right already, so theirs goes on the left).
+    let sx = if matches!(m, Model::Retail(..)) { -0.40 } else { 0.40 };
+    let mut at = add3(c, rot_y([sx, 0.0, 0.40], yaw));
+    at[1] = ground_y(&g.map, at[0], at[2]);
+    Some((Instance::new(Model::Sign(sign.style, sign.colour), at, turn), None, sign))
+}
+
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// Lettering for a shop sign: where it goes, which way it faces, the
+/// face's width and height, the name, ink colour and sign style.
+pub struct SignLabel {
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub width: f32,
+    pub height: f32,
+    pub name: String,
+    pub ink: Rgba,
+    pub style: u8,
+}
+
+/// The lettering on the shop signs within `reach` of (x, z), nearest
+/// first, at most `max` faces (each sign is lettered on both).
+pub fn shop_labels(g: &Game, x: f32, z: f32, reach: f32, max: usize) -> Vec<SignLabel> {
+    let year = g.year();
+    let mut out: Vec<(f32, SignLabel)> = Vec::new();
+    for p in &g.plots {
+        let d2 = (p.centre[0] - x).powi(2) + (p.centre[1] - z).powi(2);
+        if d2 > reach * reach || p.building.is_none() || p.parking {
+            continue;
+        }
+        let Some(m) = model(p, year) else { continue };
+        let Some((inst, _, sign)) = sign_at(g, p, m) else { continue };
+        let (f, width, height) = crate::shops::sign_face(sign.style);
+        let ink = crate::shops::ink(sign.style, sign.colour);
+        for (dz, turn) in [(f[2] + 0.003, 0.0), (-(f[2] + 0.003), std::f32::consts::PI)] {
+            let pos = add3(inst.pos, rot_y([f[0], f[1], dz], inst.yaw));
+            out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style }));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().take(max).map(|p| p.1).collect()
 }
 
 /// A thin strip along the edge a to b, `w` wide, inside the plot (toward

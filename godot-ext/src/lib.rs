@@ -392,6 +392,20 @@ fn toggle(text: &str, group: Option<&Gd<ButtonGroup>>) -> Gd<Button> {
     b
 }
 
+
+/// A shop's name for its sign: on two lines, broken at the space nearest
+/// the middle, when that lets the letters be a fifth bigger.
+fn sign_lines(name: &str, aspect: f32) -> String {
+    let n = name.chars().count();
+    let one = (aspect / (0.68 * n as f32)).min(0.62);
+    let best = name.char_indices().filter(|&(_, c)| c == ' ').min_by_key(|&(i, _)| (i as i32 - n as i32 / 2).abs());
+    let Some((i, _)) = best else { return name.to_string() };
+    let (a, b) = (&name[..i], &name[i + 1..]);
+    let m = a.chars().count().max(b.chars().count());
+    let two = (aspect / (0.68 * m as f32)).min(0.62 / 2.05);
+    if two > one * 1.2 { format!("{a}\n{b}") } else { name.to_string() }
+}
+
 #[derive(GodotClass)]
 #[class(base = Node3D)]
 pub struct EraCity {
@@ -552,6 +566,9 @@ pub struct EraCity {
     /// New buildings going up, and when the last chime for one rang.
     free_rise: era_art::freetown::Rise,
     last_chime: f32,
+    /// Names on the shop signs near the camera, refreshed every few frames.
+    sign_labels: Vec<Gd<godot::classes::Label3D>>,
+    sign_tick: u32,
     /// `--free-selftest`: the frame of the scripted run, and what it has
     /// seen (segments, money, zoned plots, services) at each step.
     free_selftest: Option<u32>,
@@ -699,6 +716,8 @@ impl INode3D for EraCity {
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
             last_chime: 0.0,
+            sign_labels: Vec::new(),
+            sign_tick: 0,
             free_selftest: None,
             free_seen: Vec::new(),
             free_zone: None,
@@ -2178,6 +2197,64 @@ impl EraCity {
         }
     }
 
+    /// Names on the shop signs near the camera (Label3D, at most
+    /// `MAX_SIGNS`, refreshed every few frames; none when zoomed out, or
+    /// with `--nosigns`). Neon glows after dark, a backlit pylon's letters
+    /// light up, and painted and enamel signs fade into the dark.
+    fn shop_lettering(&mut self) {
+        use godot::classes::label_3d::DrawFlags;
+        use godot::classes::Label3D;
+        const MAX_SIGNS: usize = 120;
+        self.sign_tick = self.sign_tick.wrapping_add(1);
+        if self.sign_tick % 8 != 1 && !self.sign_labels.is_empty() {
+            return;
+        }
+        while self.sign_labels.len() < MAX_SIGNS {
+            let mut l = Label3D::new_alloc();
+            l.set_font_size(48);
+            l.set_outline_size(0);
+            l.set_draw_flag(DrawFlags::DOUBLE_SIDED, false);
+            l.set_draw_flag(DrawFlags::SHADED, false);
+            l.set_visible(false);
+            self.base_mut().add_child(&l);
+            self.sign_labels.push(l);
+        }
+        let no_signs = std::env::args().any(|a| a == "--nosigns");
+        let near = match &self.free {
+            Some(g) if self.dist < 14.0 && !no_signs && self.in_game => era_art::freetown::shop_labels(g, self.target.x, self.target.z, (self.dist * 1.1).clamp(4.0, 12.0), MAX_SIGNS),
+            _ => Vec::new(),
+        };
+        let night = self.lamps_on;
+        for (k, l) in self.sign_labels.iter_mut().enumerate() {
+            let Some(s) = near.get(k) else {
+                l.set_visible(false);
+                continue;
+            };
+            // A long name on a small board goes on two lines, broken at the
+            // space nearest the middle.
+            let text = sign_lines(&s.name, s.width / s.height);
+            let lines = text.lines().count() as f32;
+            let n = text.lines().map(|t| t.chars().count()).max().unwrap_or(4).max(4) as f32;
+            // Fit the name to the face: about 0.62 em a character, lines
+            // 1.15 em apart.
+            let px = (s.width * 0.86 / (0.68 * 48.0 * n)).min(s.height * 0.62 / (48.0 * (1.0 + 1.15 * (lines - 1.0))));
+            l.set_pixel_size(px);
+            l.set_text(text.as_str());
+            l.set_position(Vector3::new(s.pos[0], s.pos[1], s.pos[2]));
+            l.set_rotation(Vector3::new(0.0, s.yaw, 0.0));
+            let ink = match s.style {
+                2 => s.ink.map(|c| c * (1.0 + 1.6 * night)),
+                3 => {
+                    let lit = [1.6, 1.5, 1.3, 1.0];
+                    [0, 1, 2, 3].map(|k| s.ink[k] + (lit[k] - s.ink[k]) * night)
+                }
+                _ => s.ink.map(|c| c * (1.0 - 0.5 * night)),
+            };
+            l.set_modulate(Color::from_rgba(ink[0], ink[1], ink[2], 1.0));
+            l.set_visible(true);
+        }
+    }
+
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
         let month = self.free.as_ref().map(|g| (g.month % 12) as f32).unwrap_or(6.0) + self.month_frac();
@@ -2262,6 +2339,7 @@ impl EraCity {
                 n.set_mesh(&mesh);
             }
         }
+        self.shop_lettering();
         let Some(game) = self.free.as_ref() else { return };
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();

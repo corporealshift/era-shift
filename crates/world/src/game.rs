@@ -154,6 +154,19 @@ impl Game {
         if (elev.0 == 0.0 && wet(&self.map.ground, b[0])) || (elev.1 == 0.0 && wet(&self.map.ground, b[3])) {
             return (fail(plan, "A way can't end in the water".into()), net, vec![]);
         }
+        // Along an existing way (rather than across it) is refused.
+        let along = (1..20).any(|i| {
+            let t = i as f32 / 20.0;
+            let q = eval(b, t);
+            let d = norm(tangent(b, t));
+            self.net.nearest_on(q, 0.3, |_| true).is_some_and(|(s, ts, _, _)| {
+                let e = norm(tangent(&self.net.bez(s), ts));
+                ts > 0.01 && ts < 0.99 && cross(d, e).abs() < 0.25 && !self.net.raised(s) == (elev == (0.0, 0.0))
+            })
+        });
+        if along {
+            return (fail(plan, "That runs along an existing way".into()), net, vec![]);
+        }
         let segs = net.add_way(*b, way, elev, year);
         if segs.is_empty() {
             return (fail(plan, "Nothing new to build there".into()), net, segs);
@@ -384,7 +397,8 @@ mod tests {
         let mut g = Game::open(9);
         g.money = 1e6;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
-        g.build_way(&straight([x, y], [x + 4.0, y]), Way::Street, false);
+        let p0 = g.build_way(&straight([x, y], [x + 4.0, y]), Way::Street, false);
+        assert_eq!(p0.problem, None);
         // A deck from the street's end: too short a ramp, then long enough.
         let short = g.plan_way(&straight([x + 4.0, y], [x + 7.0, y]), Way::Street, true).0;
         assert!(short.problem.as_deref().unwrap_or("").contains("steep"), "{short:?}");

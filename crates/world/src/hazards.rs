@@ -175,7 +175,9 @@ impl Game {
             return 0.001 + 0.003 * p.st.crime_level; // vagrants and arson
         }
         let industry: f32 = near4.iter().filter_map(|&(j, _)| self.plots[j].building).filter(|bj| bj.kind.zone() == Zone::Ind).map(|bj| bj.occ as f32).sum::<f32>()
-            + if b.kind.zone() == Zone::Ind { b.occ as f32 } else { 0.0 };
+            + if b.kind.zone() == Zone::Ind { b.occ as f32 } else { 0.0 }
+            // A steel works' furnaces endanger its neighbours.
+            + self.services.iter().filter(|s| s.kind == Service::SteelWorks && dist(s.centre(), p.centre) <= 5.0).map(|s| s.staff as f32 * 1.5).sum::<f32>();
         ignition_base(b.kind) * (1.4 - b.condition) * (1.0 + industry / 120.0) + 0.001 * p.st.crime_level
     }
 

@@ -470,7 +470,9 @@ impl Net {
         let end_p = b[3];
         let on_ground = elev.0 == 0.0 && elev.1 == 0.0;
         if on_ground {
-            loop {
+            // (A way laid along another finds it again after every split:
+            // plan_way refuses those, and this stops any other runaway.)
+            for _ in 0..400 {
                 let mut first: Option<(f32, usize, f32)> = None;
                 let rest_len = length(&rest);
                 for s in 0..self.segs.len() {

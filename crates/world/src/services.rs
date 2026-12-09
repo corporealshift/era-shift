@@ -26,6 +26,11 @@ pub enum Service {
     /// The shopping mall (1956), and the town centre a dead one becomes.
     Mall,
     TownCentre,
+    /// Landmarks that come only by offer.
+    SteelWorks,
+    RailYard,
+    Asylum,
+    Fairground,
 }
 
 impl Service {
@@ -43,6 +48,10 @@ impl Service {
             Service::GrainElevator => "Grain elevator",
             Service::Mall => "Shopping mall",
             Service::TownCentre => "Town centre",
+            Service::SteelWorks => "Steel works",
+            Service::RailYard => "Rail yard",
+            Service::Asylum => "State asylum",
+            Service::Fairground => "Fairground",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -59,6 +68,7 @@ impl Service {
             Service::GrainElevator => 1100.0,
             Service::Mall => 6000.0,
             Service::TownCentre => crate::malls::REDEVELOP_COST,
+            Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
     pub fn upkeep(self) -> f64 {
@@ -74,20 +84,22 @@ impl Service {
             Service::GrainElevator => 6.0,
             Service::Mall => 30.0,
             Service::TownCentre => 20.0,
+            Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
     /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
             Service::School | Service::Hospital => 2.0,
-            Service::Mall | Service::TownCentre => 3.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground => 3.0,
+            Service::Asylum => 2.0,
             _ => 1.0,
         }
     }
     /// Units back from the front.
     pub fn depth(self) -> f32 {
         match self {
-            Service::Mall | Service::TownCentre => 2.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum => 2.0,
             _ => 1.0,
         }
     }
@@ -131,6 +143,10 @@ impl Service {
             Service::GrainElevator => 4,
             Service::Mall => 80,
             Service::TownCentre => 40,
+            Service::SteelWorks => 160,
+            Service::RailYard => 60,
+            Service::Fairground => 30,
+            Service::Asylum => 50,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -230,6 +246,9 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     }
     if kind == Service::GrainElevator && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A grain elevator backs onto the railway".into());
+    }
+    if kind == Service::RailYard && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+        return Err("A rail yard lies along the railway".into());
     }
     if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A depot backs onto the railway".into());

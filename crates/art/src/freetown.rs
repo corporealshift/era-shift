@@ -300,6 +300,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
     for s in &g.services {
         eat(s.kind as u64 * 31 + s.tech as u64);
     }
+    eat(g.offers.fair_until.is_some() as u64);
     for (k, &o) in g.land.owned.iter().enumerate() {
         eat((k as u64) << 1 | o as u64);
     }
@@ -350,23 +351,37 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
             Service::Mall => Model::Mall(g.mall_dead() as u8),
             Service::TownCentre => Model::TownCentre,
+            Service::SteelWorks => Model::SteelWorks,
+            Service::RailYard => Model::RailYard,
+            Service::Asylum => Model::Asylum,
+            Service::Fairground => Model::Fairground,
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre) {
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground) {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
-                Model::Mall(0) => GROUNDS_PARKING,
-                Model::Mall(_) => crate::models::GROUNDS_DEAD_LOT,
-                _ => crate::models::GROUNDS_PLAZA,
+                Model::Mall(0) => Some(GROUNDS_PARKING),
+                Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
+                Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
+                Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
+                Model::Fairground => Some(crate::models::GROUNDS_FAIR),
+                Model::Asylum => Some(GROUNDS_GREEN),
+                _ => None,
             };
-            let mut gi = Instance::new(Model::Grounds(grounds), at(c), s.yaw());
-            gi.scale = [w, 1.0, d];
-            out.push(gi);
-            let mut mi = Instance::new(m, at(c), s.yaw());
+            if let Some(gk) = grounds {
+                let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
+                gi.scale = [w, 1.0, d];
+                out.push(gi);
+            }
+            // The rail yard's tracks lie along the railway behind it.
+            let mut mi = Instance::new(m, at(c), if m == Model::RailYard { s.yaw() + std::f32::consts::PI } else { s.yaw() });
             mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
+            if m == Model::Fairground && g.offers.fair_until.is_none() {
+                mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
+            }
             out.push(mi);
             continue;
         }

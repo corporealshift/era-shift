@@ -252,6 +252,14 @@ impl EraCity {
             self.free_load();
             return true;
         }
+        if (key == Key::ENTER || key == Key::KP_ENTER || key == Key::BACKSPACE) && self.free.as_ref().is_some_and(|g| g.offers.open.is_some()) {
+            if key == Key::BACKSPACE {
+                self.decline_offer();
+            } else {
+                self.accept_offer();
+            }
+            return true;
+        }
         if key == Key::F3 || key == Key::F4 {
             if let Some(g) = self.free.as_mut() {
                 let b = g.adjust_service_budget(if key == Key::F3 { -1 } else { 1 });

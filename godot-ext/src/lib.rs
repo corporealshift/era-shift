@@ -1094,7 +1094,12 @@ impl INode3D for EraCity {
                             .collect()
                     })
                     .unwrap_or_default();
+                let accept = std::env::args().any(|a| a == "--accept-offers");
                 for _ in 0..months {
+                    if accept && map.offers.open.is_some() {
+                        map.accept_offer();
+                        godot_print!("[free] {}", map.log.last().cloned().unwrap_or_default());
+                    }
                     later.retain(|&(y, kind, p)| {
                         if map.year() < y {
                             return true;
@@ -1748,12 +1753,20 @@ impl EraCity {
     #[func]
     pub fn accept_offer(&mut self) {
         self.synth.play(sound::Sfx::Cash);
+        if let Some(g) = self.free.as_mut() {
+            g.accept_offer();
+            return;
+        }
         self.world.accept_offer();
         self.terrain_key = None;
     }
 
     #[func]
     pub fn decline_offer(&mut self) {
+        if let Some(g) = self.free.as_mut() {
+            g.decline_offer();
+            return;
+        }
         self.world.decline_offer();
     }
 
@@ -4352,13 +4365,22 @@ impl EraCity {
         }
         self.toast_left -= dt;
         let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
-        let offer = self.world.offer.clone();
-        if let Some(p) = self.offer_panel.as_mut() {
-            p.set_visible(offer.is_some());
-            if let Some(o) = &offer {
+        // (The free world's offers use the same dialog.)
+        let offer: Option<[String; 3]> = match self.free.as_ref() {
+            Some(g) => g.offers.open.as_ref().map(|o| {
+                let (now, later) = o.kind.terms();
+                let at = o.site.as_ref().map(|s| era_world::game::Game::place_name(s.centre())).map(|n| format!("  (at {n})")).unwrap_or_default();
+                [o.kind.title().to_string(), format!("Now: {now}{at}"), format!("Later: {later}")]
+            }),
+            None => self.world.offer.as_ref().map(|o| {
                 let (now, later) = o.kind.terms();
                 let (x, y) = (o.site % W, o.site / W);
-                let texts = [format!("{}", o.kind.title()), format!("Now: {now}  (site {x},{y})"), format!("Later: {later}")];
+                [o.kind.title().to_string(), format!("Now: {now}  (site {x},{y})"), format!("Later: {later}")]
+            }),
+        };
+        if let Some(p) = self.offer_panel.as_mut() {
+            p.set_visible(offer.is_some());
+            if let Some(texts) = offer {
                 for (l, t) in self.offer_labels.iter_mut().zip(texts) {
                     l.set_text(&t);
                 }

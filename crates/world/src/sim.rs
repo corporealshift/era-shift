@@ -551,6 +551,7 @@ impl Game {
             st.employed += employed;
         }
         st.avg_commute = if st.employed > 0 { minutes_all / st.employed as f32 } else { 0.0 };
+        st.employed += self.relief_jobs();
         // Who came to work.
         for wk in &works {
             let filled = wk.jobs - wk.open;
@@ -718,6 +719,9 @@ impl Game {
             .iter()
             .filter_map(|p| p.building.filter(|b| b.kind.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35)))
             .collect();
+        // A steel works' smoke reaches further (its furnaces run regardless).
+        let steel: Vec<(P, f32)> =
+            self.services.iter().filter(|s| s.kind == Service::SteelWorks && s.staff > 0).map(|s| (s.centre(), 1.1 * (0.4 + 0.6 * s.staff as f32 / Service::SteelWorks.staff() as f32))).collect();
         let school_matters = ((yf - SCHOOL_YEAR) / 15.0).clamp(0.0, 1.0) * (1.0 + 0.6 * ((yf - era::POSTWAR_YEAR as f32) / 40.0).clamp(0.0, 1.0));
         let tax = self.town.tax_felt;
         let backward = self.backwardness();
@@ -729,6 +733,10 @@ impl Game {
                 let d = dist(c, p.centre);
                 if d <= 5.0 { s * (1.0 - d / 6.0) } else { 0.0 }
             }).sum();
+            poll += steel.iter().map(|&(c, s)| {
+                let d = dist(c, p.centre);
+                if d <= 7.0 { s * (1.0 - d / 8.0) } else { 0.0 }
+            }).sum::<f32>();
             let (access, congestion) = match spots[k] {
                 Some(sp) => {
                     let t = time(if zone == Zone::Res { &to_jobs } else { &to_homes }, sp);
@@ -806,6 +814,7 @@ impl Game {
                 d -= crate::wear::WORN_DESIR * self.net.segs[sp.seg].wear;
             }
             d += self.mall_desir(p.centre, zone);
+            d += self.landmark_desir(p.centre);
             // A town that has fallen behind the times loses families and trade.
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
@@ -1303,7 +1312,7 @@ impl Game {
                 _ => b.occ as f64 * 0.15 * lv * rate,
             };
         }
-        income += self.farm_book.food_income + self.farm_aid() + self.mall_income();
+        income += self.farm_book.food_income + self.farm_aid() + self.mall_income() + self.landmark_income();
         let mut out = 0.0;
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];

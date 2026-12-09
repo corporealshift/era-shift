@@ -117,6 +117,16 @@ fn icon_of(act: FreeAct) -> usize {
     }
 }
 
+/// Why a tool can't be used yet, if it can't.
+fn lock_of(g: &era_world::game::Game, act: FreeAct) -> Option<String> {
+    match act {
+        FreeAct::Way(w) if w.from_year() > g.year() => Some(format!("{}s arrive in {}", w.name(), w.from_year())),
+        FreeAct::Service(s) => g.service_locked(s),
+        FreeAct::Parking if g.year() < era_world::era::SHIFT_YEAR => Some(format!("Parking lots come with the motor age ({})", era_world::era::SHIFT_YEAR)),
+        _ => None,
+    }
+}
+
 /// Width of a demand meter's track.
 const DEMAND_W: f32 = 30.0;
 
@@ -175,6 +185,7 @@ impl EraCity {
                 b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
                 b.set_tooltip_text(&tip);
                 r.add_child(&b);
+                self.free_button_tips.push(tip);
                 self.free_button_texts.push(text);
                 self.free_buttons.push((b, act));
             }
@@ -272,6 +283,23 @@ impl EraCity {
         self.undo_t = 0.0;
     }
 
+    /// Tools that can't be used yet are greyed out, the reason in their
+    /// tooltips (their keys still pick them, and a click says why).
+    fn show_locks(&mut self) {
+        let Some(g) = self.free.as_ref() else { return };
+        for (k, (b, act)) in self.free_buttons.iter_mut().enumerate() {
+            let why = lock_of(g, *act);
+            if b.is_disabled() != why.is_some() {
+                b.set_disabled(why.is_some());
+                let tip = &self.free_button_tips[k];
+                b.set_tooltip_text(&match why {
+                    Some(w) => format!("{tip}\n{w}"),
+                    None => tip.clone(),
+                });
+            }
+        }
+    }
+
     /// The demand meter: what the town wants zoned next, from last month.
     fn show_demand(&mut self) {
         let d = self.free.as_ref().map(|g| g.town.stats.demand).unwrap_or_default();
@@ -345,6 +373,7 @@ impl EraCity {
         self.undo_t = 0.4;
         self.show_demand();
         self.fit_toolbar();
+        self.show_locks();
         let ready = match (self.free.as_ref(), self.undo.last()) {
             (Some(g), Some(s)) if g.undo_ready(s) => Some(s.what.clone()),
             _ => None,

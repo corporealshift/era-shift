@@ -21,6 +21,7 @@ pub mod rail;
 pub mod utilities;
 pub mod route;
 pub mod save;
+pub mod preview;
 pub mod saves;
 pub mod undo;
 pub mod services;

@@ -32,6 +32,7 @@ pub struct Mark {
     land: crate::land::Land,
     levees: Vec<[P; 2]>,
     woods: Vec<f32>,
+    height: Vec<f32>,
     money: f64,
     month: u32,
 }
@@ -52,6 +53,8 @@ pub struct UndoStep {
     land: Option<crate::land::Land>,
     levees: Option<Vec<[P; 2]>>,
     woods: Vec<(usize, f32)>,
+    /// The ground a way levelled, as it was.
+    height: Vec<(usize, f32)>,
 }
 
 type PlotKey = [u32; 6];
@@ -107,6 +110,7 @@ impl Game {
             land: self.land.clone(),
             levees: self.utilities.levees.clone(),
             woods: self.map.ground.woods.v.clone(),
+            height: self.map.ground.height.v.clone(),
             money: self.money,
             month: self.month,
         }
@@ -129,10 +133,12 @@ impl Game {
         let services_added: HashSet<SiteKey> = self.services.iter().filter(|a| !m.services.contains(a)).map(site_key).collect();
         let land = (m.land != self.land).then_some(m.land);
         let levees = (m.levees != self.utilities.levees).then_some(m.levees);
-        let woods: Vec<(usize, f32)> = m.woods.iter().zip(&self.map.ground.woods.v).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, _))| (i, *a)).collect();
+        let diff = |before: &[f32], now: &[f32]| -> Vec<(usize, f32)> { before.iter().zip(now).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, _))| (i, *a)).collect() };
+        let woods = diff(&m.woods, &self.map.ground.woods.v);
+        let height = diff(&m.height, &self.map.ground.height.v);
         let cost = m.money - self.money;
         let nothing = net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && cost == 0.0;
-        (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, levees, woods })
+        (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, levees, woods, height })
     }
 
     /// Whether `step` can still be undone.
@@ -174,6 +180,11 @@ impl Game {
         for (i, v) in step.woods {
             if let Some(w) = self.map.ground.woods.v.get_mut(i) {
                 *w = v;
+            }
+        }
+        for (i, v) in step.height {
+            if let Some(h) = self.map.ground.height.v.get_mut(i) {
+                *h = v;
             }
         }
         self.money += step.cost;
@@ -222,6 +233,10 @@ mod tests {
         g.undo(step).unwrap();
         assert_eq!((g.money, g.net.segs.len()), (before.0, before.1));
         assert_eq!(g.plots.len(), before.2);
+        let fresh = Game::new(1);
+        assert!(g.map.ground.height == fresh.map.ground.height, "the ground as it was");
+        assert!(g.map.ground.woods == fresh.map.ground.woods, "the woods as they were");
+        assert!(g.net == fresh.net && g.plots == fresh.plots && g.services == fresh.services && g.land == fresh.land);
     }
 
     #[test]

@@ -431,6 +431,11 @@ pub struct EraCity {
     budget_label: Option<Gd<Label>>,
     toast: Option<Gd<Label>>,
     toast_panel: Option<Gd<PanelContainer>>,
+    /// The cursor's preview of a build: cost, upkeep, what it clears.
+    tip: Option<Gd<Label>>,
+    tip_panel: Option<Gd<PanelContainer>>,
+    /// --hover x,z (screenshots): the cursor's point, fixed.
+    hover_force: Option<[f32; 2]>,
     toast_left: f32,
     overlay_buttons: Vec<Gd<Button>>,
     side: Option<Gd<PanelContainer>>,
@@ -561,6 +566,7 @@ pub struct EraCity {
     /// The toolbar's labels, and its labelled width while it's shown
     /// without them (too wide for the window).
     free_button_texts: Vec<String>,
+    free_button_tips: Vec<String>,
     free_bar_full: Option<f32>,
     /// The demand meter's bars: homes, shops, mills.
     demand_fills: Vec<Gd<godot::classes::ColorRect>>,
@@ -603,6 +609,9 @@ impl INode3D for EraCity {
             log: None,
             budget_label: None,
             toast: None,
+            tip: None,
+            tip_panel: None,
+            hover_force: None,
             toast_panel: None,
             toast_left: 0.0,
             overlay_buttons: Vec::new(),
@@ -693,6 +702,7 @@ impl INode3D for EraCity {
             free_button_last: None,
             free_raised_button: None,
             free_button_texts: Vec::new(),
+            free_button_tips: Vec::new(),
             free_bar_full: None,
             demand_fills: Vec::new(),
             free_raised_last: false,
@@ -744,6 +754,23 @@ impl INode3D for EraCity {
         self.toast_left = 0.0;
         if args.iter().any(|a| a == "--zone-tool") {
             self.free_zone = Some(Some(era_world::plots::Zone::Res));
+        }
+        // Screenshots of the cursor's preview: --hover x,z puts the cursor
+        // there (valley units); --dozer picks the bulldozer; --draw-from
+        // x,z starts a way there; --tool-way N picks way N (1-6).
+        let point = |name: &str| arg(name).and_then(|v| {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (n.len() == 2).then(|| [n[0] + OX as f32, n[1] + OY as f32])
+        });
+        self.hover_force = point("--hover");
+        if let Some(p) = point("--draw-from") {
+            self.free_pts = vec![p];
+        }
+        if args.iter().any(|a| a == "--dozer") {
+            self.free_dozer = true;
+        }
+        if let Some(w) = arg("--tool-way").and_then(|n| n.parse::<usize>().ok()).and_then(|n| era_world::net::Way::ALL.get(n.wrapping_sub(1)).copied()) {
+            self.free_way = w;
         }
         if args.iter().any(|a| a == "--card") {
             self.ui_era = usize::MAX;
@@ -1518,6 +1545,16 @@ impl EraCity {
         root.add_child(&side);
         self.side = Some(side);
 
+        // The cursor's preview
+        let mut tip_panel = PanelContainer::new_alloc();
+        tip_panel.set_mouse_filter(MouseFilter::IGNORE);
+        let tip = label("", 14);
+        tip_panel.add_child(&tip);
+        tip_panel.set_visible(false);
+        root.add_child(&tip_panel);
+        self.tip_panel = Some(tip_panel);
+        self.tip = Some(tip);
+
         // Toast
         let mut toast_panel = PanelContainer::new_alloc();
         toast_panel.set_custom_minimum_size(Vector2::new(640.0, 0.0));
@@ -1919,6 +1956,9 @@ impl EraCity {
         // No cursor highlight while the HUD is hidden (clean screenshots).
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
         self.free_hover = if over_ui || !hud { None } else { self.pick_free(m) };
+        if self.hover_force.is_some() {
+            self.free_hover = self.hover_force;
+        }
     }
 
     // ------------------------------------------------------------ sim
@@ -2398,11 +2438,12 @@ impl EraCity {
                 }
                 Key::B => {
                     use era_world::services::Service;
+                    // The next service that can be built now.
                     let all = Service::ALL;
-                    self.free_service = Some(match self.free_service {
-                        Some(s) => all[(all.iter().position(|&x| x == s).unwrap() + 1) % all.len()],
-                        None => all[0],
-                    });
+                    let from = self.free_service.and_then(|s| all.iter().position(|&x| x == s)).map(|k| k + 1).unwrap_or(0);
+                    let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
+                    let next = (0..all.len()).map(|k| all[(from + k) % all.len()]).find(|&s| open(s)).unwrap_or(all[0]);
+                    self.free_service = Some(next);
                     self.free_zone = None;
                     self.free_dozer = false;
                 self.free_tram = false;
@@ -2667,6 +2708,9 @@ impl EraCity {
             if self.free_overlay != Overlay::None { format!("\nOverlay: {}", self.free_overlay.legend()) } else { String::new() },
         );
 
+        // The cursor's preview: what a click here would do (the first line
+        // of the Here section), beside the cursor.
+        let mut tip = String::new();
         let hover = match (self.free.as_ref().map(|g| &g.map), self.free_hover) {
             (Some(m), Some(p)) => {
                 let what = match m.water.kind_at(p) {
@@ -2680,7 +2724,20 @@ impl EraCity {
                 let place = format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - OX as f32, p[1] - OY as f32, m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0);
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
-                    "Bulldoze (X)".to_string()
+                    match g.bulldoze_preview(p) {
+                        Some((what, salvage, loss)) => {
+                            let mut t = format!("Bulldoze (X): {what}");
+                            if salvage >= 0.5 {
+                                t += &format!(", ${salvage:.0} back");
+                            }
+                            if let Some(l) = loss.text() {
+                                t += &format!("\n{l}");
+                            }
+                            t
+                        }
+                        None if !g.owns(p) => "Bulldoze (X): the town doesn't own this land".to_string(),
+                        None => "Bulldoze (X)".to_string(),
+                    }
                 } else if self.free_line == Some(free_ui::FreeAct::Land) {
                     let what = match era_world::land::parcel_of(p).map(|k| g.land_refused(k)) {
                         Some(None) => format!("${:.0} for this square", g.land_cost()),
@@ -2739,17 +2796,20 @@ impl EraCity {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
                     format!("{what}: click a plot, drag to paint, shift-click a whole side")
                 } else {
-                    let plan = self.free_curve().map(|b| g.plan_way(&b, self.free_way, self.free_raised).0);
+                    let plan = self.free_curve().map(|b| g.plan_way(&b, self.free_way, self.free_raised));
                     let what = match plan {
-                        Some(pl) => match pl.problem {
+                        Some((pl, net, segs)) => match pl.problem {
                             Some(why) => format!(": {why}"),
                             None => {
-                                let mut x = format!(": {:.1} long, ${:.0}", pl.length, pl.cost);
+                                let mut x = format!(": {:.1} long, ${:.0}, ${:.0} a month", pl.length, pl.cost, g.plan_upkeep(&net, &segs));
                                 if pl.bridge > 0.0 {
                                     x += &format!(", {:.1} bridge", pl.bridge);
                                 }
                                 if pl.deck > 0.0 {
                                     x += &format!(", {:.1} deck", pl.deck);
+                                }
+                                if let Some(l) = g.way_loss(&net, &segs).text() {
+                                    x += &format!("\n{l}");
                                 }
                                 x
                             }
@@ -2782,6 +2842,11 @@ impl EraCity {
                 } else {
                     place
                 };
+                let drawing = !self.free_pts.is_empty();
+                let way_tool = self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer;
+                if self.free_zone.is_none() && (drawing || !way_tool) && tool != "Bulldoze (X)" {
+                    tip = tool.clone();
+                }
                 format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, X bulldoze, F6/F7 tax")
             }
             _ => String::new(),
@@ -2818,6 +2883,23 @@ impl EraCity {
         }
         if let Some(l) = self.hover_info.as_mut() {
             l.set_text(&hover);
+        }
+        let mouse = match self.hover_force {
+            Some(p) => self.free_screen(p),
+            None => self.base().get_viewport().map(|v| v.get_mouse_position()).unwrap_or(Vector2::ZERO),
+        };
+        let screen = self.base().get_viewport().map(|v| v.get_visible_rect().size).unwrap_or(Vector2::new(1600.0, 960.0));
+        let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
+        if let Some(l) = self.tip.as_mut() {
+            l.set_text(&tip);
+        }
+        if let Some(p) = self.tip_panel.as_mut() {
+            p.set_visible(!tip.is_empty() && hud);
+            p.reset_size();
+            // Beside the cursor, kept on the screen.
+            let size = p.get_size();
+            let at = mouse + Vector2::new(18.0, 14.0);
+            p.set_position(Vector2::new(at.x.min(screen.x - size.x - 4.0).max(0.0), if at.y + size.y > screen.y - 4.0 { mouse.y - size.y - 8.0 } else { at.y }));
         }
         if let Some(l) = self.log.as_mut() {
             l.set_text(&log);

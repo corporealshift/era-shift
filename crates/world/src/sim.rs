@@ -6,7 +6,7 @@
 use crate::era;
 use crate::game::Game;
 use crate::geom::*;
-use crate::net::{Bed, Way};
+use crate::net::Way;
 use crate::plots::{hull, tidy, BKind, Building, Zone, MAX_SIDES};
 use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
 use crate::services::Service;
@@ -1327,23 +1327,8 @@ impl Game {
             if g.county || !self.town_pays(eval(&bz, 0.5)) {
                 continue;
             }
-            let len = length(&bz) as f64;
             let line = if g.way == Way::Rail { &mut l.railway } else { &mut l.streets };
-            *line += len * match g.way {
-                Way::Lane | Way::Street => crate::modern::ROAD_UPKEEP[g.surface() as usize],
-                Way::Avenue => 1.0,
-                Way::Boulevard => 1.5,
-                Way::Expressway => 4.0,
-                Way::Rail => 1.0,
-            };
-            let deck = [2.0, 1.2, 0.8][if g.built < 1900 { 0 } else if g.built < 1930 { 1 } else { 2 }];
-            if self.net.raised(s) {
-                *line += len * deck;
-            } else {
-                let pr = self.net.profile(&self.map, s);
-                let over: f32 = pr.windows(2).filter(|w| w[0].bed != Bed::Ground).map(|w| w[1].s - w[0].s).sum();
-                *line += over as f64 * deck;
-            }
+            *line += self.seg_upkeep(&self.net, s);
         }
         l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         l.services = self.utilities_upkeep();

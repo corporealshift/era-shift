@@ -33,8 +33,12 @@ godot --path godot -- --seed 7 # straight into valley 7
 
 A plain start opens on the main menu over a fresh valley: Continue (the
 saved town, if there is one), a new town (optionally a valley number: the
-same number always gives the same valley), the controls sheet, sound and
-music, and Quit. Esc in play brings the menu back and pauses; any
+same number always gives the same valley), the tutorial, the controls
+sheet, sound and music, and Quit. The tutorial is a guided first town in
+ten steps (streets, a depot, homes, mills, shops, starting the clock, the
+first families, an overlay, the reports, saving), each with its tool
+pulsing on the toolbar; it moves on by itself when a step is done, and can
+be left at any time. Esc in play brings the menu back and pauses; any
 command-line flag goes straight into a game.
 
 The town saves to `free-world.sav` in `~/.local/share/era-shift` (or
@@ -45,7 +49,10 @@ and it autosaves every five minutes of unpaused play. Scripted runs
 `-- --free-selftest --seed 1` plays a few minutes of building purely
 through injected key and mouse events (a street from the road's end, a bent
 one over the railway, zoning a plot and a whole side, a police station,
-bulldozing) and prints `ok` or `FAILED` for each.
+bulldozing) and prints `ok` or `FAILED` for each. `-- --tutorial-run`
+plays the tutorial through and checks each step comes up (with
+`--tutorial-shots DIR`, a picture of each); `--tutorial` starts it, and
+`--tutorial-step N` opens it at step N, for screenshots.
 
 Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--overlay N`, `--reports N`, `--hour H` or `--night`, `--month M`,

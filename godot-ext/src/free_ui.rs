@@ -195,7 +195,10 @@ impl EraCity {
         let path = free_save_path();
         let r = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, g.encode()));
         match r {
-            Ok(()) => self.show_toast(&format!("Saved the town ({})", path.display())),
+            Ok(()) => {
+                self.tut.saves += 1;
+                self.show_toast(&format!("Saved the town ({})", path.display()));
+            }
             Err(e) => self.show_toast(&format!("Couldn't save: {e}")),
         }
     }

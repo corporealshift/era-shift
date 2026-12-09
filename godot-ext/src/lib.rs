@@ -20,6 +20,7 @@ mod reports;
 mod settings;
 mod shots;
 mod sound;
+mod tutorial;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
 use godot::classes::environment::{AmbientSource, BgMode, ToneMapper};
@@ -454,6 +455,8 @@ pub struct EraCity {
     menu_seed: Option<Gd<godot::classes::LineEdit>>,
     /// The speed before Esc opened the menu.
     menu_speed: u32,
+    /// The tutorial.
+    tut: tutorial::State,
     /// A game is under way (the menu offers Resume rather than Continue).
     in_game: bool,
     help_panel: Option<Gd<PanelContainer>>,
@@ -592,6 +595,7 @@ impl INode3D for EraCity {
             menu_seed: None,
             menu_speed: 1,
             in_game: false,
+            tut: tutorial::State::default(),
             help_panel: None,
             confirm_panel: None,
             confirm_label: None,
@@ -660,7 +664,7 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // Scripted runs (the selftest, screenshots, videos) save to a
         // throwaway folder, never over the player's town, and don't autosave.
-        const SCRIPTED: [&str; 6] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow"];
+        const SCRIPTED: [&str; 7] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow", "--tutorial-run"];
         if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
             self.scripted = true;
             era_world::saves::redirect(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
@@ -671,6 +675,9 @@ impl INode3D for EraCity {
         // A new valley every game unless a seed is given; --load a save.
         let clock_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885);
         let seed = arg("--seed").and_then(|s| s.parse::<i64>().ok()).unwrap_or(clock_seed);
+        // The tutorial always plays the same valley.
+        let tutorial = args.iter().any(|a| a == "--tutorial" || a == "--tutorial-run");
+        let seed = if tutorial { tutorial::TUTORIAL_SEED } else { seed };
         let game = match arg("--load").map(|p| std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| Game::decode(&b).map_err(|e| e.to_string()))) {
             Some(Ok(g)) => g,
             Some(Err(e)) => {
@@ -749,6 +756,13 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--controls") {
             self.toggle_help();
         }
+        if tutorial {
+            self.begin_tutorial(arg("--tutorial-step").and_then(|s| s.parse::<usize>().ok()).map(|n| n.saturating_sub(1)).unwrap_or(0));
+            if args.iter().any(|a| a == "--tutorial-run") {
+                self.tut.run = Some(0);
+                self.tut.shots = arg("--tutorial-shots").map(std::path::PathBuf::from);
+            }
+        }
     }
 
     fn process(&mut self, delta: f64) {
@@ -757,6 +771,7 @@ impl INode3D for EraCity {
         self.free_selftest_step();
         self.free_autosave_step(dt);
         self.poll_ui();
+        self.tutorial_step();
         self.camera_keys(dt);
         self.tour_step(dt);
         self.place_camera(dt);
@@ -1498,6 +1513,7 @@ impl EraCity {
         self.build_reports(&mut root);
         self.build_menu_ui(&mut root);
         self.build_free_ui(&mut root);
+        self.build_tutorial_ui(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());

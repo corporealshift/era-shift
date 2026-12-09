@@ -1,5 +1,5 @@
 //! The main menu (at start, and Esc in play), the controls sheet (F2) and
-//! the confirm box for starting over.
+//! the confirm box for starting over. The tutorial is in `tutorial.rs`.
 
 use super::*;
 use godot::classes::{CheckButton, HSlider, LineEdit};
@@ -61,6 +61,7 @@ impl EraCity {
         seed.set_tooltip_text("The same number always gives the same valley. Leave empty for a new one.");
         row.add_child(&seed);
         col.add_child(&row);
+        col.add_child(&big("Tutorial: your first town", "menu_tutorial"));
         col.add_child(&big("Controls  (F2)", "toggle_help"));
         // Sound and music: on or off, and how loud; kept between sessions.
         let st = self.settings;
@@ -218,7 +219,7 @@ impl EraCity {
 
     /// Start a new valley from the menu, asking first if a town in play
     /// would be lost.
-    fn start_from_menu(&mut self, seed: i64) {
+    pub(crate) fn start_from_menu(&mut self, seed: i64) {
         self.hide_menu();
         if self.in_game && self.free.as_ref().is_some_and(|g| g.population() > 0) {
             self.confirm_seed = Some(seed);
@@ -237,6 +238,11 @@ impl EraCity {
     pub(crate) fn start_game(&mut self, seed: i64) {
         self.new_game(seed);
         self.in_game = true;
+        if std::mem::take(&mut self.tut.pending) {
+            self.begin_tutorial(0);
+        } else {
+            self.end_tutorial();
+        }
     }
 }
 
@@ -252,6 +258,7 @@ impl EraCity {
     #[func]
     pub fn menu_continue(&mut self) {
         self.hide_menu();
+        self.end_tutorial();
         self.free_load();
         self.in_game = true;
     }
@@ -281,6 +288,7 @@ impl EraCity {
             p.set_visible(false);
         }
         self.confirm_seed = None;
+        self.tut.pending = false;
         self.show_menu(self.in_game);
     }
 

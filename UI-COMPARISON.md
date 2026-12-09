@@ -6,6 +6,16 @@ readout, window, sound and message. Kyle, 9 Dec 2026: everything is to be
 brought over as part of milestone F; where something doesn't fit the free
 world, he decides.
 
+## Status (9 Dec 2026)
+
+Done, on master: 1 saves (1f0f06e), 2 undo (6e0d7ef), 3 icons and 4 the
+demand meter (a3cb52b), 5 locked tools and 6 the cursor's preview
+(ccafc71), 7 Widen (67d596c), 9 the top bar, 10 the Town box and the
+tool-pick click of 11 (35b7778), 13 the controls sheet (6e0d7ef).
+Waiting on Kyle: 8 College and Port (question D), and questions A to C.
+Later in milestone F, as planned: the building-finished chime (11),
+shop signs and walkers (12).
+
 ## Missing: to bring over
 
 1. **Saves.** The tile game had:

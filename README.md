@@ -74,6 +74,14 @@ line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 `--trams`, `--parking`, `--lay-sewers`, `--lay-levees`, `--grow MONTHS`
 (with `--keep-up Y`, `--later`, `--accept-offers`), `--river-flood`,
 `--ignite`, `--burnout`, `--save-free FILE`; see `godot-ext/src/shots.rs`.
+`--fps` prints the frame rate now and then, and the time of each redraw
+of the ground and the ways.
+
+A whole game by rule, 1885 to 2020, with no Godot:
+`cargo test --release -p era-world --test balance -- --ignored --nocapture`
+prints a yearly table (people, homes, jobs, money, demand, what was
+built); `BALANCE_SEED`, `BALANCE_CSV`, `BALANCE_SAVE` and
+`BALANCE_SAVE_AT=YEAR` pick the valley and keep the figures and the town.
 
 ## Controls
 
@@ -83,7 +91,7 @@ line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 | **7 8 9 0** | Zone homes, shops, mills, farms: click a plot, drag to paint, shift-click a whole side of the street. **U** unzones. **P** makes a plot a parking lot (motor age). |
 | **B** | The services, one after another: police, fire, school, park, hospital, railway depot, waterworks, sewage works, grain elevator, mall. Click beside a road on the town's land. The same tool on one of its own kind brings it up to date. |
 | **T Y L** | Streetcar track along a road (again: take it up), a sewer under a road (again: dig it up), a levee along a bank. |
-| **W J K** | Widen a road where it stands (lane to street, street to avenue from 1900, avenue to boulevard from 1910: the new way's price less a quarter back for the old, and it clears what the wider bed runs over), pave a street to the era's surface, buy land (a whole square next to the town's own). |
+| **W J K** | Widen a road where it stands (lane to street, street to avenue from 1900, avenue to boulevard from 1910: the new way's price less a quarter back for the old, and it clears what the wider bed runs over; the county lane too where the town owns the land, after which the town keeps it up), pave a street to the era's surface, buy land (a whole square next to the town's own). |
 | **X** | Bulldoze (on the town's own land; the county keeps the way in and the railway). |
 | **O** / **Shift+O** | Next / last overlay: access, condition, desirability, occupancy, traffic, crime, pollution, police, fire danger, schools, water, land value, wear, all services, fire cover, hospitals, parks, sewers. |
 | **Space [ ]** | Pause, 1x (a month in 4.5 s), 3x. |

@@ -1,20 +1,23 @@
-//! Era Shift art: procedural low-poly models, the terrain mesh, model
-//! placement and visual-only vehicle animation. Engine-agnostic: the Godot
-//! extension and the macroquad preview both consume these meshes.
+//! Era Shift art: procedural low-poly models, the free world's ground,
+//! ways, town and traffic as meshes and model instances. Engine-agnostic:
+//! the Godot extension draws them.
 
-pub mod anim;
+pub mod freeoverlay;
+pub mod freetown;
+pub mod freetraffic;
+pub mod freeworld;
 pub mod mesh;
 pub mod models;
 pub mod overlay;
 pub mod scene;
 pub mod shops;
 pub mod terrain;
+pub mod ways;
 
-pub use anim::Traffic;
 pub use mesh::Mesh;
 pub use models::Model;
 pub use overlay::Overlay;
-pub use scene::{Instance, SceneState};
+pub use scene::Instance;
 
 /// How much snow lies on the ground at this point in the year (month counted
 /// from January, with a fraction): deep in January, gone by April.

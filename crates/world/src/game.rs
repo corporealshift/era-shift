@@ -1,0 +1,420 @@
+//! A game on the free world: the land, the ways built on it, the town's
+//! money and the date. (Plots, buildings and the sim join it in later
+//! milestones.)
+
+use crate::geom::*;
+use crate::ground::Field;
+use crate::net::*;
+use crate::water::wet;
+use crate::{Map, SIZE};
+
+pub const START_YEAR: i32 = 1885;
+pub const START_MONEY: f64 = 20_000.0;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Game {
+    pub map: Map,
+    pub net: Net,
+    pub money: f64,
+    /// Months since January of `START_YEAR`.
+    pub month: u32,
+    #[serde(default)]
+    pub plots: Vec<crate::plots::Plot>,
+    #[serde(default)]
+    pub services: Vec<crate::services::Site>,
+    #[serde(default)]
+    pub town: crate::sim::Town,
+    /// News for the player, oldest first.
+    #[serde(default)]
+    pub log: Vec<String>,
+    /// Levees and the records of floods and epidemics.
+    #[serde(default)]
+    pub utilities: crate::utilities::Utilities,
+    #[serde(default)]
+    pub farm_book: crate::farms::FarmBook,
+    /// The land the town owns.
+    #[serde(default)]
+    pub land: crate::land::Land,
+    /// Bonds, warnings, the creditors.
+    #[serde(default)]
+    pub credit: crate::finance::Credit,
+    /// Special offers made, taken and running.
+    #[serde(default)]
+    pub offers: crate::events::Offers,
+    /// Monthly records and yearly books.
+    #[serde(default)]
+    pub history: crate::records::History,
+}
+
+/// What building a way would do: its length on the ground, over water and
+/// on a deck, its price, and why it can't be built (if it can't).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub length: f32,
+    pub bridge: f32,
+    pub deck: f32,
+    pub cost: f64,
+    pub problem: Option<String>,
+    /// The heights the way's ends would stand at above the ground.
+    pub elev: (f32, f32),
+}
+
+impl Game {
+    /// A new game in the valley for `seed`, with the railway across it and
+    /// the road in from the west edge already there.
+    pub fn new(seed: u64) -> Game {
+        let map = Map::new(seed);
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default() };
+        g.own_middle();
+        let rail = g.map.rail.clone();
+        let road = g.map.road.clone();
+        for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
+            for w in line.windows(2) {
+                let segs = g.net.add_way(straight(w[0], w[1]), way, (0.0, 0.0), START_YEAR);
+                g.settle(&segs);
+            }
+        }
+        for s in g.net.segs.iter_mut() {
+            s.county = true;
+        }
+        g.refresh_plots();
+        g
+    }
+
+    /// Tell the player something.
+    pub fn say(&mut self, msg: &str) {
+        self.log.push(msg.to_string());
+        if self.log.len() > 60 {
+            self.log.remove(0);
+        }
+    }
+
+    /// Where a point lies, for messages (valley coordinates).
+    pub fn place_name(p: crate::geom::P) -> String {
+        format!("({:.0}, {:.0})", p[0] - crate::OX, p[1] - crate::OY)
+    }
+
+    pub fn year(&self) -> i32 {
+        START_YEAR + (self.month / 12) as i32
+    }
+
+    /// The year with the months as a fraction.
+    pub fn year_f(&self) -> f32 {
+        START_YEAR as f32 + self.month as f32 / 12.0
+    }
+
+    /// Set the date to January of a year (for tests and screenshots).
+    pub fn year_set(&mut self, y: i32) {
+        self.month = ((y - START_YEAR).max(0) * 12) as u32;
+    }
+
+    /// The ways buildable now.
+    pub fn ways_now(&self) -> Vec<Way> {
+        Way::ALL.into_iter().filter(|w| w.from_year() <= self.year()).collect()
+    }
+
+    /// The height above the ground a way drawn to p would stand at: that
+    /// of a node it lands on, the ground where it lands on a way on the
+    /// ground, else a deck's if `raised`.
+    pub fn end_elev(&self, p: P, way: Way, raised: bool) -> f32 {
+        if let Some(n) = self.net.nearest_node(p, EPS * 2.0, |g| g.way.is_road() == way.is_road()) {
+            return self.net.nodes[n].elev;
+        }
+        if self.net.nearest_on(p, EPS * 2.0, |g| g.way.is_road() == way.is_road()).is_some() {
+            let (s, t, _, _) = self.net.nearest_on(p, EPS * 2.0, |g| g.way.is_road() == way.is_road()).unwrap();
+            let g = self.net.segs[s];
+            let (ea, eb) = (self.net.nodes[g.a].elev, self.net.nodes[g.b].elev);
+            return ea + (eb - ea) * t;
+        }
+        if raised { DECK_HEIGHT } else { 0.0 }
+    }
+
+    /// What building `way` along curve `b` would cost and whether it can be
+    /// built, and the network it would make.
+    pub fn plan_way(&self, b: &Bez, way: Way, raised: bool) -> (Plan, Net, Vec<usize>) {
+        let year = self.year();
+        let elev = (self.end_elev(b[0], way, raised), self.end_elev(b[3], way, raised));
+        let mut plan = Plan { elev, ..Default::default() };
+        let mut net = self.net.clone();
+        let fail = |mut p: Plan, why: String| {
+            p.problem = Some(why);
+            p
+        };
+        if way.from_year() > year {
+            return (fail(plan, format!("{}s arrive in {}", way.name(), way.from_year())), net, vec![]);
+        }
+        if !self.owns_line(b) {
+            return (fail(plan, "The town doesn't own that land (buy it with the Land tool)".into()), net, vec![]);
+        }
+        if b.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > SIZE[0] || q[1] > SIZE[1]) {
+            return (fail(plan, "That runs off the map".into()), net, vec![]);
+        }
+        let r = min_radius(b);
+        let need = way.min_radius(year);
+        if r < need {
+            return (fail(plan, format!("Too sharp a bend for a {} in {year} (radius {r:.1}, at least {need:.1})", way.name().to_lowercase())), net, vec![]);
+        }
+        if (elev.0 == 0.0 && wet(&self.map.ground, b[0])) || (elev.1 == 0.0 && wet(&self.map.ground, b[3])) {
+            return (fail(plan, "A way can't end in the water".into()), net, vec![]);
+        }
+        // Along an existing way (rather than across it) is refused.
+        let along = (1..20).any(|i| {
+            let t = i as f32 / 20.0;
+            let q = eval(b, t);
+            let d = norm(tangent(b, t));
+            self.net.nearest_on(q, 0.3, |_| true).is_some_and(|(s, ts, _, _)| {
+                let e = norm(tangent(&self.net.bez(s), ts));
+                ts > 0.01 && ts < 0.99 && cross(d, e).abs() < 0.25 && !self.net.raised(s) == (elev == (0.0, 0.0))
+            })
+        });
+        if along {
+            return (fail(plan, "That runs along an existing way".into()), net, vec![]);
+        }
+        let segs = net.add_way(*b, way, elev, year);
+        if segs.is_empty() {
+            return (fail(plan, "Nothing new to build there".into()), net, segs);
+        }
+        for &s in &segs {
+            let pr = net.profile(&self.map, s);
+            for w in pr.windows(2) {
+                let ds = w[1].s - w[0].s;
+                match w[0].bed {
+                    Bed::Bridge => plan.bridge += ds,
+                    Bed::Deck => plan.deck += ds,
+                    Bed::Ground => {}
+                }
+                plan.length += ds;
+            }
+            if net.raised(s) {
+                let (ya, yb) = (pr[0].y, pr[pr.len() - 1].y);
+                let l = pr[pr.len() - 1].s;
+                if (yb - ya).abs() > MAX_GRADE * 1.05 * l {
+                    let need = (yb - ya).abs() / MAX_GRADE;
+                    return (fail(plan, format!("Too steep: a ramp this high needs {need:.0} units or more")), net, segs);
+                }
+            }
+            if let Some(why) = too_close(&net, s) {
+                return (fail(plan, why), net, segs);
+            }
+            // Not through a service (raised ways pass over).
+            if !net.raised(s) {
+                let h = way.half();
+                let hit = pr.iter().any(|x| {
+                    let d = norm(tangent(&net.bez(s), x.t));
+                    [0.0, h, -h].iter().any(|&o| self.service_at(add(x.p, mul(left(d), o))).is_some())
+                });
+                if hit {
+                    return (fail(plan, "A service stands in the way (bulldoze it first)".into()), net, segs);
+                }
+            }
+        }
+        let ground = (plan.length - plan.bridge - plan.deck) as f64;
+        plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA)) * price_index(year);
+        plan.cost = plan.cost.round();
+        if plan.cost > self.money {
+            let c = plan.cost;
+            return (fail(plan, format!("Not enough money (${c:.0} needed)")), net, segs);
+        }
+        (plan, net, segs)
+    }
+
+    /// Build a way if it can be built; the plan says what happened.
+    pub fn build_way(&mut self, b: &Bez, way: Way, raised: bool) -> Plan {
+        let (plan, net, segs) = self.plan_way(b, way, raised);
+        if plan.problem.is_none() {
+            self.net = net;
+            self.money -= plan.cost;
+            self.settle(&segs);
+            self.refresh_plots();
+        }
+        plan
+    }
+
+    /// Take away the way nearest p (within its width); a quarter of its
+    /// price back. Returns what was taken.
+    pub fn bulldoze_at(&mut self, p: P) -> Option<Way> {
+        // Only on the town's own land.
+        if !self.owns(p) {
+            return None;
+        }
+        // A service or a building there goes first (a quarter back for a
+        // service; the plot keeps its zone).
+        let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
+        if !on_way {
+            if let Some(k) = self.service_at(p) {
+                let site = self.services.remove(k);
+                self.money += 0.25 * site.kind.cost();
+                self.refresh_plots();
+                return None;
+            }
+            if let Some(k) = self.plot_at(p).filter(|&k| self.plots[k].building.is_some()) {
+                self.plots[k].building = None;
+                return None;
+            }
+        }
+        let (s, _, _, d) = self.net.nearest_on(p, 1.2, |_| true)?;
+        let way = self.net.segs[s].way;
+        if d > way.half() + 0.1 || self.net.segs[s].county {
+            return None;
+        }
+        let l = length(&self.net.bez(s)) as f64;
+        self.money += 0.25 * l * way.cost();
+        self.net.remove_seg(s);
+        self.refresh_plots();
+        Some(way)
+    }
+
+    /// Lay new segments' beds: level the ground under them to their
+    /// profile (embankments where they're raised from it), and clear the
+    /// woods off them.
+    pub fn settle(&mut self, segs: &[usize]) {
+        for &s in segs {
+            if s >= self.net.segs.len() {
+                continue;
+            }
+            let way = self.net.segs[s].way;
+            let pr = self.net.profile(&self.map, s);
+            let h = way.half() + 0.08;
+            for w in pr.windows(2) {
+                if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
+                    continue;
+                }
+                let d = norm(sub(w[1].p, w[0].p));
+                let n = left(d);
+                let quad = [add(w[0].p, mul(n, h)), add(w[1].p, mul(n, h)), add(w[1].p, mul(n, -h)), add(w[0].p, mul(n, -h))];
+                self.map.ground.level(&quad, 0.5 * (w[0].y + w[1].y), 0.9);
+            }
+            let woods = &mut self.map.ground.woods;
+            for w in pr.windows(2) {
+                let lo = [w[0].p[0].min(w[1].p[0]), w[0].p[1].min(w[1].p[1])];
+                let hi = [w[0].p[0].max(w[1].p[0]), w[0].p[1].max(w[1].p[1])];
+                let line = [w[0].p, w[1].p];
+                woods.each_near(lo, hi, h + 1.0, |q, v| {
+                    if crate::ground::line_distance(&line, q) < h + 0.6 {
+                        *v = 0.0;
+                    }
+                });
+            }
+        }
+    }
+
+    /// Where ways lie: 1 within a way's width (and `margin` more), else 0,
+    /// sampled every half unit (for keeping trees and props off them).
+    pub fn way_mask(&self, margin: f32) -> Field {
+        let mut f = Field::new(SIZE, 0.5, 0.0);
+        for s in 0..self.net.segs.len() {
+            let h = self.net.segs[s].way.half() + margin;
+            let sm = samples(&self.net.bez(s));
+            for w in sm.windows(2) {
+                let (a, b) = (w[0].1, w[1].1);
+                let lo = [a[0].min(b[0]), a[1].min(b[1])];
+                let hi = [a[0].max(b[0]), a[1].max(b[1])];
+                f.each_near(lo, hi, h, |q, v| {
+                    if crate::ground::line_distance(&[a, b], q) < h {
+                        *v = 1.0;
+                    }
+                });
+            }
+        }
+        f
+    }
+
+    /// Whether p is on a way (within its width plus `margin`).
+    pub fn on_way(&self, p: P, margin: f32) -> bool {
+        self.net.nearest_on(p, 2.0, |_| true).is_some_and(|(s, _, _, d)| d < self.net.segs[s].way.half() + margin)
+    }
+}
+
+/// A new segment running alongside another way at the same level, closer
+/// than their widths allow (away from where they meet).
+fn too_close(net: &Net, s: usize) -> Option<String> {
+    let g = net.segs[s];
+    let raised = net.raised(s);
+    let b = net.bez(s);
+    let l = length(&b);
+    for (t, p) in samples(&b) {
+        let along = t * l;
+        for (o, h) in net.segs.iter().enumerate() {
+            if o == s || net.raised(o) != raised {
+                continue;
+            }
+            let ob = net.bez(o);
+            let lim = (g.way.half() + h.way.half()) * 0.85;
+            // Near a node the two share, or where they cross, it's a junction.
+            let shared = [g.a, g.b].iter().any(|n| [h.a, h.b].contains(n) && dist(net.nodes[*n].p, p) < lim + 1.2);
+            if shared {
+                continue;
+            }
+            if along < lim + 0.6 || l - along < lim + 0.6 {
+                // At its ends a way may touch another (it joins it).
+                continue;
+            }
+            let near = samples(&ob).windows(2).map(|w| closest_on(w[0].1, w[1].1, p)).map(|(q, _)| dist(q, p)).fold(f32::MAX, f32::min);
+            if near < lim {
+                return Some(format!("Too close alongside a {}", h.way.name().to_lowercase()));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_game_has_its_railway_and_road() {
+        let g = Game::open(9);
+        assert!(g.net.segs.iter().any(|s| s.way == Way::Rail));
+        assert!(g.net.segs.iter().any(|s| s.way == Way::Lane));
+        // They don't meet (the road runs alongside the line).
+        assert!(g.net.nodes.iter().enumerate().all(|(n, _)| g.net.ends(n).len() <= 2));
+    }
+
+    #[test]
+    fn building_charges_by_length_and_era_and_refuses_what_it_should() {
+        let mut g = Game::open(9);
+        let y = g.map.road[1][1];
+        let x = g.map.road[1][0];
+        // A street on from the end of the road.
+        let money = g.money;
+        let p = g.build_way(&straight([x, y], [x + 10.0, y]), Way::Street, false);
+        assert_eq!(p.problem, None);
+        assert!((p.cost - 400.0).abs() < 10.0, "{}", p.cost);
+        assert!((g.money - (money - p.cost)).abs() < 1e-6);
+        // Joined to the road: one node with two ways.
+        let n = g.net.nearest_node([x, y], 0.01, |_| true).unwrap();
+        assert_eq!(g.net.ends(n).len(), 2);
+        // Avenues are for later; tight bends for later still.
+        assert!(g.plan_way(&straight([x, y + 4.0], [x + 8.0, y + 4.0]), Way::Avenue, false).0.problem.unwrap().contains("1900"));
+        let tight = bent([x + 2.0, y + 6.0], [x + 3.0, y + 7.0], [x + 2.0, y + 8.0]);
+        assert!(g.plan_way(&tight, Way::Street, false).0.problem.unwrap().contains("bend"));
+        // Not alongside another street.
+        let along = straight([x + 1.0, y + 0.5], [x + 9.0, y + 0.5]);
+        assert!(g.plan_way(&along, Way::Street, false).0.problem.unwrap().contains("close"));
+        // Prices rise with the years.
+        let c0 = g.plan_way(&straight([x, y + 5.0], [x + 10.0, y + 5.0]), Way::Street, false).0.cost;
+        g.month = 12 * 40;
+        let c1 = g.plan_way(&straight([x, y + 5.0], [x + 10.0, y + 5.0]), Way::Street, false).0.cost;
+        assert!(c1 > c0 * 1.4, "{c0} {c1}");
+    }
+
+    #[test]
+    fn a_raised_road_ramps_from_the_ground_and_bulldozing_takes_it() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        let p0 = g.build_way(&straight([x, y], [x + 4.0, y]), Way::Street, false);
+        assert_eq!(p0.problem, None);
+        // A deck from the street's end: too short a ramp, then long enough.
+        let short = g.plan_way(&straight([x + 4.0, y], [x + 7.0, y]), Way::Street, true).0;
+        assert!(short.problem.as_deref().unwrap_or("").contains("steep"), "{short:?}");
+        let p = g.build_way(&straight([x + 4.0, y], [x + 14.0, y]), Way::Street, true);
+        assert_eq!(p.problem, None, "{p:?}");
+        assert_eq!(p.elev, (0.0, DECK_HEIGHT));
+        assert!(p.deck > 2.0);
+        let before = g.net.segs.len();
+        assert_eq!(g.bulldoze_at([x + 13.0, y]), Some(Way::Street));
+        assert_eq!(g.net.segs.len(), before - 1);
+    }
+}

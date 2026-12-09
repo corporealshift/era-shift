@@ -4513,7 +4513,9 @@ pub const GROUNDS_YARD: u8 = 4;
 pub const GROUNDS_PLAZA: u8 = 5;
 pub const GROUNDS_FAIR: u8 = 6;
 pub const GROUNDS_DEAD_LOT: u8 = 7;
-pub const GROUNDS: u8 = 8;
+/// Brown floodwater lying over a plot (the free world).
+pub const GROUNDS_FLOOD: u8 = 8;
+pub const GROUNDS: u8 = 9;
 
 fn grounds(m: &mut Mesh, k: u8) {
     let gravel = with(rgb(0.50, 0.47, 0.42), mat::BALLAST);
@@ -4551,6 +4553,9 @@ fn grounds(m: &mut Mesh, k: u8) {
             m.block(v(-0.42, 0.0, -0.42), v(0.42, 0.04, 0.42), water);
             m.block(v(-0.02, 0.0, -0.42), v(0.02, 0.06, 0.42), STONE); // the dividing wall
             m.block(v(0.30, 0.05, -0.47), v(0.47, 0.13, -0.36), with(rgb(0.62, 0.36, 0.26), mat::BRICK));
+        }
+        GROUNDS_FLOOD => {
+            m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.035, 0.5), with(rgb(0.30, 0.42, 0.50), mat::WATER));
         }
         GROUNDS_PARKING | GROUNDS_DEAD_LOT => {
             let full = k == GROUNDS_PARKING;

@@ -1,0 +1,485 @@
+//! Special offers, as the tile game's events.rs: a deal the town can take
+//! or turn down. Each comes once, when the town meets its conditions, and
+//! trades a gain now for a cost that often only shows in a later era. And
+//! the news of the crash and the Depression.
+
+use crate::era;
+use crate::game::Game;
+use crate::geom::*;
+use crate::net::Way;
+use crate::plots::Zone;
+use crate::services::{self, Service, Site};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+pub enum OfferKind {
+    SteelWorks,
+    RailYard,
+    StreetcarFranchise,
+    WorldsFair,
+    Asylum,
+    Highway,
+    PublicWorks,
+}
+
+/// An offer on the table: what, where (a landmark's site, or the
+/// highway's line), and the month it was made.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Offer {
+    pub kind: OfferKind,
+    pub site: Option<Site>,
+    pub line: Option<[P; 2]>,
+    pub month: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Offers {
+    /// A streetcar company runs the lines and keeps the fares.
+    pub franchise: bool,
+    pub open: Option<Offer>,
+    pub made: Vec<OfferKind>,
+    pub taken: Vec<OfferKind>,
+    pub fair_until: Option<u32>,
+    pub relief_until: Option<u32>,
+}
+
+/// Months an unanswered offer stays open; a world's fair runs; the
+/// fairground's cleanup.
+pub const OFFER_MONTHS: u32 = 6;
+pub const FAIR_MONTHS: u32 = 18;
+pub const FAIR_CLEANUP: f64 = 4000.0;
+/// Federal relief: jobs for the jobless, the months it runs, the grant a
+/// month and what the town puts up.
+pub const RELIEF_JOBS: u32 = 150;
+pub const RELIEF_MONTHS: u32 = 36;
+pub const RELIEF_GRANT: f64 = 150.0;
+pub const RELIEF_STAKE: f64 = 1500.0;
+/// Streetcar track a franchise lays (units).
+pub const FRANCHISE_TRACK: f32 = 40.0;
+
+impl OfferKind {
+    pub const ALL: [OfferKind; 7] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks];
+
+    pub fn landmark(self) -> Option<Service> {
+        match self {
+            OfferKind::RailYard => Some(Service::RailYard),
+            OfferKind::SteelWorks => Some(Service::SteelWorks),
+            OfferKind::Asylum => Some(Service::Asylum),
+            OfferKind::WorldsFair => Some(Service::Fairground),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            OfferKind::SteelWorks => "A steel company wants to build here",
+            OfferKind::RailYard => "The railway proposes a freight yard",
+            OfferKind::StreetcarFranchise => "A streetcar company seeks a franchise",
+            OfferKind::WorldsFair => "The town could host a world's fair",
+            OfferKind::Asylum => "The state is looking for an asylum site",
+            OfferKind::Highway => "The state will build a highway through town",
+            OfferKind::PublicWorks => "Washington offers public-works relief",
+        }
+    }
+
+    /// (what you get now, what it may cost later)
+    pub fn terms(self) -> (&'static str, &'static str) {
+        match self {
+            OfferKind::SteelWorks => (
+                "A steel works by the railway: 160 jobs and good taxes, at no cost to the town.",
+                "Heavy smoke for 7 units around, and a fire risk for its neighbours that grows with its workforce.",
+            ),
+            OfferKind::RailYard => (
+                "A freight yard by the main line: 60 jobs, and mills nearby ship by rail as if by a depot.",
+                "Once cars arrive (1915) the yard becomes a barrier: land within 2 units loses desirability.",
+            ),
+            OfferKind::StreetcarFranchise => (
+                "The company lays about 40 units of streetcar track along your busiest streets, free, and runs it.",
+                "The company keeps the fares. When cars come it goes bust, and from 1916 the town pays to keep the track.",
+            ),
+            OfferKind::WorldsFair => (
+                "18 months of visitors: $450 a month, new residents, and a lift in desirability for 6 units around.",
+                "A $4,000 cleanup bill when it closes, and a derelict fairground that blights its block until you clear it.",
+            ),
+            OfferKind::Asylum => ("50 steady state jobs and $160 a month from the state, for ever.", "Nobody wants to live next to it: land within 4 units loses a lot of desirability."),
+            OfferKind::Highway => (
+                "A federal highway across the whole map: a wide, fast road, paid for by the state.",
+                "It goes straight through: every building in its path is demolished and its people displaced.",
+            ),
+            OfferKind::PublicWorks => (
+                "For three years federal money employs up to 150 of the town's jobless and pays the town $150 a month.",
+                "The town must put up $1,500 now, and when the programme ends the jobs go with it.",
+            ),
+        }
+    }
+}
+
+impl Game {
+    /// The middle of the town's homes.
+    pub fn town_centre(&self) -> Option<P> {
+        let homes: Vec<P> = self.plots.iter().filter(|p| p.building.is_some_and(|b| b.kind.zone() == Zone::Res)).map(|p| p.centre).collect();
+        (!homes.is_empty()).then(|| mul(homes.iter().fold([0.0, 0.0], |a, &q| add(a, q)), 1.0 / homes.len() as f32))
+    }
+
+    /// Sites a landmark could stand on: beside the town's roads, on open
+    /// land the town owns.
+    pub fn landmark_sites(&self, kind: Service) -> Vec<Site> {
+        let mut out: Vec<Site> = Vec::new();
+        let g = self;
+        for (s, sg) in self.net.segs.iter().enumerate() {
+            if !matches!(sg.way, Way::Street | Way::Avenue | Way::Boulevard | Way::Lane) {
+                continue;
+            }
+            let bz = self.net.bez(s);
+            let l = length(&bz);
+            let n = (l / 1.5).floor() as usize;
+            for i in 1..n.max(1) {
+                let t = i as f32 / n.max(1) as f32;
+                let q = eval(&bz, t);
+                let nrm = left(norm(tangent(&bz, t)));
+                for side in [1.0, -1.0] {
+                    let p = add(q, mul(nrm, side * (sg.way.half() + 0.5 * kind.depth())));
+                    if let Ok((site, _)) = services::place(&g, kind, p)
+                        && out.iter().all(|o| dist(o.centre(), site.centre()) > 1.0)
+                    {
+                        out.push(site);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn homes_near(&self, c: P, r: f32) -> usize {
+        self.plots.iter().filter(|p| dist(p.centre, c) <= r && p.building.is_some_and(|b| b.kind.zone() == Zone::Res)).count()
+    }
+
+    /// Where an offer would go, if its conditions are met now: a site, a
+    /// line, or (for those that need neither) the town centre.
+    pub fn offer_site(&self, k: OfferKind) -> Option<(Option<Site>, Option<[P; 2]>)> {
+        let y = self.year();
+        let pop = self.town.stats.pop;
+        let rail = crate::rail::Rail::new(self);
+        let has_depot = !rail.depots(self).is_empty();
+        let centre = self.town_centre()?;
+        let nearest = |sites: Vec<Site>, far: bool| {
+            sites.into_iter().min_by(|a, b| {
+                let (da, db) = (dist(a.centre(), centre), dist(b.centre(), centre));
+                if far { db.total_cmp(&da) } else { da.total_cmp(&db) }
+            })
+        };
+        let near_rail = |c: P, r: f32| self.net.nearest_on(c, r, |s| s.way == Way::Rail).is_some();
+        let site = |s: Option<Site>| s.map(|s| (Some(s), None));
+        match k {
+            OfferKind::RailYard if y >= 1890 && pop >= 400 && has_depot => site(nearest(self.landmark_sites(Service::RailYard), false)),
+            OfferKind::StreetcarFranchise if (1890..1913).contains(&y) && pop >= 500 && has_depot => {
+                let track: f32 = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s))).sum();
+                (track < 12.0).then_some((None, None))
+            }
+            OfferKind::SteelWorks if y >= 1895 && pop >= 600 && self.ind_jobs() >= 120 => {
+                let big = |c: P| self.services.iter().any(|s| matches!(s.kind, Service::RailYard | Service::SteelWorks) && dist(s.centre(), c) < 4.0);
+                let sites = self.landmark_sites(Service::SteelWorks).into_iter().filter(|s| near_rail(s.centre(), 3.5) && self.homes_near(s.centre(), 3.5) <= 2 && !big(s.centre())).collect();
+                site(nearest(sites, false))
+            }
+            OfferKind::Asylum if y >= 1895 && pop >= 700 => site(nearest(self.landmark_sites(Service::Asylum).into_iter().filter(|s| dist(s.centre(), centre) <= 18.0).collect(), true)),
+            OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => site(nearest(self.landmark_sites(Service::Fairground).into_iter().filter(|s| self.homes_near(s.centre(), 4.5) >= 2).collect(), false)),
+            OfferKind::Highway if y >= 1922 && era::car_share(self.year_f()) >= 0.35 => self.highway_line(centre).map(|l| (None, Some(l))),
+            OfferKind::PublicWorks if y >= 1933 && pop > 0 && self.jobless_share() >= 0.12 => Some((None, None)),
+            _ => None,
+        }
+    }
+
+    fn ind_jobs(&self) -> u32 {
+        self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Ind).map(|b| b.occ as u32).sum()
+    }
+
+    pub fn jobless_share(&self) -> f32 {
+        let s = &self.town.stats;
+        if s.pop == 0 { 0.0 } else { 1.0 - s.employed.min(s.pop) as f32 / s.pop as f32 }
+    }
+
+    /// The state's highway: a straight east-west line across the map
+    /// through the most town, along the existing streets where it can,
+    /// clear of services and buildable.
+    pub fn highway_line(&self, centre: P) -> Option<[P; 2]> {
+        let (x0, x1) = (0.5, crate::SIZE[0] - 0.5);
+        let mut rows: Vec<(f32, [P; 2])> = Vec::new();
+        for i in -24..=24 {
+            let z = centre[1] + i as f32 * 0.5;
+            let line = [[x0, z], [x1, z]];
+            let near = |c: P, r: f32| (c[1] - z).abs() < r;
+            if self.services.iter().any(|s| s.corners.iter().any(|&q| near(q, 0.8)) || near(s.centre(), 1.2)) {
+                continue;
+            }
+            // Streets it crosses (the state follows the town's grid).
+            let along = self.net.segs.iter().enumerate().filter(|(s, g)| g.way.is_road() && {
+                let bz = self.net.bez(*s);
+                (bz[0][1] - z) * (bz[3][1] - z) < 0.0
+            }).count();
+            let built = self.plots.iter().filter(|p| p.building.is_some() && near(p.centre, 1.5)).count();
+            rows.push((3.0 * along as f32 + built as f32, line));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut g = self.clone();
+        g.land.owned.clear();
+        g.money = 1e12;
+        rows.into_iter().take(8).map(|(_, l)| l).find(|l| g.plan_way(&straight(l[0], l[1]), Way::Boulevard, false).0.problem.is_none())
+    }
+
+    /// Monthly: the news of the crash, offers lapsing and coming, the fair
+    /// closing, the franchise failing.
+    pub(crate) fn offers_month(&mut self) {
+        if self.month == ((era::CRASH_YEAR - 1885.0) * 12.0).round() as u32 {
+            self.say("October 1929: the stock market has crashed. Orders dry up, mills cut shifts and fewer families move to town. The Depression has begun.");
+        }
+        if self.month == (1933 - 1885) * 12 {
+            self.say("1933: the bottom of the Depression. Recovery will be slow; keep costs down and people employed.");
+        }
+        if self.offers.relief_until == Some(self.month) {
+            self.say("The federal relief programme has ended; its jobs are gone.");
+        }
+        if let Some(end) = self.offers.fair_until
+            && self.month >= end
+        {
+            self.offers.fair_until = None;
+            self.money -= FAIR_CLEANUP;
+            self.say(&format!("The world's fair has closed. Cleanup costs ${FAIR_CLEANUP:.0}; the empty fairground blights its block until you bulldoze it."));
+        }
+        if self.offers.franchise && self.year() > era::SHIFT_YEAR {
+            self.offers.franchise = false;
+            self.say("The streetcar company has gone bankrupt. The town inherits its track: fares are yours again, and so is the upkeep.");
+        }
+        if let Some(o) = &self.offers.open {
+            if self.month >= o.month + OFFER_MONTHS {
+                let t = o.kind.title();
+                self.say(&format!("Offer lapsed: {t}."));
+                self.offers.open = None;
+            }
+            return;
+        }
+        if self.month % 3 != 0 {
+            return;
+        }
+        for k in OfferKind::ALL {
+            if self.offers.made.contains(&k) {
+                continue;
+            }
+            if let Some((site, line)) = self.offer_site(k) {
+                self.offers.made.push(k);
+                self.offers.open = Some(Offer { kind: k, site, line, month: self.month });
+                self.say(&format!("OFFER: {}. Accept or decline.", k.title()));
+                return;
+            }
+        }
+    }
+
+    /// Accept the open offer.
+    pub fn accept_offer(&mut self) {
+        let Some(o) = self.offers.open.take() else { return };
+        self.offers.taken.push(o.kind);
+        let place = |g: &mut Game, site: Option<Site>| {
+            if let Some(mut s) = site {
+                s.staff = 0;
+                g.plots.retain(|pl| pl.building.is_some() || crate::plots::shared(&pl.poly, &s.corners) <= 0.05);
+                // Built over since the offer: what stands there goes.
+                for pl in g.plots.iter_mut() {
+                    if crate::plots::shared(&pl.poly, &s.corners) > 0.05 {
+                        pl.building = None;
+                        pl.zone = None;
+                    }
+                }
+                g.services.push(s);
+                g.refresh_plots();
+            }
+        };
+        match o.kind {
+            OfferKind::SteelWorks => {
+                place(self, o.site);
+                self.town.housing_demand += Service::SteelWorks.staff() as f32; // the company brings its own workforce
+            }
+            OfferKind::RailYard => {
+                place(self, o.site);
+                self.town.housing_demand += Service::RailYard.staff() as f32;
+            }
+            OfferKind::Asylum => place(self, o.site),
+            OfferKind::WorldsFair => {
+                place(self, o.site);
+                self.offers.fair_until = Some(self.month + FAIR_MONTHS);
+                self.town.housing_demand += 120.0;
+            }
+            OfferKind::StreetcarFranchise => {
+                let n = self.lay_franchise();
+                self.offers.franchise = true;
+                self.say(&format!("The streetcar company laid {n:.0} units of track."));
+            }
+            OfferKind::PublicWorks => {
+                self.money -= RELIEF_STAKE;
+                self.offers.relief_until = Some(self.month + RELIEF_MONTHS);
+            }
+            OfferKind::Highway => {
+                let Some(l) = o.line else { return };
+                let before: u32 = self.population();
+                let built = self.plots.iter().filter(|p| p.building.is_some()).count();
+                let (owned, money) = (std::mem::take(&mut self.land.owned), self.money);
+                let plan = self.build_way(&straight(l[0], l[1]), Way::Boulevard, false);
+                (self.land.owned, self.money) = (owned, money);
+                if let Some(why) = plan.problem {
+                    self.say(&format!("The state couldn't build the highway: {why}."));
+                    return;
+                }
+                let lost = built.saturating_sub(self.plots.iter().filter(|p| p.building.is_some()).count());
+                let displaced = before.saturating_sub(self.population());
+                self.town.housing_demand += displaced as f32;
+                self.say(&format!("The highway is open across the map: {lost} buildings demolished, {displaced} residents displaced."));
+            }
+        }
+        self.say(&format!("Accepted: {}.", o.kind.title()));
+    }
+
+    pub fn decline_offer(&mut self) {
+        if let Some(o) = self.offers.open.take() {
+            self.say(&format!("Declined: {}.", o.kind.title()));
+        }
+    }
+
+    /// The franchise's track: out from the depot along the busiest
+    /// connected streets. Returns the units laid.
+    fn lay_franchise(&mut self) -> f32 {
+        let rail = crate::rail::Rail::new(self);
+        let Some(&(k, _, _)) = rail.depots(self).first() else { return 0.0 };
+        let c = self.services[k].centre();
+        let Some((s0, ..)) = self.net.nearest_on(c, 3.0, |s| s.way.is_road() && s.way != Way::Expressway) else { return 0.0 };
+        let mut heap: Vec<(f32, usize)> = vec![(1e9, s0)];
+        let mut seen = vec![false; self.net.segs.len()];
+        seen[s0] = true;
+        let mut laid = 0.0;
+        while laid < FRANCHISE_TRACK {
+            heap.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, s)) = heap.pop() else { break };
+            if !self.net.segs[s].tram {
+                self.net.segs[s].tram = true;
+                laid += length(&self.net.bez(s));
+            }
+            let (a, b) = (self.net.segs[s].a, self.net.segs[s].b);
+            for (t, g) in self.net.segs.iter().enumerate() {
+                if !seen[t] && g.way.is_road() && g.way != Way::Expressway && (g.a == a || g.a == b || g.b == a || g.b == b) {
+                    seen[t] = true;
+                    heap.push((g.vol + 0.5, t));
+                }
+            }
+        }
+        laid
+    }
+
+    /// What the landmarks earn the town a month.
+    pub fn relief_grant(&self) -> f64 {
+        if self.offers.relief_until.is_some_and(|m| self.month < m) { RELIEF_GRANT } else { 0.0 }
+    }
+
+    pub fn landmark_income(&self) -> f64 {
+        self.relief_grant()
+            + self
+                .services
+                .iter()
+                .map(|s| match s.kind {
+                    Service::SteelWorks => s.staff as f64 * 0.3,
+                    Service::RailYard => s.staff as f64 * 0.2,
+                    Service::Asylum => 160.0,
+                    Service::Fairground if self.offers.fair_until.is_some() => 450.0,
+                    _ => 0.0,
+                })
+                .sum::<f64>()
+    }
+
+    /// Desirability landmarks add or take away around c.
+    pub fn landmark_desir(&self, c: P) -> f32 {
+        let era2 = self.year() >= era::SHIFT_YEAR;
+        let fair = self.offers.fair_until.is_some();
+        let mut d = 0.0;
+        for s in &self.services {
+            let (r, amount) = match s.kind {
+                Service::RailYard if era2 => (2.0, -0.15),
+                Service::Fairground if fair => (6.0, 0.12),
+                Service::Fairground => (3.0, -0.12),
+                Service::Asylum => (4.0, -0.25),
+                _ => continue,
+            };
+            let dd = (dist(s.centre(), c) - 0.5 * s.kind.depth()).max(0.0);
+            if dd <= r {
+                d += amount * (1.0 - dd / (r + 1.0));
+            }
+        }
+        d
+    }
+
+    /// Relief work: up to 150 of the jobless (most first) on public works
+    /// while the programme runs. Returns how many.
+    pub(crate) fn relief_jobs(&mut self) -> u32 {
+        if !self.offers.relief_until.is_some_and(|m| self.month < m) {
+            return 0;
+        }
+        let mut left = RELIEF_JOBS;
+        for p in self.plots.iter_mut() {
+            if left == 0 {
+                break;
+            }
+            let Some(b) = p.building else { continue };
+            if b.kind.zone() != Zone::Res {
+                continue;
+            }
+            let k = (b.occ.saturating_sub(p.st.employed) as u32).min(left);
+            p.st.employed += k as u16;
+            left -= k;
+        }
+        RELIEF_JOBS - left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plots::{BKind, Building};
+
+    #[test]
+    fn an_asylum_offer_brings_state_money_and_blight() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.year_set(1900);
+        g.build_way(&straight([x, y], [x + 20.0, y]), Way::Street, false);
+        for k in 0..g.plots.len() / 2 {
+            g.plots[k].zone = Some(Zone::Res);
+            let mut b = Building::new(BKind::Cottage, 0);
+            b.occ = 6;
+            g.plots[k].building = Some(b);
+        }
+        g.town.stats.pop = 800;
+        let (site, _) = g.offer_site(OfferKind::Asylum).expect("an asylum site");
+        g.offers.open = Some(Offer { kind: OfferKind::Asylum, site, line: None, month: g.month });
+        let before = g.landmark_income();
+        g.accept_offer();
+        assert!(g.services.iter().any(|s| s.kind == Service::Asylum));
+        assert!(g.landmark_income() >= before + 160.0);
+        let a = g.services.iter().find(|s| s.kind == Service::Asylum).unwrap().centre();
+        assert!(g.landmark_desir(add(a, [1.5, 0.0])) < -0.1);
+        assert!(g.offers.taken.contains(&OfferKind::Asylum));
+    }
+
+    #[test]
+    fn the_state_highway_cuts_across_the_map() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 20.0, y]), Way::Street, false);
+        for p in g.plots.iter_mut() {
+            p.zone = Some(Zone::Res);
+            p.building = Some(Building::new(BKind::Cottage, 0));
+        }
+        g.year_set(1925);
+        let line = g.highway_line(g.town_centre().unwrap()).expect("a line");
+        let money = g.money;
+        g.offers.open = Some(Offer { kind: OfferKind::Highway, site: None, line: Some(line), month: g.month });
+        g.accept_offer();
+        assert_eq!(g.money, money, "the state pays");
+        assert!(g.net.segs.iter().filter(|s| s.way == Way::Boulevard).map(|s| (g.net.nodes[s.a].p[0] - g.net.nodes[s.b].p[0]).abs()).sum::<f32>() > 100.0);
+    }
+}

@@ -1,0 +1,72 @@
+//! Era Shift's free world (stage 3): continuous ground and water, and later
+//! spline networks and polygon plots. Nothing here is a tile.
+
+pub mod era;
+pub mod game;
+pub mod geom;
+pub mod ground;
+pub mod hazards;
+pub mod mapgen;
+pub mod net;
+pub mod plots;
+pub mod farms;
+pub mod finance;
+pub mod records;
+pub mod events;
+pub mod land;
+pub mod modern;
+pub mod malls;
+pub mod wear;
+pub mod rail;
+pub mod utilities;
+pub mod route;
+pub mod save;
+pub mod saves;
+pub mod services;
+pub mod sim;
+pub mod water;
+
+use geom::P;
+
+/// The map's extent, in world units (an old tile was one unit).
+pub const SIZE: P = [128.0, 128.0];
+/// The valley in the middle of the map where a town starts, and its size.
+pub const OX: f32 = 32.0;
+pub const OY: f32 = 32.0;
+pub const VW: f32 = 64.0;
+pub const VH: f32 = 64.0;
+
+/// What kind of valley a seed produced (for the welcome message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MapSummary {
+    pub coast_north: bool,
+    pub river: bool,
+    pub lakes: u8,
+}
+
+/// The land a game is played on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Map {
+    pub seed: u64,
+    pub ground: ground::Ground,
+    pub water: water::Water,
+    /// Where the railway and the road in from the edge run (laid as
+    /// networks from milestone B).
+    pub rail: Vec<P>,
+    pub road: Vec<P>,
+    pub summary: MapSummary,
+}
+
+impl Map {
+    pub fn new(seed: u64) -> Map {
+        mapgen::generate(seed)
+    }
+
+    pub fn height(&self, p: P) -> f32 {
+        self.ground.height(p)
+    }
+
+    pub fn wet(&self, p: P) -> bool {
+        water::wet(&self.ground, p)
+    }
+}

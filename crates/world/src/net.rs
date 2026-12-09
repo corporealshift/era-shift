@@ -1,0 +1,1076 @@
+//! Roads and railways: one graph of nodes and cubic segments. A segment
+//! is a way (a road of some type, or a railway) built in some year; a node
+//! may stand above the ground (a raised road's deck). Where ways cross at
+//! grade they meet at a node: a junction of roads, a level crossing of a
+//! road and a railway. A raised way passes over without meeting.
+//!
+//! Heights come from each segment's profile: on the ground it follows the
+//! land (filling dips to a gentle grade), over water it is a bridge, and
+//! between raised nodes it is a deck on piers.
+
+use crate::geom::*;
+use crate::water::{WATER_LEVEL, wet};
+use crate::Map;
+
+/// What a segment is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Way {
+    /// A dirt country lane, one lane each way.
+    Lane,
+    /// A town street with sidewalks, one lane each way.
+    Street,
+    /// Two lanes each way.
+    Avenue,
+    /// Two lanes each way either side of a planted median.
+    Boulevard,
+    /// Two fast lanes each way, no sidewalks, no frontage.
+    Expressway,
+    Rail,
+}
+
+impl Way {
+    pub const ALL: [Way; 6] = [Way::Lane, Way::Street, Way::Avenue, Way::Boulevard, Way::Expressway, Way::Rail];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Way::Lane => "Country lane",
+            Way::Street => "Street",
+            Way::Avenue => "Avenue",
+            Way::Boulevard => "Boulevard",
+            Way::Expressway => "Expressway",
+            Way::Rail => "Railway",
+        }
+    }
+
+    pub fn is_road(self) -> bool {
+        self != Way::Rail
+    }
+
+    /// Half the way's width, sidewalks included.
+    pub fn half(self) -> f32 {
+        match self {
+            Way::Lane => 0.32,
+            Way::Street => 0.5,
+            Way::Avenue => 0.72,
+            Way::Boulevard => 0.95,
+            Way::Expressway => 0.8,
+            Way::Rail => 0.3,
+        }
+    }
+
+    /// Sidewalk width each side (none on lanes, expressways and rails).
+    pub fn sidewalk(self) -> f32 {
+        match self {
+            Way::Street => 0.1,
+            Way::Avenue | Way::Boulevard => 0.12,
+            _ => 0.0,
+        }
+    }
+
+    /// Width of the median between the two directions.
+    pub fn median(self) -> f32 {
+        match self {
+            Way::Boulevard => 0.26,
+            Way::Expressway => 0.08,
+            _ => 0.0,
+        }
+    }
+
+    /// Lanes each way.
+    pub fn lanes(self) -> usize {
+        match self {
+            Way::Avenue | Way::Boulevard | Way::Expressway => 2,
+            _ => 1,
+        }
+    }
+
+    /// The offset of lane k (0 innermost) from the centre line, on the
+    /// right of the direction of travel.
+    pub fn lane_offset(self, k: usize) -> f32 {
+        let road = self.half() - self.sidewalk() - self.median() * 0.5;
+        let w = road / self.lanes() as f32;
+        self.median() * 0.5 + w * (k as f32 + 0.5)
+    }
+
+    /// Top speed, units per second of game time.
+    pub fn speed(self) -> f32 {
+        match self {
+            Way::Lane => 0.6,
+            Way::Street => 1.0,
+            Way::Avenue => 1.2,
+            Way::Boulevard => 1.3,
+            Way::Expressway => 2.2,
+            Way::Rail => 2.0,
+        }
+    }
+
+    /// The first year it can be built.
+    pub fn from_year(self) -> i32 {
+        match self {
+            Way::Lane | Way::Street | Way::Rail => 1885,
+            Way::Avenue => 1900,
+            Way::Boulevard => 1910,
+            Way::Expressway => 1950,
+        }
+    }
+
+    /// Price per unit of length on the ground, in 1885 dollars (the tile
+    /// game charged $40 a road tile, $80 a rail tile).
+    pub fn cost(self) -> f64 {
+        match self {
+            Way::Lane => 25.0,
+            Way::Street => 40.0,
+            Way::Avenue => 80.0,
+            Way::Boulevard => 120.0,
+            Way::Expressway => 220.0,
+            Way::Rail => 80.0,
+        }
+    }
+
+    /// The tightest bend allowed (radius, in units). Early roads, laid by
+    /// survey chain and horse, are held to gentler bends; fast ways always
+    /// need wide ones.
+    pub fn min_radius(self, year: i32) -> f32 {
+        let base = match self {
+            Way::Lane => 0.6,
+            Way::Street => 0.8,
+            Way::Avenue => 1.4,
+            Way::Boulevard => 2.0,
+            Way::Expressway => 6.0,
+            Way::Rail => 4.0,
+        };
+        let era = if year < 1900 {
+            1.6
+        } else if year < 1930 {
+            1.3
+        } else {
+            1.0
+        };
+        base * era
+    }
+}
+
+/// Prices rise over the years: a dollar of 1885 buys less road later.
+pub fn price_index(year: i32) -> f64 {
+    1.0 + 0.012 * (year - 1885).max(0) as f64
+}
+
+/// Extra per unit of length over water, and on a raised deck.
+pub const BRIDGE_EXTRA: f64 = 300.0;
+pub const DECK_EXTRA: f64 = 150.0;
+/// How high a raised way stands, and the clearance of a bridge over water.
+pub const DECK_HEIGHT: f32 = 1.0;
+pub const CLEARANCE: f32 = 0.22;
+/// The steepest a way may climb (rise per unit).
+pub const MAX_GRADE: f32 = 0.14;
+/// Snapping and joining distance.
+pub const EPS: f32 = 0.05;
+const MIN_SEG: f32 = 0.2;
+/// Spacing of a profile's samples.
+pub const PROFILE_STEP: f32 = 0.25;
+/// Rounded kerb radius at junctions.
+pub const CORNER_R: f32 = 0.18;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Node {
+    pub p: P,
+    /// Height above the ground (0: on it).
+    pub elev: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Seg {
+    pub a: usize,
+    pub b: usize,
+    /// The curve's two inner control points.
+    pub c: [P; 2],
+    pub way: Way,
+    /// The year it was built (its surface and bridge style go by it).
+    pub built: i32,
+    /// Car trips along it a month (commuters and trucks), smoothed.
+    #[serde(default)]
+    pub vol: f32,
+    /// Laid with the map (the railway, the way in): kept up by the county
+    /// and the railway company, not the town.
+    #[serde(default)]
+    pub county: bool,
+    /// Streetcar track laid along it, and how many ride it a month.
+    #[serde(default)]
+    pub tram: bool,
+    #[serde(default)]
+    pub riders: f32,
+    /// A sewer runs under it.
+    #[serde(default)]
+    pub sewer: bool,
+    /// Paved since it was built (modern::DIRT, SETTS or ASPHALT).
+    #[serde(default)]
+    pub paved: u8,
+    /// Wear, 0 (sound) to 1 (potholes and ruts).
+    #[serde(default)]
+    pub wear: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Net {
+    pub nodes: Vec<Node>,
+    pub segs: Vec<Seg>,
+}
+
+/// One end of a segment, at a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct End {
+    pub seg: usize,
+    /// The segment's start (node `a`) rather than its end.
+    pub at_a: bool,
+}
+
+/// Where a way leaves a junction.
+#[derive(Clone, Copy, Debug)]
+pub struct Mouth {
+    pub end: End,
+    pub way: Way,
+    /// Direction it leaves the node in (unit).
+    pub dir: P,
+    /// How far along it the junction reaches, and the parameter there.
+    pub trim: f32,
+    pub t: f32,
+    /// The centre of the way there, and its direction away from the node.
+    pub at: P,
+    pub along: P,
+}
+
+impl Mouth {
+    pub fn half(&self) -> f32 {
+        self.way.half()
+    }
+
+    /// The way's edge at the mouth, `h` from the centre, on its left (as
+    /// it leaves the node) or its right.
+    pub fn edge(&self, h: f32, on_left: bool) -> P {
+        add(self.at, mul(if on_left { left(self.along) } else { right(self.along) }, h))
+    }
+}
+
+/// The roads (or the railways) meeting at a node.
+#[derive(Clone, Debug)]
+pub struct Junction {
+    pub node: usize,
+    pub p: P,
+    /// Anticlockwise.
+    pub mouths: Vec<Mouth>,
+}
+
+/// Which way a vehicle turns going through a junction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Straight,
+    Left,
+    Right,
+    /// Back the way it came (only at a dead end).
+    Back,
+}
+
+/// A way through a junction: in along one segment, out along another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Link {
+    pub node: usize,
+    pub from: End,
+    pub to: End,
+    pub turn: Turn,
+}
+
+/// Where the way's bed is at a point along it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bed {
+    /// On the ground (or an embankment raised from it).
+    Ground,
+    /// Over water.
+    Bridge,
+    /// On a raised deck well above the land.
+    Deck,
+}
+
+/// A point along a segment's profile.
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub t: f32,
+    pub p: P,
+    /// Distance along the segment.
+    pub s: f32,
+    /// The way's height there, and the land's.
+    pub y: f32,
+    pub ground: f32,
+    pub bed: Bed,
+}
+
+impl Net {
+    pub fn bez(&self, s: usize) -> Bez {
+        let g = &self.segs[s];
+        [self.nodes[g.a].p, g.c[0], g.c[1], self.nodes[g.b].p]
+    }
+
+    pub fn ends(&self, n: usize) -> Vec<End> {
+        let mut v = Vec::new();
+        for (s, g) in self.segs.iter().enumerate() {
+            if g.a == n {
+                v.push(End { seg: s, at_a: true });
+            }
+            if g.b == n {
+                v.push(End { seg: s, at_a: false });
+            }
+        }
+        v
+    }
+
+    /// The node at the other end of segment s from node n.
+    pub fn other_node(&self, s: usize, n: usize) -> usize {
+        if self.segs[s].a == n { self.segs[s].b } else { self.segs[s].a }
+    }
+
+    pub fn other(&self, e: End) -> usize {
+        if e.at_a { self.segs[e.seg].b } else { self.segs[e.seg].a }
+    }
+
+    pub fn node_of(&self, e: End) -> usize {
+        if e.at_a { self.segs[e.seg].a } else { self.segs[e.seg].b }
+    }
+
+    /// The direction a segment leaves its node in, at that end.
+    pub fn dir_from(&self, e: End) -> P {
+        let b = self.bez(e.seg);
+        if e.at_a { tangent(&b, 0.0) } else { mul(tangent(&b, 1.0), -1.0) }
+    }
+
+    pub fn raised(&self, s: usize) -> bool {
+        let g = &self.segs[s];
+        self.nodes[g.a].elev > 0.0 || self.nodes[g.b].elev > 0.0
+    }
+
+    /// The nearest node with a way within r that `ok` accepts.
+    pub fn nearest_node(&self, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<usize> {
+        let mut used = vec![false; self.nodes.len()];
+        for g in self.segs.iter().filter(|g| ok(g)) {
+            used[g.a] = true;
+            used[g.b] = true;
+        }
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(n, q)| used[*n] && dist(q.p, p) <= r)
+            .min_by(|a, b| dist(a.1.p, p).total_cmp(&dist(b.1.p, p)))
+            .map(|(n, _)| n)
+    }
+
+    /// The nearest point on any way `ok` accepts, within r: (segment,
+    /// parameter, point, distance).
+    pub fn nearest_on(&self, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<(usize, f32, P, f32)> {
+        let mut best: Option<(usize, f32, P, f32)> = None;
+        for s in 0..self.segs.len() {
+            if !ok(&self.segs[s]) {
+                continue;
+            }
+            let b = self.bez(s);
+            if !near_box(&b, p, r) {
+                continue;
+            }
+            let sm = samples(&b);
+            for w in sm.windows(2) {
+                let (q, f) = closest_on(w[0].1, w[1].1, p);
+                let d = dist(q, p);
+                if d <= r && best.is_none_or(|bb| d < bb.3) {
+                    best = Some((s, w[0].0 + (w[1].0 - w[0].0) * f, q, d));
+                }
+            }
+        }
+        best
+    }
+
+    fn new_node(&mut self, p: P, elev: f32) -> usize {
+        self.nodes.push(Node { p, elev });
+        self.nodes.len() - 1
+    }
+
+    /// Split a segment at t; returns the new node between the halves (at
+    /// the height between its ends').
+    pub fn split_seg(&mut self, s: usize, t: f32) -> usize {
+        let b = self.bez(s);
+        let (l, r) = split(&b, t);
+        let g = self.segs[s];
+        let elev = self.nodes[g.a].elev + (self.nodes[g.b].elev - self.nodes[g.a].elev) * t;
+        let n = self.new_node(l[3], elev);
+        self.segs[s] = Seg { b: n, c: [l[1], l[2]], ..g };
+        self.segs.push(Seg { a: n, b: g.b, c: [r[1], r[2]], ..g });
+        n
+    }
+
+    /// The node at p for a way of `way` at height `elev`: an existing node
+    /// of a way at that height within `EPS`, a split in one passing within
+    /// `EPS`, or a new node.
+    pub fn attach(&mut self, p: P, way: Way, elev: f32) -> usize {
+        let same_level = |n: &Node| (n.elev - elev).abs() < 0.05;
+        let joins = |g: &Seg| g.way.is_road() == way.is_road() || elev == 0.0;
+        let nodes = self.nodes.clone();
+        if let Some(n) = self.nearest_node(p, EPS, |g| joins(g) && (same_level(&nodes[g.a]) || same_level(&nodes[g.b]))) {
+            if same_level(&self.nodes[n]) {
+                return n;
+            }
+        }
+        let flat_enough = |g: &Seg| joins(g) && same_level(&nodes[g.a]) && same_level(&nodes[g.b]);
+        if let Some((s, t, _, _)) = self.nearest_on(p, EPS, flat_enough) {
+            let l = length(&self.bez(s));
+            if t * l < EPS {
+                return self.segs[s].a;
+            }
+            if (1.0 - t) * l < EPS {
+                return self.segs[s].b;
+            }
+            return self.split_seg(s, t);
+        }
+        self.new_node(p, elev)
+    }
+
+    /// Add one segment between two nodes along a curve whose ends are
+    /// moved onto the nodes. No crossings are looked for.
+    fn push_seg(&mut self, a: usize, b: usize, mut c: Bez, way: Way, built: i32) -> Option<usize> {
+        if a == b {
+            return None;
+        }
+        let (pa, pb) = (self.nodes[a].p, self.nodes[b].p);
+        let (da, db) = (sub(pa, c[0]), sub(pb, c[3]));
+        c[0] = pa;
+        c[1] = add(c[1], da);
+        c[2] = add(c[2], db);
+        c[3] = pb;
+        if length(&c) < MIN_SEG * 0.5 {
+            return None;
+        }
+        if self.segs.iter().any(|g| {
+            (g.a == a && g.b == b && dist(g.c[0], c[1]) < 0.1 && dist(g.c[1], c[2]) < 0.1)
+                || (g.a == b && g.b == a && dist(g.c[0], c[2]) < 0.1 && dist(g.c[1], c[1]) < 0.1)
+        }) {
+            return None;
+        }
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0 });
+        Some(self.segs.len() - 1)
+    }
+
+    /// Add a way along a curve, from height `elev.0` above the ground to
+    /// `elev.1`. Its ends join ways they touch at the same height; where it
+    /// crosses a way at grade (both on the ground) they meet at a node.
+    /// Returns the new segments.
+    pub fn add_way(&mut self, b: Bez, way: Way, elev: (f32, f32), built: i32) -> Vec<usize> {
+        let mut out = Vec::new();
+        if length(&b) < MIN_SEG {
+            return out;
+        }
+        let mut start = self.attach(b[0], way, elev.0);
+        let mut rest = b;
+        rest[1] = add(rest[1], sub(self.nodes[start].p, rest[0]));
+        rest[0] = self.nodes[start].p;
+        let end_p = b[3];
+        let on_ground = elev.0 == 0.0 && elev.1 == 0.0;
+        if on_ground {
+            // (A way laid along another finds it again after every split:
+            // plan_way refuses those, and this stops any other runaway.)
+            for _ in 0..400 {
+                let mut first: Option<(f32, usize, f32)> = None;
+                let rest_len = length(&rest);
+                for s in 0..self.segs.len() {
+                    if self.raised(s) {
+                        continue;
+                    }
+                    let sb = self.bez(s);
+                    for (tn, to) in crossings(&rest, &sb) {
+                        if tn * rest_len < EPS * 2.0 || (1.0 - tn) * rest_len < EPS * 2.0 {
+                            continue;
+                        }
+                        if first.is_none_or(|f| tn < f.0) {
+                            first = Some((tn, s, to));
+                        }
+                    }
+                }
+                let Some((tn, s, to)) = first else { break };
+                let sl = length(&self.bez(s));
+                let n = if to * sl < EPS * 3.0 {
+                    self.segs[s].a
+                } else if (1.0 - to) * sl < EPS * 3.0 {
+                    self.segs[s].b
+                } else {
+                    self.split_seg(s, to)
+                };
+                let (l, r) = split(&rest, tn);
+                if let Some(k) = self.push_seg(start, n, l, way, built) {
+                    out.push(k);
+                }
+                start = n;
+                rest = r;
+                rest[1] = add(rest[1], sub(self.nodes[n].p, rest[0]));
+                rest[0] = self.nodes[n].p;
+            }
+        }
+        let end = self.attach(end_p, way, elev.1);
+        if let Some(k) = self.push_seg(start, end, rest, way, built) {
+            out.push(k);
+        }
+        out
+    }
+
+    /// Take a segment away, and any node left with no way.
+    pub fn remove_seg(&mut self, s: usize) {
+        self.segs.remove(s);
+        self.compact();
+        self.merge_through();
+    }
+
+    /// Drop nodes no segment uses, renumbering the rest.
+    pub fn compact(&mut self) {
+        let mut used = vec![false; self.nodes.len()];
+        for g in &self.segs {
+            used[g.a] = true;
+            used[g.b] = true;
+        }
+        let mut map = vec![usize::MAX; self.nodes.len()];
+        let mut nodes = Vec::new();
+        for (n, node) in self.nodes.iter().enumerate() {
+            if used[n] {
+                map[n] = nodes.len();
+                nodes.push(*node);
+            }
+        }
+        for g in self.segs.iter_mut() {
+            g.a = map[g.a];
+            g.b = map[g.b];
+        }
+        self.nodes = nodes;
+    }
+
+    /// Whether a node just joins two pieces of one way running on
+    /// smoothly (no junction, no corner).
+    pub fn through(&self, n: usize) -> bool {
+        let e = self.ends(n);
+        e.len() == 2
+            && self.segs[e[0].seg].way == self.segs[e[1].seg].way
+            && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.985
+    }
+
+    /// Whether a node joins two pieces of one way running on without a
+    /// real corner (one street for its plots).
+    pub fn smooth(&self, n: usize) -> bool {
+        let e = self.ends(n);
+        e.len() == 2 && self.segs[e[0].seg].way == self.segs[e[1].seg].way && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.9
+    }
+
+    /// Whether a segment has plots along it: roads on the ground that
+    /// aren't expressways.
+    pub fn fronted(&self, s: usize) -> bool {
+        let w = self.segs[s].way;
+        w.is_road() && w != Way::Expressway && !self.raised(s)
+    }
+
+    /// Ways at grade meeting at a node (what a street's end butts into).
+    pub fn grade_degree(&self, n: usize) -> usize {
+        self.ends(n).iter().filter(|e| !self.raised(e.seg)).count()
+    }
+
+    /// Streets: runs of fronted segments joined end to end through
+    /// `through` nodes. Each is its segments, its points in order
+    /// (sampled), and its end nodes.
+    pub fn streets(&self) -> Vec<(Vec<usize>, Vec<P>, usize, usize)> {
+        let mut done: Vec<bool> = (0..self.segs.len()).map(|s| !self.fronted(s)).collect();
+        let mut out = Vec::new();
+        for s0 in 0..self.segs.len() {
+            if done[s0] {
+                continue;
+            }
+            done[s0] = true;
+            let mut start = (s0, true);
+            let mut node = self.segs[s0].a;
+            let mut guard = 0;
+            while self.smooth(node) && guard < self.segs.len() {
+                guard += 1;
+                let Some(e) = self.ends(node).into_iter().find(|e| e.seg != start.0) else { break };
+                if e.seg == s0 || done[e.seg] {
+                    break;
+                }
+                done[e.seg] = true;
+                start = (e.seg, !e.at_a);
+                node = self.other(e);
+            }
+            let first_node = node;
+            let mut segs = Vec::new();
+            let mut pts: Vec<P> = Vec::new();
+            let (mut cur, mut fwd) = start;
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                done[cur] = true;
+                segs.push(cur);
+                let mut sm: Vec<P> = samples(&self.bez(cur)).into_iter().map(|(_, p)| p).collect();
+                if !fwd {
+                    sm.reverse();
+                }
+                if !pts.is_empty() {
+                    sm.remove(0);
+                }
+                pts.extend(sm);
+                let end = if fwd { self.segs[cur].b } else { self.segs[cur].a };
+                let next = if self.smooth(end) { self.ends(end).into_iter().find(|e| e.seg != cur) } else { None };
+                match next {
+                    Some(e) if !segs.contains(&e.seg) && self.fronted(e.seg) && guard <= self.segs.len() => {
+                        cur = e.seg;
+                        fwd = e.at_a;
+                    }
+                    _ => {
+                        out.push((segs, pts, first_node, end));
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Join two straight pieces of one way wherever a node does nothing
+    /// but split them (left behind when a crossing way is removed).
+    pub fn merge_through(&mut self) {
+        loop {
+            let mut merged = false;
+            for n in 0..self.nodes.len() {
+                if !self.through(n) {
+                    continue;
+                }
+                let e = self.ends(n);
+                let (b1, b2) = (self.bez(e[0].seg), self.bez(e[1].seg));
+                let is_straight = |b: &Bez| {
+                    let d = norm(sub(b[3], b[0]));
+                    [b[1], b[2]].iter().all(|c| cross(sub(*c, b[0]), d).abs() < 1e-3)
+                };
+                let (x, y) = (self.other(e[0]), self.other(e[1]));
+                if !is_straight(&b1) || !is_straight(&b2) || x == y {
+                    continue;
+                }
+                let (px, py, pn) = (self.nodes[x].p, self.nodes[y].p, self.nodes[n].p);
+                if cross(sub(pn, px), norm(sub(py, px))).abs() > 1e-3 {
+                    continue;
+                }
+                let g = self.segs[e[0].seg];
+                let built = g.built.min(self.segs[e[1].seg].built);
+                let paved = g.paved.min(self.segs[e[1].seg].paved);
+                let wear = g.wear.max(self.segs[e[1].seg].wear);
+                let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
+                self.segs.remove(s1);
+                self.segs.remove(s2);
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved, wear });
+                merged = true;
+                break;
+            }
+            if !merged {
+                break;
+            }
+        }
+        self.compact();
+    }
+
+    /// The junction of the roads (or the railways) at a node: the ways
+    /// that meet there and how far each is cut back for the junction's
+    /// rounded kerbs.
+    pub fn junction(&self, n: usize, rail: bool) -> Junction {
+        let p = self.nodes[n].p;
+        let mut ends: Vec<(f32, End, P)> = self
+            .ends(n)
+            .into_iter()
+            .filter(|e| (self.segs[e.seg].way == Way::Rail) == rail)
+            .map(|e| {
+                let d = self.dir_from(e);
+                (d[1].atan2(d[0]), e, d)
+            })
+            .collect();
+        ends.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let k = ends.len();
+        let mut trim = vec![0.0f32; k];
+        if k >= 2 && !rail {
+            for i in 0..k {
+                let j = (i + 1) % k;
+                let (hi, hj) = (self.segs[ends[i].1.seg].way.half(), self.segs[ends[j].1.seg].way.half());
+                if let Some((s, u)) = gap_corner(p, ends[i].2, hi, ends[j].2, hj)
+                    && s > 0.0
+                    && u > 0.0
+                {
+                    trim[i] = trim[i].max(s + CORNER_R);
+                    trim[j] = trim[j].max(u + CORNER_R);
+                }
+            }
+        }
+        let mouths = ends
+            .iter()
+            .zip(trim)
+            .map(|(&(_, e, d), tr)| {
+                let b = self.bez(e.seg);
+                let l = length(&b);
+                let tr = tr.min(l * 0.45);
+                let t = param_at(&b, tr, !e.at_a);
+                let tan = tangent(&b, t);
+                Mouth { end: e, way: self.segs[e.seg].way, dir: d, trim: tr, t, at: eval(&b, t), along: if e.at_a { tan } else { mul(tan, -1.0) } }
+            })
+            .collect();
+        Junction { node: n, p, mouths }
+    }
+
+    /// Every road junction, and every segment's span between the junctions
+    /// at its ends: (t at a, t at b).
+    pub fn spans(&self) -> (Vec<Junction>, Vec<(f32, f32)>) {
+        let js: Vec<Junction> = (0..self.nodes.len()).map(|n| self.junction(n, false)).collect();
+        let mut sp = vec![(0.0, 1.0); self.segs.len()];
+        for j in &js {
+            for m in &j.mouths {
+                if m.end.at_a {
+                    sp[m.end.seg].0 = m.t;
+                } else {
+                    sp[m.end.seg].1 = m.t;
+                }
+            }
+        }
+        (js, sp)
+    }
+
+    /// The ways on from arriving along `from` at its node: other ways of
+    /// the same mode, or back where there are none. Trains don't turn
+    /// sharply.
+    pub fn links_from(&self, from: End) -> Vec<Link> {
+        let n = self.node_of(from);
+        let rail = self.segs[from.seg].way == Way::Rail;
+        let ends: Vec<End> = self.ends(n).into_iter().filter(|e| (self.segs[e.seg].way == Way::Rail) == rail).collect();
+        let heading = mul(self.dir_from(from), -1.0);
+        let mut v = Vec::new();
+        for &to in &ends {
+            if to == from {
+                continue;
+            }
+            let out = self.dir_from(to);
+            let d = dot(heading, out);
+            if rail && d < 0.7 {
+                continue;
+            }
+            let turn = if d > 0.5f32.sqrt() {
+                Turn::Straight
+            } else if cross(heading, out) > 0.0 {
+                Turn::Right
+            } else {
+                Turn::Left
+            };
+            v.push(Link { node: n, from, to, turn });
+        }
+        if v.is_empty() {
+            v.push(Link { node: n, from, to: from, turn: Turn::Back });
+        }
+        v
+    }
+
+    /// The height of a node's way: on the ground (or just clear of the
+    /// water), plus its height above it.
+    pub fn node_y(&self, map: &Map, n: usize) -> f32 {
+        let node = &self.nodes[n];
+        let g = map.height(node.p);
+        let base = if wet(&map.ground, node.p) { WATER_LEVEL + CLEARANCE } else { g };
+        base + node.elev
+    }
+
+    /// A segment's profile: points every `PROFILE_STEP` with the way's
+    /// height and bed.
+    pub fn profile(&self, map: &Map, s: usize) -> Vec<Sample> {
+        let b = self.bez(s);
+        let g = self.segs[s];
+        let l = length(&b);
+        let n = ((l / PROFILE_STEP).ceil() as usize).max(1);
+        let (ya, yb) = (self.node_y(map, g.a), self.node_y(map, g.b));
+        let raised = self.raised(s);
+        let mut out: Vec<Sample> = Vec::with_capacity(n + 1);
+        let mut acc = 0.0;
+        let mut prev = b[0];
+        for k in 0..=n {
+            let t = param_at(&b, l * k as f32 / n as f32, false);
+            let p = eval(&b, t);
+            acc += dist(prev, p);
+            prev = p;
+            let ground = map.height(p);
+            let water = wet(&map.ground, p);
+            let y = if raised {
+                let f = k as f32 / n as f32;
+                ya + (yb - ya) * f
+            } else if water {
+                WATER_LEVEL + CLEARANCE
+            } else {
+                ground
+            };
+            let y = if water { y.max(WATER_LEVEL + CLEARANCE) } else { y };
+            out.push(Sample { t, p, s: acc, y, ground, bed: Bed::Ground });
+        }
+        out[0].y = ya;
+        out[n].y = yb;
+        // Gentle grades: fill dips and ramp up to bridges (never cut).
+        if !raised {
+            for _ in 0..2 {
+                for k in 1..=n {
+                    let ds = out[k].s - out[k - 1].s;
+                    out[k].y = out[k].y.max(out[k - 1].y - MAX_GRADE * ds);
+                }
+                for k in (0..n).rev() {
+                    let ds = out[k + 1].s - out[k].s;
+                    out[k].y = out[k].y.max(out[k + 1].y - MAX_GRADE * ds);
+                }
+            }
+        }
+        for smp in out.iter_mut() {
+            smp.bed = if wet(&map.ground, smp.p) {
+                Bed::Bridge
+            } else if smp.y - smp.ground > 0.35 && raised {
+                Bed::Deck
+            } else {
+                Bed::Ground
+            };
+        }
+        out
+    }
+
+    /// The way's height at parameter t of segment s.
+    pub fn height_at(&self, map: &Map, s: usize, t: f32) -> f32 {
+        let pr = self.profile(map, s);
+        let k = pr.partition_point(|q| q.t < t);
+        if k == 0 {
+            return pr[0].y;
+        }
+        if k >= pr.len() {
+            return pr[pr.len() - 1].y;
+        }
+        let (a, b) = (pr[k - 1], pr[k]);
+        let f = if b.t > a.t { (t - a.t) / (b.t - a.t) } else { 0.0 };
+        a.y + (b.y - a.y) * f
+    }
+}
+
+/// The corner between two ways leaving p in directions d1 then d2
+/// (anticlockwise), h1 and h2 wide each side: where d1's left edge meets
+/// d2's right edge, as distances along each. None if they run parallel.
+pub fn gap_corner(p: P, d1: P, h1: f32, d2: P, h2: f32) -> Option<(f32, f32)> {
+    let a = add(p, mul(left(d1), h1));
+    let b = add(p, mul(right(d2), h2));
+    let c = cross(d1, d2);
+    if c.abs() < 0.03 {
+        return None;
+    }
+    let ba = sub(b, a);
+    Some((cross(ba, d2) / c, cross(ba, d1) / c))
+}
+
+pub fn corner_point(p: P, d1: P, h1: f32, d2: P, h2: f32) -> Option<P> {
+    gap_corner(p, d1, h1, d2, h2).map(|(s, _)| add(add(p, mul(left(d1), h1)), mul(d1, s)))
+}
+
+impl Junction {
+    /// The kerb line from way k's left edge round to the next way's right
+    /// edge, `inset` in from their outer edges: a rounded corner, or
+    /// straight across where the edges don't meet. `n` points.
+    pub fn corner(&self, k: usize, inset: f32, n: usize) -> Vec<P> {
+        let m = &self.mouths[k];
+        let q = &self.mouths[(k + 1) % self.mouths.len()];
+        let (h1, h2) = (m.half() - inset, q.half() - inset);
+        let a = m.edge(h1, true);
+        let b = q.edge(h2, false);
+        let x = corner_point(self.p, m.dir, h1, q.dir, h2).filter(|x| dist(*x, self.p) < 3.0 * h1.max(h2) + m.trim.max(q.trim));
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                match x {
+                    Some(x) => lerp(lerp(a, x, t), lerp(x, b, t), t),
+                    None => lerp(a, b, t),
+                }
+            })
+            .collect()
+    }
+
+    /// The junction's outline `inset` in from the ways' edges,
+    /// anticlockwise.
+    pub fn outline(&self, inset: f32, n: usize) -> Vec<P> {
+        let mut v = Vec::new();
+        if self.mouths.len() < 2 {
+            return v;
+        }
+        for k in 0..self.mouths.len() {
+            let m = &self.mouths[k];
+            v.push(m.edge(m.half() - inset, false));
+            v.extend(self.corner(k, inset, n));
+        }
+        v
+    }
+}
+
+/// The point on segment ab nearest p, and how far along it is.
+pub fn closest_on(a: P, b: P, p: P) -> (P, f32) {
+    let ab = sub(b, a);
+    let l2 = dot(ab, ab);
+    let f = if l2 < 1e-12 { 0.0 } else { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) };
+    (lerp(a, b, f), f)
+}
+
+fn bbox(b: &Bez) -> (P, P) {
+    let mut lo = b[0];
+    let mut hi = b[0];
+    for q in b {
+        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+    }
+    (lo, hi)
+}
+
+fn near_box(b: &Bez, p: P, r: f32) -> bool {
+    let (lo, hi) = bbox(b);
+    p[0] >= lo[0] - r && p[0] <= hi[0] + r && p[1] >= lo[1] - r && p[1] <= hi[1] + r
+}
+
+/// Where two curves cross: (t on the first, t on the second).
+pub fn crossings(b1: &Bez, b2: &Bez) -> Vec<(f32, f32)> {
+    let (l1, h1) = bbox(b1);
+    let (l2, h2) = bbox(b2);
+    if l1[0] > h2[0] || l2[0] > h1[0] || l1[1] > h2[1] || l2[1] > h1[1] {
+        return Vec::new();
+    }
+    let s1 = samples(b1);
+    let s2 = samples(b2);
+    let mut out = Vec::new();
+    for w1 in s1.windows(2) {
+        let (a, b) = (w1[0].1, w1[1].1);
+        for w2 in s2.windows(2) {
+            let (c, d) = (w2[0].1, w2[1].1);
+            let r = sub(b, a);
+            let s = sub(d, c);
+            let den = cross(r, s);
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let ca = sub(c, a);
+            let t = cross(ca, s) / den;
+            let u = cross(ca, r) / den;
+            if (0.0..1.0).contains(&t) && (0.0..1.0).contains(&u) {
+                out.push((w1[0].0 + (w1[1].0 - w1[0].0) * t, w2[0].0 + (w2[1].0 - w2[0].0) * u));
+            }
+        }
+    }
+    out
+}
+
+/// The tightest radius along a curve.
+pub fn min_radius(b: &Bez) -> f32 {
+    let d1 = |t: f32| {
+        let u = 1.0 - t;
+        add(add(mul(sub(b[1], b[0]), 3.0 * u * u), mul(sub(b[2], b[1]), 6.0 * u * t)), mul(sub(b[3], b[2]), 3.0 * t * t))
+    };
+    let d2 = |t: f32| add(mul(add(sub(b[2], mul(b[1], 2.0)), b[0]), 6.0 * (1.0 - t)), mul(add(sub(b[3], mul(b[2], 2.0)), b[1]), 6.0 * t));
+    let mut r = f32::MAX;
+    for k in 0..=40 {
+        let t = k as f32 / 40.0;
+        let (v, a) = (d1(t), d2(t));
+        let sp = len(v);
+        if sp < 1e-4 {
+            continue;
+        }
+        let kappa = cross(v, a).abs() / (sp * sp * sp);
+        if kappa > 1e-6 {
+            r = r.min(1.0 / kappa);
+        }
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_map() -> Map {
+        let mut m = Map::new(1);
+        m.water = Default::default();
+        m.ground = crate::ground::Ground::flat(crate::SIZE);
+        m.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        m
+    }
+
+    #[test]
+    fn crossing_roads_meet_and_a_deck_passes_over() {
+        let mut n = Net::default();
+        n.add_way(straight([10.0, 20.0], [30.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+        n.add_way(straight([20.0, 10.0], [20.0, 30.0]), Way::Street, (0.0, 0.0), 1885);
+        assert_eq!(n.segs.len(), 4);
+        let x = n.nearest_node([20.0, 20.0], 0.01, |_| true).unwrap();
+        assert_eq!(n.ends(x).len(), 4);
+        // A raised road over the same junction doesn't meet it.
+        n.add_way(straight([12.0, 12.0], [28.0, 28.0]), Way::Avenue, (DECK_HEIGHT, DECK_HEIGHT), 1920);
+        assert_eq!(n.segs.len(), 5);
+        assert_eq!(n.ends(x).len(), 4);
+        let j = n.junction(x, false);
+        assert_eq!(j.mouths.len(), 4);
+        assert!(j.mouths.iter().all(|m| m.trim > 0.4 && m.trim < 1.0), "{:?}", j.mouths.iter().map(|m| m.trim).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_road_over_a_railway_makes_a_level_crossing_without_turns_between() {
+        let mut n = Net::default();
+        n.add_way(straight([0.0, 20.0], [40.0, 20.0]), Way::Rail, (0.0, 0.0), 1885);
+        n.add_way(straight([20.0, 10.0], [20.0, 30.0]), Way::Lane, (0.0, 0.0), 1885);
+        let x = n.nearest_node([20.0, 20.0], 0.01, |_| true).unwrap();
+        assert_eq!(n.ends(x).len(), 4);
+        for e in n.ends(x) {
+            for l in n.links_from(e) {
+                assert_eq!(n.segs[l.from.seg].way == Way::Rail, n.segs[l.to.seg].way == Way::Rail);
+                if n.segs[e.seg].way == Way::Rail {
+                    assert_eq!(l.turn, Turn::Straight);
+                }
+            }
+        }
+        // The road's junction there is just the road running through.
+        assert_eq!(n.junction(x, false).mouths.len(), 2);
+        assert_eq!(n.junction(x, true).mouths.len(), 2);
+        // Taking the road away mends the railway into one piece.
+        let road: Vec<usize> = (0..n.segs.len()).filter(|&s| n.segs[s].way == Way::Lane).collect();
+        n.remove_seg(road[1]);
+        n.remove_seg(road[0]);
+        assert_eq!(n.segs.len(), 1);
+    }
+
+    #[test]
+    fn a_road_across_a_river_bridges_it_and_ramps_up() {
+        let mut m = flat_map();
+        m.water.rivers.push(crate::water::River { line: vec![[0.0, 20.0], [128.0, 20.0]], width: 2.0 });
+        m.water.carve(&mut m.ground, 1.5);
+        let mut n = Net::default();
+        n.add_way(straight([20.0, 12.0], [20.0, 28.0]), Way::Street, (0.0, 0.0), 1885);
+        let pr = n.profile(&m, 0);
+        let mid = pr.iter().find(|s| (s.p[1] - 20.0).abs() < 0.2).unwrap();
+        assert_eq!(mid.bed, Bed::Bridge);
+        assert!(mid.y >= WATER_LEVEL + CLEARANCE - 1e-4);
+        for w in pr.windows(2) {
+            let g = (w[1].y - w[0].y).abs() / (w[1].s - w[0].s);
+            assert!(g <= MAX_GRADE + 0.02, "grade {g} at {:?}", w[0].p);
+        }
+        assert!(pr[0].bed == Bed::Ground && pr[pr.len() - 1].bed == Bed::Ground);
+    }
+
+    #[test]
+    fn radius_of_a_bend() {
+        // A quarter circle of radius 3, near enough.
+        let k = 0.5523 * 3.0;
+        let b = [[3.0, 0.0], [3.0, k], [k, 3.0], [0.0, 3.0]];
+        let r = min_radius(&b);
+        assert!((r - 3.0).abs() < 0.15, "{r}");
+        assert!(min_radius(&straight([0.0, 0.0], [5.0, 0.0])) > 1e5);
+        assert!(Way::Street.min_radius(1885) > Way::Street.min_radius(1950));
+    }
+
+    #[test]
+    fn lanes_sit_inside_the_road() {
+        for w in Way::ALL {
+            for k in 0..w.lanes() {
+                let o = w.lane_offset(k);
+                assert!(o > 0.0 && o < w.half() - w.sidewalk(), "{w:?} lane {k}: {o}");
+            }
+        }
+    }
+}

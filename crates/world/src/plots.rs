@@ -1,0 +1,933 @@
+//! Plots: the land along the roads where buildings stand.
+//!
+//! Along each side of each street the frontage is cut into plots about a
+//! unit wide and a unit deep (one small building each, as a tile was),
+//! square to the road where they meet it. Plots that would overlap (at
+//! junctions, inside bends) are cut against each other and against the
+//! ways, so each is a convex polygon of three to six straight sides. A plot
+//! is kept only if a unit-square building facing the road fits on it, on
+//! dry and not too steep ground.
+//!
+//! Plots that are zoned or built on stay put when the roads change (unless
+//! a way now runs over them); the empty ones are laid out afresh.
+
+use crate::game::Game;
+use crate::geom::*;
+use crate::net::Net;
+use crate::water::wet;
+use crate::SIZE;
+
+/// How deep a plot runs back from the road's edge.
+pub const PLOT_DEPTH: f32 = 1.0;
+/// The narrowest frontage, and the building that must fit (a square).
+pub const MIN_FRONT: f32 = 1.0;
+pub const FOOT: f32 = 1.0;
+pub const MAX_SIDES: usize = 6;
+const FIT_EPS: f32 = 2e-3;
+/// Steepest ground a plot may stand on.
+pub const MAX_SLOPE: f32 = 0.45;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Zone {
+    Res,
+    Com,
+    Ind,
+    Farm,
+}
+
+impl Zone {
+    pub const ALL: [Zone; 4] = [Zone::Res, Zone::Com, Zone::Ind, Zone::Farm];
+    pub fn name(self) -> &'static str {
+        match self {
+            Zone::Res => "Homes",
+            Zone::Com => "Shops",
+            Zone::Ind => "Mills",
+            Zone::Farm => "Farms",
+        }
+    }
+}
+
+/// What stands on a plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BKind {
+    Cottage,
+    Detached,
+    Rowhouse,
+    Tenement,
+    Shop,
+    Store,
+    Mill,
+    Factory,
+    Farmstead,
+    /// The later eras' denser buildings (the tile game's density.rs).
+    Apartment,
+    Townhouse,
+    Garden,
+    Tower,
+    Office,
+}
+
+impl BKind {
+    pub fn zone(self) -> Zone {
+        match self {
+            BKind::Cottage | BKind::Detached | BKind::Rowhouse | BKind::Tenement => Zone::Res,
+            BKind::Shop | BKind::Store => Zone::Com,
+            BKind::Mill | BKind::Factory => Zone::Ind,
+            BKind::Farmstead => Zone::Farm,
+            BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower => Zone::Res,
+            BKind::Office => Zone::Com,
+        }
+    }
+
+    /// The era whose style it is built in (0 rail, 1 motor, 2 postwar,
+    /// 3 modern).
+    pub fn era_rank(self) -> u8 {
+        match self {
+            BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store | BKind::Townhouse => 1,
+            BKind::Garden => 2,
+            BKind::Tower | BKind::Office => 3,
+            _ => 0,
+        }
+    }
+
+    /// Kinds that stand on a block (two plots merged).
+    pub fn big(self) -> bool {
+        matches!(self, BKind::Tower | BKind::Office)
+    }
+
+    /// The later eras' kinds (they don't merge further).
+    pub fn later(self) -> bool {
+        matches!(self, BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower | BKind::Office)
+    }
+
+    /// How much it crowds its neighbours' land.
+    pub fn crowding(self) -> f32 {
+        match self {
+            BKind::Tenement | BKind::Apartment | BKind::Garden => 1.0,
+            BKind::Tower => 1.5,
+            BKind::Rowhouse | BKind::Townhouse => 0.3,
+            _ => 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Building {
+    pub kind: BKind,
+    /// 1 to 3.
+    pub level: u8,
+    pub age_months: u32,
+    /// Which of the kind's looks.
+    pub variant: u8,
+    /// How many plots it stands across (2 once merged).
+    pub wide: u8,
+    /// Room (homes for people, or jobs) at its level, and how many are
+    /// taken.
+    #[serde(default)]
+    pub cap: u16,
+    #[serde(default)]
+    pub occ: u16,
+    /// 0 to 1: rents keep it up, age and emptiness wear it down.
+    #[serde(default = "one")]
+    pub condition: f32,
+    /// Months in a row it has met the next level's needs.
+    #[serde(default)]
+    pub streak: u32,
+    #[serde(default)]
+    pub abandoned: bool,
+    /// Months it has been burning (0: not on fire).
+    #[serde(default)]
+    pub fire: u8,
+    /// Burned out: a roofless shell until it is cleared.
+    #[serde(default)]
+    pub ruin: bool,
+    /// The fire station (site index) whose crew answered its last fire,
+    /// and the months they took to come.
+    #[serde(default)]
+    pub crew: Option<(u32, u8)>,
+    /// The decade-style it was built (or last restyled) in.
+    #[serde(default)]
+    pub style: u8,
+    /// A streetcar-suburb house: roomier than a cottage, never replaced.
+    #[serde(default)]
+    pub suburb: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+impl BKind {
+    /// People (homes) or jobs at level 1, as in the tile game.
+    pub fn capacity(self) -> u16 {
+        match self {
+            BKind::Cottage | BKind::Detached => 6,
+            BKind::Rowhouse => 16,
+            BKind::Tenement => 32,
+            BKind::Shop => 10,
+            BKind::Store => 16,
+            BKind::Mill => 40,
+            BKind::Factory => 50,
+            BKind::Farmstead => 8,
+            BKind::Apartment => 28,
+            BKind::Townhouse => 20,
+            BKind::Garden => 44,
+            BKind::Tower => 160,
+            BKind::Office => 120,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            BKind::Cottage => "Cottage",
+            BKind::Detached => "Detached house",
+            BKind::Rowhouse => "Rowhouse",
+            BKind::Tenement => "Tenement",
+            BKind::Shop => "Shop",
+            BKind::Store => "Store",
+            BKind::Mill => "Mill",
+            BKind::Factory => "Factory",
+            BKind::Farmstead => "Farm",
+            BKind::Apartment => "Apartment block",
+            BKind::Townhouse => "Townhouses",
+            BKind::Garden => "Garden apartments",
+            BKind::Tower => "Apartment tower",
+            BKind::Office => "Office building",
+        }
+    }
+    /// What it's called merged across two plots.
+    pub fn wide_name(self) -> &'static str {
+        match self {
+            BKind::Shop => "Emporium",
+            BKind::Store => "Department store",
+            BKind::Mill => "Mill complex",
+            BKind::Factory => "Factory works",
+            BKind::Rowhouse => "Tenement block",
+            BKind::Tenement => "Mansion block",
+            BKind::Cottage => "Villa",
+            BKind::Detached => "Estate house",
+            BKind::Farmstead => "Farm",
+            BKind::Apartment => "Apartment court",
+            BKind::Townhouse => "Townhouse row",
+            BKind::Garden => "Garden court",
+            BKind::Tower => "Apartment tower",
+            BKind::Office => "Office tower",
+        }
+    }
+    /// Houses that grow by wealth into villas rather than by density.
+    pub fn wealthy(self) -> bool {
+        matches!(self, BKind::Cottage | BKind::Detached)
+    }
+    /// Rail-era kinds that suffer once people own cars.
+    pub fn car_obsolete(self) -> bool {
+        matches!(self, BKind::Rowhouse | BKind::Tenement | BKind::Shop)
+    }
+}
+
+impl Building {
+    pub fn new(kind: BKind, variant: u8) -> Building {
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false }
+    }
+    /// Room at its level (merged: a villa holds 1.3 houses, others two
+    /// plots' worth and a quarter more).
+    pub fn level_cap(&self) -> u16 {
+        let c = self.kind.capacity() as f32 * [1.0, 1.3, 1.6][(self.level.clamp(1, 3) - 1) as usize];
+        let c = if self.kind.big() {
+            c // the block's capacity is the tower's own
+        } else if self.suburb {
+            c * crate::sim::SUBURB_CAP as f32 / self.kind.capacity() as f32
+        } else if self.wide > 1 && self.kind.wealthy() {
+            c * 1.3
+        } else if self.wide > 1 {
+            c * 2.0 * 1.25
+        } else {
+            c
+        };
+        c.round() as u16
+    }
+    pub fn occupancy(&self) -> f32 {
+        if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
+    }
+    pub fn name(&self) -> &'static str {
+        if self.wide > 1 { self.kind.wide_name() } else { self.kind.name() }
+    }
+}
+
+/// What the month's sums found for a plot (kept with the save).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PlotState {
+    /// Joined by road to the way into the valley.
+    pub linked: bool,
+    /// Residents with jobs, of them driving, and the average trip.
+    pub employed: u16,
+    pub cars: u16,
+    pub commute: f32,
+    pub access: f32,
+    pub desir: f32,
+    pub land_value: f32,
+    pub pollution: f32,
+    pub congestion: f32,
+    pub police: f32,
+    pub fire: f32,
+    pub school: f32,
+    pub health: f32,
+    pub park: f32,
+    /// Crime here (a stock that grows and fades), and as felt around.
+    pub crime_level: f32,
+    pub crime: f32,
+    /// Months the plot stays charred after a fire (24 for a ruin).
+    pub burn: u8,
+    /// How well a mill's goods get away (0..1: rail, lorries).
+    pub freight: f32,
+    /// Piped water (0..1) and how safe it is; on a working sewer.
+    pub water: f32,
+    pub water_q: f32,
+    pub sewered: bool,
+    /// Months the well stays foul, sickness lingers, floodwater lies.
+    pub fouled: u8,
+    pub sick: u8,
+    pub flooded: u8,
+    /// A flood ruined this season's crop.
+    pub crop_lost: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Plot {
+    /// The outline, anticlockwise as drawn, 3 to 6 corners.
+    pub poly: Vec<P>,
+    /// The front: where it meets the road's edge, from one end to the other.
+    pub front: [P; 2],
+    /// Where its building stands: the centre of the footprint, its four
+    /// corners, and the way it faces (toward the road, unit).
+    pub centre: P,
+    pub foot: [P; 4],
+    pub face: P,
+    pub zone: Option<Zone>,
+    pub building: Option<Building>,
+    /// The street (as last laid out) and side it fronts, for zoning a
+    /// whole side at once.
+    #[serde(default)]
+    pub street: u32,
+    #[serde(default)]
+    pub left: bool,
+    #[serde(default)]
+    pub st: PlotState,
+    /// A parking lot (the motor age): serves workplaces within
+    /// `PARKING_REACH`.
+    #[serde(default)]
+    pub parking: bool,
+}
+
+impl Plot {
+    /// Yaw that turns a model's +Z front toward the road.
+    pub fn yaw(&self) -> f32 {
+        self.face[0].atan2(self.face[1])
+    }
+    pub fn area(&self) -> f32 {
+        area(&self.poly).abs()
+    }
+    /// Whether the plot is just laid out: nothing zoned or built.
+    pub fn bare(&self) -> bool {
+        self.zone.is_none() && self.building.is_none() && !self.parking
+    }
+}
+
+/// Signed area (positive anticlockwise as drawn, x east, y south).
+pub fn area(poly: &[P]) -> f32 {
+    let n = poly.len();
+    let mut a = 0.0;
+    for k in 0..n {
+        let (p, q) = (poly[k], poly[(k + 1) % n]);
+        a += p[1] * q[0] - p[0] * q[1];
+    }
+    0.5 * a
+}
+
+pub fn centroid(poly: &[P]) -> P {
+    let n = poly.len().max(1) as f32;
+    let s = poly.iter().fold([0.0, 0.0], |acc, p| add(acc, *p));
+    mul(s, 1.0 / n)
+}
+
+/// Keep the part of a polygon where dot(p - o, n) >= 0.
+pub fn clip(poly: &[P], o: P, n: P) -> Vec<P> {
+    let mut out = Vec::new();
+    let k = poly.len();
+    for i in 0..k {
+        let (a, b) = (poly[i], poly[(i + 1) % k]);
+        let (da, db) = (dot(sub(a, o), n), dot(sub(b, o), n));
+        if da >= 0.0 {
+            out.push(a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let t = da / (da - db);
+            out.push(lerp(a, b, t));
+        }
+    }
+    out
+}
+
+/// Inward normals of a convex polygon's edges: (point on edge, normal).
+fn edges_in(poly: &[P]) -> Vec<(P, P)> {
+    let s = if area(poly) >= 0.0 { 1.0 } else { -1.0 };
+    let n = poly.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (poly[k], poly[(k + 1) % n]);
+            (a, mul(left(norm(sub(b, a))), s))
+        })
+        .collect()
+}
+
+pub fn inside(poly: &[P], p: P) -> bool {
+    poly.len() >= 3 && edges_in(poly).iter().all(|&(o, n)| dot(sub(p, o), n) >= -FIT_EPS)
+}
+
+/// The area two convex polygons share.
+pub fn shared(a: &[P], b: &[P]) -> f32 {
+    let mut c = a.to_vec();
+    for (o, n) in edges_in(b) {
+        c = clip(&c, o, n);
+        if c.len() < 3 {
+            return 0.0;
+        }
+    }
+    area(&c).abs()
+}
+
+/// Drop repeated corners and ones on a straight side, then the corners
+/// that matter least until there are at most `MAX_SIDES`.
+pub fn tidy(poly: &[P]) -> Vec<P> {
+    let mut v: Vec<P> = Vec::new();
+    for &p in poly {
+        if v.last().is_none_or(|q| dist(*q, p) > 0.03) {
+            v.push(p);
+        }
+    }
+    while v.len() > 1 && dist(v[0], *v.last().unwrap()) <= 0.03 {
+        v.pop();
+    }
+    loop {
+        let n = v.len();
+        if n <= 3 {
+            break;
+        }
+        let (k, a) = (0..n)
+            .map(|k| {
+                let (p, q, r) = (v[(k + n - 1) % n], v[k], v[(k + 1) % n]);
+                (k, (0.5 * cross(sub(q, p), sub(r, p))).abs())
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        if n > MAX_SIDES || a < 0.004 {
+            v.remove(k);
+        } else {
+            break;
+        }
+    }
+    v
+}
+
+/// The convex hull of points, anticlockwise as drawn.
+pub fn hull(pts: &[P]) -> Vec<P> {
+    let mut p: Vec<P> = pts.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup_by(|a, b| dist(*a, *b) < 1e-4);
+    if p.len() < 3 {
+        return p;
+    }
+    let turn = |o: P, a: P, b: P| cross(sub(a, o), sub(b, o));
+    let mut lower: Vec<P> = Vec::new();
+    for &q in &p {
+        while lower.len() >= 2 && turn(lower[lower.len() - 2], lower[lower.len() - 1], q) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(q);
+    }
+    let mut upper: Vec<P> = Vec::new();
+    for &q in p.iter().rev() {
+        while upper.len() >= 2 && turn(upper[upper.len() - 2], upper[upper.len() - 1], q) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(q);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    if area(&lower) < 0.0 {
+        lower.reverse();
+    }
+    lower
+}
+
+/// The point at arc length `s` along a sampled line (straight on past
+/// either end), and the direction there.
+fn along(pts: &[P], cum: &[f32], s: f32) -> (P, P) {
+    let last = *cum.last().unwrap();
+    if s < 0.0 || s > last {
+        let (p, d) = along(pts, cum, s.clamp(0.0, last));
+        return (add(p, mul(d, s - s.clamp(0.0, last))), d);
+    }
+    let k = cum.partition_point(|&c| c < s).clamp(1, pts.len() - 1);
+    let (a, b) = (pts[k - 1], pts[k]);
+    let l = cum[k] - cum[k - 1];
+    let f = if l > 0.0 { ((s - cum[k - 1]) / l).clamp(0.0, 1.0) } else { 0.0 };
+    (lerp(a, b, f), norm(sub(b, a)))
+}
+
+/// A bucket grid of things near each unit square of the map.
+struct Buckets {
+    nx: usize,
+    cells: Vec<Vec<usize>>,
+}
+
+impl Buckets {
+    fn new() -> Self {
+        let nx = SIZE[0] as usize + 1;
+        Buckets { nx, cells: vec![Vec::new(); nx * (SIZE[1] as usize + 1)] }
+    }
+    fn cell(&self, p: P) -> Option<usize> {
+        let (x, y) = (p[0].floor(), p[1].floor());
+        (x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.cells.len() / self.nx).then(|| y as usize * self.nx + x as usize)
+    }
+    fn add(&mut self, p: P, r: i32, id: usize) {
+        let (cx, cy) = (p[0].floor() as i32, p[1].floor() as i32);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if let Some(c) = self.cell([(cx + dx) as f32 + 0.5, (cy + dy) as f32 + 0.5]) {
+                    let v = &mut self.cells[c];
+                    if v.last() != Some(&id) {
+                        v.push(id);
+                    }
+                }
+            }
+        }
+    }
+    fn near(&self, p: P) -> &[usize] {
+        self.cell(p).map(|c| self.cells[c].as_slice()).unwrap_or(&[])
+    }
+}
+
+/// Cut a plot outline back from every way near it (by the way's
+/// half-width), keeping the side `c` is on.
+fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], ways: &Buckets, poly: Vec<P>, skip: &[usize]) -> Vec<P> {
+    let mut poly = poly;
+    let c = centroid(&poly);
+    let mut others: Vec<usize> = ways.near(c).to_vec();
+    others.retain(|o| !skip.contains(o));
+    for &o in &others {
+        let mut best: Option<(f32, P, P)> = None;
+        for wv in sm[o].windows(2) {
+            let (a, b) = (wv[0].1, wv[1].1);
+            let ab = sub(b, a);
+            let f = (dot(sub(c, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+            let q = lerp(a, b, f);
+            let dd = dist(q, c);
+            if best.is_none_or(|bb| dd < bb.0) {
+                best = Some((dd, q, norm(ab)));
+            }
+        }
+        let Some((_, q, d)) = best else { continue };
+        let mut nn = left(d);
+        if dot(sub(c, q), nn) < 0.0 {
+            nn = mul(nn, -1.0);
+        }
+        poly = clip(&poly, add(q, mul(nn, net.segs[o].way.half())), nn);
+        if poly.len() < 3 {
+            break;
+        }
+    }
+    poly
+}
+
+/// Where a unit-square building facing the road fits on a plot: slid
+/// along the front as little as it must be. (centre, corners)
+fn fit(poly: &[P], e0: P, e1: P, back: P) -> Option<(P, [P; 4])> {
+    let front = norm(sub(e1, e0));
+    let fm = lerp(e0, e1, 0.5);
+    let a0 = add(fm, mul(front, -0.5 * FOOT));
+    let a1 = add(fm, mul(front, 0.5 * FOOT));
+    let base = [a0, a1, add(a1, mul(back, FOOT)), add(a0, mul(back, FOOT))];
+    let (mut lo, mut hi) = (-10.0f32, 10.0f32);
+    for (o, nn) in edges_in(poly) {
+        let k = dot(front, nn);
+        for c in base {
+            let v = dot(sub(c, o), nn) + FIT_EPS * 0.5;
+            if k.abs() < 1e-6 {
+                if v < 0.0 {
+                    return None;
+                }
+            } else if k > 0.0 {
+                lo = lo.max(-v / k);
+            } else {
+                hi = hi.min(-v / k);
+            }
+        }
+    }
+    (lo <= hi).then(|| {
+        let off = 0.0f32.clamp(lo, hi);
+        let sh = mul(front, off);
+        (add(add(fm, sh), mul(back, 0.5 * FOOT)), base.map(|c| add(c, sh)))
+    })
+}
+
+/// Lay out plots along every street, around the ones in `keep` (which
+/// stay as they are).
+pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
+    let net = &g.net;
+    let sm: Vec<Vec<(f32, P)>> = (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect();
+    let mut ways = Buckets::new();
+    for (s, pts) in sm.iter().enumerate() {
+        let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
+        for &(_, p) in pts.iter().step_by(6) {
+            ways.add(p, r, s);
+        }
+    }
+    let mut out: Vec<Plot> = keep.to_vec();
+    let mut taken = Buckets::new();
+    for (id, p) in out.iter().enumerate() {
+        for &q in &p.poly {
+            taken.add(q, 1, id);
+        }
+    }
+    for (street, (chain, pts, na, nb)) in net.streets().into_iter().enumerate() {
+        let way = net.segs[chain[0]].way;
+        let half = way.half();
+        let mut cum = vec![0.0f32; pts.len()];
+        for k in 1..pts.len() {
+            cum[k] = cum[k - 1] + dist(pts[k - 1], pts[k]);
+        }
+        let len = *cum.last().unwrap();
+        let u0 = if net.grade_degree(na) >= 2 { half } else { -half };
+        let u1 = len - if net.grade_degree(nb) >= 2 { half } else { -half };
+        if u1 <= u0 {
+            continue;
+        }
+        for left_side in [true, false] {
+            let side = |d: P| if left_side { left(d) } else { right(d) };
+            // Measure this side along the shorter of its front edge and its
+            // back line, so plots on the inside of a bend are still a unit
+            // wide at the back. m[k]: that measure up to pts[k].
+            let off = |k: usize, w: f32| {
+                let d = norm(sub(pts[(k + 1).min(pts.len() - 1)], pts[k.saturating_sub(1)]));
+                add(pts[k], mul(side(d), w))
+            };
+            let mut m = vec![0.0f32; pts.len()];
+            for k in 1..pts.len() {
+                let f = dist(off(k - 1, half), off(k, half));
+                let b = dist(off(k - 1, half + PLOT_DEPTH), off(k, half + PLOT_DEPTH));
+                let c = cum[k] - cum[k - 1];
+                let r = if c > 0.0 { f.min(b) / c } else { 1.0 };
+                m[k] = m[k - 1] + c * if r > 0.999 { 1.0 } else { r };
+            }
+            // Arc length on the centre line <-> measure (straight past the
+            // ends, where they are alike).
+            let to_m = |s: f32| -> f32 {
+                if s <= 0.0 {
+                    return s;
+                }
+                if s >= len {
+                    return m[m.len() - 1] + s - len;
+                }
+                let k = cum.partition_point(|&c| c < s).clamp(1, pts.len() - 1);
+                let f = (s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9);
+                m[k - 1] + f * (m[k] - m[k - 1])
+            };
+            let to_s = |v: f32| -> f32 {
+                let last = m[m.len() - 1];
+                if v <= 0.0 {
+                    return v;
+                }
+                if v >= last {
+                    return len + v - last;
+                }
+                let k = m.partition_point(|&c| c < v).clamp(1, pts.len() - 1);
+                let f = (v - m[k - 1]) / (m[k] - m[k - 1]).max(1e-9);
+                cum[k - 1] + f * (cum[k] - cum[k - 1])
+            };
+            let (v0, v1) = (to_m(u0), to_m(u1));
+            let n = ((v1 - v0) / MIN_FRONT + 1e-3).floor() as usize;
+            let width = if n > 0 { (v1 - v0) / n as f32 } else { 0.0 };
+            for k in 0..n {
+                let (mut s0, mut s1) = (to_s(v0 + k as f32 * width), to_s(v0 + (k + 1) as f32 * width));
+                if k == 0 {
+                    s0 = s0.min(0.0);
+                }
+                if k + 1 == n {
+                    s1 = s1.max(len);
+                }
+                let (p0, d0) = along(&pts, &cum, s0);
+                let (p1, d1) = along(&pts, &cum, s1);
+                let (pm, dm) = along(&pts, &cum, 0.5 * (s0 + s1));
+                let (n0, n1, nm) = (side(d0), side(d1), side(dm));
+                let e0 = add(p0, mul(n0, half));
+                let e1 = add(p1, mul(n1, half));
+                let b0 = add(p0, mul(n0, half + PLOT_DEPTH));
+                let b1 = add(p1, mul(n1, half + PLOT_DEPTH));
+                let bm = add(pm, mul(nm, half + PLOT_DEPTH));
+                let mut poly = vec![e0, e1, b1, bm, b0];
+                if area(&poly) < 0.0 {
+                    poly.reverse();
+                }
+                poly = clear_of_ways(net, &sm, &ways, poly, &chain);
+                if poly.len() < 3 {
+                    continue;
+                }
+                // Give way to plots already laid out nearby.
+                let c = centroid(&poly);
+                let mut nearby: Vec<usize> = Vec::new();
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        nearby.extend(taken.near([c[0] + dx as f32, c[1] + dy as f32]));
+                    }
+                }
+                nearby.sort();
+                nearby.dedup();
+                for &q in &nearby {
+                    if poly.len() < 3 {
+                        break;
+                    }
+                    if shared(&poly, &out[q].poly) < 0.02 {
+                        continue;
+                    }
+                    let mut best: Option<Vec<P>> = None;
+                    for (o, nn) in edges_in(&out[q].poly) {
+                        let cut = clip(&poly, o, mul(nn, -1.0));
+                        if cut.len() >= 3 && best.as_ref().is_none_or(|b| area(&cut).abs() > area(b).abs()) {
+                            best = Some(cut);
+                        }
+                    }
+                    poly = best.unwrap_or_default();
+                }
+                if poly.len() < 3 {
+                    continue;
+                }
+                let mut poly = tidy(&poly);
+                if poly.len() < 3 || area(&poly).abs() < FOOT * FOOT - 0.01 {
+                    continue;
+                }
+                if area(&poly) < 0.0 {
+                    poly.reverse();
+                }
+                let Some((centre, foot)) = fit(&poly, e0, e1, nm) else { continue };
+                if !g.clear_of_services(&poly) {
+                    continue;
+                }
+                // On dry, not too steep land, inside the map.
+                if !g.map.ground.inside(centre)
+                    || foot.iter().chain(poly.iter()).any(|&p| !g.map.ground.inside(p) || wet(&g.map.ground, p))
+                    || g.map.ground.slope(centre) > MAX_SLOPE
+                {
+                    continue;
+                }
+                let id = out.len();
+                for &q in &poly {
+                    taken.add(q, 1, id);
+                }
+                taken.add(centroid(&poly), 1, id);
+                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false });
+            }
+        }
+    }
+    out
+}
+
+impl Game {
+    /// Lay the plots out again after the ways changed: zoned and built
+    /// plots stay unless a way now runs over their building or their road
+    /// has gone; the rest are laid out afresh around them.
+    pub fn refresh_plots(&mut self) {
+        let mask = self.way_mask(0.0);
+        let net = &self.net;
+        let keep: Vec<Plot> = self
+            .plots
+            .iter()
+            .filter(|p| !p.bare())
+            .filter(|p| {
+                // The footprint a little in from its edges (its front lies on
+                // the road's edge).
+                let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| mask.sample(q) < 0.5);
+                let fm = lerp(p.front[0], p.front[1], 0.5);
+                let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
+                clear && road && self.clear_of_services(&p.poly)
+            })
+            .cloned()
+            .collect();
+        self.plots = lay_out(self, &keep);
+        // Plots kept from before take their street from the fresh layout of
+        // the plot nearest them on the same side.
+        let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();
+        for p in self.plots[..keep.len()].iter_mut() {
+            let fm = lerp(p.front[0], p.front[1], 0.5);
+            if let Some(&(_, st, l)) = fresh.iter().filter(|f| dot(sub(f.0, fm), p.face) .abs() < 0.3).min_by(|a, b| dist(a.0, fm).total_cmp(&dist(b.0, fm))) {
+                p.street = st;
+                p.left = l;
+            }
+        }
+    }
+
+    /// The plot at a point.
+    pub fn plot_at(&self, p: P) -> Option<usize> {
+        self.plots.iter().position(|q| inside(&q.poly, p))
+    }
+
+    /// Zone (or with None, unzone) a plot; an empty one only. Returns the
+    /// cost, or None if nothing changed.
+    pub fn zone_plot(&mut self, k: usize, zone: Option<Zone>) -> Option<f64> {
+        let p = self.plots.get(k)?;
+        if (p.zone == zone && !p.parking) || p.building.is_some() || (zone.is_some() && !self.owns(p.centre)) {
+            return None;
+        }
+        let cost = if zone.is_some() { ZONE_COST * crate::net::price_index(self.year()) } else { 0.0 };
+        if cost > self.money {
+            return None;
+        }
+        self.money -= cost;
+        self.plots[k].zone = zone;
+        self.plots[k].parking = false;
+        Some(cost)
+    }
+
+    /// Zone every empty plot along the same side of the same street as
+    /// plot k. Returns how many were zoned and the cost.
+    pub fn zone_side(&mut self, k: usize, zone: Option<Zone>) -> (usize, f64) {
+        let Some(p) = self.plots.get(k) else { return (0, 0.0) };
+        let (st, l) = (p.street, p.left);
+        let mut n = 0;
+        let mut cost = 0.0;
+        for j in 0..self.plots.len() {
+            if self.plots[j].street == st && self.plots[j].left == l {
+                if let Some(c) = self.zone_plot(j, zone) {
+                    n += 1;
+                    cost += c;
+                }
+            }
+        }
+        (n, cost)
+    }
+}
+
+/// Price of zoning a plot, in 1885 dollars.
+pub const ZONE_COST: f64 = 5.0;
+/// A parking lot: to lay, to keep a month, and how far it serves.
+pub const PARKING_COST: f64 = 250.0;
+pub const PARKING_UPKEEP: f64 = 0.5;
+pub const PARKING_REACH: f32 = 3.0;
+
+impl Game {
+    /// Make plot k a parking lot (clearing what stands there), as the
+    /// tile game: the cost, or why not.
+    pub fn plan_parking(&self, k: usize) -> Result<f64, String> {
+        let p = self.plots.get(k).ok_or("Parking lots go on plots")?;
+        if self.year() < crate::era::SHIFT_YEAR {
+            return Err(format!("Parking lots come with the motor age ({})", crate::era::SHIFT_YEAR));
+        }
+        if p.parking {
+            return Err("Already a parking lot".into());
+        }
+        if !self.owns(p.centre) {
+            return Err("The town doesn't own that land".into());
+        }
+        let cost = (PARKING_COST * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok(cost)
+    }
+
+    pub fn make_parking(&mut self, k: usize) -> Result<f64, String> {
+        let cost = self.plan_parking(k)?;
+        let p = &mut self.plots[k];
+        p.building = None;
+        p.zone = None;
+        p.parking = true;
+        p.st = PlotState::default();
+        self.money -= cost;
+        Ok(cost)
+    }
+
+    /// Whether a place works in the motor age: it fronts a wide road
+    /// (avenue or wider) or has a parking lot within reach.
+    pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
+        front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
+            || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::net::Way;
+
+    fn flat_game() -> Game {
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        g.net = Default::default();
+        g.plots.clear();
+        g.money = 1e6;
+        g
+    }
+
+    #[test]
+    fn a_straight_street_gets_a_row_of_unit_plots_each_side() {
+        let mut g = flat_game();
+        g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false);
+        let n = g.plots.len();
+        // Ten units long, a half past each dead end: 11 a side.
+        assert_eq!(n, 22, "{n}");
+        for p in &g.plots {
+            assert!((p.area() - 1.0).abs() < 0.02, "{}", p.area());
+            assert!(p.poly.len() >= 3 && p.poly.len() <= MAX_SIDES);
+            assert!(inside(&p.poly, p.centre));
+            assert!((len(p.face) - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn plots_on_a_curve_and_at_an_angled_junction_are_polygons_that_dont_overlap() {
+        let mut g = flat_game();
+        g.build_way(&bent([20.0, 20.0], [30.0, 16.0], [40.0, 24.0]), Way::Street, false);
+        g.build_way(&straight([30.0, 18.0], [26.0, 30.0]), Way::Street, false);
+        assert!(g.plots.len() > 30);
+        for (i, a) in g.plots.iter().enumerate() {
+            assert!(a.poly.len() >= 3 && a.poly.len() <= MAX_SIDES);
+            assert!(a.area() >= 0.99);
+            for b in &g.plots[i + 1..] {
+                assert!(shared(&a.poly, &b.poly) < 0.03, "overlap {}", shared(&a.poly, &b.poly));
+            }
+        }
+        // Some aren't rectangles.
+        assert!(g.plots.iter().any(|p| p.poly.len() != 4 || (p.area() - 1.0).abs() > 0.05));
+    }
+
+    #[test]
+    fn zoned_plots_survive_new_roads_and_a_side_zones_at_once() {
+        let mut g = flat_game();
+        g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false);
+        let k = g.plot_at([25.5, 20.9]).unwrap();
+        let (n, _) = g.zone_side(k, Some(Zone::Res));
+        assert_eq!(n, 11);
+        let zoned: Vec<P> = g.plots.iter().filter(|p| p.zone.is_some()).map(|p| p.centre).collect();
+        // A cross street through the zoned side takes the plots it covers.
+        g.build_way(&straight([25.0, 20.0], [25.0, 28.0]), Way::Street, false);
+        let still = g.plots.iter().filter(|p| p.zone == Some(Zone::Res)).count();
+        assert!(still >= 8 && still < 11, "{still}");
+        assert!(g.plots.iter().filter(|p| p.zone.is_some()).all(|p| zoned.iter().any(|c| dist(*c, p.centre) < 1e-4)));
+        // Taking the street away leaves zoned plots with no road: gone.
+        while let Some(s) = g.net.segs.iter().position(|_| true) {
+            let mid = eval(&g.net.bez(s), 0.5);
+            g.bulldoze_at(mid);
+        }
+        assert!(g.plots.is_empty(), "{}", g.plots.len());
+    }
+
+    #[test]
+    fn hull_is_anticlockwise_and_convex() {
+        let h = hull(&[[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0], [1.0, 0.5]]);
+        assert_eq!(h.len(), 4);
+        assert!(area(&h) > 0.0);
+    }
+}

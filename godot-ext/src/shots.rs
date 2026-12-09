@@ -1,0 +1,252 @@
+//! Laying out a town from the command line, for screenshots and tests:
+//! --ways, --zone, --zone-area, --parking, --lay-sewers, --lay-levees,
+//! --trams, --services, --grow (with --keep-up, --later, --accept-offers),
+//! --river-flood, --ignite, --burnout, --save-free, --month, --own-all,
+//! --year. Coordinates are in valley units (from OX, OY).
+
+use super::*;
+
+impl EraCity {
+    pub(crate) fn setup_free(&mut self, mut map: Game, args: &[String]) -> Game {
+        let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        // --ways "way:x0,z0[,bx,bz],x1,z1[,r];...": build ways (valley
+        // coordinates; r: raised), with money enough, for screenshots.
+        // Shot towns are laid out over the whole map.
+        if arg("--ways").is_some() || args.iter().any(|a| a == "--own-all") {
+            map.own_all();
+        }
+        if let Some(spec) = arg("--ways") {
+            map.money = map.money.max(1e6);
+            if let Some(y) = arg("--year").and_then(|y| y.parse::<i32>().ok()) {
+                map.month = ((y - era_world::game::START_YEAR).max(0) * 12) as u32;
+            }
+            for part in spec.split(';') {
+                let Some((w, rest)) = part.split_once(':') else { continue };
+                let way = era_world::net::Way::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&w.to_lowercase())).unwrap_or(era_world::net::Way::Street);
+                let mut v: Vec<&str> = rest.split(',').collect();
+                let raised = v.last() == Some(&"r");
+                if raised {
+                    v.pop();
+                }
+                let n: Vec<f32> = v.iter().filter_map(|x| x.trim().parse().ok()).collect();
+                let pt = |k: usize| [n[k] + OX as f32, n[k + 1] + OY as f32];
+                let b = match n.len() {
+                    4 => era_world::geom::straight(pt(0), pt(2)),
+                    6 => era_world::geom::bent(pt(0), pt(2), pt(4)),
+                    _ => continue,
+                };
+                let p = map.build_way(&b, way, raised);
+                godot_print!("[free] {} {:?}: ${:.0} {:?}", way.name(), n, p.cost, p.problem);
+            }
+        }
+        // --zone "homes:x,z;shops:x,z": zone the whole street side of the
+        // plot at each point; --grow N: then let N months pass.
+        if let Some(spec) = arg("--zone") {
+            for part in spec.split(';') {
+                let Some((z, rest)) = part.split_once(':') else { continue };
+                let zone = era_world::plots::Zone::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&z.to_lowercase()));
+                let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 2 {
+                    continue;
+                }
+                let at = [n[0] + OX as f32, n[1] + OY as f32];
+                match map.plot_at(at) {
+                    Some(k) => {
+                        let (c, cost) = map.zone_side(k, zone);
+                        godot_print!("[free] zoned {c} plots {:?} at {n:?}: ${cost:.0}", zone);
+                    }
+                    None => godot_print!("[free] no plot at {n:?}"),
+                }
+            }
+        }
+        // --zone-area "homes:x0,z0,x1,z1;...": zone every plot whose
+        // centre lies in the rectangle (valley coordinates).
+        if let Some(spec) = arg("--zone-area") {
+            for part in spec.split(';') {
+                let Some((z, rest)) = part.split_once(':') else { continue };
+                let zone = era_world::plots::Zone::ALL.into_iter().find(|x| x.name().to_lowercase().starts_with(&z.to_lowercase()));
+                let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 4 {
+                    continue;
+                }
+                let (x0, x1) = (n[0].min(n[2]) + OX as f32, n[0].max(n[2]) + OX as f32);
+                let (z0, z1) = (n[1].min(n[3]) + OY as f32, n[1].max(n[3]) + OY as f32);
+                let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| {
+                    let c = map.plots[k].centre;
+                    c[0] >= x0 && c[0] <= x1 && c[1] >= z0 && c[1] <= z1
+                }).collect();
+                let done = ks.into_iter().filter(|&k| map.zone_plot(k, zone).is_some()).count();
+                godot_print!("[free] zoned {done} plots {:?} in {n:?}", zone);
+            }
+        }
+        // --parking "x,z;x,z": parking lots on the plots at each point
+        // (shots may lay them before the motor age).
+        if let Some(spec) = arg("--parking") {
+            let y = map.month;
+            map.month = map.month.max(((era_world::era::SHIFT_YEAR - era_world::game::START_YEAR) * 12) as u32);
+            let mut laid = 0;
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2
+                    && let Some(k) = map.plot_at([n[0] + OX as f32, n[1] + OY as f32])
+                    && map.make_parking(k).is_ok()
+                {
+                    laid += 1;
+                }
+            }
+            map.month = y;
+            godot_print!("[free] laid {laid} parking lots");
+        }
+        // --lay-sewers "x,z;..": sewers under the road at each point;
+        // --lay-levees "x0,z0,x1,z1;..": levees.
+        if let Some(spec) = arg("--lay-sewers") {
+            let n = spec.split(';').filter(|part| {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                n.len() == 2 && map.lay_sewer([n[0] + OX as f32, n[1] + OY as f32]).is_ok()
+            }).count();
+            godot_print!("[free] laid sewers under {n} stretches");
+        }
+        if let Some(spec) = arg("--lay-levees") {
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 4 {
+                    let r = map.build_levee([n[0] + OX as f32, n[1] + OY as f32], [n[2] + OX as f32, n[3] + OY as f32]);
+                    godot_print!("[free] levee {n:?}: {r:?}");
+                }
+            }
+        }
+        // --trams "x,z;x,z": lay streetcar track on the road at each
+        // point.
+        if let Some(spec) = arg("--trams") {
+            let mut laid = 0;
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2 && map.toggle_tram([n[0] + OX as f32, n[1] + OY as f32]).is_ok() {
+                    laid += 1;
+                }
+            }
+            godot_print!("[free] laid streetcar track on {laid} stretches");
+        }
+        // --services "school:x,z;park:x,z": build services beside the
+        // road nearest each point.
+        if let Some(spec) = arg("--services") {
+            for part in spec.split(';') {
+                let Some((k, rest)) = part.split_once(':') else { continue };
+                let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
+                let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2 {
+                    // (Shots may place what the date hasn't unlocked yet.)
+                    let (y, fire) = (map.month, map.town.fire_unlocked);
+                    map.month = map.month.max(15 * 12);
+                    map.town.fire_unlocked = true;
+                    let r = map.build_service(kind, [n[0] + OX as f32, n[1] + OY as f32]);
+                    (map.month, map.town.fire_unlocked) = (y, fire);
+                    godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
+                }
+            }
+        }
+        if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
+            // --keep-up Y: from year Y, pave every street with the best
+            // surface and refit the services each January, as a careful
+            // player would (paid for).
+            let keep_up = arg("--keep-up").and_then(|y| y.parse::<i32>().ok());
+            // --later "Y:kind:x,z;..": place a service once year Y comes.
+            let mut later: Vec<(i32, era_world::services::Service, era_world::geom::P)> = arg("--later")
+                .map(|spec| {
+                    spec.split(';')
+                        .filter_map(|part| {
+                            let mut it = part.splitn(3, ':');
+                            let y: i32 = it.next()?.trim().parse().ok()?;
+                            let k = it.next()?.to_lowercase();
+                            let kind = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k)))?;
+                            let n: Vec<f32> = it.next()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            (n.len() == 2).then(|| (y, kind, [n[0] + OX as f32, n[1] + OY as f32]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let accept = std::env::args().any(|a| a == "--accept-offers");
+            for _ in 0..months {
+                if accept && map.offers.open.is_some() {
+                    map.accept_offer();
+                    godot_print!("[free] {}", map.log.last().cloned().unwrap_or_default());
+                }
+                later.retain(|&(y, kind, p)| {
+                    if map.year() < y {
+                        return true;
+                    }
+                    let r = map.build_service(kind, p);
+                    godot_print!("[free] {} in {}: {r:?}", kind.name(), map.year());
+                    false
+                });
+                if let Some(ky) = keep_up
+                    && map.year() >= ky
+                    && map.month % 12 == 0
+                {
+                    let want = era_world::modern::surface_in(map.year());
+                    let fix: Vec<era_world::geom::P> = (0..map.net.segs.len())
+                        .filter(|&s| map.net.segs[s].way.is_road() && !map.net.segs[s].county && map.net.segs[s].surface() < want)
+                        .map(|s| era_world::geom::eval(&map.net.bez(s), 0.5))
+                        .collect();
+                    for p in fix {
+                        let _ = map.pave(p);
+                    }
+                    for k in 0..map.services.len() {
+                        let _ = map.modernise(k);
+                    }
+                }
+                self.free_last_month = Some(map.month_tick());
+            }
+            let (h, j) = map.census();
+            let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+            for b in map.plots.iter().filter_map(|p| p.building) {
+                *kinds.entry(format!("{} {}", b.name(), b.level)).or_default() += 1;
+            }
+            godot_print!("[free] grew to {}: {} buildings, {h} people, {j} jobs, ${:.0}; {:?}", map.year(), map.plots.iter().filter(|p| p.building.is_some()).count(), map.money, kinds);
+            godot_print!("[free] trips: {} walk, {} streetcar, {} car", map.town.stats.walk_trips, map.town.stats.transit_trips, map.town.stats.car_trips);
+            let (w, sw) = map.water_shares();
+            godot_print!("[free] water {:.0}%, sewers {:.0}%; floods {}, epidemics {} ({} waterborne)", w * 100.0, sw * 100.0, map.utilities.floods_total, map.utilities.epidemics_total, map.utilities.epidemics_water);
+            godot_print!("[free] fires {} (burned out {}), crime {:.1}%; news: {:?}", map.town.fires_total, map.town.burned_total, map.town.stats.crime * 100.0, map.log.iter().rev().take(4).collect::<Vec<_>>());
+        }
+        // --ignite "x,z;...": set the buildings there alight (shown in
+        // their second month); --burnout "x,z;...": let a fire there
+        // run its course.
+        // --river-flood: a great flood now (after growing).
+        if args.iter().any(|a| a == "--river-flood") {
+            let mut r = 0.37f32;
+            map.flood_now(true, &mut || {
+                r = (r * 9.7 + 0.13).fract();
+                r
+            });
+            godot_print!("[free] flood: {:?}", map.log.last());
+        }
+        for (flag, whole) in [("--ignite", false), ("--burnout", true)] {
+            let Some(spec) = arg(flag) else { continue };
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let Some(k) = (n.len() == 2).then(|| map.plot_at([n[0] + OX as f32, n[1] + OY as f32])).flatten() else { continue };
+                if whole {
+                    let r = map.ignite(k, 7);
+                    godot_print!("[free] burned out at {n:?}: {r:?}");
+                } else {
+                    map.start_fire(k);
+                    if let Some(b) = map.plots[k].building.as_mut() {
+                        b.fire = 2;
+                    }
+                    godot_print!("[free] alight at {n:?}: {:?}", map.plots[k].building.map(|b| b.kind));
+                }
+            }
+        }
+        if let Some(path) = arg("--save-free") {
+            match std::fs::write(&path, map.encode()) {
+                Ok(()) => godot_print!("[free] saved to {path}"),
+                Err(e) => godot_print!("[free] --save-free {path}: {e}"),
+            }
+        }
+        if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
+            map.month = map.month / 12 * 12 + m.clamp(1, 12) - 1;
+        }
+        godot_print!("[free] seed {}: {:?}; rail at z {:.1}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary, map.map.rail[0][1] - OY as f32, map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
+        map
+    }
+}

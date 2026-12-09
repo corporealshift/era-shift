@@ -1,0 +1,491 @@
+//! Drawing the free world's plots and the buildings on them: zoned plots
+//! staked out on their outlines in their zone's colour, buildings on their
+//! plots facing the road (on a plinth where the ground falls away), and,
+//! while zoning, every plot's outline.
+
+use crate::freeworld::ground_y;
+use crate::mesh::{darken, mat, mix, with, Mesh, Rgba};
+use crate::models::{BUILDING_VARIANTS, WIDE_VARIANTS, WORKS_VARIANTS};
+use crate::scene::Instance;
+use crate::Model;
+use era_world::game::Game;
+use era_world::geom::*;
+use era_world::plots::{centroid, BKind, Plot, Zone};
+
+pub fn zone_colour(z: Zone) -> Rgba {
+    match z {
+        Zone::Res => [0.30, 0.72, 0.32, 1.0],
+        Zone::Com => [0.30, 0.52, 0.90, 1.0],
+        Zone::Ind => [0.92, 0.72, 0.22, 1.0],
+        Zone::Farm => [0.70, 0.52, 0.28, 1.0],
+    }
+}
+
+const FORECOURT: Rgba = with([0.58, 0.55, 0.50, 1.0], mat::PAVING);
+const STONE: Rgba = with([0.55, 0.52, 0.48, 1.0], mat::CONCRETE);
+
+/// The model for a plot's building.
+pub fn model(p: &Plot, year: i32) -> Option<Model> {
+    let b = p.building?;
+    if b.ruin {
+        return Some(Model::Ruin(match b.kind {
+            BKind::Tenement => 1,
+            BKind::Mill | BKind::Factory => 2,
+            _ => 0,
+        }));
+    }
+    let v = b.variant % BUILDING_VARIANTS;
+    let l = b.level.clamp(1, 3);
+    // The later eras' kinds, in the style they went up in.
+    let k3 = b.variant % crate::models::LATER_VARIANTS;
+    let high = b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1);
+    let long = b.wide > 1;
+    match b.kind {
+        BKind::Apartment => return Some(Model::Apartment(v, l)),
+        BKind::Townhouse => return Some(Model::Townhouse(b.style.saturating_sub(1).min(crate::models::TOWNHOUSE_STYLES - 1), k3, l)),
+        BKind::Garden => return Some(Model::Block(if b.style >= 4 { 2 } else { 0 }, k3, l)),
+        BKind::Tower => return Some(Model::Tower(high, k3, if long { l + 3 } else { l })),
+        BKind::Office => return Some(Model::Office(high, k3, if long { l + 3 } else { l })),
+        BKind::Cottage if b.suburb => return Some(Model::Suburban(v, l)),
+        _ => {}
+    }
+    if b.wide > 1 {
+        let k = match b.kind {
+            BKind::Shop => 0,
+            BKind::Store => 1,
+            BKind::Mill => 2,
+            BKind::Factory => 3,
+            BKind::Rowhouse | BKind::Tenement => 4,
+            BKind::Cottage => 6,
+            _ => 7,
+        };
+        return Some(Model::Wide(k, b.variant % WIDE_VARIANTS, l));
+    }
+    Some(match b.kind {
+        BKind::Cottage => Model::Cottage(v, l),
+        BKind::Detached => Model::Detached(v, l),
+        BKind::Rowhouse => Model::Rowhouse(v, l),
+        BKind::Tenement => Model::Tenement(v, l),
+        BKind::Shop => Model::Shop(v, l),
+        BKind::Store => Model::Store(v, l),
+        BKind::Mill => Model::Mill(b.variant % WORKS_VARIANTS, l),
+        BKind::Factory => Model::Factory(b.variant % WORKS_VARIANTS, l),
+        BKind::Farmstead => Model::Farmstead(crate::scene::farm_era(year), b.variant % 4),
+        BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower | BKind::Office => return None, // above
+    })
+}
+
+/// A model's box: x and z extents and its top (measured once).
+fn model_box(m: Model) -> [f32; 5] {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static BOXES: LazyLock<Mutex<HashMap<Model, [f32; 5]>>> = LazyLock::new(Default::default);
+    let mut boxes = BOXES.lock().unwrap();
+    *boxes.entry(m).or_insert_with(|| {
+        let mut b = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0.0];
+        for p in &m.build().positions {
+            b = [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[2]), b[3].max(p[2]), b[4].max(p[1])];
+        }
+        b
+    })
+}
+
+/// Every building, standing on its plot and facing its road: glowing and
+/// smoking while it burns, scorched after, a smouldering shell when it
+/// burns out (`time` in seconds, for the flicker and the smoke).
+pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay) -> Vec<Instance> {
+    let year = g.year();
+    let mut out = Vec::new();
+    for (k, p) in g.plots.iter().enumerate() {
+        if p.st.flooded > 0 {
+            // Floodwater over the whole plot.
+            let c = crate::freetown::poly_centre(&p.poly);
+            let fm = lerp(p.front[0], p.front[1], 0.5);
+            let y = ground_y(&g.map, c[0], c[1]);
+            let mut w = Instance::new(Model::Grounds(crate::models::GROUNDS_FLOOD), [c[0], y, c[1]], p.yaw());
+            w.scale = [dist(p.front[0], p.front[1]) * 1.05, 1.0, 2.0 * dist(c, fm) * 1.05];
+            out.push(w);
+        }
+        if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
+            field(g, k, time, &mut out);
+            continue;
+        }
+        if p.parking {
+            let y = ground_y(&g.map, p.centre[0], p.centre[1]);
+            out.push(Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], y, p.centre[1]], p.yaw()));
+            continue;
+        }
+        let Some(m) = model(p, year) else { continue };
+        let b = p.building.unwrap();
+        let y = ground_y(&g.map, p.centre[0], p.centre[1]);
+        let mut inst = Instance::new(m, [p.centre[0], y, p.centre[1]], p.yaw());
+        let burn = p.st.burn;
+        if b.fire > 0 {
+            let flick = 0.5 + 0.5 * (time * 7.0 + k as f32).sin();
+            let char = (b.fire as f32 * 0.25).min(0.7);
+            inst.tint = mix(darken(inst.tint, 1.0 - char), [1.0, 0.45, 0.15, 1.0], 0.25 + 0.15 * flick);
+        } else if !b.ruin && burn > 0 {
+            inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
+        } else if b.abandoned && !b.ruin {
+            inst.scale[1] *= 0.92;
+        }
+        inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
+        let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
+        out.push(inst);
+        // A fire: flames from the roof and windows, a column of black
+        // smoke (the tile game's).
+        let c = [p.centre[0], y, p.centre[1]];
+        if b.fire > 0 {
+            let h = y + model_box(m)[4] * sy;
+            // Out of the windows round the walls, and up through the roof.
+            let [x0, x1, z0, z1, _] = model_box(m);
+            let (sn, cs) = inst_yaw.sin_cos();
+            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz, c[2] - sn * lx + cs * lz];
+            let n = 4 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
+            for q in 0..n {
+                let a = q as f32 * 2.399 + k as f32;
+                let u = (((k * 31 + q * 17) % 11) as f32 + 0.5) / 11.0;
+                let (at, fy) = if q % 3 == 2 {
+                    (world(x0 + (x1 - x0) * u, z0 + (z1 - z0) * (1.0 - u)), h)
+                } else {
+                    let (lx, lz) = match q % 4 {
+                        0 => (x0 - 0.03, z0 + (z1 - z0) * u),
+                        1 => (x1 + 0.03, z0 + (z1 - z0) * u),
+                        2 => (x0 + (x1 - x0) * u, z0 - 0.03),
+                        _ => (x0 + (x1 - x0) * u, z1 + 0.03),
+                    };
+                    (world(lx, lz), y + (h - y) * (0.2 + 0.6 * u))
+                };
+                let f = 0.8 + 0.3 * (time * (8.0 + q as f32) + a).sin();
+                let mut fl = Instance::new(Model::Flame, [at[0], fy - 0.08, at[1]], time * 0.9 + a);
+                let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32) * if b.wide > 1 { 1.3 } else { 1.0 };
+                fl.scale = [sz, sz * 1.3, sz];
+                out.push(fl);
+            }
+            for q in 0..6 {
+                let ph = (time * 0.35 + q as f32 / 6.0 + (k % 7) as f32 * 0.13).fract();
+                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
+                let sz = 1.2 + ph * 3.5;
+                s.scale = [sz, sz, sz];
+                let gr = 0.12 + 0.2 * ph;
+                s.tint = [gr, gr, gr, 0.95 * (1.0 - ph)];
+                out.push(s);
+            }
+        } else if b.ruin && burn > 18 {
+            // A smouldering shell for a few months.
+            for q in 0..3 {
+                let ph = (time * 0.25 + q as f32 / 3.0 + (k % 7) as f32 * 0.13).fract();
+                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.3, y + 0.2 + ph * 1.2, c[2]], 0.0);
+                let sz = 0.6 + ph * 1.6;
+                s.scale = [sz, sz, sz];
+                let gr = 0.35 + 0.25 * ph;
+                s.tint = [gr, gr, gr, 0.7 * (1.0 - ph)];
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// A thin strip along the edge a to b, `w` wide, inside the plot (toward
+/// `c`), draped on the ground.
+fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
+    let d = norm(sub(b, a));
+    let mut n = left(d);
+    if dot(sub(c, a), n) < 0.0 {
+        n = mul(n, -1.0);
+    }
+    let steps = ((dist(a, b) / 0.25).ceil() as usize).max(1);
+    let y = |p: P| ground_y(&g.map, p[0], p[1]) + 0.014;
+    for k in 0..steps {
+        let (p0, p1) = (lerp(a, b, k as f32 / steps as f32), lerp(a, b, (k + 1) as f32 / steps as f32));
+        let (q0, q1) = (add(p0, mul(n, w)), add(p1, mul(n, w)));
+        m.quad_out([p0[0], y(p0), p0[1]], [p1[0], y(p1), p1[1]], [q1[0], y(q1), q1[1]], [q0[0], y(q0), q0[1]], col, [p0[0], y(p0) - 1.0, p0[1]]);
+    }
+}
+
+/// Plots: zoned ones staked out (and paved in front of shops and mills),
+/// plinths under buildings on sloping ground, and with `all`, every bare
+/// plot's outline (while zoning).
+pub fn plots(g: &Game, all: bool) -> Mesh {
+    let mut m = Mesh::new();
+    for (k, p) in g.plots.iter().enumerate() {
+        let c = centroid(&p.poly);
+        let n = p.poly.len();
+        // A field has no building to stand a plinth under.
+        let field = p.building.is_some_and(|b| b.kind == BKind::Farmstead) && g.crop(k) != era_world::farms::Crop::Farmstead;
+        match (p.zone, p.building) {
+            (Some(z), None) => {
+                let col = zone_colour(z);
+                for k in 0..n {
+                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.03, col);
+                    // A stake at each corner.
+                    let q = lerp(a, c, 0.05);
+                    let y = ground_y(&g.map, q[0], q[1]);
+                    m.block([q[0] - 0.012, y, q[1] - 0.012], [q[0] + 0.012, y + 0.08, q[1] + 0.012], darken(col, 0.8));
+                }
+            }
+            (_, Some(b)) => {
+                if matches!(b.kind.zone(), Zone::Com | Zone::Ind) {
+                    // A paved forecourt between the front and the building.
+                    let y = |q: P| ground_y(&g.map, q[0], q[1]) + 0.008;
+                    let [f0, f1] = p.front;
+                    let (b0, b1) = (p.foot[0], p.foot[1]);
+                    if dist(f0, b0) > 0.02 || dist(f1, b1) > 0.02 {
+                        m.quad_out([f0[0], y(f0), f0[1]], [f1[0], y(f1), f1[1]], [b1[0], y(b1), b1[1]], [b0[0], y(b0), b0[1]], FORECOURT, [f0[0], y(f0) - 1.0, f0[1]]);
+                    }
+                }
+                // A plinth where the ground falls away under the building.
+                let top = ground_y(&g.map, p.centre[0], p.centre[1]);
+                let low = p.foot.iter().map(|q| ground_y(&g.map, q[0], q[1])).fold(top, f32::min);
+                if top - low > 0.04 && !field {
+                    let f = p.foot.map(|q| lerp(q, p.centre, 0.2));
+                    for k in 0..4 {
+                        let (a, b2) = (f[k], f[(k + 1) % 4]);
+                        let (ya, yb) = (ground_y(&g.map, a[0], a[1]) - 0.02, ground_y(&g.map, b2[0], b2[1]) - 0.02);
+                        m.quad_out([a[0], ya, a[1]], [b2[0], yb, b2[1]], [b2[0], top, b2[1]], [a[0], top, a[1]], STONE, [p.centre[0], top, p.centre[1]]);
+                    }
+                    m.quad_out([f[0][0], top, f[0][1]], [f[1][0], top, f[1][1]], [f[2][0], top, f[2][1]], [f[3][0], top, f[3][1]], STONE, [p.centre[0], top - 1.0, p.centre[1]]);
+                }
+            }
+            (None, None) if all => {
+                for k in 0..n {
+                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.018, [0.93, 0.93, 0.88, 1.0]);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The town line: posts and a rope along the edge of its land, and a
+    // painted band just inside it, red-brown to read on grass and on snow.
+    for [a, b] in g.town_line() {
+        let n = (dist(a, b) / 1.0).round().max(1.0) as usize;
+        for k in 0..=n {
+            let q = lerp(a, b, k as f32 / n as f32);
+            if g.map.wet(q) {
+                continue;
+            }
+            let y = ground_y(&g.map, q[0], q[1]);
+            m.block([q[0] - 0.02, y, q[1] - 0.02], [q[0] + 0.02, y + 0.16, q[1] + 0.02], TOWN_LINE);
+            if k < n {
+                let r = lerp(a, b, (k as f32 + 1.0) / n as f32);
+                if !g.map.wet(r) {
+                    let yr = ground_y(&g.map, r[0], r[1]);
+                    let d = norm(sub(r, q));
+                    let s = mul(left(d), 0.006);
+                    let (p0, p1) = (add(q, s), sub(q, s));
+                    let (p2, p3) = (sub(r, s), add(r, s));
+                    m.quad_out([p0[0], y + 0.12, p0[1]], [p1[0], y + 0.12, p1[1]], [p2[0], yr + 0.12, p2[1]], [p3[0], yr + 0.12, p3[1]], TOWN_LINE, [q[0], y - 1.0, q[1]]);
+                    // The band, on the town's side.
+                    let mid = lerp(q, r, 0.5);
+                    let inward = if g.owns(add(mid, mul(left(d), 0.3))) { left(d) } else { mul(left(d), -1.0) };
+                    let (qi, ri) = (add(q, mul(inward, TOWN_BAND)), add(r, mul(inward, TOWN_BAND)));
+                    let yb = |p: P| ground_y(&g.map, p[0], p[1]) + 0.015;
+                    m.quad_out([q[0], yb(q), q[1]], [r[0], yb(r), r[1]], [ri[0], yb(ri), ri[1]], [qi[0], yb(qi), qi[1]], TOWN_LINE, [mid[0], yb(mid) - 1.0, mid[1]]);
+                }
+            }
+        }
+    }
+    m
+}
+
+/// The posts, rope and band of the town line: a surveyor's red-brown,
+/// painted (snow doesn't settle on it, so it reads in winter too).
+const TOWN_LINE: Rgba = with([0.70, 0.27, 0.12, 1.0], mat::PAINT);
+/// How wide the band is, inside the line (units).
+const TOWN_BAND: f32 = 0.22;
+
+/// A key that changes whenever what `plots` draws does.
+pub fn key(g: &Game, all: bool) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ all as u64;
+    let mut eat = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    eat(g.plots.len() as u64);
+    eat(g.services.len() as u64 * 7919);
+    // A mall dying, redeveloped or a service refitted changes its look.
+    eat(g.mall_dead() as u64);
+    for s in &g.services {
+        eat(s.kind as u64 * 31 + s.tech as u64);
+    }
+    eat(g.offers.fair_until.is_some() as u64);
+    for (k, &o) in g.land.owned.iter().enumerate() {
+        eat((k as u64) << 1 | o as u64);
+    }
+    for p in &g.plots {
+        eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
+        eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0));
+        eat(p.building.map(|b| b.kind as u64 * 16 + b.wide as u64).unwrap_or(99));
+    }
+    h
+}
+
+/// Where trees mayn't stand: on the ways and on zoned or built plots.
+pub fn clear_mask(g: &Game) -> era_world::ground::Field {
+    let mut f = g.way_mask(0.12);
+    let polys = g.plots.iter().filter(|p| !p.bare()).map(|p| p.poly.as_slice()).chain(g.services.iter().map(|s| s.corners.as_slice()));
+    for poly in polys {
+        let (mut lo, mut hi) = (poly[0], poly[0]);
+        for q in poly {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        f.each_near(lo, hi, 0.5, |q, v| {
+            if era_world::ground::poly_distance(poly, q) < 0.3 {
+                *v = 1.0;
+            }
+        });
+    }
+    f
+}
+
+/// The services: the main building on its first unit square, facing its
+/// road, and (two wide) its grounds beside it.
+pub fn services(g: &Game) -> Vec<Instance> {
+    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING};
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    for s in &g.services {
+        let sq = s.squares();
+        let m = match s.kind {
+            Service::Police => Model::Police,
+            Service::Fire => Model::FireStation,
+            Service::School => Model::School,
+            Service::Park => Model::Park,
+            Service::Hospital => Model::Hospital,
+            Service::Depot => Model::Depot,
+            Service::Waterworks => Model::Waterworks(s.tech.min(2)),
+            Service::SewageWorks => Model::SewageWorks,
+            Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
+            Service::Mall => Model::Mall(g.mall_dead() as u8),
+            Service::TownCentre => Model::TownCentre,
+            Service::SteelWorks => Model::SteelWorks,
+            Service::RailYard => Model::RailYard,
+            Service::Asylum => Model::Asylum,
+            Service::Fairground => Model::Fairground,
+        };
+        let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
+        // A mall or town centre spreads over its whole site, its car park
+        // (or square) on the ground under it.
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground) {
+            let c = s.centre();
+            let (w, d) = (s.kind.width(), s.kind.depth());
+            let grounds = match m {
+                Model::Mall(0) => Some(GROUNDS_PARKING),
+                Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
+                Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
+                Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
+                Model::Fairground => Some(crate::models::GROUNDS_FAIR),
+                Model::Asylum => Some(GROUNDS_GREEN),
+                _ => None,
+            };
+            if let Some(gk) = grounds {
+                let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
+                gi.scale = [w, 1.0, d];
+                out.push(gi);
+            }
+            // The rail yard's tracks lie along the railway behind it.
+            let mut mi = Instance::new(m, at(c), if m == Model::RailYard { s.yaw() + std::f32::consts::PI } else { s.yaw() });
+            mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
+            if m == Model::Fairground && g.offers.fair_until.is_none() {
+                mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
+            }
+            out.push(mi);
+            continue;
+        }
+        out.push(Instance::new(m, at(sq[0]), s.yaw()));
+        if let Some(&q) = sq.get(1) {
+            let k = match s.kind {
+                Service::School => GROUNDS_FIELD,
+                Service::Hospital if g.year() >= 1950 => GROUNDS_PARKING,
+                _ => GROUNDS_GREEN,
+            };
+            out.push(Instance::new(Model::Grounds(k), at(q), s.yaw()));
+        }
+    }
+    out
+}
+
+/// The middle of a plot's outline.
+pub fn poly_centre(poly: &[P]) -> P {
+    let n = poly.len().max(1) as f32;
+    let s = poly.iter().fold([0.0, 0.0], |a, q| add(a, *q));
+    mul(s, 1.0 / n)
+}
+
+/// A farm field through the year (as the tile game): corn coming up and
+/// ripening, wheat shocks after the harvest, cows on pasture, an orchard,
+/// a plough team or tractor at work in the spring and at harvest.
+fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
+    use era_world::farms::Crop;
+    let p = &g.plots[k];
+    let Some(b) = p.building else { return };
+    if b.abandoned {
+        return;
+    }
+    let h = |salt: u32| crate::terrain::hash01(k, salt);
+    let c = poly_centre(&p.poly);
+    let (w, d) = (dist(p.front[0], p.front[1]), 2.0 * dist(c, lerp(p.front[0], p.front[1], 0.5)));
+    let yaw = p.yaw();
+    let (sn, cs) = yaw.sin_cos();
+    // Local (across the front, back from it) in units of the plot.
+    let at = |lx: f32, lz: f32| {
+        let (x, z) = (lx * w, lz * d);
+        let q = [c[0] + cs * x + sn * z, c[1] - sn * x + cs * z];
+        [q[0], ground_y(&g.map, q[0], q[1]), q[1]]
+    };
+    let month = (g.month % 12) as f32 + 0.5;
+    let lost = p.st.crop_lost;
+    let crop = g.crop(k);
+    match crop {
+        Crop::Corn if (4.6..9.9).contains(&month) && !lost => {
+            let grow = ((month - 4.6) / 2.4).clamp(0.12, 1.0);
+            let mut inst = Instance::new(Model::CropRows(if month > 8.4 { 1 } else { 0 }), at(0.0, 0.0), yaw);
+            inst.scale = [w * 0.95, grow * 1.6, d * 0.95];
+            out.push(inst);
+        }
+        Crop::Wheat if (6.9..9.0).contains(&month) && !lost => {
+            for a in 0..4 {
+                for bb in 0..5 {
+                    let s = (a * 5 + bb) as u32;
+                    let (lx, lz) = (-0.33 + 0.22 * a as f32 + 0.04 * h(510 + s), -0.4 + 0.2 * bb as f32 + 0.03 * h(520 + s));
+                    out.push(Instance::new(Model::Sheaf, at(lx, lz), h(530 + s) * 6.0));
+                }
+            }
+        }
+        Crop::Pasture => {
+            if (3.5..11.0).contains(&month) {
+                for s in 0..3u32 {
+                    let ph = h(540 + s) * 6.28;
+                    let wander = (time * 0.03 + ph).sin() * 0.08;
+                    let (lx, lz) = (-0.25 + 0.25 * s as f32 + wander, -0.3 + 0.6 * h(550 + s));
+                    out.push(Instance::new(Model::Cow((h(560 + s) * 2.0) as u8 % 2), at(lx, lz), ph + (time * 0.02 + ph).sin() * 0.6));
+                }
+            }
+            if !(3.0..7.6).contains(&month) {
+                out.push(Instance::new(Model::Haystack, at(0.3, 0.35), 0.0));
+            }
+        }
+        Crop::Orchard => {
+            for a in 0..3 {
+                for bb in 0..5 {
+                    let mut inst = Instance::new(Model::FruitTree, at(-0.3 + 0.3 * a as f32, -0.4 + 0.2 * bb as f32), h(570 + a * 5 + bb) * 6.0);
+                    inst.scale = [1.3, 1.3, 1.3];
+                    out.push(inst);
+                }
+            }
+        }
+        _ => {}
+    }
+    let working = (3.0..4.3).contains(&month) || (crop == Crop::Wheat && (6.4..7.0).contains(&month)) || (crop == Crop::Corn && (9.0..9.8).contains(&month));
+    if matches!(crop, Crop::Wheat | Crop::Corn) && working && h(580) < 0.34 {
+        let ph = h(590) * 6.28;
+        let s = (time * 0.12 + ph).sin();
+        let heading = (time * 0.12 + ph).cos() >= 0.0;
+        let team = (g.year() >= 1915) as u8;
+        out.push(Instance::new(Model::FarmTeam(team), at(-0.3 + 0.6 * h(591), s * 0.4), yaw + if heading { 0.0 } else { std::f32::consts::PI }));
+    }
+}

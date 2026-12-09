@@ -242,6 +242,9 @@ impl Game {
     }
 
     pub fn adjust_tax(&mut self, d: f32) {
+        if self.credit.receivership && d < 0.0 {
+            return;
+        }
         self.town.tax_pct = (self.town.tax_pct + d).clamp(MIN_TAX_PCT, MAX_TAX_PCT);
     }
 

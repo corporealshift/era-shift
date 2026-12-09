@@ -2,6 +2,12 @@
 //! now, paid back with interest over ten years), interest on an
 //! overdraft, running costs per resident, the treasurer's warnings, the
 //! creditors' notice and the end of a town that can't pay or has emptied.
+//!
+//! Unlike the tile game, a town whose notice runs out isn't finished: the
+//! creditors take over its books (receivership) and time runs on. The
+//! services' budget is held at its lowest, the tax can't be cut and no
+//! bonds are sold until the town is back above the notice line. Only
+//! owing past the debt ceiling (RUIN_AT, rising with prices) ends it.
 
 use crate::era;
 use crate::game::Game;
@@ -21,7 +27,7 @@ pub const OVERDRAFT_RATE: f64 = 0.01;
 /// Owing more than this starts the creditors' notice; it runs this long.
 pub const INSOLVENT_AT: f64 = -5_000.0;
 pub const GRACE_MONTHS: u32 = 12;
-/// Owing this much ends the town at once.
+/// Owing this much ends the town at once: the debt ceiling.
 pub const RUIN_AT: f64 = 3.0 * INSOLVENT_AT;
 /// Service budget levels (share of full funding).
 pub const SERVICE_BUDGETS: [f32; 3] = [0.5, 0.75, 1.0];
@@ -50,6 +56,9 @@ pub struct Credit {
     pub founded: Option<u32>,
     /// Why the town is finished, once it is.
     pub collapsed: Option<String>,
+    /// The creditors run the books (the notice ran out).
+    #[serde(default)]
+    pub receivership: bool,
 }
 
 /// Yearly bond interest by date: railway-age credit, cheaper money in the
@@ -74,6 +83,15 @@ impl Game {
         self.credit.bonds.iter().map(|b| b.owed).sum()
     }
 
+    /// Where the creditors' notice starts, and the debt ceiling (both rise
+    /// with prices).
+    pub fn insolvent_at(&self) -> f64 {
+        INSOLVENT_AT * crate::net::price_index(self.year())
+    }
+    pub fn ruin_at(&self) -> f64 {
+        RUIN_AT * crate::net::price_index(self.year())
+    }
+
     pub fn credit_limit(&self) -> f64 {
         (self.town.stats.income * CREDIT_MONTHS).max(BOND_FLOOR)
     }
@@ -81,6 +99,9 @@ impl Game {
     pub fn bond_refused(&self) -> Option<String> {
         if self.credit.collapsed.is_some() {
             return Some("The town is in the creditors' hands".into());
+        }
+        if self.credit.receivership {
+            return Some("In receivership: the creditors sell no more bonds".into());
         }
         if self.debt() + BOND_SIZE > self.credit_limit() + 1.0 {
             return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a month of income", self.debt(), self.town.stats.income));
@@ -126,6 +147,10 @@ impl Game {
 
     /// Step the services' budget down (-1) or up (+1).
     pub fn adjust_service_budget(&mut self, dir: i32) -> f32 {
+        if self.credit.receivership {
+            self.town.service_budget = SERVICE_BUDGETS[0];
+            return self.town.service_budget;
+        }
         let now = SERVICE_BUDGETS.iter().position(|&b| (b - self.town.service_budget).abs() < 0.01).unwrap_or(2) as i32;
         let k = (now + dir).clamp(0, 2) as usize;
         self.town.service_budget = SERVICE_BUDGETS[k];
@@ -179,7 +204,9 @@ impl Game {
 
     /// Where the money is heading, for the top bar.
     pub fn money_outlook(&self) -> String {
-        if let Some(m) = self.notice_left() {
+        if self.credit.receivership {
+            format!(", IN RECEIVERSHIP (ceiling -${:.0})", -self.ruin_at())
+        } else if let Some(m) = self.notice_left() {
             format!(", CREDITORS in {m} mo")
         } else if self.money < 0.0 {
             ", overdrawn".into()
@@ -210,18 +237,34 @@ impl Game {
         if h.len() > 12 {
             h.remove(0);
         }
-        if self.money < INSOLVENT_AT && self.credit.notice_until.is_none() {
+        let (insolvent, ruin) = (self.insolvent_at(), self.ruin_at());
+        if self.money < insolvent && self.credit.notice_until.is_none() && !self.credit.receivership {
             self.credit.notice_until = Some(self.month + GRACE_MONTHS);
             let msg = format!(
-                "CREDITORS' NOTICE: the town owes ${:.0}. Get the balance back above -${:.0} by {} or the creditors take over the town. Raise taxes, cut the services' budget, sell bonds, bulldoze what costs more than it brings in.",
+                "CREDITORS' NOTICE: the town owes ${:.0}. Get the balance back above -${:.0} by {} or the creditors take over the books. Raise taxes, cut the services' budget, sell bonds, bulldoze what costs more than it brings in.",
                 -self.money,
-                -INSOLVENT_AT,
+                -insolvent,
                 month_name(self.month + GRACE_MONTHS)
             );
             self.say(&msg);
-        } else if self.money >= INSOLVENT_AT && self.credit.notice_until.is_some() {
+        } else if self.money >= insolvent && (self.credit.notice_until.is_some() || self.credit.receivership) {
+            if self.credit.receivership {
+                self.say("The creditors hand the books back. The town is still in the red: keep at it.");
+            } else {
+                self.say("The creditors withdraw their notice. The town is still in the red: keep at it.");
+            }
             self.credit.notice_until = None;
-            self.say("The creditors withdraw their notice. The town is still in the red: keep at it.");
+            self.credit.receivership = false;
+        } else if self.credit.notice_until.is_some_and(|m| self.month >= m) && !self.credit.receivership {
+            // The notice ran out: the creditors take over the books.
+            self.credit.notice_until = None;
+            self.credit.receivership = true;
+            self.town.service_budget = SERVICE_BUDGETS[0];
+            self.town.tax_pct = self.town.tax_pct.max(crate::sim::BASE_TAX_PCT + 2.0).min(crate::sim::MAX_TAX_PCT);
+            self.say(&format!(
+                "RECEIVERSHIP: the creditors take over the town's books. Services are cut to half, the tax is raised and can't be cut, and no bonds are sold until the town owes less than ${:.0}. Owing ${:.0} ends the town.",
+                -insolvent, -ruin
+            ));
         } else if self.notice_left() == Some(3) {
             self.say("Three months left on the creditors' notice.");
         }
@@ -232,7 +275,7 @@ impl Game {
                     let m = self.months_to_broke().unwrap_or(0.0);
                     self.say(&format!("The treasurer warns: the town is losing ${:.0} a month. At this rate the money runs out in about {:.0} months.", -self.trend(), m.ceil()));
                 }
-                2 => self.say(&format!("The town is overdrawn. The bank charges {:.0}% a month on what's owed; at -${:.0} the creditors step in.", OVERDRAFT_RATE * 100.0, -INSOLVENT_AT)),
+                2 => self.say(&format!("The town is overdrawn. The bank charges {:.0}% a month on what's owed; at -${:.0} the creditors step in.", OVERDRAFT_RATE * 100.0, -self.insolvent_at())),
                 _ => {}
             }
         }
@@ -249,10 +292,8 @@ impl Game {
         let founded = *self.credit.founded.get_or_insert(self.month);
         self.credit.peak_pop = self.credit.peak_pop.max(pop);
         let peak = self.credit.peak_pop;
-        let reason = if self.money < RUIN_AT {
-            Some(format!("Ruined: the town owes ${:.0}. The creditors take over at once.", -self.money))
-        } else if self.credit.notice_until.is_some_and(|m| self.month >= m) && self.money < INSOLVENT_AT {
-            Some(format!("Insolvent: the creditors' notice ran out with the town owing ${:.0}. They take over.", -self.money))
+        let reason = if self.money < self.ruin_at() {
+            Some(format!("Ruined: the town owes ${:.0}, past its debt ceiling of ${:.0}. The creditors take it over.", -self.money, -self.ruin_at()))
         } else if peak >= 400 && (pop as f32) < peak as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {peak}."))
         } else if self.month >= founded + 120 && pop < 50 {
@@ -286,7 +327,7 @@ mod tests {
         }
         assert!(g.credit.bonds.is_empty(), "paid off in ten years");
         let mut g = Game::open(9);
-        g.money = INSOLVENT_AT - 1.0;
+        g.money = 1.5 * g.insolvent_at();
         g.town.stats.pop = 500;
         g.finance_month();
         assert!(g.credit.notice_until.is_some());
@@ -294,6 +335,23 @@ mod tests {
             g.month += 1;
             g.finance_month();
         }
-        assert!(g.credit.collapsed.as_deref().is_some_and(|r| r.starts_with("Insolvent")), "{:?}", g.credit.collapsed);
+        // The notice ran out: receivership, not the end.
+        assert!(g.credit.collapsed.is_none() && g.credit.receivership);
+        assert_eq!(g.town.service_budget, SERVICE_BUDGETS[0]);
+        assert_eq!(g.adjust_service_budget(1), SERVICE_BUDGETS[0], "held at its lowest");
+        let tax = g.town.tax_pct;
+        g.adjust_tax(-3.0);
+        assert_eq!(g.town.tax_pct, tax, "the tax can't be cut");
+        assert!(g.bond_refused().is_some());
+        // Back above the line: the books come back.
+        g.money = 0.0;
+        g.finance_month();
+        assert!(!g.credit.receivership);
+        g.adjust_tax(-1.0);
+        assert!(g.town.tax_pct < tax);
+        // Past the ceiling: the end.
+        g.money = g.ruin_at() - 1.0;
+        g.finance_month();
+        assert!(g.credit.collapsed.as_deref().is_some_and(|r| r.starts_with("Ruined")), "{:?}", g.credit.collapsed);
     }
 }

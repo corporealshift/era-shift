@@ -89,16 +89,17 @@ impl Game {
         (0..=16).all(|k| self.owns(eval(b, k as f32 / 16.0)))
     }
 
-    /// Does the town keep up what stands at p?
+    /// Does the town keep up what stands at p? Only on its own land (the
+    /// tile game also kept up the whole starting valley).
     pub fn town_pays(&self, p: P) -> bool {
-        in_valley(p) || self.owns(p)
+        self.owns(p)
     }
 
     /// What the next parcel costs: 15% dearer for each of the first dozen,
-    /// then 3% for each after.
+    /// then 3% for each after, and dearer with the years as everything is.
     pub fn land_cost(&self) -> f64 {
         let n = self.land.bought as i32;
-        LAND_BASE_COST * LAND_COST_GROWTH.powi(n.min(LAND_STEEP)) * LAND_COST_LATER.powi((n - LAND_STEEP).max(0))
+        (LAND_BASE_COST * LAND_COST_GROWTH.powi(n.min(LAND_STEEP)) * LAND_COST_LATER.powi((n - LAND_STEEP).max(0)) * crate::net::price_index(self.year())).round()
     }
 
     /// How many more parcels this era allows (None: no cap).
@@ -206,5 +207,37 @@ mod tests {
         assert!(g.buy_land([mid[0] + 36.0, mid[1]]).unwrap_err().contains("1915"));
         g.year_set(1916);
         assert!(g.buy_land([mid[0] + 36.0, mid[1]]).is_ok());
+    }
+
+    #[test]
+    fn the_town_keeps_up_builds_and_clears_only_its_own_land() {
+        use crate::services::{place, Service};
+        let mut g = Game::new(9);
+        g.money = 1e6;
+        let mid = [SIZE[0] / 2.0, SIZE[1] / 2.0];
+        // The starting valley isn't the town's unless it owns it.
+        let out = [mid[0] - 20.0, mid[1]];
+        assert!(in_valley(out) && !g.owns(out) && !g.town_pays(out));
+        // A street across the owned square, ending at its east edge.
+        let edge = mid[0] + PARCEL;
+        let st = straight([mid[0] - 10.0, mid[1] + 2.0], [edge - 0.05, mid[1] + 2.0]);
+        assert!(g.build_way(&st, Way::Street, false).problem.is_none());
+        g.year_set(1905);
+        // Every corner of a landmark's site is on owned land.
+        let sites = g.landmark_sites(Service::Asylum);
+        assert!(!sites.is_empty());
+        for s in &sites {
+            assert!(s.corners.iter().all(|&c| g.owns(c)), "{:?}", s.corners);
+        }
+        // A service half over the town line is refused.
+        let p = [edge - 0.3, mid[1] + 3.2];
+        let err = place(&g, Service::Police, p).map(|_| ()).unwrap_err();
+        assert!(err.contains("own"), "{err}");
+        // Nothing is cleared on land the town doesn't own, nor the county's roads.
+        let road = g.net.segs.iter().position(|s| s.county && s.way.is_road()).unwrap();
+        let at = eval(&g.net.bez(road), 0.5);
+        let n = g.net.segs.len();
+        assert_eq!(g.bulldoze_at(at), None);
+        assert_eq!(g.net.segs.len(), n, "the county keeps its road");
     }
 }

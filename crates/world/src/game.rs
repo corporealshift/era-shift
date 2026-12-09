@@ -233,6 +233,10 @@ impl Game {
     /// Take away the way nearest p (within its width); a quarter of its
     /// price back. Returns what was taken.
     pub fn bulldoze_at(&mut self, p: P) -> Option<Way> {
+        // Only on the town's own land.
+        if !self.owns(p) {
+            return None;
+        }
         // A service or a building there goes first (a quarter back for a
         // service; the plot keeps its zone).
         let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
@@ -250,7 +254,7 @@ impl Game {
         }
         let (s, _, _, d) = self.net.nearest_on(p, 1.2, |_| true)?;
         let way = self.net.segs[s].way;
-        if d > way.half() + 0.1 {
+        if d > way.half() + 0.1 || self.net.segs[s].county {
             return None;
         }
         let l = length(&self.net.bez(s)) as f64;

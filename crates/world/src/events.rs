@@ -121,11 +121,10 @@ impl Game {
     }
 
     /// Sites a landmark could stand on: beside the town's roads, on open
-    /// land (the company or the state buys it, so the town needn't own it).
+    /// land the town owns.
     pub fn landmark_sites(&self, kind: Service) -> Vec<Site> {
         let mut out: Vec<Site> = Vec::new();
-        let mut g = self.clone();
-        g.land.owned.clear(); // (any land)
+        let g = self;
         for (s, sg) in self.net.segs.iter().enumerate() {
             if !matches!(sg.way, Way::Street | Way::Avenue | Way::Boulevard | Way::Lane) {
                 continue;

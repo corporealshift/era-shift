@@ -4168,6 +4168,11 @@ impl EraCity {
                 return true;
             }
             if self.free_dozer {
+                if self.free.as_ref().is_some_and(|g| !g.owns(p)) {
+                    self.synth.play(sound::Sfx::Denied);
+                    self.show_toast("The town doesn't own that land");
+                    return true;
+                }
                 let gone = self.free.as_mut().and_then(|g| g.bulldoze_at(p));
                 self.synth.play(if gone.is_some() { sound::Sfx::Bulldoze } else { sound::Sfx::Denied });
                 return true;

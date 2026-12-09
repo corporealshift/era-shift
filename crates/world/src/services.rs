@@ -241,8 +241,8 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
     }
-    if !g.owns(c) {
-        return Err("The town doesn't own that land (buy it with the Land tool)".into());
+    if !g.owns(c) || !pts.iter().all(|&x| g.owns(x)) {
+        return Err("The town doesn't own all that land (buy it with the Land tool)".into());
     }
     if kind == Service::GrainElevator && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A grain elevator backs onto the railway".into());

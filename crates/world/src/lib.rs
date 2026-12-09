@@ -11,6 +11,7 @@ pub mod net;
 pub mod plots;
 pub mod farms;
 pub mod finance;
+pub mod records;
 pub mod events;
 pub mod land;
 pub mod modern;

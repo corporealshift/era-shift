@@ -132,9 +132,9 @@ impl Game {
         self.town.service_budget
     }
 
-    /// The month's costs of credit and running the town, and the fares
-    /// (for the budget): (income, expenses).
-    pub(crate) fn credit_lines(&self) -> (f64, f64) {
+    /// The month's fares, and the costs of running the town and of
+    /// credit: (fares, town hall, bonds, overdraft).
+    pub(crate) fn credit_lines(&self) -> (f64, f64, f64, f64) {
         let fares: f64 = if self.offers.franchise {
             0.0
         } else {
@@ -143,7 +143,7 @@ impl Game {
         let municipal = MUNICIPAL_PER_RESIDENT * self.population() as f64;
         let bonds: f64 = self.credit.bonds.iter().map(|b| b.payment).sum();
         let overdraft = (-self.money).max(0.0) * OVERDRAFT_RATE;
-        (fares, municipal + bonds + overdraft)
+        (fares, municipal, bonds, overdraft)
     }
 
     /// The average monthly net over the last six months.

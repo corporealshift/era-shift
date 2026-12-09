@@ -372,9 +372,12 @@ impl Game {
     }
 
     /// What the landmarks earn the town a month.
+    pub fn relief_grant(&self) -> f64 {
+        if self.offers.relief_until.is_some_and(|m| self.month < m) { RELIEF_GRANT } else { 0.0 }
+    }
+
     pub fn landmark_income(&self) -> f64 {
-        let relief = if self.offers.relief_until.is_some_and(|m| self.month < m) { RELIEF_GRANT } else { 0.0 };
-        relief
+        self.relief_grant()
             + self
                 .services
                 .iter()

@@ -5,6 +5,113 @@ use super::*;
 use era_sim::reports::{Mark, Record};
 use godot::classes::{Image, ImageTexture, RichTextLabel, ScrollContainer, TabContainer, TextureRect};
 
+/// What the pages show, from the tile game or the free world.
+struct Data {
+    card: Vec<(Mark, String)>,
+    year: i32,
+    months_in: u32,
+    last: finance::Ledger,
+    this: finance::Ledger,
+    tax_pct: f32,
+    service_budget: f32,
+    debt: f64,
+    coverage: Vec<(&'static str, f32, f32)>,
+    /// (name and place, runs on, eras behind, wear, staff, wanted)
+    rows: Vec<(String, &'static str, u8, f32, u16, u16)>,
+}
+
+impl Data {
+    fn of_world(w: &World) -> Data {
+        let y = (w.year() - START_YEAR).max(0) as usize;
+        let book = |k: Option<usize>| k.and_then(|k| w.books.get(k)).cloned().unwrap_or_default();
+        Data {
+            card: w.report_card(),
+            year: w.year(),
+            months_in: w.month % 12 + 1,
+            last: book(y.checked_sub(1)),
+            this: book(Some(y)),
+            tax_pct: w.tax * 100.0,
+            service_budget: w.service_budget,
+            debt: w.debt(),
+            coverage: w.coverage_shares(),
+            rows: w
+                .service_rows()
+                .into_iter()
+                .map(|r| {
+                    let (x, y) = (r.anchor % W, r.anchor / W);
+                    (format!("{} ({},{})", r.kind.name(), x as i64 - OX as i64, y as i64 - OY as i64), r.tech, r.behind, r.wear, r.staff, r.wanted)
+                })
+                .collect(),
+        }
+    }
+
+    fn of_free(g: &era_world::game::Game) -> Data {
+        let ledger = |l: &era_world::records::Ledger| finance::Ledger {
+            homes: l.homes,
+            business: l.business,
+            produce: l.produce,
+            fares: l.fares,
+            enterprise: l.enterprise,
+            grants: l.grants,
+            streets: l.streets,
+            railway: l.railway,
+            tramways: l.tramways,
+            services: l.services,
+            repairs: l.repairs,
+            municipal: l.municipal,
+            bonds: l.bonds,
+            overdraft: l.overdraft,
+        };
+        let y = (g.month / 12) as usize;
+        let book = |k: Option<usize>| k.and_then(|k| g.history.books.get(k)).map(ledger).unwrap_or_default();
+        let mark = |m: u8| match m {
+            0 => Mark::Good,
+            1 => Mark::Warn,
+            _ => Mark::Bad,
+        };
+        Data {
+            card: g.report_card().into_iter().map(|(m, t)| (mark(m), t)).collect(),
+            year: g.year(),
+            months_in: g.month % 12 + 1,
+            last: book(y.checked_sub(1)),
+            this: book(Some(y)),
+            tax_pct: g.town.tax_pct,
+            service_budget: g.town.service_budget,
+            debt: g.debt(),
+            coverage: g.coverage_shares(),
+            rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
+        }
+    }
+}
+
+/// The free world's records as the tile game's.
+fn free_records(g: &era_world::game::Game) -> Vec<Record> {
+    g.history
+        .records
+        .iter()
+        .map(|r| Record {
+            month: r.month,
+            pop: r.pop,
+            jobs: r.jobs,
+            housing: r.housing,
+            money: r.money,
+            income: r.income,
+            expenses: r.expenses,
+            unemployment: r.unemployment,
+            vacancy: r.vacancy,
+            crime: r.crime,
+            commute: r.commute,
+            walk: r.walk,
+            transit: r.transit,
+            car: r.car,
+            worn: r.worn,
+            backlog: r.backlog,
+            behind: r.behind,
+            debt: r.debt,
+        })
+        .collect()
+}
+
 const PAGES: [&str; 5] = ["Overview", "Budget", "People", "Services", "Timeline"];
 const W_FULL: i32 = 860;
 const W_HALF: i32 = 420;
@@ -282,19 +389,27 @@ impl EraCity {
             return;
         }
         let all = self.report_range.get(1).is_some_and(|b| b.is_pressed());
-        let key = (self.world.month, all, self.world.records.len());
+        let key = match self.free.as_ref() {
+            Some(g) => (g.month, all, g.history.records.len() + 1_000_000),
+            None => (self.world.month, all, self.world.records.len()),
+        };
         if self.report_key == Some(key) {
             return;
         }
         self.report_key = Some(key);
-        let w = &self.world;
-        let recs: &[Record] = {
-            let r = &w.records;
-            let from = if all { 0 } else { r.len().saturating_sub(120) };
-            &r[from..]
+        let (records, data, title) = match self.free.as_ref() {
+            Some(g) => (free_records(g), Data::of_free(g), format!("Town reports: {}, {}", era_world::finance::month_name(g.month), era_name_at(g.month))),
+            None => {
+                let w = &self.world;
+                (w.records.clone(), Data::of_world(w), format!("Town reports: {}, {}", w.month_name(w.month), w.era_name()))
+            }
         };
-        let title = format!("Town reports: {}, {}", w.month_name(w.month), w.era_name());
-        let pages = [overview(w, recs), budget(w, recs), people(w, recs), services(w, recs), timeline(w)];
+        let recs: &[Record] = &records[if all { 0 } else { records.len().saturating_sub(120) }..];
+        let tl = match self.free.as_ref() {
+            Some(_) => vec![heading("The town, decade by decade").upcast(), label("The decade pictures aren't kept in the free world yet.", 13).upcast()],
+            None => timeline(&self.world),
+        };
+        let pages = [overview(&data, recs), budget(&data, recs), people(recs), services(&data, recs), tl];
         if let Some(t) = self.report_title.as_mut() {
             t.set_text(&title);
         }
@@ -370,10 +485,10 @@ fn timeline(w: &World) -> Vec<Gd<Control>> {
     out
 }
 
-fn overview(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
+fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
     let mut card = String::new();
-    for (mark, text) in w.report_card() {
+    for (mark, text) in w.card.iter().cloned() {
         let (c, sym) = match mark {
             Mark::Good => ("#2e7d32", "●"),
             Mark::Warn => ("#b26a00", "▲"),
@@ -394,15 +509,12 @@ fn overview(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
     out
 }
 
-fn budget(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
+fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
     out.push(chart("Each month", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
     out.push(chart("The town's money", &[line("in hand", GREEN, recs, |r| r.money), line("bonds owed", RED, recs, |r| r.debt)], recs, money, W_FULL, 120));
     // The books: last year in full, this year so far.
-    let y = (w.year() - START_YEAR).max(0) as usize;
-    let none = finance::Ledger::default();
-    let this = w.books.get(y).unwrap_or(&none);
-    let last = if y > 0 { w.books.get(y - 1).unwrap_or(&none) } else { &none };
+    let (this, last) = (&w.this, &w.last);
     let mut names: Vec<&'static str> = Vec::new();
     for (n, _) in last.lines().into_iter().chain(this.lines()) {
         if !names.contains(&n) {
@@ -410,12 +522,8 @@ fn budget(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
         }
     }
     let find = |l: &finance::Ledger, n: &str| l.lines().into_iter().find(|x| x.0 == n).map(|x| x.1).unwrap_or(0.0);
-    let months_in = w.month % 12 + 1;
-    let mut cells = vec![
-        "[b]The books[/b]".to_string(),
-        format!("[b]{}[/b]", w.year() - 1),
-        format!("[b]{} so far ({months_in} mo)[/b]", w.year()),
-    ];
+    let months_in = w.months_in;
+    let mut cells = vec!["[b]The books[/b]".to_string(), format!("[b]{}[/b]", w.year - 1), format!("[b]{} so far ({months_in} mo)[/b]", w.year)];
     for n in names {
         cells.push(n.to_string());
         for l in [last, this] {
@@ -434,9 +542,9 @@ fn budget(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
         label(
             &format!(
                 "Tax {:.0}%, services funded at {:.0}%, bonds owed {}.",
-                w.tax * 100.0,
+                w.tax_pct,
                 w.service_budget * 100.0,
-                money(w.debt() as f32)
+                money(w.debt as f32)
             ),
             13,
         )
@@ -445,7 +553,7 @@ fn budget(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
     out
 }
 
-fn people(_w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
+fn people(recs: &[Record]) -> Vec<Gd<Control>> {
     vec![
         chart("Homes and jobs", &[line("residents", BLUE, recs, |r| r.pop as f32), line("homes", GREEN, recs, |r| r.housing as f32), line("jobs", AMBER, recs, |r| r.jobs as f32)], recs, count, W_FULL, 140),
         chart("How people get to work", &[smooth("walk", GREEN, recs, |r| r.walk), smooth("streetcar", AMBER, recs, |r| r.transit), smooth("car", RED, recs, |r| r.car)], recs, pct, W_FULL, 110),
@@ -456,7 +564,7 @@ fn people(_w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
     ]
 }
 
-fn services(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
+fn services(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
     out.push(heading("Residents served").upcast());
     let bar = |v: f32| {
@@ -465,34 +573,33 @@ fn services(w: &World, recs: &[Record]) -> Vec<Gd<Control>> {
         format!("[color={c}]{}[/color][color=#00000030]{}[/color]  {:.0}%", "█".repeat(n), "█".repeat(16 - n), v * 100.0)
     };
     let mut cells: Vec<String> = vec!["".into(), "[b]Reached[/b]".into(), "[b]Strength where reached[/b]".into()];
-    for (name, share, strength) in w.coverage_shares() {
+    for &(name, share, strength) in &w.coverage {
         cells.push(name.to_string());
         cells.push(bar(share));
         cells.push(if share > 0.0 { bar(strength) } else { "—".into() });
     }
     out.push(table(3, &cells, 13));
     out.push(heading("Public buildings").upcast());
-    let rows = w.service_rows();
+    let rows = &w.rows;
     if rows.is_empty() {
         out.push(label("None yet.", 13).upcast());
     } else {
         let mut cells: Vec<String> = ["[b]Building[/b]", "[b]Runs on[/b]", "[b]Up to date?[/b]", "[b]Wear[/b]", "[b]Staff[/b]"].iter().map(|s| s.to_string()).collect();
-        for r in rows {
-            let (x, y) = (r.anchor % W, r.anchor / W);
-            cells.push(format!("{} ({},{})", r.kind.name(), x as i64 - OX as i64, y as i64 - OY as i64));
-            cells.push(if r.tech.is_empty() { "—".into() } else { r.tech.to_string() });
-            cells.push(match r.behind {
+        for &(ref name, tech, behind, wear, staff, wanted) in rows {
+            cells.push(name.clone());
+            cells.push(if tech.is_empty() { "—".into() } else { tech.to_string() });
+            cells.push(match behind {
                 0 => "yes".into(),
                 1 => "[color=#b26a00]one era behind[/color]".into(),
                 n => format!("[color=#c62828]{n} eras behind[/color]"),
             });
-            cells.push(if r.wear > 0.5 { format!("[color=#c62828]{:.0}%[/color]", r.wear * 100.0) } else { format!("{:.0}%", r.wear * 100.0) });
-            cells.push(if r.wanted == 0 {
+            cells.push(if wear > 0.5 { format!("[color=#c62828]{:.0}%[/color]", wear * 100.0) } else { format!("{:.0}%", wear * 100.0) });
+            cells.push(if wanted == 0 {
                 "—".into()
-            } else if r.staff < r.wanted / 2 {
-                format!("[color=#c62828]{}/{}[/color]", r.staff, r.wanted)
+            } else if staff < wanted / 2 {
+                format!("[color=#c62828]{staff}/{wanted}[/color]")
             } else {
-                format!("{}/{}", r.staff, r.wanted)
+                format!("{staff}/{wanted}")
             });
         }
         out.push(table(5, &cells, 12));

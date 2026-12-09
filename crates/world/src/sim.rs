@@ -303,6 +303,7 @@ impl Game {
         self.finish(&mut st);
         self.town.stats = st.clone();
         self.finance_month();
+        self.record_month();
         self.offers_month();
         st
     }
@@ -1300,20 +1301,21 @@ impl Game {
         let yf = self.year_f();
         let wages = 0.4 + 0.6 * era::economy(yf) as f64;
         let rate = (self.town.tax_pct / BASE_TAX_PCT) as f64 * era::prosperity(yf) as f64;
-        let mut income = 0.0;
+        let mut l = crate::records::Ledger::default();
         for p in &self.plots {
             let Some(b) = p.building else { continue };
             let lv = 0.9 + 0.1 * b.level as f64;
-            income += match b.kind.zone() {
+            match b.kind.zone() {
                 Zone::Res => {
                     let class = if b.suburb { SUBURB_TAX } else if b.wide > 1 && b.kind.wealthy() { WEALTH_TAX } else { 1.0 };
-                    b.occ as f64 * 0.24 * (0.5 + p.st.desir as f64) * lv * wages * rate * class
+                    l.homes += b.occ as f64 * 0.24 * (0.5 + p.st.desir as f64) * lv * wages * rate * class
                 }
-                _ => b.occ as f64 * 0.15 * lv * rate,
+                _ => l.business += b.occ as f64 * 0.15 * lv * rate,
             };
         }
-        income += self.farm_book.food_income + self.farm_aid() + self.mall_income() + self.landmark_income();
-        let mut out = 0.0;
+        l.produce = self.farm_book.food_income;
+        l.enterprise = self.mall_income() + self.landmark_income() - self.relief_grant();
+        l.grants = self.farm_aid() + self.relief_grant();
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
             let bz = self.net.bez(s);
@@ -1322,8 +1324,9 @@ impl Game {
             if g.county || !self.town_pays(eval(&bz, 0.5)) {
                 continue;
             }
-            let l = length(&bz) as f64;
-            out += l * match g.way {
+            let len = length(&bz) as f64;
+            let line = if g.way == Way::Rail { &mut l.railway } else { &mut l.streets };
+            *line += len * match g.way {
                 Way::Lane | Way::Street => crate::modern::ROAD_UPKEEP[g.surface() as usize],
                 Way::Avenue => 1.0,
                 Way::Boulevard => 1.5,
@@ -1332,30 +1335,30 @@ impl Game {
             };
             let deck = [2.0, 1.2, 0.8][if g.built < 1900 { 0 } else if g.built < 1930 { 1 } else { 2 }];
             if self.net.raised(s) {
-                out += l * deck;
+                *line += len * deck;
             } else {
                 let pr = self.net.profile(&self.map, s);
                 let over: f32 = pr.windows(2).filter(|w| w[0].bed != Bed::Ground).map(|w| w[1].s - w[0].s).sum();
-                out += over as f64 * deck;
+                *line += over as f64 * deck;
             }
         }
-        out += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
-        out += self.utilities_upkeep();
-        out += self.town.repairs;
-        let (fares, credit) = self.credit_lines();
-        income += fares;
-        out += credit;
+        l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
+        l.services = self.utilities_upkeep();
+        l.repairs = self.town.repairs;
+        (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
         // Streetcar track, wherever it runs.
-        out += self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
-        out += self
+        l.tramways = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
+        l.services += self
             .services
             .iter()
             .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { 1.0 })
             .sum::<f64>()
             * self.town.service_budget as f64;
+        let (income, out) = (l.income(), l.expenses());
         self.money += income - out;
         st.income = income;
         st.expenses = out;
+        self.history.ledger = l;
         let gap = self.town.tax_pct - self.town.tax_felt;
         self.town.tax_felt = if gap.abs() < 0.05 { self.town.tax_pct } else { self.town.tax_felt + gap * TAX_FELT_RATE };
     }

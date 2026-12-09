@@ -284,6 +284,7 @@ impl EraCity {
         }
         let pass = [
             Key::SPACE,
+            Key::F1,
             Key::BRACKETLEFT,
             Key::BRACKETRIGHT,
             Key::H,

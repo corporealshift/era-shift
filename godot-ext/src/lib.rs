@@ -2693,6 +2693,23 @@ impl EraCity {
             }
             match self.free_line {
                 Some(free_ui::FreeAct::Sewer) => {
+                    // On a stretch with a sewer under it, the tool digs it
+                    // up again.
+                    let dig = self.free.as_ref().is_some_and(|g| g.sewer_at(p).is_some());
+                    if dig {
+                        match self.free.as_mut().map(|g| g.dig_sewer(p)) {
+                            Some(Ok(saved)) => {
+                                self.synth.play(sound::Sfx::Bulldoze);
+                                self.show_toast(&format!("Sewer dug up: ${saved:.0} a month less upkeep"));
+                            }
+                            Some(Err(why)) => {
+                                self.synth.play(sound::Sfx::Denied);
+                                self.show_toast(&why);
+                            }
+                            None => {}
+                        }
+                        return true;
+                    }
                     match self.free.as_mut().map(|g| g.lay_sewer(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
                         Some(Err(why)) => {
@@ -2943,9 +2960,16 @@ impl EraCity {
                     let (bad, all) = g.unpaved();
                     format!("Pave (J): {what}; {:.0}% of streets behind", if all > 0.0 { bad * 100.0 / all } else { 0.0 })
                 } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
-                    let what = match g.plan_sewer(p) {
-                        Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),
-                        Err(why) => why,
+                    let what = if g.sewer_at(p).is_some() {
+                        match g.plan_dig_sewer(p) {
+                            Ok((_, saved)) => format!("click to dig up the sewer here (${saved:.0} a month less upkeep)"),
+                            Err(why) => why,
+                        }
+                    } else {
+                        match g.plan_sewer(p) {
+                            Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),
+                            Err(why) => why,
+                        }
                     };
                     format!("Sewer (Y): {what}")
                 } else if self.free_line == Some(free_ui::FreeAct::Levee) {

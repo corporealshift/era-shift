@@ -66,7 +66,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             "Lines",
             vec![
                 one("T Tram", FreeAct::Tram, "Streetcar track (T) along a road; again on it, take it up"),
-                one("Y Sewer", FreeAct::Sewer, "Sewer (Y) under a road"),
+                one("Y Sewer", FreeAct::Sewer, "Sewer (Y) under a road; on one with a sewer, digs it up"),
                 one("L Levee", FreeAct::Levee, "Levee (L) along a bank: click, then click where it ends"),
             ],
         ),

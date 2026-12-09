@@ -223,6 +223,28 @@ impl Game {
         Ok(cost)
     }
 
+    /// The road stretch at p, if a sewer runs under it.
+    pub fn sewer_at(&self, p: P) -> Option<usize> {
+        self.tram_seg_at(p).filter(|&s| self.net.segs[s].sewer)
+    }
+
+    /// Digging up the sewer under the stretch at p (nothing to pay and
+    /// nothing back): the segment and the upkeep it saves a month, or why
+    /// not.
+    pub fn plan_dig_sewer(&self, p: P) -> Result<(usize, f64), String> {
+        let s = self.sewer_at(p).ok_or("There's no sewer under this stretch")?;
+        if !self.owns(eval(&self.net.bez(s), 0.5)) {
+            return Err("The town doesn't own that land".into());
+        }
+        Ok((s, length(&self.net.bez(s)) as f64 * SEWER_UPKEEP))
+    }
+
+    pub fn dig_sewer(&mut self, p: P) -> Result<f64, String> {
+        let (s, saved) = self.plan_dig_sewer(p)?;
+        self.net.segs[s].sewer = false;
+        Ok(saved)
+    }
+
     /// A levee from a to b on dry land: its cost, or why not.
     pub fn plan_levee(&self, a: P, b: P) -> Result<f64, String> {
         let l = dist(a, b);
@@ -720,6 +742,28 @@ mod tests {
         assert_eq!(piped(false), 0.0, "past the end of the main");
         let (water, _) = g.water_shares();
         assert!(water > 0.0 && water < 1.0);
+    }
+
+    #[test]
+    fn a_sewer_can_be_dug_up_again() {
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 10.0, y]), Way::Street, false);
+        let at = [x + 5.0, y];
+        assert!(g.dig_sewer(at).is_err(), "nothing to dig up yet");
+        let before = g.utilities_upkeep();
+        g.lay_sewer(at).unwrap();
+        assert!(g.sewer_at(at).is_some());
+        assert!(g.utilities_upkeep() > before);
+        let money = g.money;
+        let saved = g.dig_sewer(at).unwrap();
+        assert!(saved > 0.0);
+        assert!(g.sewer_at(at).is_none());
+        assert_eq!(g.money, money, "free to dig up, nothing back");
+        assert!((g.utilities_upkeep() - before).abs() < 1e-9);
+        // And it can be laid again.
+        g.lay_sewer(at).unwrap();
     }
 
     #[test]

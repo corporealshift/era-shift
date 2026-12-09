@@ -61,7 +61,7 @@ fn zoned(c: &EraCity, z: Zone) -> usize {
 const STEPS: &[Step] = &[
     Step {
         title: "Streets",
-        text: "The county road ends in the middle of the valley, on the town's own land (the brighter ground; the rest is dimmed until the town buys it). Press 2 for Street, click at the road's end, then click again to finish the street. Shift-click puts a bend in. Lay three or four streets joined to the road. Right drag looks round; the wheel zooms.",
+        text: "The county road ends in the middle of the valley, on the town's own land (inside the red-brown line; K buys more). Press 2 for Street, click at the road's end, then click again to finish the street. Shift-click puts a bend in. Lay three or four streets joined to the road. Right drag looks round; the wheel zooms.",
         tool: Some(FreeAct::Way(era_world::net::Way::Street)),
         done: |c, s| roads(c) >= s.base_roads + 3,
     },

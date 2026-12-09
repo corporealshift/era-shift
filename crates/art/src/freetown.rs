@@ -258,7 +258,8 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
             _ => {}
         }
     }
-    // The town line: white posts and a rope along the edge of its land.
+    // The town line: posts and a rope along the edge of its land, and a
+    // painted band just inside it, red-brown to read on grass and on snow.
     for [a, b] in g.town_line() {
         let n = (dist(a, b) / 1.0).round().max(1.0) as usize;
         for k in 0..=n {
@@ -277,6 +278,12 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
                     let (p0, p1) = (add(q, s), sub(q, s));
                     let (p2, p3) = (sub(r, s), add(r, s));
                     m.quad_out([p0[0], y + 0.12, p0[1]], [p1[0], y + 0.12, p1[1]], [p2[0], yr + 0.12, p2[1]], [p3[0], yr + 0.12, p3[1]], TOWN_LINE, [q[0], y - 1.0, q[1]]);
+                    // The band, on the town's side.
+                    let mid = lerp(q, r, 0.5);
+                    let inward = if g.owns(add(mid, mul(left(d), 0.3))) { left(d) } else { mul(left(d), -1.0) };
+                    let (qi, ri) = (add(q, mul(inward, TOWN_BAND)), add(r, mul(inward, TOWN_BAND)));
+                    let yb = |p: P| ground_y(&g.map, p[0], p[1]) + 0.015;
+                    m.quad_out([q[0], yb(q), q[1]], [r[0], yb(r), r[1]], [ri[0], yb(ri), ri[1]], [qi[0], yb(qi), qi[1]], TOWN_LINE, [mid[0], yb(mid) - 1.0, mid[1]]);
                 }
             }
         }
@@ -284,8 +291,11 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
     m
 }
 
-/// The posts and rope of the town line.
-const TOWN_LINE: Rgba = [0.92, 0.9, 0.84, 1.0];
+/// The posts, rope and band of the town line: a surveyor's red-brown,
+/// painted (snow doesn't settle on it, so it reads in winter too).
+const TOWN_LINE: Rgba = with([0.70, 0.27, 0.12, 1.0], mat::PAINT);
+/// How wide the band is, inside the line (units).
+const TOWN_BAND: f32 = 0.22;
 
 /// A key that changes whenever what `plots` draws does.
 pub fn key(g: &Game, all: bool) -> u64 {

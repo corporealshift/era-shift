@@ -1,7 +1,6 @@
-//! The free world's HUD (stage 3): its own toolbar (ways, raised, zones,
-//! services, bulldoze, speed), the top bar's line, and saving the free
-//! world to a file of its own (F5, F9, an autosave every five minutes of
-//! play), never into the tile game's slots.
+//! The toolbar (ways, raised, zones, services, lines, land, bulldoze,
+//! speed), the top bar's line, and saving the town to its file (F5, F9, an
+//! autosave every five minutes of unpaused play; never in scripted runs).
 
 use super::*;
 use era_world::net::Way;
@@ -37,11 +36,13 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
     vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Lines", vec![("T Streetcar".to_string(), FreeAct::Tram), ("Y Sewer".to_string(), FreeAct::Sewer), ("L Levee".to_string(), FreeAct::Levee)]), ("Land", vec![("K Buy land".to_string(), FreeAct::Land), ("J Pave".to_string(), FreeAct::Pave)]), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
 }
 
-/// Where the free world is saved: beside the tile game's saves, in a file
-/// of its own.
+/// Where the town is saved.
 pub(crate) fn free_save_path() -> std::path::PathBuf {
-    World::save_dir().join("free-world.sav")
+    era_world::saves::free_path()
 }
+
+/// Seconds of unpaused play between autosaves.
+const AUTOSAVE_SECS: f32 = 300.0;
 
 impl EraCity {
     pub(crate) fn build_free_ui(&mut self, root: &mut Gd<Control>) {
@@ -89,20 +90,8 @@ impl EraCity {
         col.add_child(&r);
         row.add_child(&col);
         bar.add_child(&row);
-        bar.set_visible(false);
         root.add_child(&bar);
         self.free_bar = Some(bar);
-    }
-
-    /// Show the free world's HUD in place of the tile game's.
-    pub(crate) fn free_ui_mode(&mut self) {
-        for p in [self.side.as_mut(), self.bottom_bar.as_mut()].into_iter().flatten() {
-            p.set_visible(false);
-        }
-        // (The minimap stays: it draws the free world.)
-        if let Some(b) = self.free_bar.as_mut() {
-            b.set_visible(true);
-        }
     }
 
     fn free_act_now(&self) -> Option<FreeAct> {
@@ -206,7 +195,7 @@ impl EraCity {
         let path = free_save_path();
         let r = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, g.encode()));
         match r {
-            Ok(()) => self.show_toast(&format!("Saved the free world ({})", path.display())),
+            Ok(()) => self.show_toast(&format!("Saved the town ({})", path.display())),
             Err(e) => self.show_toast(&format!("Couldn't save: {e}")),
         }
     }
@@ -215,11 +204,9 @@ impl EraCity {
         let path = free_save_path();
         match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| era_world::game::Game::decode(&b).map_err(|e| e.to_string())) {
             Ok(g) => {
-                self.free = Some(g);
-                self.free_drawn = None;
-                self.free_plots_key = None;
-                self.free_pts.clear();
-                self.show_toast("Loaded the free world");
+                self.start_with(g);
+                self.set_speed(0);
+                self.show_toast("Loaded the town");
             }
             Err(e) => self.show_toast(&format!("Couldn't load {}: {e}", path.display())),
         }
@@ -231,7 +218,7 @@ impl EraCity {
             return;
         }
         self.autosave_t += dt;
-        if self.autosave_t >= saves_ui::AUTOSAVE_SECS {
+        if self.autosave_t >= AUTOSAVE_SECS {
             self.autosave_t = 0.0;
             if let Some(g) = self.free.as_ref() {
                 let _ = std::fs::write(free_save_path(), g.encode());
@@ -240,9 +227,7 @@ impl EraCity {
         }
     }
 
-    /// Keys the tile game would take that mean nothing (or something
-    /// harmful) in the free world: swallow them. Speed, the camera, the
-    /// HUD, photos and music still pass.
+    /// The money and file keys; the rest go on to `key`.
     pub(crate) fn free_swallow(&mut self, k: &Gd<InputEventKey>) -> bool {
         let key = k.get_keycode();
         if key == Key::F5 {
@@ -283,20 +268,6 @@ impl EraCity {
             }
             return true;
         }
-        let pass = [
-            Key::SPACE,
-            Key::F1,
-            Key::BRACKETLEFT,
-            Key::BRACKETRIGHT,
-            Key::H,
-            Key::HOME,
-            Key::F12,
-            Key::F8,
-            Key::UP,
-            Key::DOWN,
-            Key::LEFT,
-            Key::RIGHT,
-        ];
-        !pass.contains(&key)
+        false
     }
 }

@@ -5,5 +5,4 @@ edition = "2024"
 description = "Procedural low-poly models and visual-only animation for Era Shift"
 
 [dependencies]
-era-sim = { path = "../sim" }
 era-world = { path = "../world" }

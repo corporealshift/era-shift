@@ -33,6 +33,30 @@ impl Ledger {
     pub fn expenses(&self) -> f64 {
         self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft
     }
+    /// The lines with a name each, income positive and spending negative,
+    /// leaving out the empty ones.
+    pub fn lines(&self) -> Vec<(&'static str, f64)> {
+        [
+            ("Home taxes", self.homes),
+            ("Business taxes", self.business),
+            ("Produce", self.produce),
+            ("Fares", self.fares),
+            ("Enterprises", self.enterprise),
+            ("Grants", self.grants),
+            ("Streets", -self.streets),
+            ("Railway", -self.railway),
+            ("Tramways", -self.tramways),
+            ("Services", -self.services),
+            ("Repairs", -self.repairs),
+            ("Town hall", -self.municipal),
+            ("Bond payments", -self.bonds),
+            ("Overdraft interest", -self.overdraft),
+        ]
+        .into_iter()
+        .filter(|(_, v)| v.abs() >= 0.5)
+        .collect()
+    }
+
     pub fn add(&mut self, o: &Ledger) {
         self.homes += o.homes;
         self.business += o.business;
@@ -81,6 +105,131 @@ pub struct History {
     pub books: Vec<Ledger>,
     /// This month's accounts.
     pub ledger: Ledger,
+    /// A picture of the valley as each decade began.
+    #[serde(default)]
+    pub timeline: Vec<Snapshot>,
+}
+
+/// The valley's picture (SNAP_PX square, RGB) at the start of a decade.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Snapshot {
+    pub month: u32,
+    pub pop: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// The timeline pictures' size in pixels.
+pub const SNAP_PX: usize = 96;
+
+/// Money for the player: "$12,345", "-$2,267".
+pub fn dollars(v: f64) -> String {
+    let n = v.abs().round() as u64;
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{}${out}", if v <= -0.5 { "-" } else { "" })
+}
+
+impl Game {
+    /// The map as a picture n pixels square (RGB): the ground by height and
+    /// woods, water, plots by zone, services and the ways; land the town
+    /// doesn't own dimmer.
+    pub fn map_pixels(&self, n: usize) -> Vec<u8> {
+        self.area_pixels(n, [0.0, 0.0], crate::SIZE[0])
+    }
+
+    /// The valley the town started in, as a picture (the timeline's).
+    pub fn valley_pixels(&self, n: usize) -> Vec<u8> {
+        self.area_pixels(n, [crate::OX, crate::OY], crate::VW)
+    }
+
+    /// The square from `lo`, `side` units across, as a picture n pixels square.
+    pub fn area_pixels(&self, n: usize, lo: P, side: f32) -> Vec<u8> {
+        use crate::plots::Zone;
+        let s = side / n as f32;
+        let at = |i: usize, j: usize| [lo[0] + (i as f32 + 0.5) * s, lo[1] + (j as f32 + 0.5) * s];
+        let cell = |p: P| (((p[0] - lo[0]) / s).floor(), ((p[1] - lo[1]) / s).floor());
+        let mut c = vec![[0.0f32; 3]; n * n];
+        for j in 0..n {
+            for i in 0..n {
+                let p = at(i, j);
+                c[j * n + i] = if self.map.wet(p) {
+                    [0.24, 0.45, 0.70]
+                } else {
+                    let h = ((self.map.height(p) - crate::water::SHORE) / 3.0).clamp(0.0, 1.0);
+                    let f = self.map.ground.woods.sample(p).clamp(0.0, 1.0);
+                    let gr = [0.46 + 0.2 * h, 0.62 + 0.12 * h, 0.36 + 0.15 * h];
+                    [gr[0] * (1.0 - 0.45 * f), gr[1] * (1.0 - 0.3 * f), gr[2] * (1.0 - 0.45 * f)]
+                };
+            }
+        }
+        let fill = |c: &mut Vec<[f32; 3]>, poly: &[P], col: [f32; 3]| {
+            let (mut lo, mut hi) = (poly[0], poly[0]);
+            for q in poly {
+                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+            let ((a0, b0), (a1, b1)) = (cell(lo), cell(hi));
+            if a1 < 0.0 || b1 < 0.0 || a0 >= n as f32 || b0 >= n as f32 {
+                return;
+            }
+            let (i0, i1) = (a0.max(0.0) as usize, ((a1 + 1.0) as usize).min(n - 1));
+            let (j0, j1) = (b0.max(0.0) as usize, ((b1 + 1.0) as usize).min(n - 1));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    if crate::plots::inside(poly, at(i, j)) {
+                        c[j * n + i] = col;
+                    }
+                }
+            }
+        };
+        for p in &self.plots {
+            let Some(z) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
+            let base = match z {
+                Zone::Res => [0.86, 0.78, 0.56],
+                Zone::Ind => [0.58, 0.46, 0.40],
+                Zone::Com => [0.46, 0.62, 0.82],
+                Zone::Farm => [0.78, 0.72, 0.36],
+            };
+            let col = if p.parking { [0.42, 0.42, 0.44] } else if p.building.is_some() { base } else { base.map(|v| v * 0.75 + 0.1) };
+            fill(&mut c, &p.poly, col);
+        }
+        for sv in &self.services {
+            fill(&mut c, &sv.corners, [0.80, 0.30, 0.28]);
+        }
+        for (k, sg) in self.net.segs.iter().enumerate() {
+            let col = match sg.way {
+                crate::net::Way::Rail => [0.30, 0.24, 0.20],
+                _ if sg.tram => [0.78, 0.55, 0.45],
+                w if w.lanes() >= 2 => [0.72, 0.72, 0.70],
+                _ => [0.58, 0.56, 0.52],
+            };
+            let bz = self.net.bez(k);
+            let steps = (length(&bz) / (0.5 * s)).ceil().max(1.0) as usize;
+            for t in 0..=steps {
+                let (x, z) = cell(eval(&bz, t as f32 / steps as f32));
+                let (i, j) = (x as usize, z as usize);
+                if x >= 0.0 && z >= 0.0 && i < n && j < n {
+                    c[j * n + i] = col;
+                }
+            }
+        }
+        let mut px = Vec::with_capacity(n * n * 3);
+        for j in 0..n {
+            for i in 0..n {
+                let dim = if self.owns(at(i, j)) { 1.0 } else { 0.55 };
+                for q in 0..3 {
+                    px.push((c[j * n + i][q].clamp(0.0, 1.0) * dim * 255.0) as u8);
+                }
+            }
+        }
+        px
+    }
 }
 
 /// A line in the services report.
@@ -131,6 +280,11 @@ impl Game {
 
     /// Monthly, after the budget: add the month to the records and books.
     pub(crate) fn record_month(&mut self) {
+        // As each decade begins, a picture of the valley for the timeline.
+        if self.month % 120 == (1900 - crate::game::START_YEAR) as u32 * 12 % 120 && self.month > 0 {
+            let snap = Snapshot { month: self.month, pop: self.town.stats.pop, rgb: self.valley_pixels(SNAP_PX) };
+            self.history.timeline.push(snap);
+        }
         let st = &self.town.stats;
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let r = Record {

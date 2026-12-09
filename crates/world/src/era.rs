@@ -6,6 +6,33 @@ pub const SHIFT_YEAR: i32 = 1915;
 pub const POSTWAR_YEAR: i32 = 1945;
 pub const MODERN_YEAR: i32 = 1970;
 pub const EDGE_YEAR: i32 = 1985;
+pub const RETURN_YEAR: i32 = 2000;
+
+/// The era's name at month m (from January 1885).
+pub fn era_name_at(month: u32) -> &'static str {
+    let start = crate::game::START_YEAR;
+    let year_f = start as f32 + month as f32 / 12.0;
+    let year = start + (month / 12) as i32;
+    if year_f >= 2008.0 && year < 2011 {
+        "GREAT RECESSION"
+    } else if year >= RETURN_YEAR {
+        "RETURN TO TOWN"
+    } else if year >= EDGE_YEAR {
+        "EDGE CITY"
+    } else if year >= MODERN_YEAR {
+        "MODERN CITY"
+    } else if year >= POSTWAR_YEAR {
+        "POSTWAR BOOM"
+    } else if year >= 1940 {
+        "WAR YEARS"
+    } else if year_f >= CRASH_YEAR {
+        "DEPRESSION"
+    } else if year >= SHIFT_YEAR {
+        "MOTOR AGE"
+    } else {
+        "RAIL ERA"
+    }
+}
 
 pub fn economy(y: f32) -> f32 {
     if y < CRASH_YEAR {

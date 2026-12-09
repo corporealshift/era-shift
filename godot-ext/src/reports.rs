@@ -2,16 +2,19 @@
 //! its people and its services. Rebuilt once a month while it is open.
 
 use super::*;
-use era_sim::reports::{Mark, Record};
+use era_world::era::era_name_at;
+use era_world::game::{Game, START_YEAR};
+use era_world::records::{Ledger, Record, SNAP_PX};
 use godot::classes::{Image, ImageTexture, RichTextLabel, ScrollContainer, TabContainer, TextureRect};
 
-/// What the pages show, from the tile game or the free world.
+/// What the pages show.
 struct Data {
-    card: Vec<(Mark, String)>,
+    /// (0 good, 1 a worry, 2 bad; the line)
+    card: Vec<(u8, String)>,
     year: i32,
     months_in: u32,
-    last: finance::Ledger,
-    this: finance::Ledger,
+    last: Ledger,
+    this: Ledger,
     tax_pct: f32,
     service_budget: f32,
     debt: f64,
@@ -21,56 +24,11 @@ struct Data {
 }
 
 impl Data {
-    fn of_world(w: &World) -> Data {
-        let y = (w.year() - START_YEAR).max(0) as usize;
-        let book = |k: Option<usize>| k.and_then(|k| w.books.get(k)).cloned().unwrap_or_default();
-        Data {
-            card: w.report_card(),
-            year: w.year(),
-            months_in: w.month % 12 + 1,
-            last: book(y.checked_sub(1)),
-            this: book(Some(y)),
-            tax_pct: w.tax * 100.0,
-            service_budget: w.service_budget,
-            debt: w.debt(),
-            coverage: w.coverage_shares(),
-            rows: w
-                .service_rows()
-                .into_iter()
-                .map(|r| {
-                    let (x, y) = (r.anchor % W, r.anchor / W);
-                    (format!("{} ({},{})", r.kind.name(), x as i64 - OX as i64, y as i64 - OY as i64), r.tech, r.behind, r.wear, r.staff, r.wanted)
-                })
-                .collect(),
-        }
-    }
-
-    fn of_free(g: &era_world::game::Game) -> Data {
-        let ledger = |l: &era_world::records::Ledger| finance::Ledger {
-            homes: l.homes,
-            business: l.business,
-            produce: l.produce,
-            fares: l.fares,
-            enterprise: l.enterprise,
-            grants: l.grants,
-            streets: l.streets,
-            railway: l.railway,
-            tramways: l.tramways,
-            services: l.services,
-            repairs: l.repairs,
-            municipal: l.municipal,
-            bonds: l.bonds,
-            overdraft: l.overdraft,
-        };
+    fn of(g: &Game) -> Data {
         let y = (g.month / 12) as usize;
-        let book = |k: Option<usize>| k.and_then(|k| g.history.books.get(k)).map(ledger).unwrap_or_default();
-        let mark = |m: u8| match m {
-            0 => Mark::Good,
-            1 => Mark::Warn,
-            _ => Mark::Bad,
-        };
+        let book = |k: Option<usize>| k.and_then(|k| g.history.books.get(k)).cloned().unwrap_or_default();
         Data {
-            card: g.report_card().into_iter().map(|(m, t)| (mark(m), t)).collect(),
+            card: g.report_card(),
             year: g.year(),
             months_in: g.month % 12 + 1,
             last: book(y.checked_sub(1)),
@@ -82,34 +40,6 @@ impl Data {
             rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
         }
     }
-}
-
-/// The free world's records as the tile game's.
-fn free_records(g: &era_world::game::Game) -> Vec<Record> {
-    g.history
-        .records
-        .iter()
-        .map(|r| Record {
-            month: r.month,
-            pop: r.pop,
-            jobs: r.jobs,
-            housing: r.housing,
-            money: r.money,
-            income: r.income,
-            expenses: r.expenses,
-            unemployment: r.unemployment,
-            vacancy: r.vacancy,
-            crime: r.crime,
-            commute: r.commute,
-            walk: r.walk,
-            transit: r.transit,
-            car: r.car,
-            worn: r.worn,
-            backlog: r.backlog,
-            behind: r.behind,
-            debt: r.debt,
-        })
-        .collect()
 }
 
 const PAGES: [&str; 5] = ["Overview", "Budget", "People", "Services", "Timeline"];
@@ -389,26 +319,17 @@ impl EraCity {
             return;
         }
         let all = self.report_range.get(1).is_some_and(|b| b.is_pressed());
-        let key = match self.free.as_ref() {
-            Some(g) => (g.month, all, g.history.records.len() + 1_000_000),
-            None => (self.world.month, all, self.world.records.len()),
-        };
+        let Some(g) = self.free.as_ref() else { return };
+        let key = (g.month, all, g.history.records.len());
         if self.report_key == Some(key) {
             return;
         }
         self.report_key = Some(key);
-        let (records, data, title) = match self.free.as_ref() {
-            Some(g) => (free_records(g), Data::of_free(g), format!("Town reports: {}, {}", era_world::finance::month_name(g.month), era_name_at(g.month))),
-            None => {
-                let w = &self.world;
-                (w.records.clone(), Data::of_world(w), format!("Town reports: {}, {}", w.month_name(w.month), w.era_name()))
-            }
-        };
+        let data = Data::of(g);
+        let title = format!("Town reports: {}, {}", era_world::finance::month_name(g.month), era_name_at(g.month));
+        let records = &g.history.records;
         let recs: &[Record] = &records[if all { 0 } else { records.len().saturating_sub(120) }..];
-        let tl = match self.free.as_ref() {
-            Some(_) => vec![heading("The town, decade by decade").upcast(), label("The decade pictures aren't kept in the free world yet.", 13).upcast()],
-            None => timeline(&self.world),
-        };
+        let tl = timeline(g);
         let pages = [overview(&data, recs), budget(&data, recs), people(recs), services(&data, recs), tl];
         if let Some(t) = self.report_title.as_mut() {
             t.set_text(&title);
@@ -462,10 +383,11 @@ fn decade_card(px: &[u8], size: usize, year: &str, era: &str, pop: u32, change: 
 
 /// The town decade by decade, from the pictures taken as each one began,
 /// and the town now.
-fn timeline(w: &World) -> Vec<Gd<Control>> {
+fn timeline(g: &Game) -> Vec<Gd<Control>> {
     let mut out: Vec<Gd<Control>> = vec![heading("The town, decade by decade").upcast()];
-    if w.timeline.is_empty() {
-        let next = (w.year() / 10 + 1) * 10;
+    let tl = &g.history.timeline;
+    if tl.is_empty() {
+        let next = (g.year() / 10 + 1) * 10;
         out.push(label(&format!("A picture of the valley is kept as each decade begins: the first in January {next}."), 13).upcast());
     }
     let mut grid = GridContainer::new_alloc();
@@ -473,14 +395,14 @@ fn timeline(w: &World) -> Vec<Gd<Control>> {
     grid.add_theme_constant_override("h_separation", 14);
     grid.add_theme_constant_override("v_separation", 14);
     let mut prev: Option<u32> = None;
-    for s in &w.timeline {
+    for s in tl {
         let year = (START_YEAR + (s.month / 12) as i32).to_string();
-        grid.add_child(&decade_card(&s.pixels(), s.size as usize, &year, era_name_at(s.month), s.pop, prev.map(|p| s.pop as i64 - p as i64)));
+        grid.add_child(&decade_card(&s.rgb, SNAP_PX, &year, era_name_at(s.month), s.pop, prev.map(|p| s.pop as i64 - p as i64)));
         prev = Some(s.pop);
     }
-    let pop = w.population();
-    let now = format!("Now ({} {})", w.month_name(w.month), w.year());
-    grid.add_child(&decade_card(&era_sim::reports::valley_pixels(w), VW, &now, w.era_name(), pop, prev.map(|p| pop as i64 - p as i64)));
+    let pop = g.town.stats.pop;
+    let now = format!("Now ({})", era_world::finance::month_name(g.month));
+    grid.add_child(&decade_card(&g.valley_pixels(SNAP_PX), SNAP_PX, &now, era_name_at(g.month), pop, prev.map(|p| pop as i64 - p as i64)));
     out.push(grid.upcast());
     out
 }
@@ -490,9 +412,9 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut card = String::new();
     for (mark, text) in w.card.iter().cloned() {
         let (c, sym) = match mark {
-            Mark::Good => ("#2e7d32", "●"),
-            Mark::Warn => ("#b26a00", "▲"),
-            Mark::Bad => ("#c62828", "■"),
+            0 => ("#2e7d32", "●"),
+            1 => ("#b26a00", "▲"),
+            _ => ("#c62828", "■"),
         };
         card += &format!("[color={c}]{sym}[/color]  {text}\n");
     }
@@ -521,7 +443,7 @@ fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
             names.push(n);
         }
     }
-    let find = |l: &finance::Ledger, n: &str| l.lines().into_iter().find(|x| x.0 == n).map(|x| x.1).unwrap_or(0.0);
+    let find = |l: &Ledger, n: &str| l.lines().into_iter().find(|x| x.0 == n).map(|x| x.1).unwrap_or(0.0);
     let months_in = w.months_in;
     let mut cells = vec!["[b]The books[/b]".to_string(), format!("[b]{}[/b]", w.year - 1), format!("[b]{} so far ({months_in} mo)[/b]", w.year)];
     for n in names {

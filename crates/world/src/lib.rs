@@ -21,6 +21,7 @@ pub mod rail;
 pub mod utilities;
 pub mod route;
 pub mod save;
+pub mod saves;
 pub mod services;
 pub mod sim;
 pub mod water;

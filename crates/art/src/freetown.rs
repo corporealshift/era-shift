@@ -541,11 +541,13 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::RailYard => Model::RailYard,
             Service::Asylum => Model::Asylum,
             Service::Fairground => Model::Fairground,
+            Service::College => Model::College,
+            Service::Port => Model::Port,
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground) {
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College) {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
@@ -554,7 +556,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
                 Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
                 Model::Fairground => Some(crate::models::GROUNDS_FAIR),
-                Model::Asylum => Some(GROUNDS_GREEN),
+                Model::Asylum | Model::College => Some(GROUNDS_GREEN),
                 _ => None,
             };
             if let Some(gk) = grounds {
@@ -569,6 +571,31 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
             }
             out.push(mi);
+            continue;
+        }
+        // A port: two warehouses on the street with their quays and
+        // cranes, jetties out from the water's edge below, and (once
+        // ships call) a steamer tied up.
+        if s.kind == Service::Port {
+            let away = mul(s.face, -1.0);
+            let along = norm(sub(s.corners[1], s.corners[0]));
+            let depth = s.kind.depth();
+            let reach = depth + era_world::services::PORT_WATER;
+            let water_y = crate::terrain::WATER_Y;
+            for (k, &q) in sq.iter().enumerate() {
+                let front = add(q, mul(s.face, depth / 2.0));
+                out.push(Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI));
+                // Where the water starts, back from the street.
+                let Some(wd) = (0..=(reach * 20.0) as usize).map(|i| i as f32 * 0.05).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d)))) else { continue };
+                let edge = add(front, mul(away, wd - 0.3));
+                out.push(Instance::new(Model::Jetty, [edge[0], water_y + 0.03, edge[1]], s.yaw() + std::f32::consts::PI));
+                if k == 0 && s.staff >= era_world::services::PORT_MIN_STAFF {
+                    let at_ship = add(add(edge, mul(away, 0.6)), mul(along, 0.32));
+                    let mut ship = Instance::new(Model::Ship, [at_ship[0], water_y + 0.015, at_ship[1]], along[0].atan2(along[1]));
+                    ship.scale = [0.45, 0.45, 0.45];
+                    out.push(ship);
+                }
+            }
             continue;
         }
         out.push(Instance::new(m, at(sq[0]), s.yaw()));

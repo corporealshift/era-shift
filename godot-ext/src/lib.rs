@@ -1301,6 +1301,16 @@ impl EraCity {
         }
     }
 
+    fn push_key_alt(&mut self, key: Key) {
+        for pressed in [true, false] {
+            let mut k = InputEventKey::new_gd();
+            k.set_keycode(key);
+            k.set_alt_pressed(true);
+            k.set_pressed(pressed);
+            self.push(k.upcast());
+        }
+    }
+
     /// Scripted game start driven only by input events: depot, streets and
     /// homes placed by mouse drags, overlay by key, speed by clicking the HUD.
     /// The point on screen showing a point of the free world's ground.
@@ -1352,7 +1362,7 @@ impl EraCity {
             32 => self.free_seen.push(seen),
             33 => self.free_click(pt(5.5, 1.0), true),
             35 => self.free_seen.push(seen),
-            36 => self.push_key(Key::B),
+            36 => self.push_key(Key::Z),
             38 => self.free_click(pt(2.0, -1.3), false),
             40 => self.free_seen.push(seen),
             42 => self.push_key(Key::X),
@@ -1362,17 +1372,19 @@ impl EraCity {
             50 => self.free_seen.push(seen),
             52 => self.push_key_mod(Key::Z, true),
             54 => self.free_seen.push(seen),
-            56 => {
+            55 => self.push_key_alt(Key::T),
+            58 => {
                 let s = &self.free_seen;
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
                     ("a bent street on from it (over the railway: a level crossing)", s[2].0 == s[1].0 + 3 && s[2].1 < s[1].1),
                     ("zoned a plot", s[3].2 == s[2].2 + 1 && s[3].1 < s[2].1),
                     ("shift-click zoned the rest of that side", s[4].2 > s[3].2 + 3),
-                    ("a police station beside it", s[5].3 == 1 && s[5].1 < s[4].1),
+                    ("a police station beside it (Z)", s[5].3 == 1 && s[5].1 < s[4].1),
                     ("bulldozed the first, and its zoned plots went", s[6].0 == s[5].0 - 1 && s[6].1 > s[5].1 && s[6].2 < s[5].2),
                     ("Ctrl+Z took the bulldozing back (the street, its zoning, the salvage)", s[7].0 == s[5].0 && s[7].2 == s[5].2 && (s[7].1 - s[5].1).abs() < 0.5),
                     ("Ctrl+Z again took the police station back, refunded", s[8].3 == 0 && (s[8].1 - s[4].1).abs() < 0.5),
+                    ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -1589,12 +1601,15 @@ impl EraCity {
         grid.set_columns(2);
         let mut ov_group = ButtonGroup::new_gd();
         ov_group.set_allow_unpress(true);
-        for (_, _, name) in Overlay::LIST.iter() {
-            let b = toggle(name, Some(&ov_group));
+        for &(_, key, name) in Overlay::LIST.iter() {
+            let mut b = toggle(name, Some(&ov_group));
+            if key != ' ' {
+                b.set_tooltip_text(&format!("{name} (Alt+{key})"));
+            }
             grid.add_child(&b);
             self.overlay_buttons.push(b);
         }
-        self.add_section(&mut col, "Overlays (O)", grid.upcast());
+        self.add_section(&mut col, "Overlays (O; Alt+letter)", grid.upcast());
         let mut info = label("", 14);
         info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
         info.set_custom_minimum_size(Vector2::new(300.0, 0.0));
@@ -2556,6 +2571,15 @@ impl EraCity {
             if !k.is_pressed() || k.is_echo() {
                 return false;
             }
+            // Alt and an overlay's letter (as the tile game had them bare):
+            // that overlay, or off if it's showing.
+            if k.is_alt_pressed()
+                && let Some(&(o, _, _)) = Overlay::LIST.iter().find(|o| o.1 != ' ' && o.1 as i32 == k.get_keycode().ord())
+            {
+                self.free_overlay = if self.free_overlay == o { Overlay::None } else { o };
+                self.say_overlay();
+                return true;
+            }
             let pick = |w: Way| Some(w);
             let way = match k.get_keycode() {
                 Key::KEY_1 => pick(Way::Lane),
@@ -2606,11 +2630,22 @@ impl EraCity {
                     let cur = now.map(|i| i as i32 + 1).unwrap_or(0);
                     let next = (cur + if k.is_shift_pressed() { n - 1 } else { 1 }) % n;
                     self.free_overlay = if next == 0 { Overlay::None } else { list[(next - 1) as usize].0 };
-                    let msg = match list.iter().find(|o| o.0 == self.free_overlay) {
-                        Some(o) => format!("Overlay: {} ({})", o.2, self.free_overlay.legend()),
-                        None => "Overlay off".to_string(),
-                    };
-                    self.show_toast(&msg);
+                    self.say_overlay();
+                }
+                key if !k.is_ctrl_pressed() && !k.is_alt_pressed() && free_ui::service_of_key(key).is_some() => {
+                    // A service's own key: pick it (again: put it down).
+                    let s = free_ui::service_of_key(key).unwrap();
+                    if let Some(why) = self.free.as_ref().and_then(|g| g.service_locked(s)) {
+                        self.show_toast(&why);
+                        return true;
+                    }
+                    self.free_service = if self.free_service == Some(s) { None } else { Some(s) };
+                    self.free_zone = None;
+                    self.free_dozer = false;
+                    self.free_tram = false;
+                    self.free_line = None;
+                    self.free_parking = false;
+                    self.free_pts.clear();
                 }
                 Key::B => {
                     use era_world::services::Service;

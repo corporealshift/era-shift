@@ -13,12 +13,14 @@ BUILD (click, then click to end;             VIEW
                                              Tab: the side panel    H: the whole HUD
 ZONE (click a plot; drag to paint;           Minimap: click to look there
   shift-click: a whole side of the street)   O / Shift+O: next / last overlay
-7 Homes  8 Shops  9 Mills  0 Farms
-U Unzone  P Parking (motor age)              TIME AND MONEY
-                                             Space: pause    [ 1x    ] 3x
-SERVICES                                     F6 / F7: tax down / up
-B: the next service; click beside a road     F3 / F4: the services' budget
-(again on one: bring it up to date)          F10 / F11: sell / repay a bond
+7 Homes  8 Shops  9 Mills  0 Farms           Alt+letter: one overlay (Alt+T traffic;
+U Unzone  P Parking (motor age)                each overlay's button gives its letter)
+
+SERVICES (click beside a road; again on      TIME AND MONEY
+  one: bring it up to date)   B: the next    Space: pause    [ 1x    ] 3x
+Z Police  F Fire  C School  V College        F6 / F7: tax down / up
+N Park  M Hospital  G Water  ' Sewage        F3 / F4: the services' budget
+D Depot  Q Port  / Elevator  S Mall          F10 / F11: sell / repay a bond
                                              F1: reports    F8: sound  Shift F8: music
 LINES AND LAND                               F5: save    F9: saves   F12: photo
 T Streetcar  Y Sewer  L Levee                Ctrl+Z: undo the last build (six months)

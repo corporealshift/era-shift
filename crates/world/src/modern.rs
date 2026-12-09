@@ -39,13 +39,13 @@ pub const BACKWARD_DESIR: f32 = 0.10;
 
 /// Services that modernise (the waterworks does, by its own rules).
 pub fn modernises(s: Service) -> bool {
-    matches!(s, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Park)
+    matches!(s, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Park | Service::College | Service::Port)
 }
 
-/// The least technology a service counts as having: parks change little
-/// before the war.
+/// The least technology a service counts as having: parks and colleges
+/// change little before the war.
 pub fn tech_floor(s: Service) -> u8 {
-    if s == Service::Park { 2 } else { 0 }
+    if matches!(s, Service::Park | Service::College) { 2 } else { 0 }
 }
 
 /// What a service runs at each technology level.
@@ -57,6 +57,8 @@ pub fn tech_name(s: Service, tech: u8) -> &'static str {
         Service::School => ["one-room schoolhouse", "graded school", "high school with laboratories", "consolidated school with buses", "open-plan school with a gym and library", "magnet school with computer labs", "STEM academy with a laptop for every pupil"][t],
         Service::Hospital => ["infirmary", "general hospital", "X-ray rooms and modern wards", "antibiotics and surgical wings", "intensive care and scanners", "regional medical centre with MRI", "outpatient clinics and telehealth"][t],
         Service::Park => ["town green", "bandstand and promenade", "playground and ball fields", "playground and ball fields", "municipal pool", "sports complex and jogging trails", "greenway, skate park and splash pad"][t],
+        Service::College => ["college hall", "college hall", "college quadrangle", "state college with dormitories", "concrete campus and research labs", "computer centre and business school", "online courses and a tech incubator"][t],
+        Service::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes", "intermodal rail terminal", "automated container terminal"][t],
         Service::Waterworks => crate::utilities::WATER_TECH_NAMES[t.min(2)],
         _ => "",
     }

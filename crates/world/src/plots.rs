@@ -272,6 +272,8 @@ pub struct PlotState {
     pub school: f32,
     pub health: f32,
     pub park: f32,
+    /// How near a college (0..1).
+    pub college: f32,
     /// Crime here (a stock that grows and fades), and as felt around.
     pub crime_level: f32,
     pub crime: f32,

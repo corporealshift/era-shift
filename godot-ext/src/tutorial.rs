@@ -67,7 +67,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "A depot",
-        text: "Goods leave by rail. Press B until the Depot is chosen (or click Depot on the toolbar) and click right beside the railway, on the town's land, near your streets.",
+        text: "Goods leave by rail. Press D for the Depot (or click Depot on the toolbar) and click right beside the railway, on the town's land, near your streets.",
         tool: Some(FreeAct::Service(Service::Depot)),
         done: |c, _| c.free.as_ref().is_some_and(|g| !Rail::new(g).depots(g).is_empty()),
     },
@@ -121,7 +121,7 @@ const STEPS: &[Step] = &[
     },
 ];
 
-const FINISHED: &str = "That's the town started. From here: buy land (K) as it fills, add police, fire, schools and water (B) as it grows, and keep an eye on the money. The motor age comes in 1915. F2 lists every key.";
+const FINISHED: &str = "That's the town started. From here: buy land (K) as it fills, add police (Z), fire (F), schools (C) and water (G) as it grows, and keep an eye on the money. The motor age comes in 1915. F2 lists every key.";
 
 impl EraCity {
     pub(crate) fn build_tutorial_ui(&mut self, root: &mut Gd<Control>) {

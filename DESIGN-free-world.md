@@ -137,8 +137,12 @@ New design calls go back to Kyle as questions.
      cleared one side);
   3. "Wanted:" sits in the demand meter above the zoning tools;
   4. sewers are dug up with the Y tool.
-- Still open: questions A to D in UI-COMPARISON.md (overlay keys,
-  per-service keys, R to rotate, College and Port).
+- Questions A to D: "Go with your picks". Alt and a letter for each
+  overlay; a key for every service; no R (services face their road by
+  themselves); the College and the Port come back as the tile game had
+  them. The port stands two deep from its street so its quays reach over
+  the bank to the water: its street half must be dry and level, the
+  water within a unit behind it.
 
 ## Milestone D: porting plan (8 Dec 2026, done)
 

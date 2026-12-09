@@ -136,11 +136,12 @@ impl EraCity {
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
                     // (Shots may place what the date hasn't unlocked yet.)
-                    let (y, fire) = (map.month, map.town.fire_unlocked);
+                    let (y, fire, college) = (map.month, map.town.fire_unlocked, map.town.college_unlocked);
                     map.month = map.month.max(15 * 12);
                     map.town.fire_unlocked = true;
+                    map.town.college_unlocked = true;
                     let r = map.build_service(kind, [n[0] + OX as f32, n[1] + OY as f32]);
-                    (map.month, map.town.fire_unlocked) = (y, fire);
+                    (map.month, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
                     godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
                 }
             }

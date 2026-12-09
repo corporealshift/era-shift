@@ -53,7 +53,10 @@ pub enum Model {
     FireStation,
     School,
     College,
+    /// A port's warehouse, quay and crane (its jetty is `Jetty`).
     Port,
+    /// A timber jetty on piles, from the water's edge out along +Z.
+    Jetty,
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
@@ -171,6 +174,7 @@ impl Model {
             Model::School,
             Model::College,
             Model::Port,
+            Model::Jetty,
             Model::Park,
             Model::Hospital,
             Model::SteelWorks,
@@ -348,6 +352,7 @@ impl Model {
             Model::School => school(&mut m),
             Model::College => college(&mut m),
             Model::Port => port(&mut m),
+            Model::Jetty => jetty(&mut m),
             Model::Park => park(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
@@ -2643,7 +2648,8 @@ fn college(m: &mut Mesh) {
 }
 
 fn port(m: &mut Mesh) {
-    // Warehouse at the back, pier reaching out over the water in front.
+    // Warehouse at the back, the quay in front with a crane over it (the
+    // jetty is drawn on its own, down at the water).
     let wall = with(rgb(0.56, 0.42, 0.30), mat::BRICK);
     m.cuboid(v(-0.44, 0.0, -0.46), v(0.44, 0.28, -0.06), wall, wall);
     m.gable(
@@ -2664,12 +2670,6 @@ fn port(m: &mut Mesh) {
         v(0.44, 0.03, 0.5),
         rgb(0.6, 0.55, 0.47),
     ); // quay
-    m.block(v(-0.12, -0.02, 0.5), v(0.12, 0.03, 1.35), WOOD); // pier
-    for z in [0.6, 0.85, 1.1, 1.32] {
-        for x in [-0.11, 0.1] {
-            m.block(v(x, -0.3, z), v(x + 0.025, 0.0, z + 0.025), DARK_WOOD);
-        }
-    }
     // Crane
     m.block(
         v(0.26, 0.03, 0.2),
@@ -2688,6 +2688,20 @@ fn port(m: &mut Mesh) {
         (-0.3, 0.24, rgb(0.6, 0.3, 0.2)),
     ] {
         m.block(v(x, 0.03, z), v(x + 0.08, 0.1, z + 0.08), c);
+    }
+}
+
+fn jetty(m: &mut Mesh) {
+    m.block(v(-0.1, 0.02, 0.0), v(0.1, 0.05, 1.0), WOOD);
+    for z in [0.08, 0.36, 0.64, 0.95] {
+        for x in [-0.1, 0.075] {
+            m.block(v(x, -0.5, z), v(x + 0.025, 0.02, z + 0.025), DARK_WOOD);
+        }
+    }
+    for z in [0.3, 0.9] {
+        for x in [-0.08, 0.06] {
+            m.cylinder(x + 0.01, z, 0.05, 0.09, 0.012, 6, IRON, IRON); // bollards
+        }
     }
 }
 
@@ -3928,7 +3942,11 @@ mod tests {
             if model == Model::Ship {
                 continue; // a vessel, not a building on a lot
             }
-            let reach = if model == Model::Port { 1.4 } else { 0.5 };
+            let reach = match model {
+                Model::Port => 0.8, // the crane's jib over the quay
+                Model::Jetty => 1.05,
+                _ => 0.5,
+            };
             // A merged building spans two lots along X.
             let half = if matches!(model, Model::Wide(..)) || matches!(model, Model::Tower(_, _, 4..) | Model::Office(_, _, 4..)) { 1.0 } else { 0.5 };
             assert!(
@@ -3939,7 +3957,9 @@ mod tests {
                 lo[2] >= -0.5 && hi[2] <= reach,
                 "{model:?} too deep: {lo:?} {hi:?}"
             );
-            assert!(lo[1] >= -0.31, "{model:?} sinks: {lo:?}");
+            // A jetty's piles stand in the water.
+            let floor = if model == Model::Jetty { -0.51 } else { -0.31 };
+            assert!(lo[1] >= floor, "{model:?} sinks: {lo:?}");
         }
     }
 

@@ -54,8 +54,9 @@ above from a script (`--saves-shots DIR` for pictures).
 
 `-- --free-selftest --seed 1` plays a few minutes of building purely
 through injected key and mouse events (a street from the road's end, a bent
-one over the railway, zoning a plot and a whole side, a police station,
-bulldozing) and prints `ok` or `FAILED` for each. `-- --tutorial-run`
+one over the railway, zoning a plot and a whole side, a police station
+on its own key, bulldozing, undoing twice, an overlay by Alt and its
+letter) and prints `ok` or `FAILED` for each. `-- --tutorial-run`
 plays the tutorial through and checks each step comes up (with
 `--tutorial-shots DIR`, a picture of each); `--tutorial` starts it, and
 `--tutorial-step N` opens it at step N, for screenshots.
@@ -89,11 +90,11 @@ built); `BALANCE_SEED`, `BALANCE_CSV`, `BALANCE_SAVE` and
 |---|---|
 | **1-6** | Ways: country lane, street, avenue (1900), boulevard (1910), expressway (1950), railway. Click to start, click to end; shift-click puts a bend in. **R** raises the way onto a deck. Ways cost by length, more over water and on decks, rising with the years. |
 | **7 8 9 0** | Zone homes, shops, mills, farms: click a plot, drag to paint, shift-click a whole side of the street. **U** unzones. **P** makes a plot a parking lot (motor age). |
-| **B** | The services, one after another: police, fire, school, park, hospital, railway depot, waterworks, sewage works, grain elevator, mall. Click beside a road on the town's land. The same tool on one of its own kind brings it up to date. |
+| **Z F C V N M D Q G ' / S** | The services, each on its own key: police, fire, school, college, park, hospital, railway depot, port, waterworks, sewage works, grain elevator, mall. **B** goes through them one after another. Click beside a road on the town's land. The same tool on one of its own kind brings it up to date. The **college** is endowed by a benefactor once the town keeps 500 people with crime under 6% for two years; it draws newcomers and lifts the streets within 7 units. The **port** goes on a street along the shore, its quays reaching back over the bank to the water: it's a way into town, and mills within 6 units ship by water (from the start, and holding up better than rail once trucks come). |
 | **T Y L** | Streetcar track along a road (again: take it up), a sewer under a road (again: dig it up), a levee along a bank. |
 | **W J K** | Widen a road where it stands (lane to street, street to avenue from 1900, avenue to boulevard from 1910: the new way's price less a quarter back for the old, and it clears what the wider bed runs over; the county lane too where the town owns the land, after which the town keeps it up), pave a street to the era's surface, buy land (a whole square next to the town's own). |
 | **X** | Bulldoze (on the town's own land; the county keeps the way in and the railway). |
-| **O** / **Shift+O** | Next / last overlay: access, condition, desirability, occupancy, traffic, crime, pollution, police, fire danger, schools, water, land value, wear, all services, fire cover, hospitals, parks, sewers. |
+| **O** / **Shift+O** | Next / last overlay: access, condition, desirability, occupancy, traffic, crime, pollution, police, fire danger, schools, water, land value, wear, all services, fire cover, hospitals, parks, sewers. **Alt** and a letter shows one (again: off): Q access, W condition, E desirability, R occupancy, T traffic, Y crime, U pollution, I police, O fire danger, P schools, A water, S land value, D wear. |
 | **Space [ ]** | Pause, 1x (a month in 4.5 s), 3x. |
 | **F6 F7 F3 F4 F10 F11** | Tax down and up, the services' budget down and up, sell and repay a bond. |
 | **Enter / Backspace** | Accept or decline an offer. |

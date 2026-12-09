@@ -86,11 +86,17 @@ pub struct Town {
     /// What the repair crews cost last month.
     #[serde(default)]
     pub repairs: f64,
+    /// A benefactor has endowed a college (it can be built), and the
+    /// months running the town has met the terms.
+    #[serde(default)]
+    pub college_unlocked: bool,
+    #[serde(default)]
+    pub college_streak: u32,
 }
 
 impl Default for Town {
     fn default() -> Self {
-        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0 }
+        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0, college_unlocked: false, college_streak: 0 }
     }
 }
 
@@ -160,8 +166,8 @@ impl Rng {
 
 
 impl Game {
-    /// Which segments are joined by road to the way into the valley or to
-    /// a depot on the live railway.
+    /// Which segments are joined by road to the way into the valley, to
+    /// a depot on the live railway or to a port.
     pub fn reachable(&self) -> Vec<bool> {
         self.reach_from(true)
     }
@@ -176,6 +182,12 @@ impl Game {
             let rail = Rail::new(self);
             for (k, _, _) in rail.depots(self) {
                 let s = &self.services[k];
+                if let Some(sp) = route::spot_near(net, lerp(s.corners[0], s.corners[1], 0.5), 1.6) {
+                    starts.push(sp.seg);
+                }
+            }
+            // Ships call at a port.
+            for s in self.services.iter().filter(|s| s.kind == crate::services::Service::Port) {
                 if let Some(sp) = route::spot_near(net, lerp(s.corners[0], s.corners[1], 0.5), 1.6) {
                     starts.push(sp.seg);
                 }
@@ -305,6 +317,7 @@ impl Game {
         self.budget(&mut st);
         self.finish(&mut st);
         self.town.stats = st.clone();
+        self.college_progress();
         self.finance_month();
         self.record_month();
         self.offers_month();
@@ -321,6 +334,7 @@ impl Game {
         let ts = era::truck_share(yf);
         let rail = Rail::new(self);
         let depots: Vec<P> = rail.depots(self).iter().map(|&(k, _, _)| self.services[k].centre()).collect();
+        let ports = self.ports();
         let by_road = self.reach_from(false);
         let near8 = crate::hazards::neighbours(self, 8.0);
         let mut works = Vec::new();
@@ -337,8 +351,10 @@ impl Game {
             };
             let jobs = if b.kind.zone() == Zone::Ind {
                 let rail_ok = depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
+                let port_ok = ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
                 let road_ok = by_road[spot.seg];
-                let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
+                // Shipping holds up better than rail freight once trucks come.
+                let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if port_ok { 1.0 - 0.2 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
                 self.plots[k].st.freight = f;
                 b.cap as f32 * f * (0.5 + 0.5 * b.condition) * econ
             } else {
@@ -382,10 +398,15 @@ impl Game {
         }
         let rail = Rail::new(self);
         let depots = rail.depots(self);
+        let ports = self.ports();
         let mut add = vec![0.0f32; self.net.segs.len()];
         for p in &self.plots {
             let Some(b) = p.building else { continue };
             if b.kind.zone() != Zone::Ind || b.occ == 0 {
+                continue;
+            }
+            // Mills by a working port ship by water.
+            if ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH) {
                 continue;
             }
             let tons = b.occ as f32 * (1.0 - ts) * 0.5;
@@ -605,7 +626,7 @@ impl Game {
     fn cover(&mut self, site_spots: &[Option<Spot>]) {
         for p in self.plots.iter_mut() {
             let s = &mut p.st;
-            (s.police, s.fire, s.school, s.health, s.park) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            (s.police, s.fire, s.school, s.health, s.park, s.college) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
         let car_min = if self.year() < era::SHIFT_YEAR { route::HORSE_MIN } else { route::CAR_MIN };
         let g = Graph::new(&self.net, car_min, false);
@@ -631,6 +652,19 @@ impl Game {
                         p.st.park = p.st.park.max(staffing * (1.0 - d / 4.0));
                     }
                 }
+                continue;
+            }
+            if site.kind == Service::College {
+                let (c, r) = (site.centre(), crate::services::COLLEGE_RADIUS);
+                for p in self.plots.iter_mut() {
+                    let d = dist(p.centre, c);
+                    if d <= r {
+                        p.st.college = p.st.college.max(staffing * (1.0 - d / (r + 1.0)));
+                    }
+                }
+                continue;
+            }
+            if site.kind.reach() <= 0.0 {
                 continue;
             }
             let limit = site.kind.reach();
@@ -771,7 +805,7 @@ impl Game {
                 access *= 0.3 + 0.7 * st.freight;
             }
             let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * st.crime;
-            d += 0.05 * st.police + 0.03 * st.fire + 0.12 * st.park + 0.03 * st.health;
+            d += 0.05 * st.police + 0.03 * st.fire + 0.12 * st.park + 0.03 * st.health + 0.08 * st.college;
             d -= TAX_DESIRABILITY * (tax - BASE_TAX_PCT);
             if zone == Zone::Res {
                 d += 0.10 * school_matters * st.school;
@@ -977,7 +1011,7 @@ impl Game {
         let open = jobs - employed;
         let unemployed = pop - employed;
         let pull = ((open - unemployed) * 0.15).max(0.0);
-        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf)) * econ;
+        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf) + 3.0 * self.colleges() as f32) * econ;
         let (mut desir, mut homes) = (0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building
@@ -1005,10 +1039,12 @@ impl Game {
         self.town.housing_demand = self.town.housing_demand * 0.7 + n as f32;
     }
 
-    /// Whether a live depot stands within reach of a point.
+    /// Whether a live depot or a working port stands within reach of a
+    /// point.
     fn near_depot(&self, p: P) -> bool {
         let rail = Rail::new(self);
         rail.depots(self).iter().any(|&(k, _, _)| dist(self.services[k].centre(), p) <= DEPOT_REACH)
+            || self.ports().iter().any(|&d| dist(d, p) <= DEPOT_REACH)
     }
 
     /// Empty zoned plots joined to the roads sprout what the town needs.
@@ -1612,6 +1648,99 @@ mod tests {
         let (hi, lo) = (grow(16.0), grow(5.0));
         assert!(hi < lo, "{hi} vs {lo}");
     }
+
+    /// Where plots and services meet the roads joined to the way in, as
+    /// the month works them out.
+    fn spots(g: &Game) -> (Vec<Option<Spot>>, Vec<Option<Spot>>) {
+        let reach = g.reachable();
+        let at = |a: P, b: P| route::spot_near(&g.net, lerp(a, b, 0.5), 1.6).filter(|sp| reach[sp.seg]);
+        (g.plots.iter().map(|p| at(p.front[0], p.front[1])).collect(), g.services.iter().map(|s| at(s.corners[0], s.corners[1])).collect())
+    }
+
+    /// A flat shore: a street along z = 20, open water from z = 23 on.
+    fn harbour() -> Game {
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        let h = &mut g.map.ground.height;
+        for j in 0..h.ny {
+            for i in 0..h.nx {
+                let wet = h.pos(i, j)[1] >= 23.0;
+                h.set(i, j, if wet { crate::water::BED } else { crate::water::SHORE });
+            }
+        }
+        g.net = Default::default();
+        g.plots.clear();
+        g.money = 1e6;
+        g.build_way(&straight([18.0, 20.0], [32.0, 20.0]), Way::Street, false);
+        g
+    }
+
+    #[test]
+    fn a_port_backs_onto_the_water_joins_the_town_to_the_world_and_ships_its_goods() {
+        let mut g = harbour();
+        let roads = |g: &Game| (0..g.net.segs.len()).filter(|&s| g.net.segs[s].way.is_road()).collect::<Vec<_>>();
+        assert!(g.build_service(Service::Port, [25.0, 18.8]).is_err(), "inland");
+        let reach = g.reachable();
+        assert!(roads(&g).iter().all(|&s| !reach[s]), "the street reaches nowhere yet");
+        g.build_service(Service::Port, [22.0, 21.2]).unwrap();
+        let reach = g.reachable();
+        assert!(roads(&g).iter().all(|&s| reach[s]), "ships join it to the world");
+        // A mill across the street from it.
+        let k = g.plot_at([26.5, 18.9]).unwrap();
+        g.zone_plot(k, Some(Zone::Ind));
+        g.plots[k].building = Some(Building::new(BKind::Mill, 0));
+        let (ps, ss) = spots(&g);
+        g.workplaces(&ps, &ss);
+        assert_eq!(g.plots[k].st.freight, 0.0, "no dockworkers, no ships");
+        assert!(!g.near_depot(g.plots[k].centre));
+        g.services[0].staff = Service::Port.staff();
+        g.workplaces(&ps, &ss);
+        assert!(g.plots[k].st.freight > 0.99, "{}", g.plots[k].st.freight);
+        assert!(g.near_depot(g.plots[k].centre), "mills may come by a working port");
+        // Shipping holds up better than rail once the lorries come.
+        g.year_set(1930);
+        g.workplaces(&ps, &ss);
+        let ts = era::truck_share(g.year_f());
+        assert!(g.plots[k].st.freight > 1.0 - 0.5 * ts + 0.2, "{} vs rail {}", g.plots[k].st.freight, 1.0 - 0.5 * ts);
+        // And it modernises.
+        assert!(crate::modern::modernises(Service::Port));
+    }
+
+    #[test]
+    fn a_college_is_earned_by_a_large_orderly_town_and_lifts_the_streets_around_it() {
+        use crate::services::{COLLEGE_MONTHS, COLLEGE_RADIUS};
+        let (mut g, [x, y]) = town(9);
+        assert!(g.service_locked(Service::College).is_some(), "a college must be earned");
+        assert!(g.build_service(Service::College, [x + 8.0, y + 1.6]).is_err());
+        (g.town.stats.pop, g.town.stats.crime) = (600, 0.02);
+        for _ in 0..COLLEGE_MONTHS - 1 {
+            g.college_progress();
+        }
+        assert!(!g.town.college_unlocked);
+        g.town.stats.crime = 0.1;
+        g.college_progress();
+        assert_eq!(g.town.college_streak, 0, "a bad month starts the count again");
+        g.town.stats.crime = 0.02;
+        for _ in 0..COLLEGE_MONTHS {
+            g.college_progress();
+        }
+        assert!(g.town.college_unlocked && g.service_locked(Service::College).is_none());
+        assert!(g.log.iter().any(|m| m.contains("endow a college")), "the town hears of it");
+        let built = [y + 1.6, y - 1.6].iter().any(|&z| g.build_service(Service::College, [x + 8.0, z]).is_ok());
+        assert!(built, "a college goes up beside the street");
+        let c = g.services[0].centre();
+        assert_eq!(g.services[0].kind.width() * g.services[0].kind.depth(), 4.0, "two by two");
+        // Staffed, it lifts the plots near it, and draws newcomers.
+        assert_eq!(g.colleges(), 0);
+        g.services[0].staff = Service::College.staff();
+        let (_, ss) = spots(&g);
+        g.cover(&ss);
+        assert_eq!(g.colleges(), 1);
+        let near: Vec<f32> = g.plots.iter().filter(|p| dist(p.centre, c) < 3.0).map(|p| p.st.college).collect();
+        assert!(!near.is_empty() && near.iter().all(|&v| v > 0.5), "{near:?}");
+        assert!(g.plots.iter().filter(|p| dist(p.centre, c) > COLLEGE_RADIUS).all(|p| p.st.college == 0.0));
+    }
 }
 
 impl Game {
@@ -1874,12 +2003,12 @@ impl Game {
         let fm = lerp(p.front[0], p.front[1], 0.5);
         let front = route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg);
         let suits = match b.kind.zone() {
-            Zone::Ind => self.net.nearest_on(p.centre, 2.5, |s| s.way.lanes() >= 2).is_some(),
+            Zone::Ind => self.net.nearest_on(p.centre, 2.5, |s| s.way.lanes() >= 2).is_some() || self.ports().iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH),
             _ => self.car_ready_at(p.centre, front),
         };
         if !suits {
             return Some(match b.kind.zone() {
-                Zone::Ind => "doesn't suit trucks: needs a wide road close by",
+                Zone::Ind => "doesn't suit trucks: needs a wide road close by (or a port)",
                 _ => "doesn't suit cars: needs a wide road in front or parking close by",
             });
         }

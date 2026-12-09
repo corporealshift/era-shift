@@ -176,7 +176,7 @@ impl Game {
                 (track < 12.0).then_some((None, None))
             }
             OfferKind::SteelWorks if y >= 1895 && pop >= 600 && self.ind_jobs() >= 120 => {
-                let big = |c: P| self.services.iter().any(|s| matches!(s.kind, Service::RailYard | Service::SteelWorks) && dist(s.centre(), c) < 4.0);
+                let big = |c: P| self.services.iter().any(|s| matches!(s.kind, Service::RailYard | Service::SteelWorks | Service::Port) && dist(s.centre(), c) < 4.0);
                 let sites = self.landmark_sites(Service::SteelWorks).into_iter().filter(|s| near_rail(s.centre(), 3.5) && self.homes_near(s.centre(), 3.5) <= 2 && !big(s.centre())).collect();
                 site(nearest(sites, false))
             }

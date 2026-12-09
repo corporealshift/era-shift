@@ -17,7 +17,12 @@ The building-finished chime of 11 (1972a58), and 12 shop-sign lettering
 Kyle confirmed (9 Dec, "Yes to all four"): the county lane widens on
 the town's land, Widen clears both sides, "Wanted:" sits in the demand
 meter, and Y digs up sewers.
-Waiting on Kyle: 8 College and Port (question D), and questions A to C.
+Kyle's answers to A to D (9 Dec, "Go with your picks"), done: A, Alt and
+the old letter shows each overlay (O and Shift+O stay); B, every service
+has its own key again (Z F C V N M G as the tile game, and new ones where
+its letters are tools now: D depot, Q port, ' sewage works, / grain
+elevator, S mall); C, no R: a service turns to face its road by itself;
+D and 8, the College and the Port are back.
 
 ## Missing: to bring over
 

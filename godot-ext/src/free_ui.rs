@@ -54,7 +54,13 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Mall => "Mall",
                 s => s.name().trim_end_matches(" station"),
             };
-            (label.to_string(), FreeAct::Service(s), format!("{} (B goes through the services): click beside a road; on one of its own kind, bring it up to date", s.name()))
+            let key = service_key(s).map(|k| k.1).unwrap_or("");
+            let what = match s {
+                Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
+                Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
+                _ => "click beside a road",
+            };
+            (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}. On one of its own kind, bring it up to date", s.name()))
         })
         .collect();
     let one = |label: &str, act: FreeAct, tip: &str| (label.to_string(), act, tip.to_string());
@@ -82,6 +88,30 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
     ]
 }
 
+/// Each service's own key, and how it's written.
+pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
+    Some(match s {
+        Service::Police => (Key::Z, "Z"),
+        Service::Fire => (Key::F, "F"),
+        Service::School => (Key::C, "C"),
+        Service::College => (Key::V, "V"),
+        Service::Park => (Key::N, "N"),
+        Service::Hospital => (Key::M, "M"),
+        Service::Depot => (Key::D, "D"),
+        Service::Port => (Key::Q, "Q"),
+        Service::Waterworks => (Key::G, "G"),
+        Service::SewageWorks => (Key::APOSTROPHE, "'"),
+        Service::GrainElevator => (Key::SLASH, "/"),
+        Service::Mall => (Key::S, "S"),
+        _ => return None,
+    })
+}
+
+/// The service a key picks.
+pub(crate) fn service_of_key(key: Key) -> Option<Service> {
+    Service::ALL.into_iter().find(|&s| service_key(s).is_some_and(|k| k.0 == key))
+}
+
 /// A tool's icon.
 fn icon_of(act: FreeAct) -> usize {
     use crate::icons::*;
@@ -105,6 +135,8 @@ fn icon_of(act: FreeAct) -> usize {
             Service::Police => POLICE,
             Service::Fire => FIRE,
             Service::School => SCHOOL,
+            Service::College => COLLEGE,
+            Service::Port => PORT,
             Service::Park => PARK,
             Service::Hospital => HOSPITAL,
             Service::Depot => DEPOT,
@@ -493,6 +525,16 @@ impl EraCity {
     }
 
     /// The money and file keys; the rest go on to `key`.
+    /// Say which overlay is showing.
+    pub(crate) fn say_overlay(&mut self) {
+        let msg = match Overlay::LIST.iter().find(|o| o.0 == self.free_overlay) {
+            Some(o) if o.1 != ' ' => format!("Overlay: {} (Alt+{}): {}", o.2, o.1, self.free_overlay.legend()),
+            Some(o) => format!("Overlay: {} ({})", o.2, self.free_overlay.legend()),
+            None => "Overlay off".to_string(),
+        };
+        self.show_toast(&msg);
+    }
+
     pub(crate) fn free_swallow(&mut self, k: &Gd<InputEventKey>) -> bool {
         let key = k.get_keycode();
         if key == Key::Z && k.is_ctrl_pressed() {

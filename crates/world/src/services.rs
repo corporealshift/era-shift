@@ -1,8 +1,8 @@
-//! Services the town builds: police and fire stations, schools, parks and
-//! hospitals, each on a footprint of its own (a rectangle a unit deep and
-//! one or two wide) fronting a road, placed anywhere along it. What they
-//! do for the town comes with the sim (milestone D); here they're placed,
-//! paid for and kept up.
+//! Services the town builds: police and fire stations, schools, parks,
+//! hospitals, a college and a port, each on a footprint of its own (a
+//! rectangle a unit or two deep and one or two wide) fronting a road,
+//! placed anywhere along it. What they do for the town comes with the sim;
+//! here they're placed, paid for and kept up.
 
 use crate::game::Game;
 use crate::geom::*;
@@ -31,10 +31,29 @@ pub enum Service {
     RailYard,
     Asylum,
     Fairground,
+    /// Endowed by a benefactor once the town has earned it: it draws
+    /// newcomers and lifts the streets around it.
+    College,
+    /// On the waterfront: ships carry the mills' goods, and it is a way
+    /// into town.
+    Port,
 }
 
 impl Service {
-    pub const ALL: [Service; 10] = [Service::Police, Service::Fire, Service::School, Service::Park, Service::Hospital, Service::Depot, Service::Waterworks, Service::SewageWorks, Service::GrainElevator, Service::Mall];
+    pub const ALL: [Service; 12] = [
+        Service::Police,
+        Service::Fire,
+        Service::School,
+        Service::College,
+        Service::Park,
+        Service::Hospital,
+        Service::Depot,
+        Service::Port,
+        Service::Waterworks,
+        Service::SewageWorks,
+        Service::GrainElevator,
+        Service::Mall,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",
@@ -52,6 +71,8 @@ impl Service {
             Service::RailYard => "Rail yard",
             Service::Asylum => "State asylum",
             Service::Fairground => "Fairground",
+            Service::College => "College",
+            Service::Port => "Port",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -68,6 +89,8 @@ impl Service {
             Service::GrainElevator => 1100.0,
             Service::Mall => 6000.0,
             Service::TownCentre => crate::malls::REDEVELOP_COST,
+            Service::College => 3500.0,
+            Service::Port => 1500.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -84,13 +107,15 @@ impl Service {
             Service::GrainElevator => 6.0,
             Service::Mall => 30.0,
             Service::TownCentre => 20.0,
+            Service::College => 50.0,
+            Service::Port => 15.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
     /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
-            Service::School | Service::Hospital => 2.0,
+            Service::School | Service::Hospital | Service::College | Service::Port => 2.0,
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground => 3.0,
             Service::Asylum => 2.0,
             _ => 1.0,
@@ -99,7 +124,8 @@ impl Service {
     /// Units back from the front.
     pub fn depth(self) -> f32 {
         match self {
-            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum => 2.0,
+            // A port reaches back from its street over the bank.
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port => 2.0,
             _ => 1.0,
         }
     }
@@ -147,6 +173,8 @@ impl Service {
             Service::RailYard => 60,
             Service::Fairground => 30,
             Service::Asylum => 50,
+            Service::College => 40,
+            Service::Port => 20,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -160,6 +188,19 @@ impl Service {
         }
     }
 }
+
+/// Dockworkers a port needs before ships call.
+pub const PORT_MIN_STAFF: u16 = 5;
+/// How far behind its back a port looks for open water.
+pub const PORT_WATER: f32 = 1.0;
+/// College endowment: the town must keep this many residents...
+pub const COLLEGE_POP: u32 = 500;
+/// ...with crime below this...
+pub const COLLEGE_MAX_CRIME: f32 = 0.06;
+/// ...for this many months running.
+pub const COLLEGE_MONTHS: u32 = 24;
+/// How far (units) a college lifts the streets around it.
+pub const COLLEGE_RADIUS: f32 = 7.0;
 
 impl Site {
     pub fn centre(&self) -> P {
@@ -220,21 +261,29 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     let (site, _) = site_at(&g.net, kind, p)?;
     let (corners, w) = (site.corners, kind.width());
     let c = site.centre();
-    // Points over the footprint, a little in from its edges.
-    let mut pts = Vec::new();
+    // Points over the footprint, a little in from its edges; the half
+    // toward the road.
+    let (mut pts, mut street_half) = (Vec::new(), Vec::new());
     for i in 0..=4 {
         for j in 0..=(4.0 * w) as usize {
             let (u, v) = (0.06 + 0.88 * j as f32 / (4.0 * w), 0.06 + 0.88 * i as f32 / 4.0);
-            pts.push(lerp(lerp(corners[0], corners[1], u), lerp(corners[3], corners[2], u), v));
+            let x = lerp(lerp(corners[0], corners[1], u), lerp(corners[3], corners[2], u), v);
+            pts.push(x);
+            if v <= 0.5 {
+                street_half.push(x);
+            }
         }
     }
     if pts.iter().any(|&x| !g.map.ground.inside(x)) {
         return Err("That runs off the map".into());
     }
-    if pts.iter().any(|&x| wet(&g.map.ground, x)) {
+    // A port's quay and pier may stand over the bank and the water; its
+    // warehouses stand on dry, level ground by the street.
+    let (dry, level_at) = if kind == Service::Port { (&street_half, centroid(&street_half)) } else { (&pts, c) };
+    if dry.iter().any(|&x| wet(&g.map.ground, x)) {
         return Err("Not in the water".into());
     }
-    if g.map.ground.slope(c) > MAX_SLOPE {
+    if g.map.ground.slope(level_at) > MAX_SLOPE {
         return Err("Too steep there".into());
     }
     let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
@@ -253,6 +302,9 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A depot backs onto the railway".into());
     }
+    if kind == Service::Port && !backs_on_water(g, &site) {
+        return Err("A port backs onto the water: put it on a street along the shore".into());
+    }
     if g.services.iter().any(|o| shared(&o.corners, &corners) > 0.02) {
         return Err("Another service stands there".into());
     }
@@ -266,7 +318,47 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     Ok((site, cost))
 }
 
+/// Whether open water lies just behind a site (where a port's pier goes).
+pub fn backs_on_water(g: &Game, site: &Site) -> bool {
+    let out = mul(site.face, -1.0);
+    let (b0, b1) = (site.corners[3], site.corners[2]);
+    [0.25f32, 0.75].iter().any(|&t| {
+        let q = lerp(b0, b1, t);
+        [0.3f32, 0.6, PORT_WATER].iter().any(|&d| {
+            let x = add(q, mul(out, d));
+            g.map.ground.inside(x) && wet(&g.map.ground, x)
+        })
+    })
+}
+
 impl Game {
+    /// Working ports: those with the dockworkers for ships to call.
+    pub fn ports(&self) -> Vec<P> {
+        self.services.iter().filter(|s| s.kind == Service::Port && s.staff >= PORT_MIN_STAFF).map(|s| s.centre()).collect()
+    }
+
+    /// Colleges with anyone teaching in them.
+    pub fn colleges(&self) -> usize {
+        self.services.iter().filter(|s| s.kind == Service::College && s.staff > 0).count()
+    }
+
+    /// Track the college endowment, with each month's numbers.
+    pub(crate) fn college_progress(&mut self) {
+        if self.town.college_unlocked {
+            return;
+        }
+        let st = &self.town.stats;
+        if st.pop >= COLLEGE_POP && st.crime < COLLEGE_MAX_CRIME {
+            self.town.college_streak += 1;
+        } else {
+            self.town.college_streak = 0;
+        }
+        if self.town.college_streak >= COLLEGE_MONTHS {
+            self.town.college_unlocked = true;
+            self.say("A wealthy benefactor, impressed by this orderly, prosperous town, offers to endow a college. College unlocked (V).");
+        }
+    }
+
     /// Build a service fronting the road nearest p; empty plots under it
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {

@@ -14,6 +14,9 @@ demand meter (a3cb52b), 5 locked tools and 6 the cursor's preview
 tool-pick click of 11 (35b7778), 13 the controls sheet (6e0d7ef).
 The building-finished chime of 11 (1972a58), and 12 shop-sign lettering
 (7f7ec97) and walkers (a39eb02).
+Kyle confirmed (9 Dec, "Yes to all four"): the county lane widens on
+the town's land, Widen clears both sides, "Wanted:" sits in the demand
+meter, and Y digs up sewers.
 Waiting on Kyle: 8 College and Port (question D), and questions A to C.
 
 ## Missing: to bring over

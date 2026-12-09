@@ -123,6 +123,23 @@ tiles did in v1)".
 
 New design calls go back to Kyle as questions.
 
+## Kyle's calls (answered 9 Dec 2026)
+
+- **Road capacity in the motor age:** "Leave it as is". The 1885–2020
+  balance run's towns go broke around 1932–1942 because every road jams;
+  doubling or tripling capacity would carry them to 2020. Kyle is playing
+  the build before deciding whether to change it.
+- **The four rule changes flagged in milestone F:** "Yes to all four".
+  They stay:
+  1. the county lane can be widened where the town owns the land, and the
+     town then pays its upkeep;
+  2. Widen clears buildings on both sides of the road (the tile game
+     cleared one side);
+  3. "Wanted:" sits in the demand meter above the zoning tools;
+  4. sewers are dug up with the Y tool.
+- Still open: questions A to D in UI-COMPARISON.md (overlay keys,
+  per-service keys, R to rotate, College and Port).
+
 ## Milestone D: porting plan (8 Dec 2026, done)
 
 Port the tile sim's core (crates/sim/src/lib.rs commute, lot_numbers,

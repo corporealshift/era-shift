@@ -81,7 +81,8 @@ short report.
 - **F. Finish.** First, the tile game's toolbar icons (redrawn for the
   free world's tools, new ones for raised, levee, buy land, pave and
   parking) and its demand meters for homes, shops and mills (Kyle, 9 Dec
-  2026). Then the demo town and tutorial rebuilt on the new world,
+  2026). Then the tutorial rebuilt on the new world (done; no demo
+  town: Kyle, 9 Dec 2026, "don't need that since there's a tutorial"),
   walkers, undo, saves, performance, then balance (a full run from 1885
   to 2020 that buys land as it grows, and fixes for what it shows), and
   the open bugs: the toolbar running off the screen at 1600 px wide, and

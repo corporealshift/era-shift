@@ -3,6 +3,9 @@
 
 use crate::mesh::*;
 
+mod parks;
+pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Model {
     /// Buildings: (variant, level 1..=3) or (level).
@@ -64,7 +67,8 @@ pub enum Model {
     FireWagon,
     /// Coastal steamer, bow toward +Z.
     Ship,
-    Park,
+    /// A park: its era's look and its layout (`parks`).
+    Park(u8, u8),
     Hospital,
     SteelWorks,
     RailYard,
@@ -150,7 +154,7 @@ impl Model {
                 | Model::College
                 | Model::Port
                 | Model::Ruin(_)
-                | Model::Park
+                | Model::Park(..)
                 | Model::Hospital
                 | Model::SteelWorks
                 | Model::RailYard
@@ -165,6 +169,7 @@ impl Model {
     }
 
     pub fn all() -> Vec<Model> {
+        let mut parks: Vec<Model> = (0..PARK_LOOKS).flat_map(|l| (0..PARK_VARIANTS).map(move |v| Model::Park(l, v))).collect();
         let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
         v.extend((0..crate::shops::EMBLEMS).map(Model::Emblem));
         v.extend([
@@ -175,7 +180,6 @@ impl Model {
             Model::College,
             Model::Port,
             Model::Jetty,
-            Model::Park,
             Model::Hospital,
             Model::SteelWorks,
             Model::RailYard,
@@ -278,6 +282,7 @@ impl Model {
                 Model::ParkedCar(k),
             ]);
         }
+        v.append(&mut parks);
         v
     }
 
@@ -353,7 +358,7 @@ impl Model {
             Model::College => college(&mut m),
             Model::Port => port(&mut m),
             Model::Jetty => jetty(&mut m),
-            Model::Park => park(&mut m),
+            Model::Park(look, var) => parks::park(&mut m, look, var),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
@@ -2221,41 +2226,6 @@ fn store_alt(m: &mut Mesh, var: u8, lvl: u8) {
 }
 
 // ---------------------------------------------------------------- civic
-
-fn park(m: &mut Mesh) {
-    let lawn = rgb(0.36, 0.60, 0.28);
-    let path = rgb(0.80, 0.74, 0.58);
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.012, 0.48), lawn);
-    m.block(v(-0.05, 0.012, -0.48), v(0.05, 0.016, 0.48), path);
-    m.block(v(-0.48, 0.012, -0.05), v(0.48, 0.016, 0.05), path);
-    // Octagonal bandstand in the middle
-    m.cylinder(0.0, 0.0, 0.0, 0.04, 0.13, 8, STONE, STONE);
-    for k in 0..8 {
-        let a = std::f32::consts::TAU * k as f32 / 8.0;
-        let (x, z) = (0.11 * a.cos(), 0.11 * a.sin());
-        m.block(
-            v(x - 0.006, 0.04, z - 0.006),
-            v(x + 0.006, 0.15, z + 0.006),
-            TRIM,
-        );
-    }
-    m.cone(0.0, 0.0, 0.15, 0.25, 0.15, 8, RAIL_GREEN);
-    for (x, z, k) in [
-        (-0.3, -0.3, 0u8),
-        (0.3, -0.3, 1),
-        (-0.3, 0.3, 2),
-        (0.3, 0.3, 3),
-    ] {
-        tree(m, k, x, z, 1.1);
-    }
-    for (x, z) in [(-0.16, 0.08), (0.16, -0.08)] {
-        m.block(
-            v(x - 0.05, 0.02, z - 0.012),
-            v(x + 0.05, 0.035, z + 0.012),
-            WOOD,
-        ); // benches
-    }
-}
 
 fn hospital(m: &mut Mesh) {
     let wall = with(rgb(0.90, 0.88, 0.82), mat::STUCCO);

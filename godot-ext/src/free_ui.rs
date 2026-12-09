@@ -58,6 +58,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             let what = match s {
                 Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
                 Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
+                Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
                 _ => "click beside a road",
             };
             (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}. On one of its own kind, bring it up to date", s.name()))

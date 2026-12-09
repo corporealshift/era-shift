@@ -139,6 +139,27 @@ New design calls go back to Kyle as questions.
   jobs drain away, about a fifth of residents stay jobless and a third of
   homes stand empty from the 1940s. That is the late-game economy, not
   the roads; asked Kyle.
+- **Parks** ("do we need parks? better parks?"; the scope's picks: "Go
+  with its picks"):
+  1. parks are drawn as their era has them: six looks (the town green,
+     bandstand and promenade, playgrounds and ball fields, the municipal
+     pool, courts and a jogging loop, the greenway's skate park and
+     splash pad), three layouts each;
+  2. the Park tool lays parks on plots: any empty plot, zoned or not;
+     drag to paint, shift-click a whole side. Neighbouring park plots
+     are one park, reaching 3 units plus its area (a plot about the old
+     square's 4) up to 6. $250 a unit of area (price index), $4 a month
+     a unit times the era's `TECH_UPKEEP`; always up to date, no staff,
+     as strong as the services' budget. Park squares in old saves keep
+     working and can still be brought up to date;
+  3. a flood doesn't foul a park.
+  With them: zoning a whole side leaves its parks and parking lots
+  alone (one plot at a time turns them back); the bulldozer turns a park
+  or lot back to an empty plot; the records map shows both. Balance,
+  maps 1 to 12: parks on plots reach 2021 on 4, park squares on 6 (the
+  rest go broke in the Depression after paying for the motor age's
+  paving and refits); within the autoplayer's noise, where $10 on a
+  park's price flips maps either way.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

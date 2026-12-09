@@ -710,6 +710,20 @@ impl Game {
                 *slot = slot.max(v);
             }
         }
+        // Parks on plots: neighbouring ones are one park, reaching the
+        // further the bigger it is; always up to date, kept as the
+        // services' budget allows.
+        let strength = self.town.service_budget;
+        for park in self.green_parks() {
+            let r = crate::plots::green_reach(park.iter().map(|&k| self.plots[k].area()).sum());
+            let at: Vec<P> = park.iter().map(|&k| self.plots[k].centre).collect();
+            for p in self.plots.iter_mut() {
+                let d = at.iter().map(|&q| dist(p.centre, q)).fold(f32::MAX, f32::min);
+                if d < r {
+                    p.st.park = p.st.park.max(strength * (1.0 - d / r));
+                }
+            }
+        }
     }
 
     /// Access (to work, or to customers and hands), pollution, congestion
@@ -1378,6 +1392,8 @@ impl Game {
             .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { 1.0 })
             .sum::<f64>()
             * self.town.service_budget as f64;
+        let green: f32 = self.plots.iter().filter(|p| p.green).map(|p| p.area()).sum();
+        l.services += green as f64 * crate::plots::GREEN_UPKEEP * crate::modern::TECH_UPKEEP[self.tech_for(Service::Park).min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64;
         let (income, out) = (l.income(), l.expenses());
         self.money += income - out;
         st.income = income;
@@ -1441,6 +1457,13 @@ impl Game {
                 }
                 l
             }
+            None if p.green => {
+                let park = self.green_parks().into_iter().find(|ks| ks.contains(&k)).unwrap_or_default();
+                let area: f32 = park.iter().map(|&j| self.plots[j].area()).sum();
+                let what = crate::modern::tech_name(Service::Park, self.tech_for(Service::Park));
+                format!("A park ({what}): {} plot{}, lifting the plots within {:.1} units", park.len(), if park.len() == 1 { "" } else { "s" }, crate::plots::green_reach(area))
+            }
+            None if p.parking => "A parking lot".into(),
             None => match p.zone {
                 Some(z) => format!("Zoned for {}{}", z.name().to_lowercase(), if s.linked { "" } else { " (no road to the way in)" }),
                 None => "An empty plot".into(),
@@ -1627,6 +1650,56 @@ mod tests {
         // Zoning it again makes it a plot like any other.
         g.zone_plot(k, Some(Zone::Res)).unwrap();
         assert!(!g.plots[k].parking);
+    }
+
+    #[test]
+    fn a_park_on_plots_is_one_park_and_reaches_the_further_the_bigger_it_is() {
+        // Kyle: "park any empty plot", its reach growing with its size.
+        let (mut g, [x, y]) = town(9);
+        let at = |g: &Game, dx: f32| g.plot_at([x + dx, y + 0.9]).or(g.plot_at([x + dx, y - 0.9])).unwrap();
+        let k = at(&g, 8.5);
+        let covered = |g: &mut Game| {
+            g.cover(&vec![None; g.services.len()]);
+            let c = g.plots[k].centre;
+            g.plots.iter().filter(|p| p.st.park > 0.0).map(|p| dist(p.centre, c)).fold(0.0f32, f32::max)
+        };
+        assert_eq!(covered(&mut g), 0.0);
+        let money = g.money;
+        let cost = g.make_green(k).unwrap();
+        assert!(cost > 0.0 && (g.money - (money - cost)).abs() < 1e-6);
+        assert!(g.plots[k].green && g.plots[k].zone.is_none() && !g.plots[k].bare());
+        assert_eq!(g.make_green(k), Err("Already a park".into()));
+        let one = covered(&mut g);
+        assert!(one > 3.0 && one < 4.0, "{one}");
+        // Its neighbours on the street make it one bigger park.
+        for dx in [6.5, 7.5, 9.5, 10.5] {
+            g.make_green(at(&g, dx)).unwrap();
+        }
+        assert_eq!(g.green_parks().len(), 1);
+        let five = covered(&mut g);
+        assert!(five > one + 1.5, "{five} vs {one}");
+        // Across the street is another park.
+        let across = (0..g.plots.len()).find(|&j| g.plots[j].street == g.plots[k].street && g.plots[j].left != g.plots[k].left).unwrap();
+        g.make_green(across).unwrap();
+        assert_eq!(g.green_parks().len(), 2);
+        // Not over a building; zoning or the bulldozer turn it back.
+        let b = at(&g, 2.5);
+        g.zone_plot(b, Some(Zone::Res)).unwrap();
+        g.plots[b].building = Some(crate::plots::Building::new(crate::plots::BKind::Detached, 0));
+        assert!(g.make_green(b).is_err());
+        // Zoning the whole side leaves a park on it; zoning it alone
+        // turns it back.
+        g.zone_side(across, Some(Zone::Res));
+        assert!(g.plots[across].green);
+        g.zone_plot(across, Some(Zone::Res)).unwrap();
+        assert!(!g.plots[across].green);
+        let c = g.plots[k].centre;
+        g.bulldoze_at(c);
+        assert!(!g.plots[k].green && g.plots[k].bare());
+        // They cost upkeep, as the services' budget allows.
+        let before = g.history.ledger.services;
+        g.month_tick();
+        assert!(g.history.ledger.services > before, "{} vs {before}", g.history.ledger.services);
     }
 
     #[test]

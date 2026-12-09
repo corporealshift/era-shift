@@ -160,6 +160,23 @@ fn model_box(m: Model) -> [f32; 5] {
     })
 }
 
+/// The look and layout of each plot laid out as park: the era's look
+/// (parks on plots are always up to date); its biggest plot has the
+/// layout the park is known by, the rest the others, mixed.
+fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
+    use crate::models::{park_look, PARK_VARIANTS};
+    let look = park_look(g.tech_for(era_world::services::Service::Park));
+    let mut out = HashMap::new();
+    for park in g.green_parks() {
+        let main = park.iter().copied().max_by(|&a, &b| g.plots[a].area().total_cmp(&g.plots[b].area()).then(b.cmp(&a))).unwrap();
+        for &k in &park {
+            let var = if k == main { 0 } else { 1 + ((k * 7919 + park.len()) % (PARK_VARIANTS as usize - 1)) as u8 };
+            out.insert(k, (look, var));
+        }
+    }
+    out
+}
+
 /// Seconds a new building takes to rise (the tile game's).
 pub const BUILD_SECONDS: f32 = 1.5;
 /// How long the dust from a new building hangs about.
@@ -200,6 +217,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     rise.month = Some(g.month);
     rise.finished.clear();
     let mut seen = HashMap::with_capacity(rise.seen.len());
+    let parks = park_layouts(g);
     for (k, p) in g.plots.iter().enumerate() {
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
             field(g, k, time, &mut out);
@@ -209,6 +227,13 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
             lay(&mut lot, g, &p.foot);
             out.push(lot);
+            continue;
+        }
+        if let Some(&(look, var)) = parks.get(&k) {
+            let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+            lay(&mut park, g, &p.foot);
+            park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
+            out.push(park);
             continue;
         }
         let Some(m) = model(p, year) else { continue };
@@ -563,7 +588,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Police => Model::Police,
             Service::Fire => Model::FireStation,
             Service::School => Model::School,
-            Service::Park => Model::Park,
+            Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
             Service::Hospital => Model::Hospital,
             Service::Depot => Model::Depot,
             Service::Waterworks => Model::Waterworks(s.tech.min(2)),
@@ -791,6 +816,34 @@ mod tests {
     fn drawn(out: &[Instance], g: &Game, k: usize) -> Instance {
         let c = g.plots[k].centre;
         *out.iter().find(|i| i.model != Model::Smoke && (i.pos[0] - c[0]).abs() < 1e-3 && (i.pos[2] - c[1]).abs() < 1e-3).unwrap()
+    }
+
+    #[test]
+    fn a_park_is_drawn_as_its_era_has_it_with_its_main_layout_once() {
+        // Kyle: "do we need parks? better parks?": parks look their era,
+        // and a park over several plots isn't the same thing repeated.
+        let mut g = street();
+        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
+        let row: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].left).take(5).collect();
+        for &k in &row {
+            g.make_green(k).unwrap();
+        }
+        assert_eq!(g.green_parks().len(), 1);
+        let parks = |g: &Game| -> Vec<(u8, u8)> {
+            buildings(g, 0.0, Overlay::None, &mut Rise::default())
+                .iter()
+                .filter_map(|i| if let Model::Park(l, v) = i.model { Some((l, v)) } else { None })
+                .collect()
+        };
+        let drawn = parks(&g);
+        assert_eq!(drawn.len(), 5);
+        assert_eq!(drawn.iter().filter(|p| p.1 == 0).count(), 1, "{drawn:?}");
+        assert!(drawn.iter().all(|p| p.0 == 0), "the town green in 1885: {drawn:?}");
+        g.year_set(1975);
+        assert!(parks(&g).iter().all(|p| p.0 == 3), "the pool's era");
+        g.year_set(2005);
+        assert!(parks(&g).iter().all(|p| p.0 == crate::models::PARK_LOOKS - 1));
     }
 
     #[test]

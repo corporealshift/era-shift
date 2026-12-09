@@ -635,7 +635,8 @@ impl Game {
                 damaged += 1;
             }
         }
-        for s in self.services.iter_mut() {
+        // A park takes the water and is none the worse for it.
+        for s in self.services.iter_mut().filter(|s| s.kind != Service::Park) {
             if wet.iter().any(|&q| dist(q, s.centre()) < 1.5) {
                 s.fouled = FOUL_MONTHS;
             }
@@ -848,6 +849,38 @@ mod tests {
         };
         g.flood_now(true, &mut rand);
         assert_eq!(g.utilities.floods_total, 1);
+    }
+
+    #[test]
+    fn a_flood_fouls_the_services_it_reaches_but_not_a_park() {
+        // A park takes the water: the use for the low ground.
+        let mut g = river_game();
+        g.money = 1e7;
+        let rv = g.map.water.rivers[0].clone();
+        let (p0, p1) = (rv.line[50], rv.line[60]);
+        let n = left(norm(sub(p1, p0)));
+        let off = rv.width * 0.5 + 2.4;
+        let side = if !g.map.wet(add(lerp(p0, p1, 0.5), mul(n, off))) { 1.0 } else { -1.0 };
+        g.build_way(&straight(add(p0, mul(n, side * off)), add(p1, mul(n, side * off))), Way::Street, false);
+        let plain = g.floodplain(FLOOD_REACH + 2.0, 0.25);
+        let low: Vec<P> = (0..g.plots.len()).filter(|&k| plain[k]).map(|k| g.plots[k].centre).collect();
+        assert!(low.len() >= 4, "no low ground by the river");
+        let mut built = Vec::new();
+        for kind in [Service::Park, Service::Police] {
+            if let Some(&q) = low.iter().find(|&&q| g.build_service(kind, q).is_ok()) {
+                built.push((kind, q));
+            }
+        }
+        assert_eq!(built.len(), 2, "{built:?}");
+        let mut r = 0.5f32;
+        let mut rand = || {
+            r = (r * 9.7).fract();
+            r
+        };
+        g.flood_now(true, &mut rand);
+        let fouled = |kind| g.services.iter().find(|s| s.kind == kind).unwrap().fouled;
+        assert!(fouled(Service::Police) > 0);
+        assert_eq!(fouled(Service::Park), 0);
     }
 
     #[test]

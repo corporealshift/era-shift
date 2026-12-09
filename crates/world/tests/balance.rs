@@ -57,7 +57,7 @@ fn middle(g: &Game, or: P) -> P {
 
 /// Plots on the town's land with nothing zoned or built, nearest p first.
 fn open_plots(g: &Game, p: P) -> Vec<usize> {
-    let mut ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].zone.is_none() && g.plots[k].building.is_none() && !g.plots[k].parking && g.owns(g.plots[k].centre)).collect();
+    let mut ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].zone.is_none() && g.plots[k].building.is_none() && !g.plots[k].parking && !g.plots[k].green && g.owns(g.plots[k].centre)).collect();
     ks.sort_by(|&a, &b| d2(g.plots[a].centre, p).total_cmp(&d2(g.plots[b].centre, p)));
     ks
 }
@@ -77,6 +77,17 @@ fn place(g: &mut Game, s: Service, p: P) -> Option<f64> {
         }
     }
     None
+}
+
+/// A park on the empty plot nearest p, apart from the parks there are
+/// (the Park tool lays parks on plots).
+fn green(g: &mut Game, p: P) -> Option<f64> {
+    let parks: Vec<P> = g.plots.iter().filter(|q| q.green).map(|q| q.centre).collect();
+    let mut ks: Vec<usize> = (0..g.plots.len())
+        .filter(|&k| g.plots[k].building.is_none() && !g.plots[k].parking && !g.plots[k].green && parks.iter().all(|&q| d2(q, g.plots[k].centre) > 2.5 * 2.5))
+        .collect();
+    ks.sort_by(|&a, &b| d2(g.plots[a].centre, p).total_cmp(&d2(g.plots[b].centre, p)));
+    ks.into_iter().take(80).find_map(|k| g.make_green(k).ok())
 }
 
 impl Player {
@@ -254,10 +265,10 @@ fn balance_1885_to_2020() {
                 (Service::Waterworks, 1500, 100_000),
             ];
             for (s, from, per) in wants {
-                let have = g.services.iter().filter(|x| x.kind == s).count() as u32;
+                let have = if s == Service::Park { g.green_parks().len() } else { g.services.iter().filter(|x| x.kind == s).count() } as u32;
                 let need = if st.pop < from { 0 } else { 1 + (st.pop - from) / per };
                 if have < need && g.service_locked(s).is_none() && g.money > 3000.0 + RESERVE {
-                    if let Some(c) = place(&mut g, s, mid) {
+                    if let Some(c) = if s == Service::Park { green(&mut g, mid) } else { place(&mut g, s, mid) } {
                         pl.events.push(format!("{} ${c:.0}", s.name()));
                     }
                 }
@@ -330,7 +341,7 @@ fn balance_1885_to_2020() {
                         continue;
                     }
                     let reach = era_world::plots::PARKING_REACH - 0.2;
-                    let mut lots: Vec<usize> = (0..g.plots.len()).filter(|&j| d2(g.plots[j].centre, c) <= reach * reach && g.plots[j].building.is_none() && !g.plots[j].parking).collect();
+                    let mut lots: Vec<usize> = (0..g.plots.len()).filter(|&j| d2(g.plots[j].centre, c) <= reach * reach && g.plots[j].building.is_none() && !g.plots[j].parking && !g.plots[j].green).collect();
                     lots.sort_by(|&a, &b| (g.plots[a].zone.is_some(), d2(g.plots[a].centre, c)).partial_cmp(&(g.plots[b].zone.is_some(), d2(g.plots[b].centre, c))).unwrap());
                     if let Some(&j) = lots.first() {
                         if g.make_parking(j).is_ok() {
@@ -471,7 +482,7 @@ fn balance_1885_to_2020() {
             };
             years.push(y);
         }
-        if g.month % 12 == 0 && std::env::var("BALANCE_SAVE_AT").ok().and_then(|y| y.parse::<i32>().ok()) == Some(g.year()) {
+        if g.month % 12 == 0 && std::env::var("BALANCE_SAVE_AT").is_ok_and(|ys| ys.split(',').any(|y| y.trim().parse::<i32>() == Ok(g.year()))) {
             std::fs::write(format!("{}-{}.sav", std::env::var("BALANCE_SAVE").unwrap_or("balance".into()), g.year()), g.encode()).unwrap();
         }
         let before = g.money;

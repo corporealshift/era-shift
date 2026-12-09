@@ -2500,7 +2500,25 @@ impl EraCity {
                 hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
             }
         }
-        if let (Some(kind), Some(p)) = (self.free_service, self.free_hover) {
+        let park_plot = (self.free_service == Some(era_world::services::Service::Park))
+            .then_some(self.free_hover)
+            .flatten()
+            .filter(|&p| game.service_at(p).is_none())
+            .and_then(|p| game.plot_at(p));
+        if let Some(k) = park_plot {
+            let shift = godot::classes::Input::singleton().is_key_pressed(Key::SHIFT);
+            let pk = &game.plots[k];
+            let (st, l) = (pk.street, pk.left);
+            for (j, q) in game.plots.iter().enumerate().filter(|(j, q)| if shift { q.street == st && q.left == l } else { *j == k }) {
+                let col = if game.plan_green(j).is_ok() { [0.3, 0.9, 0.4, 0.45] } else { [0.95, 0.3, 0.2, 0.45] };
+                let c = era_world::plots::centroid(&q.poly);
+                let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
+                for w in 0..q.poly.len() {
+                    let (a, b) = (q.poly[w], q.poly[(w + 1) % q.poly.len()]);
+                    hm.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], col, [c[0], y(c) - 1.0, c[1]]);
+                }
+            }
+        } else if let (Some(kind), Some(p)) = (self.free_service, self.free_hover) {
             let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
             let (site, col) = match era_world::services::place(game, kind, p) {
                 Ok((site, _)) => (Some(site), [0.3, 0.9, 0.4, 0.45]),
@@ -2583,6 +2601,15 @@ impl EraCity {
         use era_world::net::Way;
         // Painting zones over plots while the button is held.
         if let Ok(mm) = event.clone().try_cast::<InputEventMouseMotion>() {
+            // And parks.
+            if self.free_painting
+                && self.free_service == Some(era_world::services::Service::Park)
+                && let Some(p) = self.pick_free(mm.get_position())
+                && let Some(g) = self.free.as_mut()
+                && let Some(k) = g.plot_at(p)
+            {
+                let _ = g.make_green(k);
+            }
             if self.free_painting
                 && let Some(zone) = self.free_zone
                 && let Some(p) = self.pick_free(mm.get_position())
@@ -2749,6 +2776,38 @@ impl EraCity {
                 return true;
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
+            if self.free_service == Some(era_world::services::Service::Park)
+                && let Some(g) = self.free.as_mut()
+                && g.service_at(p).is_none()
+            {
+                // Parks go on plots: one, a drag over several, or a whole
+                // side of the street.
+                match g.plot_at(p) {
+                    Some(k) if mb.is_shift_pressed() => {
+                        let (n, cost) = g.green_side(k);
+                        self.synth.play(if n > 0 { sound::Sfx::Build } else { sound::Sfx::Denied });
+                        if n > 0 {
+                            self.show_toast(&format!("{n} plots of park, ${cost:.0}"));
+                        }
+                    }
+                    Some(k) => match g.make_green(k) {
+                        Ok(_) => {
+                            self.synth.play(sound::Sfx::Build);
+                            self.free_painting = true;
+                        }
+                        Err(why) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                            self.free_painting = true;
+                        }
+                    },
+                    None => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast("Parks go on plots");
+                    }
+                }
+                return true;
+            }
             if let Some(kind) = self.free_service {
                 let g = self.free.as_mut().unwrap();
                 // A service's tool on one of its own refits it.
@@ -3093,6 +3152,16 @@ impl EraCity {
                         Err(why) => why,
                     };
                     format!("Streetcar (T): {what}")
+                } else if self.free_service == Some(era_world::services::Service::Park) && g.service_at(p).is_none() {
+                    let what = match g.plot_at(p).ok_or("Parks go on plots".to_string()).and_then(|k| g.plan_green(k).map(|c| (k, c))) {
+                        Ok((k, cost)) => {
+                            let a = g.plots[k].area() as f64;
+                            let up = a * era_world::plots::GREEN_UPKEEP * era_world::modern::TECH_UPKEEP[g.tech_for(era_world::services::Service::Park).min(era_world::modern::TOP_TECH) as usize];
+                            format!("${cost:.0}, ${up:.1} a month; lifts the plots within {:.0} units, and further with parks beside it. Drag to paint, shift-click a whole side", era_world::plots::green_reach(a as f32))
+                        }
+                        Err(why) => why,
+                    };
+                    format!("Park (N): {what}")
                 } else if let Some(kind) = self.free_service {
                     let what = match era_world::services::place(g, kind, p) {
                         Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),

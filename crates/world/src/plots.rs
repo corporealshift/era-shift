@@ -318,6 +318,10 @@ pub struct Plot {
     /// `PARKING_REACH`.
     #[serde(default)]
     pub parking: bool,
+    /// A park laid out over the plot (the Park tool on an empty plot):
+    /// neighbouring ones are one park (`Game::green_parks`).
+    #[serde(default)]
+    pub green: bool,
 }
 
 impl Plot {
@@ -330,7 +334,7 @@ impl Plot {
     }
     /// Whether the plot is just laid out: nothing zoned or built.
     pub fn bare(&self) -> bool {
-        self.zone.is_none() && self.building.is_none() && !self.parking
+        self.zone.is_none() && self.building.is_none() && !self.parking && !self.green
     }
 }
 
@@ -727,7 +731,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                     taken.add(q, 1, id);
                 }
                 taken.add(centroid(&poly), 1, id);
-                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false });
+                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false });
             }
         }
     }
@@ -780,7 +784,7 @@ impl Game {
     /// cost, or None if nothing changed.
     pub fn zone_plot(&mut self, k: usize, zone: Option<Zone>) -> Option<f64> {
         let p = self.plots.get(k)?;
-        if (p.zone == zone && !p.parking) || p.building.is_some() || (zone.is_some() && !self.owns(p.centre)) {
+        if (p.zone == zone && !p.parking && !p.green) || p.building.is_some() || (zone.is_some() && !self.owns(p.centre)) {
             return None;
         }
         let cost = if zone.is_some() { ZONE_COST * crate::net::price_index(self.year()) } else { 0.0 };
@@ -790,18 +794,21 @@ impl Game {
         self.money -= cost;
         self.plots[k].zone = zone;
         self.plots[k].parking = false;
+        self.plots[k].green = false;
         Some(cost)
     }
 
     /// Zone every empty plot along the same side of the same street as
-    /// plot k. Returns how many were zoned and the cost.
+    /// plot k. Returns how many were zoned and the cost. Parks and
+    /// parking lots along it stay (zoning one plot at a time turns them
+    /// back).
     pub fn zone_side(&mut self, k: usize, zone: Option<Zone>) -> (usize, f64) {
         let Some(p) = self.plots.get(k) else { return (0, 0.0) };
         let (st, l) = (p.street, p.left);
         let mut n = 0;
         let mut cost = 0.0;
         for j in 0..self.plots.len() {
-            if self.plots[j].street == st && self.plots[j].left == l {
+            if self.plots[j].street == st && self.plots[j].left == l && !self.plots[j].green && !self.plots[j].parking {
                 if let Some(c) = self.zone_plot(j, zone) {
                     n += 1;
                     cost += c;
@@ -818,6 +825,20 @@ pub const ZONE_COST: f64 = 5.0;
 pub const PARKING_COST: f64 = 250.0;
 pub const PARKING_UPKEEP: f64 = 0.5;
 pub const PARKING_REACH: f32 = 3.0;
+/// A park on plots: to lay out and to keep a month, per unit of area
+/// (a plot is about one), as a park service's own square costs (and the
+/// upkeep grows as parks get pools and courts: `TECH_UPKEEP`).
+pub const GREEN_COST: f64 = 250.0;
+pub const GREEN_UPKEEP: f64 = 4.0;
+/// Two park plots this close are one park.
+const GREEN_JOIN: f32 = 0.12;
+
+/// How far a park on plots reaches, by its whole area: a single plot's
+/// about as far as a park service's square (4), a park filling an odd
+/// corner less, neighbouring plots together further, up to 6.
+pub fn green_reach(area: f32) -> f32 {
+    (3.0 + area).clamp(3.0, 6.0)
+}
 
 impl Game {
     /// Make plot k a parking lot (clearing what stands there), as the
@@ -849,6 +870,88 @@ impl Game {
         p.st = PlotState::default();
         self.money -= cost;
         Ok(cost)
+    }
+
+    /// Lay out plot k as a park (clearing its zone or parking lot; not a
+    /// building): the cost, or why not.
+    pub fn plan_green(&self, k: usize) -> Result<f64, String> {
+        let p = self.plots.get(k).ok_or("Parks go on plots")?;
+        if p.green {
+            return Err("Already a park".into());
+        }
+        if p.building.is_some() {
+            return Err("A building stands there (bulldoze it first)".into());
+        }
+        if !self.owns(p.centre) {
+            return Err("The town doesn't own that land".into());
+        }
+        let cost = (GREEN_COST * p.area() as f64 * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok(cost)
+    }
+
+    pub fn make_green(&mut self, k: usize) -> Result<f64, String> {
+        let cost = self.plan_green(k)?;
+        let p = &mut self.plots[k];
+        p.zone = None;
+        p.parking = false;
+        p.green = true;
+        self.money -= cost;
+        Ok(cost)
+    }
+
+    /// Lay out every empty plot along the same side of the same street as
+    /// plot k as park: how many, and the cost.
+    pub fn green_side(&mut self, k: usize) -> (usize, f64) {
+        let Some(p) = self.plots.get(k) else { return (0, 0.0) };
+        let (st, l) = (p.street, p.left);
+        let (mut n, mut cost) = (0, 0.0);
+        for j in 0..self.plots.len() {
+            if self.plots[j].street == st && self.plots[j].left == l && let Ok(c) = self.make_green(j) {
+                n += 1;
+                cost += c;
+            }
+        }
+        (n, cost)
+    }
+
+    /// The parks on plots: each a group of neighbouring park plots.
+    pub fn green_parks(&self) -> Vec<Vec<usize>> {
+        let ks: Vec<usize> = (0..self.plots.len()).filter(|&k| self.plots[k].green).collect();
+        let near = |a: usize, b: usize| {
+            let (pa, pb) = (&self.plots[a].poly, &self.plots[b].poly);
+            dist(self.plots[a].centre, self.plots[b].centre) < 4.0
+                && (pa.iter().any(|&q| crate::ground::poly_distance(pb, q) < GREEN_JOIN) || pb.iter().any(|&q| crate::ground::poly_distance(pa, q) < GREEN_JOIN))
+        };
+        let mut group: Vec<usize> = (0..ks.len()).collect();
+        fn root(g: &mut [usize], mut i: usize) -> usize {
+            while g[i] != i {
+                g[i] = g[g[i]];
+                i = g[i];
+            }
+            i
+        }
+        for i in 0..ks.len() {
+            for j in i + 1..ks.len() {
+                if near(ks[i], ks[j]) {
+                    let (a, b) = (root(&mut group, i), root(&mut group, j));
+                    group[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut at = vec![usize::MAX; ks.len()];
+        for i in 0..ks.len() {
+            let r = root(&mut group, i);
+            if at[r] == usize::MAX {
+                at[r] = out.len();
+                out.push(Vec::new());
+            }
+            out[at[r]].push(ks[i]);
+        }
+        out
     }
 
     /// Whether a place works in the motor age: it fronts a wide road

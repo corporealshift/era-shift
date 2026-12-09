@@ -189,14 +189,21 @@ impl Game {
             }
         };
         for p in &self.plots {
-            let Some(z) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
-            let base = match z {
-                Zone::Res => [0.86, 0.78, 0.56],
-                Zone::Ind => [0.58, 0.46, 0.40],
-                Zone::Com => [0.46, 0.62, 0.82],
-                Zone::Farm => [0.78, 0.72, 0.36],
+            // Parking lots and parks have no zone of their own.
+            let col = if p.parking {
+                [0.42, 0.42, 0.44]
+            } else if p.green {
+                [0.36, 0.58, 0.30]
+            } else {
+                let Some(z) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
+                let base = match z {
+                    Zone::Res => [0.86, 0.78, 0.56],
+                    Zone::Ind => [0.58, 0.46, 0.40],
+                    Zone::Com => [0.46, 0.62, 0.82],
+                    Zone::Farm => [0.78, 0.72, 0.36],
+                };
+                if p.building.is_some() { base } else { base.map(|v| v * 0.75 + 0.1) }
             };
-            let col = if p.parking { [0.42, 0.42, 0.44] } else if p.building.is_some() { base } else { base.map(|v| v * 0.75 + 0.1) };
             fill(&mut c, &p.poly, col);
         }
         for sv in &self.services {

@@ -287,6 +287,11 @@ impl Game {
                 self.plots[k].building = None;
                 return None;
             }
+            // A park or a parking lot goes back to an empty plot.
+            if let Some(k) = self.plot_at(p).filter(|&k| self.plots[k].green || self.plots[k].parking) {
+                (self.plots[k].green, self.plots[k].parking) = (false, false);
+                return None;
+            }
         }
         let (s, _, _, d) = self.net.nearest_on(p, 1.2, |_| true)?;
         let way = self.net.segs[s].way;

@@ -1,5 +1,5 @@
 //! Laying out a town from the command line, for screenshots and tests:
-//! --ways, --zone, --zone-area, --parking, --lay-sewers, --lay-levees,
+//! --ways, --zone, --zone-area, --parking, --parks, --lay-sewers, --lay-levees,
 //! --trams, --services, --grow (with --keep-up, --later, --accept-offers),
 //! --river-flood, --ignite, --burnout, --save-free, --month, --own-all,
 //! --year. Coordinates are in valley units (from OX, OY).
@@ -96,6 +96,20 @@ impl EraCity {
             }
             map.month = y;
             godot_print!("[free] laid {laid} parking lots");
+        }
+        // --parks "x,z;x,z": parks on the plots at each point.
+        if let Some(spec) = arg("--parks") {
+            let mut laid = 0;
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2
+                    && let Some(k) = map.plot_at([n[0] + OX as f32, n[1] + OY as f32])
+                    && map.make_green(k).is_ok()
+                {
+                    laid += 1;
+                }
+            }
+            godot_print!("[free] laid {laid} park plots");
         }
         // --lay-sewers "x,z;..": sewers under the road at each point;
         // --lay-levees "x0,z0,x1,z1;..": levees.

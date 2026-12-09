@@ -1,7 +1,8 @@
 //! Drawing the free world's roads and railways from the network: each
 //! segment a band along its curve at its profile's height (surfaced by
 //! its type and the year it was built), junctions with rounded kerbs,
-//! track on ballast, and bridges and decks on piers.
+//! track on ballast, and bridges and decks on piers. Worn streets show it
+//! (`wear`, a layer of its own): faded, rutted, potholed and patched.
 
 use crate::freeworld::draw_y;
 use crate::mesh::{darken, mat, mix, with, Mesh, Rgba, V3};
@@ -463,6 +464,115 @@ fn dead_end(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
 }
 
 /// A key that changes whenever the network does (to know when to redraw).
+/// How worn each street looks, in tenths, for redrawing `wear` (it
+/// changes a little every month; the streets themselves by `key`).
+pub fn wear_key(g: &Game) -> u64 {
+    let mut h: u64 = key(g);
+    for s in &g.net.segs {
+        h ^= (s.wear.clamp(0.0, 1.0) * 10.0) as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+/// The look of wear on the streets, drawn over them: a street a fifth
+/// worn starts to fade (asphalt greys, macadam pales, dirt churns up), and
+/// from a quarter worn the damage comes, more the worse it is: hollows and
+/// puddles in dirt, setts missing, and on macadam and asphalt potholes,
+/// cracks and darker patches where it has been mended. Repairs take it
+/// away again.
+pub fn wear(g: &Game) -> Mesh {
+    let mut m = Mesh::new();
+    let net = &g.net;
+    if net.segs.iter().all(|x| x.wear < 0.2) {
+        return m;
+    }
+    let (_, spans) = net.spans();
+    for s in 0..net.segs.len() {
+        let g0 = net.segs[s];
+        let w = g0.wear.clamp(0.0, 1.0);
+        if !g0.way.is_road() || w < 0.2 {
+            continue;
+        }
+        let pr = net.profile(&g.map, s);
+        let (t0, t1) = spans[s];
+        let secs = sections(net, s, t0, t1, &pr, 0.125);
+        if secs.len() < 2 {
+            continue;
+        }
+        let way = g0.way;
+        let surf = seg_surface(&g0);
+        let hin = way.half() - way.sidewalk();
+        let med = way.median() * 0.5;
+        let base = road_colour(surf, s);
+        let f = ((w - 0.2) / 0.8).clamp(0.0, 1.0);
+        let faded = match surf {
+            Surface::Dirt => mix(base, with([0.47, 0.39, 0.28, 1.0], mat::DIRT), 0.6 * f),
+            Surface::Setts => mix(base, with([0.44, 0.40, 0.37, 1.0], mat::SETTS), 0.6 * f),
+            Surface::Macadam => mix(base, with([0.55, 0.53, 0.49, 1.0], mat::MACADAM), 0.7 * f),
+            Surface::Asphalt => mix(base, with([0.52, 0.51, 0.49, 1.0], mat::ASPHALT), 0.75 * f),
+        };
+        // Damage, by surface: (colour, length, width) of one mark.
+        let hole = |r: f32| -> (Rgba, f32, f32) {
+            match surf {
+                // Puddles in the hollows.
+                Surface::Dirt if r < 0.5 => (with([0.40, 0.43, 0.46, 1.0], mat::PLAIN), 0.08 + 0.10 * r, 0.05 + 0.05 * r),
+                Surface::Dirt => (with([0.36, 0.29, 0.20, 1.0], mat::DIRT), 0.14 + 0.10 * r, 0.06 + 0.04 * r),
+                Surface::Setts => (with([0.40, 0.33, 0.24, 1.0], mat::DIRT), 0.07 + 0.06 * r, 0.05 + 0.04 * r),
+                _ if r < 0.45 => (with([0.12, 0.12, 0.13, 1.0], mat::ASPHALT), 0.05 + 0.06 * r, 0.045 + 0.04 * r),
+                _ => (with([0.20, 0.20, 0.22, 1.0], mat::ASPHALT), 0.12 + 0.14 * r, 0.08 + 0.07 * r),
+            }
+        };
+        let crack = with([0.12, 0.12, 0.13, 1.0], mat::ASPHALT);
+        let rut = with([0.38, 0.30, 0.21, 1.0], mat::DIRT);
+        // Lanes either side of any median.
+        let band = |r: f32| -> f32 {
+            let room = (hin - med - 0.06).max(0.02);
+            let o = med + 0.03 + room * r;
+            if r * 1000.0 % 2.0 < 1.0 { o } else { -o }
+        };
+        let mut along = 0.0f32;
+        for k in 0..secs.len() - 1 {
+            let (a, c) = (secs[k], secs[k + 1]);
+            let step = dist(a.p, c.p);
+            if med > 0.0 {
+                strip(&mut m, a, c, med, hin, ROAD_Y + 0.0008, faded);
+                strip(&mut m, a, c, -hin, -med, ROAD_Y + 0.0008, faded);
+            } else {
+                strip(&mut m, a, c, -hin, hin, ROAD_Y + 0.0008, faded);
+            }
+            let id = s * 7919 + k;
+            // Deep ruts in a worn dirt road.
+            if surf == Surface::Dirt && w > 0.4 {
+                let wob = |x: f32| 0.13 + 0.012 * (x * 2.3 + s as f32).sin();
+                let (oa, oc) = (wob(along), wob(along + step));
+                for side in [-1.0f32, 1.0] {
+                    let (p0, p1, p2, p3) = (off(a.p, a.d, side * oa - 0.028), off(a.p, a.d, side * oa + 0.028), off(c.p, c.d, side * oc + 0.028), off(c.p, c.d, side * oc - 0.028));
+                    let (ya, yc) = (a.y + ROAD_Y + 0.0022, c.y + ROAD_Y + 0.0022);
+                    m.quad_out(at(p0, ya), at(p1, ya), at(p2, yc), at(p3, yc), rut, [p0[0], ya.min(yc) - 1.0, p0[1]]);
+                }
+            }
+            if hash01(id, 21) < (w - 0.25) * 1.4 {
+                let (col, len, wid) = hole(hash01(id, 22));
+                let o = band(hash01(id, 23));
+                let fpos = hash01(id, 24) * 0.6;
+                let q = Sec { p: lerp(a.p, c.p, fpos), d: a.d, y: a.y + (c.y - a.y) * fpos, ..a };
+                let e = Sec { p: add(q.p, mul(q.d, len)), ..q };
+                strip(&mut m, q, e, o - wid * 0.5, o + wid * 0.5, MARK_Y + 0.0006, col);
+            }
+            // Cracks down macadam and asphalt.
+            if matches!(surf, Surface::Macadam | Surface::Asphalt) && hash01(id, 25) < (w - 0.25) * 1.3 {
+                let o = band(hash01(id, 26));
+                let q = Sec { p: a.p, d: a.d, y: a.y, ..a };
+                let e = Sec { p: add(q.p, mul(q.d, (0.6 + 0.8 * hash01(id, 27)) * step)), ..q };
+                strip(&mut m, q, e, o - 0.006, o + 0.006, MARK_Y + 0.0006, crack);
+            }
+            along += step;
+        }
+    }
+    m
+}
+
 pub fn key(g: &Game) -> u64 {
     let mut h: u64 = 1469598103934665603;
     let mut mixk = |v: u64| {

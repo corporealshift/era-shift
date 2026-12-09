@@ -597,6 +597,8 @@ pub struct EraCity {
     free_speed_last: Option<usize>,
     free_last_month: Option<era_world::sim::Stats>,
     free_plots_key: Option<u64>,
+    /// The wear drawn on the streets, as of this key.
+    free_wear_key: Option<u64>,
     free_trees_zoned: usize,
 }
 
@@ -737,6 +739,7 @@ impl INode3D for EraCity {
             free_speed_last: None,
             free_last_month: None,
             free_plots_key: None,
+            free_wear_key: None,
             free_trees_zoned: 0,
         }
     }
@@ -1149,6 +1152,7 @@ impl EraCity {
         self.ui_era = ui_era(g.year());
         self.free = Some(g);
         self.free_drawn = None;
+        self.free_wear_key = None;
         self.free_plots_key = None;
         self.free_overlay_key = None;
         self.free_pts.clear();
@@ -2292,6 +2296,24 @@ impl EraCity {
             }
             self.free_trees = trees;
             self.free_drawn = Some(key);
+        }
+        // Wear on the streets: its own layer, redrawn as it changes.
+        let wk = era_art::ways::wear_key(game);
+        if self.free_wear_key != Some(wk) {
+            let mesh = to_array_mesh(&era_art::ways::wear(game));
+            if self.base().try_get_node_as::<MeshInstance3D>("FreeWear").is_none() {
+                let mut n = MeshInstance3D::new_alloc();
+                n.set_name("FreeWear");
+                if let Some(m) = self.terrain_node.as_ref().and_then(|t| t.get_material_override()) {
+                    n.set_material_override(&m);
+                }
+                n.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                self.base_mut().add_child(&n);
+            }
+            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeWear") {
+                n.set_mesh(&mesh);
+            }
+            self.free_wear_key = Some(wk);
         }
         let all = self.free_zone.is_some();
         let (pk, zoned) = {

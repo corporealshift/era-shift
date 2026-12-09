@@ -44,7 +44,12 @@ impl Game {
         let _ = meta;
         let mut json = Vec::new();
         flate2::read::GzDecoder::new(body).read_to_end(&mut json).map_err(|e| format!("the save is damaged: {e}"))?;
-        serde_json::from_slice(&json).map_err(|e| e.to_string())
+        let mut g: Game = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+        if g.ground_laid < crate::game::GROUND_LAID {
+            g.lay_ground_again();
+        }
+        g.redraw_ground();
+        Ok(g)
     }
 }
 

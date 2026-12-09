@@ -1677,6 +1677,45 @@ mod tests {
     }
 
     #[test]
+    fn a_port_cuts_its_quay_flat_at_the_street_out_to_the_water() {
+        // Kyle: "the docks should have more of a flat place (it should
+        // carve the ground if it has to)". A bank rising behind the street
+        // and falling to the water at 23.
+        let mut g = harbour();
+        let h = &mut g.map.ground.height;
+        for j in 0..h.ny {
+            for i in 0..h.nx {
+                let y = h.pos(i, j)[1];
+                if (21.0..23.0).contains(&y) {
+                    h.set(i, j, crate::water::SHORE + 0.2 * (1.0 - (y - 22.0).abs()));
+                }
+            }
+        }
+        let before = g.map.ground.height.clone();
+        g.build_service(Service::Port, [22.0, 21.2]).unwrap();
+        let site = g.services[0].clone();
+        let street = g.map.height(lerp(site.corners[0], site.corners[1], 0.5));
+        let f = &g.map.ground.height;
+        let (mut quay, mut cut) = (0, 0);
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                let p = f.pos(i, j);
+                let inside = crate::ground::poly_distance(&site.corners, p) < -0.05;
+                let beyond = p[1] > site.corners[2][1] && p[1] < site.corners[2][1] + crate::services::PORT_WATER && p[0] > site.corners[1][0].min(site.corners[0][0]) + 0.05 && p[0] < site.corners[1][0].max(site.corners[0][0]) - 0.05;
+                if before.at(i, j) < crate::water::WATER_LEVEL {
+                    assert_eq!(f.at(i, j), before.at(i, j), "the water is left alone at {p:?}");
+                } else if inside || beyond {
+                    assert!((f.at(i, j) - street).abs() < 1e-3, "the quay at {p:?} is {} not the street's {street}", f.at(i, j));
+                    quay += 1;
+                    cut += (before.at(i, j) > street + 0.05) as usize;
+                }
+            }
+        }
+        assert!(quay > 40 && cut > 10, "{quay} {cut}");
+        assert!(crate::services::backs_on_water(&g, &site));
+    }
+
+    #[test]
     fn a_port_backs_onto_the_water_joins_the_town_to_the_world_and_ships_its_goods() {
         let mut g = harbour();
         let roads = |g: &Game| (0..g.net.segs.len()).filter(|&s| g.net.segs[s].way.is_road()).collect::<Vec<_>>();

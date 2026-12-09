@@ -48,6 +48,30 @@ pub struct Game {
     /// town or another (0 until the front end gives it one).
     #[serde(default)]
     pub town_id: u64,
+    /// How the ground was laid (`GROUND_LAID` now; saves from before get
+    /// what's new when they load: ports' quays).
+    #[serde(default)]
+    pub ground_laid: u8,
+}
+
+/// See `Game::ground_laid`: 1 since ports have quays.
+pub const GROUND_LAID: u8 = 1;
+/// How far a way's bed reaches past its edges, level with it.
+pub const VERGE: f32 = 0.08;
+/// Over how far beyond that the ground eases back to its own slope.
+pub const BANK: f32 = 0.9;
+
+/// How far toward a way's height the ground is drawn `e` past the edge
+/// of its bed: level with it for the first 0.3 or so (wider than the
+/// ground's lattice step, so the drawn ground meets the way's edges),
+/// then falling away to its own slope by `BANK`. This is the shape that
+/// laying a bed in short lengths, each easing the ground over `BANK`,
+/// gives (`settle`), so the ground as drawn keeps the banks' shape.
+fn bank_pull(e: f32) -> f32 {
+    const PULL: [f32; 19] = [1.0, 1.0, 1.0, 0.9999, 0.9995, 0.9982, 0.9948, 0.9865, 0.9689, 0.9354, 0.8785, 0.7913, 0.6713, 0.5239, 0.3633, 0.2114, 0.0912, 0.02, 0.0];
+    let x = (e / BANK).clamp(0.0, 1.0) * 18.0;
+    let k = (x as usize).min(17);
+    PULL[k] + (PULL[k + 1] - PULL[k]) * (x - k as f32)
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -68,7 +92,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0 };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -270,14 +294,15 @@ impl Game {
 
     /// Lay new segments' beds: level the ground under them to their
     /// profile (embankments where they're raised from it), and clear the
-    /// woods off them.
+    /// woods off them. (What the rules see; the ground as drawn is made
+    /// to meet the ways exactly by `redraw_ground`.)
     pub fn settle(&mut self, segs: &[usize]) {
         for &s in segs {
             if s >= self.net.segs.len() {
                 continue;
             }
             let way = self.net.segs[s].way;
-            let pr = self.net.profile(&self.map, s);
+            let pr = self.net.profile_as_laid(&self.map, s);
             let h = way.half() + 0.08;
             for w in pr.windows(2) {
                 if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
@@ -300,6 +325,107 @@ impl Game {
                 });
             }
         }
+    }
+
+    /// Make the ground as drawn (`Ground::look`): under every way, out to
+    /// `VERGE` past its edges, exactly at the way's height along it as
+    /// it's drawn (the nearest way's, where two meet), easing back to the
+    /// ground beside it over `BANK` (see `bank_pull`). So no way floats
+    /// over the ground or has it poking up through it, whatever the order
+    /// they were laid in (laying a way used to bank the ground up into,
+    /// or cut it from under, the ways beside it, and the rules still see
+    /// that), and every way comes down to its junctions.
+    pub fn redraw_ground(&mut self) {
+        let f = &self.map.ground.height;
+        let (step, nx, ny) = (f.step, f.nx, f.ny);
+        // Each lattice point: how far past the nearest bed's edge it lies
+        // (`BANK` or more: too far to matter), and that way's height there.
+        let mut best: Vec<(f32, f32)> = vec![(BANK, 0.0); nx * ny];
+        let mut any = false;
+        for s in 0..self.net.segs.len() {
+            let pr = self.net.profile(&self.map, s);
+            let h = self.net.segs[s].way.half() + VERGE;
+            for w in pr.windows(2) {
+                if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
+                    continue;
+                }
+                let (a, b, ya, yb) = (w[0].p, w[1].p, w[0].y, w[1].y);
+                let r = h + BANK;
+                let i0 = ((a[0].min(b[0]) - r) / step).floor().max(0.0) as usize;
+                let j0 = ((a[1].min(b[1]) - r) / step).floor().max(0.0) as usize;
+                let i1 = (((a[0].max(b[0]) + r) / step).ceil() as usize).min(nx - 1);
+                let j1 = (((a[1].max(b[1]) + r) / step).ceil() as usize).min(ny - 1);
+                let ab = sub(b, a);
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let p = [i as f32 * step, j as f32 * step];
+                        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+                        let e = dist(p, lerp(a, b, t)) - h;
+                        if e >= BANK {
+                            continue;
+                        }
+                        let k = j * nx + i;
+                        if e < best[k].0 {
+                            best[k] = (e, ya + (yb - ya) * t);
+                            any = true;
+                        }
+                    }
+                }
+            }
+        }
+        // The junctions, drawn flat at their node's height: inside, that
+        // height wins over the ways leaving them.
+        for n in 0..self.net.nodes.len() {
+            let j = self.net.junction(n, false);
+            if j.mouths.len() < 2 || wet(&self.map.ground, j.p) {
+                continue;
+            }
+            let poly: Vec<P> = (0..j.mouths.len()).flat_map(|k| j.corner(k, 0.0, 7)).collect();
+            let y = self.net.node_y(&self.map, n);
+            let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+            let r = VERGE + BANK;
+            let i0 = ((lo[0] - r) / step).floor().max(0.0) as usize;
+            let j0 = ((lo[1] - r) / step).floor().max(0.0) as usize;
+            let i1 = (((hi[0] + r) / step).ceil() as usize).min(nx - 1);
+            let j1 = (((hi[1] + r) / step).ceil() as usize).min(ny - 1);
+            for jj in j0..=j1 {
+                for ii in i0..=i1 {
+                    let p = [ii as f32 * step, jj as f32 * step];
+                    let d = crate::ground::poly_distance(&poly, p);
+                    let e = if d <= 0.0 { -1e3 } else { d - VERGE };
+                    if e >= BANK {
+                        continue;
+                    }
+                    let k = jj * nx + ii;
+                    if e < best[k].0 {
+                        best[k] = (e, y);
+                        any = true;
+                    }
+                }
+            }
+        }
+        if !any {
+            self.map.ground.look = Default::default();
+            return;
+        }
+        let mut look = self.map.ground.height.clone();
+        for (k, &(e, y)) in best.iter().enumerate() {
+            if e < BANK {
+                look.v[k] += (y - look.v[k]) * bank_pull(e);
+            }
+        }
+        self.map.ground.look = crate::ground::Look(Some(look));
+    }
+
+    /// Lay the quays of ports in saves from before ports had them.
+    pub(crate) fn lay_ground_again(&mut self) {
+        for k in 0..self.services.len() {
+            if self.services[k].kind == crate::services::Service::Port {
+                let site = self.services[k].clone();
+                self.lay_quay(&site);
+            }
+        }
+        self.ground_laid = GROUND_LAID;
     }
 
     /// Where ways lie: 1 within a way's width (and `margin` more), else 0,
@@ -365,6 +491,68 @@ pub(crate) fn too_close(net: &Net, s: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game whose middle is a hillside rising steadily to the north
+    /// (+y), with no water.
+    fn hillside() -> Game {
+        let mut g = Game::open(9);
+        let f = &mut g.map.ground.height;
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                let y = j as f32 * f.step;
+                f.set(i, j, (1.0 + 0.15 * (y - 30.0)).clamp(0.3, 4.0));
+            }
+        }
+        g.money = 1e9;
+        g
+    }
+
+    #[test]
+    fn the_ground_as_drawn_meets_every_way_whatever_was_laid_beside_it() {
+        // Kyle: "the roads are sometimes clipped by the terrain or float
+        // oddly". Laying a street banks the ground up into (or cuts it
+        // from under) the street beside it; the ground as drawn doesn't.
+        let mut g = hillside();
+        assert_eq!(g.build_way(&straight([12.0, 30.0], [30.0, 30.0]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([12.0, 31.6], [30.0, 31.6]), Way::Street, false).problem, None);
+        let mut checked = 0;
+        for s in 0..g.net.segs.len() {
+            let sg = g.net.segs[s];
+            if sg.way != Way::Street {
+                continue;
+            }
+            let pr = g.net.profile(&g.map, s);
+            // Its ends meet their nodes.
+            assert!((pr[0].y - g.net.node_y(&g.map, sg.a)).abs() < 1e-4 && (pr[pr.len() - 1].y - g.net.node_y(&g.map, sg.b)).abs() < 1e-4);
+            let half = sg.way.half();
+            for w in pr.windows(2) {
+                let n = left(norm(sub(w[1].p, w[0].p)));
+                let (p, y) = (lerp(w[0].p, w[1].p, 0.5), 0.5 * (w[0].y + w[1].y));
+                for o in [-half, -0.5 * half, 0.0, 0.5 * half, half] {
+                    let q = add(p, mul(n, o));
+                    if g.net.nodes.iter().any(|nd| dist(nd.p, q) < 1.2) {
+                        continue; // where two ways meet, the nearer one's height
+                    }
+                    let h = g.map.ground.drawn().sample(q);
+                    assert!((h - y).abs() < 0.012, "the ground {h} drawn under street {s} at {q:?} is off its height {y}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn a_street_too_steep_for_its_grade_still_comes_down_to_its_junction() {
+        let mut g = hillside();
+        // Straight up the hill: 0.3 over 2 units, steeper than the grade.
+        assert_eq!(g.build_way(&straight([20.0, 29.0], [20.0, 31.0]), Way::Street, false).problem, None);
+        let s = g.net.segs.iter().position(|sg| sg.way == Way::Street).unwrap();
+        let sg = g.net.segs[s];
+        let pr = g.net.profile(&g.map, s);
+        assert!((pr[0].y - g.net.node_y(&g.map, sg.a)).abs() < 1e-4);
+        assert!((pr[pr.len() - 1].y - g.net.node_y(&g.map, sg.b)).abs() < 1e-4);
+    }
 
     #[test]
     fn a_new_game_has_its_railway_and_road() {

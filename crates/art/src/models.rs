@@ -2692,10 +2692,10 @@ fn port(m: &mut Mesh) {
 }
 
 fn jetty(m: &mut Mesh) {
-    m.block(v(-0.1, 0.02, 0.0), v(0.1, 0.05, 1.0), WOOD);
+    m.block(v(-0.12, 0.02, 0.0), v(0.12, 0.05, 1.0), WOOD);
     for z in [0.08, 0.36, 0.64, 0.95] {
-        for x in [-0.1, 0.075] {
-            m.block(v(x, -0.5, z), v(x + 0.025, 0.02, z + 0.025), DARK_WOOD);
+        for x in [-0.12, 0.095] {
+            m.block(v(x, -1.0, z), v(x + 0.025, 0.02, z + 0.025), DARK_WOOD);
         }
     }
     for z in [0.3, 0.9] {
@@ -3957,8 +3957,12 @@ mod tests {
                 lo[2] >= -0.5 && hi[2] <= reach,
                 "{model:?} too deep: {lo:?} {hi:?}"
             );
-            // A jetty's piles stand in the water.
-            let floor = if model == Model::Jetty { -0.51 } else { -0.31 };
+            // A jetty's piles and a quay's wall stand in the water.
+            let floor = match model {
+                Model::Jetty => -1.01,
+                Model::Grounds(GROUNDS_QUAY) => -0.61,
+                _ => -0.31,
+            };
             assert!(lo[1] >= floor, "{model:?} sinks: {lo:?}");
         }
     }
@@ -4535,7 +4539,10 @@ pub const GROUNDS_FAIR: u8 = 6;
 pub const GROUNDS_DEAD_LOT: u8 = 7;
 /// Brown floodwater lying over a plot (the free world).
 pub const GROUNDS_FLOOD: u8 = 8;
-pub const GROUNDS: u8 = 9;
+/// A port's quay: stone setts out to a wall dropping into the water at
+/// its far (+Z) edge, with bollards, a bit of cargo and a crane rail.
+pub const GROUNDS_QUAY: u8 = 9;
+pub const GROUNDS: u8 = 10;
 
 fn grounds(m: &mut Mesh, k: u8) {
     let gravel = with(rgb(0.50, 0.47, 0.42), mat::BALLAST);
@@ -4613,6 +4620,27 @@ fn grounds(m: &mut Mesh, k: u8) {
             }
             m.block(v(-0.40, 0.28, 0.27), v(0.40, 0.32, 0.46), IRON);
             m.block(v(-0.49, 0.006, 0.35), v(0.49, 0.012, 0.38), IRON);
+        }
+        GROUNDS_QUAY => {
+            let setts = with(rgb(0.56, 0.54, 0.50), mat::SETTS);
+            let wall = with(rgb(0.50, 0.48, 0.44), mat::STONE);
+            m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.008, 0.5), setts);
+            // The quay wall: dressed stone from the top down into the water.
+            m.cuboid(v(-0.5, -0.6, 0.44), v(0.5, 0.012, 0.5), wall, darken(wall, 0.9));
+            m.block(v(-0.5, 0.012, 0.43), v(0.5, 0.02, 0.5), darken(wall, 1.12)); // coping
+            for x in [-0.3f32, 0.3] {
+                m.cylinder(x, 0.4, 0.008, 0.05, 0.018, 8, IRON, IRON); // bollards
+            }
+            // Crane rails along the quay.
+            for z in [-0.05f32, 0.25] {
+                m.block(v(-0.5, 0.008, z - 0.006), v(0.5, 0.011, z + 0.006), IRON);
+            }
+            // Cargo waiting: crates and barrels.
+            m.cuboid(v(-0.18, 0.008, -0.3), v(-0.04, 0.09, -0.16), WOOD, darken(WOOD, 1.1));
+            m.cuboid(v(-0.1, 0.09, -0.27), v(-0.02, 0.15, -0.19), WOOD, darken(WOOD, 1.1));
+            for (x, z) in [(0.12f32, -0.25f32), (0.19, -0.25), (0.155, -0.19)] {
+                m.cylinder(x, z, 0.008, 0.08, 0.03, 8, DARK_WOOD, DARK_WOOD);
+            }
         }
         GROUNDS_PLAZA => {
             let paving = with(rgb(0.78, 0.72, 0.62), mat::PAVING);

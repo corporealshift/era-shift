@@ -84,15 +84,39 @@ pub struct Ground {
     pub height: Field,
     /// Natural woodland, 0 bare to 1 dense (a unit apart).
     pub woods: Field,
+    /// The ground as drawn (see `Look`).
+    #[serde(skip)]
+    pub look: Look,
+}
+
+/// The ground as it's drawn, where that differs from `Ground::height`
+/// (what the rules read: the plots, the views, the slopes): under each
+/// way exactly at the way's height, as it's drawn, easing back to the
+/// ground beside it. Made again whenever the ways or the ground change
+/// (`Game::refresh_plots`), so it never goes into a save, and the rules
+/// never see it.
+#[derive(Clone, Debug, Default)]
+pub struct Look(pub Option<Field>);
+
+impl PartialEq for Look {
+    /// Made from the rest, so no part of what makes two grounds the same.
+    fn eq(&self, _: &Look) -> bool {
+        true
+    }
 }
 
 impl Ground {
     pub fn flat(size: P) -> Ground {
-        Ground { size, height: Field::new(size, STEP, 0.0), woods: Field::new(size, 1.0, 0.0) }
+        Ground { size, height: Field::new(size, STEP, 0.0), woods: Field::new(size, 1.0, 0.0), look: Look::default() }
     }
 
     pub fn height(&self, p: P) -> f32 {
         self.height.sample(p)
+    }
+
+    /// The ground as drawn (see `Look`).
+    pub fn drawn(&self) -> &Field {
+        self.look.0.as_ref().unwrap_or(&self.height)
     }
 
     /// How steep the ground is at p (rise over run).

@@ -215,7 +215,7 @@ fn levee(m: &mut Mesh, g: &Game, a: P, b: P) {
     let secs: Vec<Sec> = (0..=n)
         .map(|k| {
             let p = lerp(a, b, k as f32 / n as f32);
-            let y = draw_y(g.map.height(p));
+            let y = draw_y(g.map.ground.drawn().sample(p));
             Sec { p, d, y, bed: Bed::Ground, ground: y }
         })
         .collect();
@@ -293,11 +293,13 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
             strip2(m, a, c, (-haa, -hia), (-hac, -hic), kh, walk);
             face2(m, a, c, (hia, hic), ROAD_Y, kh, walk, -1.0);
             face2(m, a, c, (-hia, -hic), ROAD_Y, kh, walk, 1.0);
-            face2(m, a, c, (haa, hac), 0.0, kh, walk, 1.0);
-            face2(m, a, c, (-haa, -hac), 0.0, kh, walk, -1.0);
+            // The outer kerbs reach a little into the ground, so no
+            // sliver of sky shows under them where it dips.
+            face2(m, a, c, (haa, hac), -0.05, kh, walk, 1.0);
+            face2(m, a, c, (-haa, -hac), -0.05, kh, walk, -1.0);
         } else {
-            face(m, a, c, half, -0.02, ROAD_Y, col, 1.0);
-            face(m, a, c, -half, -0.02, ROAD_Y, col, -1.0);
+            face(m, a, c, half, -0.05, ROAD_Y, col, 1.0);
+            face(m, a, c, -half, -0.05, ROAD_Y, col, -1.0);
         }
         // Streetcar track: a pair of rails down the middle (by the median
         // on a divided way).

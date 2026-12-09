@@ -93,10 +93,11 @@ fn v3(p: [f32; 3]) -> Vector3 {
 
 /// Convert an art mesh into a Godot ArrayMesh. Godot treats clockwise
 /// triangles as front faces, so the winding is reversed.
-/// A key for the free world's ground as drawn: its heights and woods.
+/// A key for the free world's ground as drawn: its heights (as drawn)
+/// and woods.
 fn ground_key(map: &era_world::Map) -> u64 {
     let mut h: u64 = 1469598103934665603 ^ map.seed;
-    for v in map.ground.height.v.iter().chain(map.ground.woods.v.iter()) {
+    for v in map.ground.drawn().v.iter().chain(map.ground.woods.v.iter()) {
         h ^= v.to_bits() as u64;
         h = h.wrapping_mul(1099511628211);
     }

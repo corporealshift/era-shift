@@ -563,7 +563,7 @@ pub fn clear_mask(g: &Game) -> era_world::ground::Field {
 /// The services: the main building on its first unit square, facing its
 /// road, and (two wide) its grounds beside it.
 pub fn services(g: &Game) -> Vec<Instance> {
-    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING};
+    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING, GROUNDS_QUAY};
     use era_world::services::Service;
     let mut out = Vec::new();
     for s in &g.services {
@@ -618,32 +618,62 @@ pub fn services(g: &Game) -> Vec<Instance> {
             out.push(mi);
             continue;
         }
-        // A port: two warehouses on the street with their quays and
-        // cranes, jetties out from the water's edge below, and (once
-        // ships call) a steamer tied up.
+        // A port: two warehouses on the street, the quay flat behind them
+        // (the ground is cut to it) out to a stone wall at the water, a
+        // jetty out from the wall behind each, and (once ships call) a
+        // steamer lying across the jetties' heads.
         if s.kind == Service::Port {
             let away = mul(s.face, -1.0);
             let along = norm(sub(s.corners[1], s.corners[0]));
             let depth = s.kind.depth();
             let reach = depth + era_world::services::PORT_WATER;
             let water_y = crate::terrain::WATER_Y;
-            for (k, &q) in sq.iter().enumerate() {
-                let front = add(q, mul(s.face, depth / 2.0));
-                // The warehouse and quay: the street half of its square.
+            let mut heads: Vec<(P, f32)> = Vec::new();
+            // Where the water starts behind each square: one straight quay
+            // wall along the farther (built out over the shallows where
+            // the shore curves in).
+            let fronts: Vec<P> = sq.iter().map(|&q| add(q, mul(s.face, depth / 2.0))).collect();
+            let wet_at = |front: P| (0..=(reach * 40.0) as usize).map(|i| i as f32 * 0.025).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d))));
+            let wall = fronts.iter().filter_map(|&f| wet_at(f)).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d)))).map(|d| (d - 0.02).max(1.0));
+            for (k, &front) in fronts.iter().enumerate() {
+                // The warehouse and its own strip of quay: the street half
+                // of its square.
                 let [a, b, c, d] = square_of(s, k, sq.len());
                 let mut wh = Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI);
                 stand(&mut wh, g, &[a, b, lerp(b, c, 0.5), lerp(a, d, 0.5)]);
+                let quay_y = wh.pos[1];
                 out.push(wh);
-                // Where the water starts, back from the street.
-                let Some(wd) = (0..=(reach * 20.0) as usize).map(|i| i as f32 * 0.05).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d)))) else { continue };
-                let edge = add(front, mul(away, wd - 0.3));
-                out.push(Instance::new(Model::Jetty, [edge[0], water_y + 0.03, edge[1]], s.yaw() + std::f32::consts::PI));
-                if k == 0 && s.staff >= era_world::services::PORT_MIN_STAFF {
-                    let at_ship = add(add(edge, mul(away, 0.6)), mul(along, 0.32));
-                    let mut ship = Instance::new(Model::Ship, [at_ship[0], water_y + 0.015, at_ship[1]], along[0].atan2(along[1]));
-                    ship.scale = [0.45, 0.45, 0.45];
-                    out.push(ship);
+                let Some(wall) = wall else { continue };
+                // The quay out to the wall.
+                if wall > 1.05 {
+                    let mid = add(front, mul(away, 0.5 * (1.0 + wall)));
+                    let mut qi = Instance::new(Model::Grounds(GROUNDS_QUAY), [mid[0], quay_y, mid[1]], s.yaw() + std::f32::consts::PI);
+                    qi.scale = [1.0, 1.0, wall - 1.0];
+                    out.push(qi);
                 }
+                let edge = add(front, mul(away, wall));
+                out.push(Instance::new(Model::Jetty, [edge[0], quay_y - 0.03, edge[1]], s.yaw() + std::f32::consts::PI));
+                heads.push((add(edge, mul(away, 1.0)), wall));
+            }
+            // The steamer, as long as the two warehouses, alongside the
+            // jetties' heads (or along one jetty, where the water beyond
+            // them is too narrow for it).
+            if s.staff >= era_world::services::PORT_MIN_STAFF && !heads.is_empty() {
+                const SHIP: f32 = 1.5;
+                let beam = 0.16 * SHIP;
+                let far = heads.iter().map(|h| h.1).fold(0.0, f32::max) + 1.0;
+                let mid = lerp(s.corners[0], s.corners[1], 0.5);
+                let across = add(mid, mul(away, far + beam + 0.04));
+                let afloat = |c: P, d: P| [-0.9f32, 0.0, 0.9].iter().all(|&t| [-1.0f32, 1.0].iter().all(|&o| era_world::water::wet(&g.map.ground, add(add(c, mul(d, t)), mul(left(d), o * beam)))));
+                let (c, d) = if afloat(across, along) {
+                    (across, along)
+                } else {
+                    let (h0, _) = heads[0];
+                    (add(add(h0, mul(away, 0.05)), mul(along, -(0.12 + beam + 0.04))), away)
+                };
+                let mut ship = Instance::new(Model::Ship, [c[0], water_y + 0.06, c[1]], d[0].atan2(d[1]));
+                ship.scale = [SHIP; 3];
+                out.push(ship);
             }
             continue;
         }

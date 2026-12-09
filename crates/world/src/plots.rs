@@ -758,6 +758,7 @@ impl Game {
             .cloned()
             .collect();
         self.plots = lay_out(self, &keep);
+        self.redraw_ground();
         // Plots kept from before take their street from the fresh layout of
         // the plot nearest them on the same side.
         let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();

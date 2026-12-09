@@ -22,9 +22,10 @@ pub fn draw_y(h: f32) -> f32 {
     h - SHORE
 }
 
-/// The drawn ground height at any point.
+/// The drawn ground height at any point (the ground as drawn: see
+/// `Ground::look`).
 pub fn ground_y(map: &Map, x: f32, z: f32) -> f32 {
-    draw_y(map.height([x, z]))
+    draw_y(map.ground.drawn().sample([x, z]))
 }
 
 /// The drawn surface at a point: the ground, or the water over it.
@@ -37,7 +38,7 @@ pub fn surface_y(map: &Map, x: f32, z: f32) -> f32 {
 /// hillsides, darker under woods); and the water surface over it.
 pub fn terrain(map: &Map) -> Mesh {
     let mut m = Mesh::new();
-    let f = &map.ground.height;
+    let f = map.ground.drawn();
     let shores = shore_distances(map);
     let shore = |k: usize| shores[k];
     for j in 0..f.ny {

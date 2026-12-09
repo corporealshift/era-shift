@@ -788,6 +788,18 @@ impl Net {
     /// A segment's profile: points every `PROFILE_STEP` with the way's
     /// height and bed.
     pub fn profile(&self, map: &Map, s: usize) -> Vec<Sample> {
+        self.profile_pinned(map, s, true)
+    }
+
+    /// A segment's profile as its bed is laid in the ground the rules see
+    /// (`Game::settle`): as `profile`, but where the grade lifts an end
+    /// off its node, left lifted (as it always was: the plots beside
+    /// steep streets lie as they did).
+    pub fn profile_as_laid(&self, map: &Map, s: usize) -> Vec<Sample> {
+        self.profile_pinned(map, s, false)
+    }
+
+    fn profile_pinned(&self, map: &Map, s: usize, pin: bool) -> Vec<Sample> {
         let b = self.bez(s);
         let g = self.segs[s];
         let l = length(&b);
@@ -827,6 +839,26 @@ impl Net {
                 for k in (0..n).rev() {
                     let ds = out[k + 1].s - out[k].s;
                     out[k].y = out[k].y.max(out[k + 1].y - MAX_GRADE * ds);
+                }
+            }
+            // That can lift an end off its node, where the ground falls
+            // away faster than the grade allows: the way would stop short
+            // in the air over its junction. Bring each end down to its
+            // node, the way coming down more steeply over its last stretch
+            // (cutting into the ground there if it must).
+            let l = out[n].s.max(1e-4);
+            for (end, lift) in [(0usize, out[0].y - ya), (n, out[n].y - yb)] {
+                if !pin || lift <= 1e-4 {
+                    continue;
+                }
+                let reach = (lift / (0.5 * MAX_GRADE)).min(l);
+                for q in out.iter_mut() {
+                    let from_end = if end == 0 { q.s } else { l - q.s };
+                    let f = (1.0 - from_end / reach).max(0.0);
+                    q.y -= lift * f;
+                    if wet(&map.ground, q.p) {
+                        q.y = q.y.max(WATER_LEVEL + CLEARANCE);
+                    }
                 }
             }
         }

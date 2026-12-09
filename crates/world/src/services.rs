@@ -319,6 +319,11 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
 }
 
 /// Whether open water lies just behind a site (where a port's pier goes).
+/// How far a port's quay stands above the water at the least.
+pub const QUAY_ABOVE: f32 = 0.08;
+/// Over how far past a port's quay the ground eases back to its own slope.
+const QUAY_BANK: f32 = 0.5;
+
 pub fn backs_on_water(g: &Game, site: &Site) -> bool {
     let out = mul(site.face, -1.0);
     let (b0, b1) = (site.corners[3], site.corners[2]);
@@ -366,9 +371,50 @@ impl Game {
         site.tech = self.tech_for(kind);
         self.money -= cost;
         self.plots.retain(|pl| pl.building.is_some() || shared(&pl.poly, &site.corners) <= 0.05);
+        if kind == Service::Port {
+            self.lay_quay(&site);
+        }
         self.services.push(site);
         self.refresh_plots();
         Ok(cost)
+    }
+
+    /// A port's quay: the ground over its site, and on back to the water's
+    /// edge, made flat at the street's height: cut down where the bank
+    /// rises behind the street, made up where it falls away to the water
+    /// (but never in the water itself), and easing back to the land either
+    /// side. The street and the water are left as they are. (Kyle: "the
+    /// docks should have more of a flat place (it should carve the ground
+    /// if it has to)".)
+    pub(crate) fn lay_quay(&mut self, site: &Site) {
+        let away = mul(site.face, -1.0);
+        let front = lerp(site.corners[0], site.corners[1], 0.5);
+        let y = self.map.height(front).max(crate::water::WATER_LEVEL + QUAY_ABOVE);
+        let back = |c: P| add(c, mul(away, PORT_WATER));
+        let poly = [site.corners[0], site.corners[1], back(site.corners[2]), back(site.corners[3])];
+        let f = &self.map.ground.height;
+        let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+        let i0 = ((lo[0] - QUAY_BANK) / f.step).floor().max(0.0) as usize;
+        let j0 = ((lo[1] - QUAY_BANK) / f.step).floor().max(0.0) as usize;
+        let i1 = (((hi[0] + QUAY_BANK) / f.step).ceil() as usize).min(f.nx - 1);
+        let j1 = (((hi[1] + QUAY_BANK) / f.step).ceil() as usize).min(f.ny - 1);
+        let mut set = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let p = f.pos(i, j);
+                let d = crate::ground::poly_distance(&poly, p);
+                if d >= QUAY_BANK || f.at(i, j) < crate::water::WATER_LEVEL || self.on_way(p, crate::game::VERGE) {
+                    continue;
+                }
+                let t = if d <= 0.0 { 1.0 } else { 1.0 - d / QUAY_BANK };
+                set.push((j * f.nx + i, t * t * (3.0 - 2.0 * t)));
+            }
+        }
+        let f = &mut self.map.ground.height;
+        for (k, t) in set {
+            // Never below the water line: what's dry stays dry.
+            f.v[k] = (f.v[k] + (y - f.v[k]) * t).max(crate::water::WATER_LEVEL + 0.01);
+        }
     }
 
     /// The service standing at p.

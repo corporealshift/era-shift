@@ -1,0 +1,507 @@
+//! A whole game played by rule, 1885 to 2020, to see how the free world
+//! balances over the full run (milestone F). The player is careful but
+//! plain: a street grid out from the road's end, land bought as the town
+//! fills its own, zoning what the town wants, services as the people come,
+//! everything kept up to date each January once it can be paid for, tax
+//! nudged to keep the books level, bonds when the money runs out, and the
+//! offers taken. No streetcars, parking or expressways.
+//!
+//! `cargo test --release -p era-world --test balance -- --ignored --nocapture`
+//! BALANCE_SEED picks the valley (default 1); BALANCE_CSV writes the yearly
+//! figures; BALANCE_SAVE writes the town at the end.
+
+use era_world::game::Game;
+use era_world::geom::*;
+use era_world::land::{parcel_box, PH, PW};
+use era_world::net::Way;
+use era_world::plots::Zone;
+use era_world::services::{self, Service};
+use std::collections::BTreeSet;
+
+/// Between the north-south streets, and between the east-west ones.
+const DX: f32 = 8.0;
+const DZ: f32 = 3.0;
+/// Money kept back from building.
+const RESERVE: f64 = 1500.0;
+
+struct Player {
+    origin: P,
+    /// Grid corners joined to the roads, and grid streets built or given up.
+    joined: BTreeSet<(i32, i32)>,
+    tried: BTreeSet<(i32, i32, bool)>,
+    streets: u32,
+    bought: u32,
+    events: Vec<String>,
+    last: Option<(P, P)>,
+    lots: u32,
+    widened: u32,
+}
+
+fn corner(pl: &Player, i: i32, j: i32) -> P {
+    [pl.origin[0] + i as f32 * DX, pl.origin[1] + j as f32 * DZ]
+}
+
+fn d2(a: P, b: P) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+/// The middle of what's built (or the road's end).
+fn middle(g: &Game, or: P) -> P {
+    let built: Vec<P> = g.plots.iter().filter(|p| p.building.is_some()).map(|p| p.centre).collect();
+    if built.is_empty() {
+        return or;
+    }
+    let n = built.len() as f32;
+    [built.iter().map(|p| p[0]).sum::<f32>() / n, built.iter().map(|p| p[1]).sum::<f32>() / n]
+}
+
+/// Plots on the town's land with nothing zoned or built, nearest p first.
+fn open_plots(g: &Game, p: P) -> Vec<usize> {
+    let mut ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].zone.is_none() && g.plots[k].building.is_none() && !g.plots[k].parking && g.owns(g.plots[k].centre)).collect();
+    ks.sort_by(|&a, &b| d2(g.plots[a].centre, p).total_cmp(&d2(g.plots[b].centre, p)));
+    ks
+}
+
+fn depot(g: &Game) -> Option<P> {
+    g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre())
+}
+
+/// Put a service on the free plot nearest p that takes it.
+fn place(g: &mut Game, s: Service, p: P) -> Option<f64> {
+    let mut ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].building.is_none() && g.owns(g.plots[k].centre)).collect();
+    ks.sort_by(|&a, &b| d2(g.plots[a].centre, p).total_cmp(&d2(g.plots[b].centre, p)));
+    for k in ks.into_iter().take(80) {
+        let c = g.plots[k].centre;
+        if services::place(g, s, c).is_ok() {
+            return g.build_service(s, c).ok();
+        }
+    }
+    None
+}
+
+impl Player {
+    /// The next grid street: the nearest to the road's end, on the town's
+    /// own dry land, joined to what's built. Built if it can be paid for.
+    fn street(&mut self, g: &mut Game) -> Option<f64> {
+        let mut cands: Vec<(f32, i32, i32, bool)> = Vec::new();
+        for &(i, j) in &self.joined {
+            for (di, dj, along) in [(1, 0, true), (-1, 0, true), (0, 1, false), (0, -1, false)] {
+                let (a, b) = ((i, j), (i + di, j + dj));
+                let key = if along { (a.0.min(b.0), a.1, true) } else { (a.0, a.1.min(b.1), false) };
+                if self.tried.contains(&key) {
+                    continue;
+                }
+                let (pa, pb) = (corner(self, a.0, a.1), corner(self, b.0, b.1));
+                let mid = lerp(pa, pb, 0.5);
+                if !(g.owns(pa) && g.owns(pb) && g.owns(mid)) {
+                    continue;
+                }
+                cands.push((d2(mid, self.origin), key.0, key.1, key.2));
+            }
+        }
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cands.dedup_by_key(|c| (c.1, c.2, c.3));
+        for (_, i, j, along) in cands {
+            let (pa, pb) = if along { (corner(self, i, j), corner(self, i + 1, j)) } else { (corner(self, i, j), corner(self, i, j + 1)) };
+            let wet = (0..=8).any(|k| g.map.wet(lerp(pa, pb, k as f32 / 8.0)));
+            let b = straight(pa, pb);
+            let (plan, _, _) = g.plan_way(&b, Way::Street, false);
+            if wet || plan.problem.is_some() {
+                self.tried.insert((i, j, along));
+                continue;
+            }
+            if plan.cost + RESERVE > g.money {
+                return None;
+            }
+            let plan = g.build_way(&b, Way::Street, false);
+            self.last = Some((pa, pb));
+            self.tried.insert((i, j, along));
+            if plan.problem.is_none() {
+                self.joined.insert((i, j));
+                self.joined.insert(if along { (i + 1, j) } else { (i, j + 1) });
+                self.streets += 1;
+                return Some(plan.cost);
+            }
+        }
+        None
+    }
+
+    /// Buy the parcel next to the town's land nearest the road's end,
+    /// mostly dry, if it can be paid for.
+    fn buy(&mut self, g: &mut Game) -> Option<f64> {
+        let owned = |k: usize| g.land.owned.is_empty() || g.land.owned[k];
+        let mut cands: Vec<(f32, usize)> = (0..PW * PH)
+            .filter(|&k| !owned(k))
+            .filter(|&k| {
+                let (x, y) = ((k % PW) as i32, (k / PW) as i32);
+                [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    nx >= 0 && ny >= 0 && (nx as usize) < PW && (ny as usize) < PH && owned(ny as usize * PW + nx as usize)
+                })
+            })
+            .filter(|&k| {
+                let (lo, hi) = parcel_box(k);
+                let dry = (0..25).filter(|q| !g.map.wet([lo[0] + (hi[0] - lo[0]) * ((q % 5) as f32 + 0.5) / 5.0, lo[1] + (hi[1] - lo[1]) * ((q / 5) as f32 + 0.5) / 5.0])).count();
+                dry >= 18
+            })
+            .map(|k| {
+                let (lo, hi) = parcel_box(k);
+                (d2(lerp(lo, hi, 0.5), self.origin), k)
+            })
+            .collect();
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let &(_, k) = cands.first()?;
+        if g.land_refused(k).is_some() || g.land_cost() + RESERVE > g.money {
+            return None;
+        }
+        let (lo, hi) = parcel_box(k);
+        let cost = g.buy_land(lerp(lo, hi, 0.5)).ok()?;
+        self.bought += 1;
+        Some(cost)
+    }
+}
+
+#[derive(Default, Clone)]
+struct Year {
+    year: i32,
+    pop: u32,
+    housing: u32,
+    jobs: u32,
+    jobless: f32,
+    vacant: f32,
+    money: f64,
+    net: f64,
+    tax: f32,
+    demand: [f32; 3],
+    buildings: usize,
+    plots: usize,
+    streets: u32,
+    land: u32,
+    services: usize,
+    behind: usize,
+    unpaved: f32,
+    worn: f32,
+    bonds: f64,
+    crime: f32,
+    commute: f32,
+    car: f32,
+    lots: u32,
+    widened: u32,
+    waiting: [usize; 3],
+    open: usize,
+    desir: f32,
+    low: f32,
+    moves: (u32, u32),
+    events: String,
+}
+
+#[test]
+#[ignore]
+fn balance_1885_to_2020() {
+    let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut g = Game::new(seed);
+    let origin = *g.map.road.last().unwrap();
+    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0 };
+    let mut years: Vec<Year> = Vec::new();
+    let mut nets: Vec<f64> = Vec::new();
+    let t0 = std::time::Instant::now();
+    let trace = std::env::var("BALANCE_TRACE").is_ok();
+    // The first streets before the clock starts.
+    for _ in 0..4 {
+        pl.street(&mut g);
+    }
+    loop {
+        let year = g.year();
+        if year > 2020 || g.credit.collapsed.is_some() {
+            break;
+        }
+        if g.month % 3 == 0 {
+            if g.offers.open.is_some() {
+                g.accept_offer();
+                if let Some(l) = g.log.last() {
+                    pl.events.push(format!("offer: {l}"));
+                }
+            }
+            if g.money < 0.0 && g.bond_refused().is_none() {
+                g.issue_bond();
+                pl.events.push("bond".into());
+            }
+            // A depot by the railway, first of all.
+            if depot(&g).is_none() {
+                let line: Vec<P> = g.map.rail.clone();
+                let mut spots: Vec<P> = Vec::new();
+                for w in line.windows(2) {
+                    for k in 0..20 {
+                        spots.push(lerp(w[0], w[1], k as f32 / 20.0));
+                    }
+                }
+                spots.sort_by(|a, b| d2(*a, origin).total_cmp(&d2(*b, origin)));
+                if let Some(&near) = spots.first() {
+                    if place(&mut g, Service::Depot, near).is_some() {
+                        pl.events.push("depot".into());
+                    }
+                }
+            }
+            let st = g.town.stats.clone();
+            let mid = middle(&g, origin);
+            // Services as the people come.
+            let wants: [(Service, u32, u32); 6] = [
+                (Service::Police, 250, 1500),
+                (Service::School, 400, 1200),
+                (Service::Fire, 600, 1500),
+                (Service::Park, 800, 1000),
+                (Service::Hospital, 2000, 3000),
+                (Service::Waterworks, 1500, 100_000),
+            ];
+            for (s, from, per) in wants {
+                let have = g.services.iter().filter(|x| x.kind == s).count() as u32;
+                let need = if st.pop < from { 0 } else { 1 + (st.pop - from) / per };
+                if have < need && g.service_locked(s).is_none() && g.money > 3000.0 + RESERVE {
+                    if let Some(c) = place(&mut g, s, mid) {
+                        pl.events.push(format!("{} ${c:.0}", s.name()));
+                    }
+                }
+            }
+            // Sewers under the streets once there's piped water.
+            if g.services.iter().any(|x| x.kind == Service::Waterworks) && g.money > 8000.0 {
+                let mut laid = 0;
+                let ss: Vec<usize> = (0..g.net.segs.len()).filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county && !g.net.segs[s].sewer).collect();
+                for s in ss {
+                    if laid >= 3 || g.money < 8000.0 {
+                        break;
+                    }
+                    let p = eval(&g.net.bez(s), 0.5);
+                    if g.lay_sewer(p).is_ok() {
+                        laid += 1;
+                    }
+                }
+            }
+            // The motor age: the worst jams widened first, two a quarter.
+            if year >= era_world::era::SHIFT_YEAR {
+                let mut jams: Vec<(f32, usize)> = (0..g.net.segs.len())
+                    .filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county)
+                    .map(|s| (g.net.segs[s].vol / era_world::route::capacity(g.net.segs[s].way), s))
+                    .filter(|j| j.0 > 1.5)
+                    .collect();
+                jams.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let ps: Vec<P> = jams.iter().map(|&(_, s)| eval(&g.net.bez(s), 0.5)).collect();
+                let mut n = 0;
+                for p in ps {
+                    if n >= 2 {
+                        break;
+                    }
+                    if let Ok(w) = g.plan_widen(p) {
+                        if w.cost + 1000.0 + RESERVE < g.money && g.widen(p).is_ok() {
+                            pl.widened += 1;
+                            n += 1;
+                        }
+                    }
+                }
+                // Streetcar track nobody rides any more comes up.
+                let t = &g.town.stats;
+                if year >= 1925 && (t.transit_trips as f32) < 0.05 * (t.walk_trips + t.car_trips + t.transit_trips).max(1) as f32 {
+                    let ps: Vec<P> = (0..g.net.segs.len()).filter(|&s| g.net.segs[s].tram).map(|s| eval(&g.net.bez(s), 0.5)).collect();
+                    let mut lifted = 0;
+                    for p in ps {
+                        if g.toggle_tram(p).is_ok() {
+                            lifted += 1;
+                        }
+                    }
+                    if lifted > 0 {
+                        pl.events.push(format!("lifted {lifted} tram"));
+                    }
+                }
+            }
+            // The motor age: a parking lot within reach of each shop and
+            // mill that has none, a few a quarter.
+            if year >= era_world::era::SHIFT_YEAR {
+                let mut made = 0;
+                for k in 0..g.plots.len() {
+                    if made >= 6 || g.money < 3000.0 + RESERVE {
+                        break;
+                    }
+                    let p = &g.plots[k];
+                    if !p.building.is_some_and(|b| (matches!(b.kind.zone(), Zone::Com | Zone::Ind) || b.kind.car_obsolete()) && !b.abandoned && b.occ > 0) {
+                        continue;
+                    }
+                    let (c, fm) = (p.centre, lerp(p.front[0], p.front[1], 0.5));
+                    let front = g.net.nearest_on(fm, 1.6, |s| s.way.is_road()).map(|x| x.0);
+                    if g.car_ready_at(c, front) {
+                        continue;
+                    }
+                    let reach = era_world::plots::PARKING_REACH - 0.2;
+                    let mut lots: Vec<usize> = (0..g.plots.len()).filter(|&j| d2(g.plots[j].centre, c) <= reach * reach && g.plots[j].building.is_none() && !g.plots[j].parking).collect();
+                    lots.sort_by(|&a, &b| (g.plots[a].zone.is_some(), d2(g.plots[a].centre, c)).partial_cmp(&(g.plots[b].zone.is_some(), d2(g.plots[b].centre, c))).unwrap());
+                    if let Some(&j) = lots.first() {
+                        if g.make_parking(j).is_ok() {
+                            made += 1;
+                            pl.lots += 1;
+                        }
+                    }
+                }
+            }
+            // Zone what the town wants; mills only where the railway can
+            // take their goods until the lorries come.
+            let dep = depot(&g).unwrap_or(origin);
+            let rail_only = era_world::era::truck_share(g.year_f()) < 0.3;
+            let depots: Vec<P> = g.services.iter().filter(|s| s.kind == Service::Depot).map(|s| s.centre()).collect();
+            let reach = era_world::rail::DEPOT_REACH - 0.5;
+            for (i, z, n) in [(0, Zone::Res, 8), (1, Zone::Com, 3), (2, Zone::Ind, 3)] {
+                if st.demand[i] <= 0.2 {
+                    continue;
+                }
+                let near = [mid, origin, dep][i];
+                let ks: Vec<usize> = open_plots(&g, near)
+                    .into_iter()
+                    .filter(|&k| z != Zone::Ind || !rail_only || depots.iter().any(|&d| d2(d, g.plots[k].centre) <= reach * reach))
+                    .take(n)
+                    .collect();
+                if z == Zone::Ind && rail_only && ks.is_empty() && st.demand[2] > 0.5 && g.money > 4000.0 + RESERVE {
+                    // Another depot down the line, on the town's land, away from the others.
+                    let mut spots: Vec<P> = Vec::new();
+                    for w in g.map.rail.windows(2) {
+                        for k in 0..20 {
+                            spots.push(lerp(w[0], w[1], k as f32 / 20.0));
+                        }
+                    }
+                    spots.retain(|&p| g.owns(p) && depots.iter().all(|&d| d2(d, p) > (1.6 * reach).powi(2)));
+                    spots.sort_by(|a, b| d2(*a, mid).total_cmp(&d2(*b, mid)));
+                    if let Some(&p) = spots.first() {
+                        if place(&mut g, Service::Depot, p).is_some() {
+                            pl.events.push("another depot".into());
+                        }
+                    }
+                }
+                for k in ks {
+                    g.zone_plot(k, Some(z));
+                }
+            }
+            // Room to grow: a street when the open plots run low, land
+            // when the streets run out of it.
+            let open = open_plots(&g, origin).len();
+            if open < 24 {
+                let nb = g.plots.iter().filter(|p| p.building.is_some()).count();
+                let built = pl.street(&mut g);
+                let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
+                if nb2 + 2 < nb {
+                    pl.events.push(format!("street {:?} took {} buildings", pl.last, nb - nb2));
+                }
+                if built.is_none() && open < 8 {
+                    if let Some(c) = pl.buy(&mut g) {
+                        pl.events.push(format!("land ${c:.0}"));
+                    }
+                }
+            }
+        }
+        // Each January: tax by the year's books, and bring everything up
+        // to date if it can be paid for.
+        if g.month % 12 == 0 && g.month > 0 {
+            let year_net: f64 = nets.iter().rev().take(12).sum();
+            // Tax up a point only when the books are short and the money's
+            // low; back down when it's plentiful.
+            if year_net < 0.0 && g.money < 5000.0 && g.town.tax_pct < 12.0 {
+                g.adjust_tax(1.0);
+            } else if year_net > 0.0 && g.money > 30_000.0 && g.town.tax_pct > 8.0 {
+                g.adjust_tax(-1.0);
+            }
+            if year >= 1900 {
+                // Up to half of what's spare a year on keeping up.
+                let floor = if year >= era_world::era::SHIFT_YEAR { (0.5 * (g.money + 10_000.0)).max(10_000.0) } else { 0.5 * (g.money + 5000.0 + RESERVE) };
+                let want = era_world::modern::surface_in(year);
+                let fix: Vec<P> = (0..g.net.segs.len()).filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county && g.net.segs[s].surface() < want).map(|s| eval(&g.net.bez(s), 0.5)).collect();
+                for p in fix {
+                    if g.money < floor {
+                        break;
+                    }
+                    let _ = g.pave(p);
+                }
+                for k in 0..g.services.len() {
+                    if g.money < floor {
+                        break;
+                    }
+                    let _ = g.modernise(k);
+                }
+            }
+            let st = &g.town.stats;
+            let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+            let (unpaved, all) = g.unpaved();
+            let y = Year {
+                year: g.year() - 1,
+                pop: st.pop,
+                housing: st.housing,
+                jobs: st.jobs,
+                jobless: if st.pop > 0 { 1.0 - st.employed as f32 / st.pop.max(1) as f32 } else { 0.0 },
+                vacant: if st.housing > 0 { 1.0 - st.pop as f32 / st.housing as f32 } else { 0.0 },
+                money: g.money,
+                net: nets.iter().rev().take(12).sum::<f64>() / 12.0,
+                tax: g.town.tax_pct,
+                demand: st.demand,
+                buildings: g.plots.iter().filter(|p| p.building.is_some()).count(),
+                plots: g.plots.len(),
+                streets: pl.streets,
+                land: pl.bought,
+                services: g.services.len(),
+                behind: (0..g.services.len()).filter(|&k| g.modernise_cost(k) > 0.0).count(),
+                unpaved: if all > 0.0 { unpaved / all } else { 0.0 },
+                worn: g.worn_share(),
+                bonds: g.credit.bonds.iter().map(|b| b.owed).sum(),
+                crime: st.crime,
+                commute: st.avg_commute,
+                car: st.car_trips as f32 / trips,
+                lots: pl.lots,
+                widened: pl.widened,
+                waiting: [Zone::Res, Zone::Com, Zone::Ind].map(|z| g.plots.iter().filter(|p| p.zone == Some(z) && p.building.is_none()).count()),
+                open: open_plots(&g, origin).len(),
+                desir: {
+                    let (mut d, mut n) = (0.0, 0.0);
+                    for p in g.plots.iter() {
+                        if let Some(b) = p.building.filter(|b| b.kind.zone() == Zone::Res && b.occ > 0) {
+                            d += p.st.desir * b.occ as f32;
+                            n += b.occ as f32;
+                        }
+                    }
+                    d / n.max(1.0)
+                },
+                low: {
+                    let occ = |lowonly: bool| g.plots.iter().filter(|p| !lowonly || p.st.desir < 0.3).filter_map(|p| p.building.filter(|b| b.kind.zone() == Zone::Res)).map(|b| b.occ as f32).sum::<f32>();
+                    occ(true) / occ(false).max(1.0)
+                },
+                moves: (st.arrivals, st.departures),
+                events: std::mem::take(&mut pl.events).join("; "),
+            };
+            years.push(y);
+        }
+        if g.month % 12 == 0 && std::env::var("BALANCE_SAVE_AT").ok().and_then(|y| y.parse::<i32>().ok()) == Some(g.year()) {
+            std::fs::write(format!("{}-{}.sav", std::env::var("BALANCE_SAVE").unwrap_or("balance".into()), g.year()), g.encode()).unwrap();
+        }
+        let before = g.money;
+        let (logn, nb) = (g.log.len(), g.plots.iter().filter(|p| p.building.is_some()).count());
+        let st = g.month_tick();
+        nets.push(g.money - before);
+        let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
+        if trace {
+            println!("  {} m{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.month % 12, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
+        }
+    }
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out");
+    for y in &years {
+        println!(
+            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3}  {}",
+            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.events
+        );
+    }
+    println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.month, t0.elapsed().as_secs_f32(), g.credit.collapsed);
+    if let Ok(path) = std::env::var("BALANCE_CSV") {
+        let mut out = String::from("year,pop,housing,jobs,jobless,vacant,money,net,tax,demand_h,demand_s,demand_m,buildings,plots,streets,land,services,behind,unpaved,worn,bonds,crime,commute,car,events\n");
+        for y in &years {
+            out += &format!(
+                "{},{},{},{},{:.3},{:.3},{:.0},{:.1},{:.3},{:.2},{:.2},{:.2},{},{},{},{},{},{},{:.3},{:.3},{:.0},{:.3},{:.1},{:.3},\"{}\"\n",
+                y.year, y.pop, y.housing, y.jobs, y.jobless, y.vacant, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.plots, y.streets, y.land, y.services, y.behind, y.unpaved, y.worn, y.bonds, y.crime, y.commute, y.car, y.events.replace('"', "'")
+            );
+        }
+        std::fs::write(path, out).unwrap();
+    }
+    if let Ok(path) = std::env::var("BALANCE_SAVE") {
+        std::fs::write(path, g.encode()).unwrap();
+    }
+}

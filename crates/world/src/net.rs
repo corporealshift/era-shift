@@ -385,6 +385,16 @@ impl Net {
         best
     }
 
+    /// Whether p lies on a way: within its width (less `inset`) of its
+    /// centre line. Exact, unlike a mask sampled on a grid.
+    pub fn over_way(&self, p: P, inset: f32) -> bool {
+        (0..self.segs.len()).any(|s| {
+            let h = self.segs[s].way.half() - inset;
+            let b = self.bez(s);
+            h > 0.0 && near_box(&b, p, h) && samples(&b).windows(2).any(|w| dist(closest_on(w[0].1, w[1].1, p).0, p) < h)
+        })
+    }
+
     fn new_node(&mut self, p: P, elev: f32) -> usize {
         self.nodes.push(Node { p, elev });
         self.nodes.len() - 1

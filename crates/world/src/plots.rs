@@ -737,7 +737,6 @@ impl Game {
     /// plots stay unless a way now runs over their building or their road
     /// has gone; the rest are laid out afresh around them.
     pub fn refresh_plots(&mut self) {
-        let mask = self.way_mask(0.0);
         let net = &self.net;
         let keep: Vec<Plot> = self
             .plots
@@ -745,8 +744,11 @@ impl Game {
             .filter(|p| !p.bare())
             .filter(|p| {
                 // The footprint a little in from its edges (its front lies on
-                // the road's edge).
-                let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| mask.sample(q) < 0.5);
+                // the road's edge). Measured exactly: a mask on a half-unit
+                // grid read a unit-deep plot as under its own street on
+                // about one street in four, and every new road anywhere
+                // then cleared their houses.
+                let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| !net.over_way(q, 0.05));
                 let fm = lerp(p.front[0], p.front[1], 0.5);
                 let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
                 clear && road && self.clear_of_services(&p.poly)
@@ -922,6 +924,22 @@ mod tests {
             g.bulldoze_at(mid);
         }
         assert!(g.plots.is_empty(), "{}", g.plots.len());
+    }
+
+    #[test]
+    fn zoned_plots_stay_put_when_a_road_is_built_elsewhere_wherever_their_street_lies() {
+        // However the street falls between the half-unit grid lines.
+        for k in 0..10 {
+            let z = 20.0 + k as f32 * 0.05;
+            let mut g = flat_game();
+            g.build_way(&straight([20.0, z], [30.0, z]), Way::Street, false);
+            let k = g.plot_at([25.5, z + 0.9]).unwrap();
+            let (n, _) = g.zone_side(k, Some(Zone::Res));
+            assert!(n >= 10, "{n}");
+            g.build_way(&straight([20.0, 40.0], [30.0, 40.0]), Way::Street, false);
+            let still = g.plots.iter().filter(|p| p.zone == Some(Zone::Res)).count();
+            assert_eq!(still, n, "street at z {z}");
+        }
     }
 
     #[test]

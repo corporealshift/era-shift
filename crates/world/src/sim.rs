@@ -1517,11 +1517,15 @@ mod tests {
             g.town.tax_felt = tax;
             let a = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
             g.zone_side(a, Some(Zone::Res));
+            // Shops across the street, so there's work.
+            let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();
+            g.zone_side(b, Some(Zone::Com));
             for _ in 0..12 * 6 {
                 g.month_tick();
             }
             g.town.stats.pop
         };
-        assert!(grow(16.0) < grow(5.0));
+        let (hi, lo) = (grow(16.0), grow(5.0));
+        assert!(hi < lo, "{hi} vs {lo}");
     }
 }

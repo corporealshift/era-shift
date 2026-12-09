@@ -132,6 +132,91 @@ fn minimap_pixels(w: &World) -> Vec<u8> {
 }
 
 
+/// The free world's minimap: the ground by height and woods, water, the
+/// plots by zone, services, and the ways over them; land the town doesn't
+/// own dimmer.
+fn free_minimap_pixels(g: &era_world::game::Game) -> Vec<u8> {
+    use era_world::geom::*;
+    let n = MINIMAP_PX;
+    let s = era_world::SIZE[0] / n as f32;
+    let at = |i: usize, j: usize| [(i as f32 + 0.5) * s, (j as f32 + 0.5) * s];
+    let mut c = vec![[0.0f32; 3]; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            let p = at(i, j);
+            c[j * n + i] = if g.map.wet(p) {
+                [0.24, 0.45, 0.70]
+            } else {
+                let h = ((g.map.height(p) - era_world::water::SHORE) / 3.0).clamp(0.0, 1.0);
+                let f = g.map.ground.woods.sample(p).clamp(0.0, 1.0);
+                let gr = [0.46 + 0.2 * h, 0.62 + 0.12 * h, 0.36 + 0.15 * h];
+                [gr[0] * (1.0 - 0.45 * f), gr[1] * (1.0 - 0.3 * f), gr[2] * (1.0 - 0.45 * f)]
+            };
+        }
+    }
+    // Fill a polygon's pixels.
+    let fill = |c: &mut Vec<[f32; 3]>, poly: &[P], col: [f32; 3]| {
+        let (mut lo, mut hi) = (poly[0], poly[0]);
+        for q in poly {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        let (i0, i1) = ((lo[0] / s).floor().max(0.0) as usize, ((hi[0] / s).ceil() as usize).min(n - 1));
+        let (j0, j1) = ((lo[1] / s).floor().max(0.0) as usize, ((hi[1] / s).ceil() as usize).min(n - 1));
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                if era_world::plots::inside(poly, at(i, j)) {
+                    c[j * n + i] = col;
+                }
+            }
+        }
+    };
+    use era_world::plots::Zone;
+    for p in &g.plots {
+        let Some(z) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
+        let base = match z {
+            Zone::Res => [0.86, 0.78, 0.56],
+            Zone::Ind => [0.58, 0.46, 0.40],
+            Zone::Com => [0.46, 0.62, 0.82],
+            Zone::Farm => [0.78, 0.72, 0.36],
+        };
+        let col = if p.parking { [0.42, 0.42, 0.44] } else if p.building.is_some() { base } else { base.map(|v| v * 0.75 + 0.1) };
+        fill(&mut c, &p.poly, col);
+    }
+    for sv in &g.services {
+        fill(&mut c, &sv.corners, [0.80, 0.30, 0.28]);
+    }
+    for (k, sg) in g.net.segs.iter().enumerate() {
+        let col = match sg.way {
+            era_world::net::Way::Rail => [0.30, 0.24, 0.20],
+            _ if sg.tram => [0.78, 0.55, 0.45],
+            w if w.lanes() >= 2 => [0.72, 0.72, 0.70],
+            _ => [0.58, 0.56, 0.52],
+        };
+        let bz = g.net.bez(k);
+        let steps = (length(&bz) / (0.5 * s)).ceil().max(1.0) as usize;
+        for t in 0..=steps {
+            let p = eval(&bz, t as f32 / steps as f32);
+            let (i, j) = ((p[0] / s) as usize, (p[1] / s) as usize);
+            if i < n && j < n {
+                c[j * n + i] = col;
+            }
+        }
+    }
+    let mut px = vec![0u8; n * n * 4];
+    for j in 0..n {
+        for i in 0..n {
+            let dim = if g.owns(at(i, j)) { 1.0 } else { 0.55 };
+            let o = (j * n + i) * 4;
+            for q in 0..3 {
+                px[o + q] = (c[j * n + i][q].clamp(0.0, 1.0) * dim * 255.0) as u8;
+            }
+            px[o + 3] = 255;
+        }
+    }
+    px
+}
+
 /// A one-pixel line on the minimap, clipped to it.
 fn draw_line(px: &mut [u8], a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
     let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 4000);
@@ -636,6 +721,9 @@ pub struct EraCity {
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
+    /// The overlay shown over the free world (O cycles), and what it was drawn for.
+    free_overlay: Overlay,
+    free_overlay_key: Option<(Overlay, u32, u64)>,
     /// The sewer or levee tool.
     free_line: Option<free_ui::FreeAct>,
     /// The parking tool: click a plot to make it a lot.
@@ -821,6 +909,8 @@ impl INode3D for EraCity {
             free_raised: false,
             free_dozer: false,
             free_tram: false,
+            free_overlay: Overlay::None,
+            free_overlay_key: None,
             free_line: None,
             free_parking: false,
             free_pts: Vec::new(),
@@ -1924,6 +2014,7 @@ impl EraCity {
     #[func]
     pub fn set_overlay(&mut self, index: i32) {
         self.overlay = Overlay::from_index(index);
+        self.free_overlay = self.overlay;
         for (k, b) in self.overlay_buttons.iter_mut().enumerate() {
             b.set_pressed_no_signal(k as i32 == index);
         }
@@ -2634,13 +2725,22 @@ impl EraCity {
 
     /// Redraw the minimap: the town when it changes, the view outline always.
     fn update_minimap(&mut self) {
-        let key = (
-            self.world.month * STEPS_PER_MONTH + self.world.substep,
-            self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.building.is_some()).count() + 10_000 * self.world.land_bought as usize,
-        );
-        if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
-            self.minimap_key = Some(key);
-            self.minimap_base = minimap_pixels(&self.world);
+        if let Some(g) = self.free.as_ref() {
+            // The free world: redrawn monthly and when the town changes.
+            let key = (g.month + 1_000_000, g.plots.len() + 1000 * g.net.segs.len() + 100_000 * g.land.bought as usize + 7 * g.services.len());
+            if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
+                self.minimap_key = Some(key);
+                self.minimap_base = free_minimap_pixels(g);
+            }
+        } else {
+            let key = (
+                self.world.month * STEPS_PER_MONTH + self.world.substep,
+                self.world.tiles.iter().filter(|t| t.kind != Kind::Empty || t.building.is_some()).count() + 10_000 * self.world.land_bought as usize,
+            );
+            if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
+                self.minimap_key = Some(key);
+                self.minimap_base = minimap_pixels(&self.world);
+            }
         }
         let mut px = self.minimap_base.clone();
         let s = MINIMAP_PX as f32 / W as f32;
@@ -3649,11 +3749,29 @@ impl EraCity {
             }
             self.free_plots_key = Some(pk);
         }
+        // The overlay's layer, redrawn monthly and when it changes.
+        let ok = (self.free_overlay, self.free.as_ref().unwrap().month, pk);
+        if self.free_overlay_key != Some(ok) {
+            self.free_overlay_key = Some(ok);
+            let mesh = to_array_mesh(&era_art::freeoverlay::mesh(self.free.as_ref().unwrap(), self.free_overlay));
+            if self.base().try_get_node_as::<MeshInstance3D>("FreeOverlay").is_none() {
+                let mut n = MeshInstance3D::new_alloc();
+                n.set_name("FreeOverlay");
+                if let Some(m) = self.unowned_node.as_ref().and_then(|u| u.get_material_override()) {
+                    n.set_material_override(&m);
+                }
+                n.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                self.base_mut().add_child(&n);
+            }
+            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeOverlay") {
+                n.set_mesh(&mesh);
+            }
+        }
         let Some(game) = self.free.as_ref() else { return };
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
-        let mut town = era_art::freetown::buildings(game, self.clock);
+        let mut town = era_art::freetown::buildings(game, self.clock, self.free_overlay);
         town.extend(era_art::freetown::services(game));
         for inst in self.free_trees.iter().chain(moving.iter()).chain(town.iter()) {
             let (s, c) = inst.yaw.sin_cos();
@@ -3836,6 +3954,20 @@ impl EraCity {
             }
             match k.get_keycode() {
                 Key::R => self.free_raised = !self.free_raised,
+                Key::O => {
+                    // Cycle the overlays (shift: back), off between.
+                    let list = Overlay::LIST;
+                    let now = list.iter().position(|o| o.0 == self.free_overlay);
+                    let n = list.len() as i32 + 1;
+                    let cur = now.map(|i| i as i32 + 1).unwrap_or(0);
+                    let next = (cur + if k.is_shift_pressed() { n - 1 } else { 1 }) % n;
+                    self.free_overlay = if next == 0 { Overlay::None } else { list[(next - 1) as usize].0 };
+                    let msg = match list.iter().find(|o| o.0 == self.free_overlay) {
+                        Some(o) => format!("Overlay: {} ({})", o.2, self.free_overlay.legend()),
+                        None => "Overlay off".to_string(),
+                    };
+                    self.show_toast(&msg);
+                }
                 Key::B => {
                     use era_world::services::Service;
                     let all = Service::ALL;
@@ -4412,6 +4544,10 @@ impl EraCity {
         if let Some(side) = self.side.as_mut() {
             side.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
         }
+        let bar = match self.free.is_some() {
+            true => self.free_bar.as_ref().map(|b| b.get_size().y).unwrap_or(bar),
+            false => bar,
+        };
         if let Some(m) = self.minimap_panel.as_mut() {
             m.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
             m.set_offset(godot::builtin::Side::TOP, -(bar + 6.0 + MINIMAP_PX as f32 + 16.0));

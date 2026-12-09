@@ -96,9 +96,10 @@ impl EraCity {
 
     /// Show the free world's HUD in place of the tile game's.
     pub(crate) fn free_ui_mode(&mut self) {
-        for p in [self.side.as_mut(), self.bottom_bar.as_mut(), self.minimap_panel.as_mut()].into_iter().flatten() {
+        for p in [self.side.as_mut(), self.bottom_bar.as_mut()].into_iter().flatten() {
             p.set_visible(false);
         }
+        // (The minimap stays: it draws the free world.)
         if let Some(b) = self.free_bar.as_mut() {
             b.set_visible(true);
         }

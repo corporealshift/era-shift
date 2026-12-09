@@ -93,7 +93,7 @@ fn model_box(m: Model) -> [f32; 5] {
 /// Every building, standing on its plot and facing its road: glowing and
 /// smoking while it burns, scorched after, a smouldering shell when it
 /// burns out (`time` in seconds, for the flicker and the smoke).
-pub fn buildings(g: &Game, time: f32) -> Vec<Instance> {
+pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay) -> Vec<Instance> {
     let year = g.year();
     let mut out = Vec::new();
     for (k, p) in g.plots.iter().enumerate() {
@@ -129,6 +129,7 @@ pub fn buildings(g: &Game, time: f32) -> Vec<Instance> {
         } else if b.abandoned && !b.ruin {
             inst.scale[1] *= 0.92;
         }
+        inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
         let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
         out.push(inst);
         // A fire: flames from the roof and windows, a column of black

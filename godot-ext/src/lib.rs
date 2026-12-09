@@ -477,6 +477,13 @@ pub struct EraCity {
     slot: Option<era_world::saves::Slot>,
     saved_month: Option<u32>,
     autosave_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    /// Builds that Ctrl+Z can take back, newest last; the town as a click
+    /// (or a drag of zoning) found it, and what the tool was; the Undo
+    /// button, and when it was last brought up to date.
+    undo: Vec<era_world::undo::UndoStep>,
+    undo_mark: Option<(era_world::undo::Mark, String)>,
+    undo_button: Option<Gd<Button>>,
+    undo_t: f32,
     /// --saves-run: the frame and the failures so far; --saves-shots DIR.
     saves_run: Option<(u32, u32)>,
     saves_shots: Option<std::path::PathBuf>,
@@ -623,6 +630,10 @@ impl INode3D for EraCity {
             slot: None,
             saved_month: None,
             autosave_job: None,
+            undo: Vec::new(),
+            undo_mark: None,
+            undo_button: None,
+            undo_t: 0.0,
             saves_run: None,
             saves_shots: None,
             shot: None,
@@ -865,8 +876,20 @@ impl INode3D for EraCity {
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         // The menu, the controls sheet and the start-over box hold the keys.
         let boxed = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open();
-        if !boxed && self.free_input(&event) {
-            return;
+        if !boxed {
+            // A click that builds can be undone: the town as it found it.
+            let press = event.clone().try_cast::<InputEventMouseButton>().is_ok_and(|mb| mb.is_pressed() && mb.get_button_index() == MouseButton::LEFT);
+            if press && self.undo_mark.is_none() {
+                let what = self.tool_label();
+                self.undo_mark = self.free.as_ref().map(|g| (g.undo_mark(), what));
+            }
+            let used = self.free_input(&event);
+            if self.undo_mark.is_some() && !self.free_painting {
+                self.undo_commit();
+            }
+            if used {
+                return;
+            }
         }
         if let Ok(k) = event.clone().try_cast::<InputEventKey>() {
             if k.is_pressed() && !k.is_echo() {
@@ -930,6 +953,9 @@ impl EraCity {
         if let Some(g) = self.free.as_mut() {
             g.accept_offer();
         }
+        // An offer can lay ways; builds before it can't be taken back
+        // around them.
+        self.undo.clear();
     }
 
     #[func]
@@ -1024,6 +1050,8 @@ impl EraCity {
         }
         self.slot = None;
         self.saved_month = None;
+        self.undo.clear();
+        self.undo_mark = None;
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
         self.ui_era = ui_era(g.year());
         self.free = Some(g);
@@ -1219,7 +1247,11 @@ impl EraCity {
             42 => self.push_key(Key::X),
             44 => self.free_click(pt(5.0, 0.0), false),
             46 => self.free_seen.push(seen),
-            48 => {
+            48 => self.push_key_mod(Key::Z, true),
+            50 => self.free_seen.push(seen),
+            52 => self.push_key_mod(Key::Z, true),
+            54 => self.free_seen.push(seen),
+            56 => {
                 let s = &self.free_seen;
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
@@ -1228,6 +1260,8 @@ impl EraCity {
                     ("shift-click zoned the rest of that side", s[4].2 > s[3].2 + 3),
                     ("a police station beside it", s[5].3 == 1 && s[5].1 < s[4].1),
                     ("bulldozed the first, and its zoned plots went", s[6].0 == s[5].0 - 1 && s[6].1 > s[5].1 && s[6].2 < s[5].2),
+                    ("Ctrl+Z took the bulldozing back (the street, its zoning, the salvage)", s[7].0 == s[5].0 && s[7].2 == s[5].2 && (s[7].1 - s[5].1).abs() < 0.5),
+                    ("Ctrl+Z again took the police station back, refunded", s[8].3 == 0 && (s[8].1 - s[4].1).abs() < 0.5),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -1402,12 +1436,16 @@ impl EraCity {
         col.add_child(&label("Tab hides this panel, H the whole HUD, F2 the keys", 11));
         let mut files = HBoxContainer::new_alloc();
         let mut money_row = HBoxContainer::new_alloc();
-        for (k, (text, method)) in [("Save  F5", "save_game"), ("Saves  F9", "load_game"), ("Reports  F1", "toggle_reports"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")].into_iter().enumerate() {
+        for (k, (text, method)) in [("Save  F5", "save_game"), ("Saves  F9", "load_game"), ("Undo  Ctrl+Z", "undo_last"), ("Reports  F1", "toggle_reports"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")].into_iter().enumerate() {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.add_theme_font_size_override("font_size", 13);
             b.set_focus_mode(godot::classes::control::FocusMode::NONE);
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            if method == "undo_last" {
+                b.set_disabled(true);
+                self.undo_button = Some(b.clone());
+            }
             if k < 3 { files.add_child(&b) } else { money_row.add_child(&b) }
         }
         col.add_child(&files);
@@ -1736,6 +1774,7 @@ impl EraCity {
     /// Follow button presses made with the mouse.
     fn poll_ui(&mut self) {
         self.poll_free_ui();
+        self.poll_undo_button();
         for (head, content, title) in self.sections.iter_mut() {
             let open = head.is_pressed();
             if content.is_visible() != open {
@@ -1889,6 +1928,16 @@ impl EraCity {
             return;
         }
         self.acc -= 3.0;
+        // A zoning drag still under way ends here, so the month's growth
+        // isn't counted as part of it.
+        if self.undo_mark.is_some() {
+            self.undo_commit();
+            if let Some(g) = self.free.as_ref() {
+                let what = self.tool_label();
+                self.undo_mark = self.free_painting.then(|| (g.undo_mark(), what));
+            }
+        }
+        let Some(g) = self.free.as_mut() else { return };
         let era_before = ui_era(g.year());
         self.free_last_month = Some(g.month_tick());
         let g = self.free.as_ref().unwrap();

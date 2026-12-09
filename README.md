@@ -90,8 +90,9 @@ line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 | **Enter / Backspace** | Accept or decline an offer. |
 | **F1** | Reports: the report card, the budget by line, people, services, and the town decade by decade. |
 | **F5 F9 F12** | Save, the Saves window, photo (to `~/Pictures/era-shift`). |
+| **Ctrl+Z** | Undo the last build, up to twenty of them and up to six months back: its cost comes back, and what it cleared comes back as it was; the town's growth since is left alone. |
 | **F8 / Shift+F8** | Sound, music. **Shift+K**: day and night, or always day. |
-| **Mouse** | Right drag orbits, middle drag pans, wheel zooms; arrows pan, Home resets. The minimap: click or drag to look there. **Tab** hides the side panel, **H** the whole HUD, **F2** shows the keys. |
+| **Mouse** | Right drag orbits, middle drag pans, wheel zooms; arrows pan, Home resets. **,** and **.** turn; the mouse at the window's edge scrolls. The minimap: click or drag to look there. **Tab** hides the side panel, **H** the whole HUD, **F2** shows the keys. |
 
 ## Land and money
 

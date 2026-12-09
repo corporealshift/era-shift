@@ -107,6 +107,66 @@ impl EraCity {
 
     /// Follow the free toolbar (clicked) and keep it showing the tool and
     /// speed chosen by keys.
+    /// What the tool in hand builds, for the Undo button and its message.
+    pub(crate) fn tool_label(&self) -> String {
+        if let Some(s) = self.free_service {
+            return s.name().to_string();
+        }
+        if let Some(z) = self.free_zone {
+            return match z {
+                Some(z) => format!("{} zoning", z.name()),
+                None => "unzoning".into(),
+            };
+        }
+        match self.free_line {
+            Some(FreeAct::Sewer) => return "the sewer".into(),
+            Some(FreeAct::Levee) => return "the levee".into(),
+            Some(FreeAct::Land) => return "buying land".into(),
+            Some(FreeAct::Pave) => return "paving".into(),
+            _ => {}
+        }
+        if self.free_parking {
+            "the parking lot".into()
+        } else if self.free_tram {
+            "the streetcar track".into()
+        } else if self.free_dozer {
+            "bulldozing".into()
+        } else {
+            format!("the {}{}", if self.free_raised { "raised " } else { "" }, self.free_way.name().to_lowercase())
+        }
+    }
+
+    /// Keep the click (or drag) that just ended, if it built anything.
+    pub(crate) fn undo_commit(&mut self) {
+        let Some((m, what)) = self.undo_mark.take() else { return };
+        let Some(step) = self.free.as_ref().and_then(|g| g.undo_step(m, &what)) else { return };
+        self.undo.push(step);
+        if self.undo.len() > era_world::undo::UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.undo_t = 0.0;
+    }
+
+    /// The Undo button: what it would take back, a few times a second.
+    pub(crate) fn poll_undo_button(&mut self) {
+        self.undo_t -= 0.016;
+        if self.undo_t > 0.0 {
+            return;
+        }
+        self.undo_t = 0.4;
+        let ready = match (self.free.as_ref(), self.undo.last()) {
+            (Some(g), Some(s)) if g.undo_ready(s) => Some(s.what.clone()),
+            _ => None,
+        };
+        if let Some(b) = self.undo_button.as_mut() {
+            b.set_disabled(ready.is_none());
+            b.set_tooltip_text(&match ready {
+                Some(w) => format!("Undo {w}"),
+                None => format!("Nothing to undo (builds can be undone for {} months)", era_world::undo::UNDO_MONTHS),
+            });
+        }
+    }
+
     pub(crate) fn poll_free_ui(&mut self) {
         let pressed = self.free_buttons.iter().position(|(b, _)| b.is_pressed());
         if pressed.is_some() && pressed != self.free_button_last {
@@ -184,6 +244,10 @@ impl EraCity {
     /// The money and file keys; the rest go on to `key`.
     pub(crate) fn free_swallow(&mut self, k: &Gd<InputEventKey>) -> bool {
         let key = k.get_keycode();
+        if key == Key::Z && k.is_ctrl_pressed() {
+            self.undo_last();
+            return true;
+        }
         if key == Key::F5 {
             self.quick_save();
             return true;
@@ -223,5 +287,37 @@ impl EraCity {
             return true;
         }
         false
+    }
+}
+
+#[godot_api(secondary)]
+impl EraCity {
+    /// Ctrl+Z / the Undo button: take back the last build.
+    #[func]
+    pub fn undo_last(&mut self) {
+        let Some(step) = self.undo.pop() else {
+            self.synth.play(sound::Sfx::Denied);
+            self.show_toast(&format!("Nothing to undo (builds can be undone for {} months)", era_world::undo::UNDO_MONTHS));
+            return;
+        };
+        let Some(g) = self.free.as_mut() else { return };
+        match g.undo(step) {
+            Ok(msg) => {
+                self.synth.play(sound::Sfx::Cash);
+                self.free_drawn = None;
+                self.free_plots_key = None;
+                self.free_overlay_key = None;
+                self.minimap_key = None;
+                self.free_pts.clear();
+                self.show_toast(&msg);
+            }
+            Err(e) => {
+                // Older builds are older still.
+                self.undo.clear();
+                self.synth.play(sound::Sfx::Denied);
+                self.show_toast(&e);
+            }
+        }
+        self.undo_t = 0.0;
     }
 }

@@ -6,22 +6,24 @@ use godot::classes::{CheckButton, HSlider, LineEdit};
 
 /// The controls sheet (F2).
 const HELP: &str = "\
-BUILD (drag; shift: bend)                    VIEW
-1 Lane  2 Street  3 Avenue  4 Boulevard      Right drag: orbit    Middle drag / arrows: pan
+BUILD (click, then click to end;             VIEW
+  shift-click puts a bend in)                Right drag: orbit    Middle drag / arrows: pan
+1 Lane  2 Street  3 Avenue  4 Boulevard      , / .: turn    Mouse at the edge: scroll
 5 Expressway  6 Railway   R raised           Wheel: zoom    Home: reset
-                                             H: the HUD    Minimap: click to look there
-ZONE (click a plot; drag to paint;           O / Shift+O: next / last overlay
-  shift-click: a whole side of the street)
-7 Homes  8 Shops  9 Mills  0 Farms           TIME AND MONEY
-U Unzone  P Parking (motor age)              Space: pause    [ 1x    ] 3x
-                                             F6 / F7: tax down / up
-SERVICES                                     F3 / F4: the services' budget
-B: the next service; click beside a road     F10 / F11: sell / repay a bond
-(again on one: bring it up to date)          F1: reports    F8: sound  Shift F8: music
-                                             F5: save    F9: saves   F12: photo
-LINES AND LAND                               Enter / Backspace: accept / decline an offer
-T Streetcar  Y Sewer  L Levee
-K Buy land (a whole square)  J Pave a street
+                                             Tab: the side panel    H: the whole HUD
+ZONE (click a plot; drag to paint;           Minimap: click to look there
+  shift-click: a whole side of the street)   O / Shift+O: next / last overlay
+7 Homes  8 Shops  9 Mills  0 Farms
+U Unzone  P Parking (motor age)              TIME AND MONEY
+                                             Space: pause    [ 1x    ] 3x
+SERVICES                                     F6 / F7: tax down / up
+B: the next service; click beside a road     F3 / F4: the services' budget
+(again on one: bring it up to date)          F10 / F11: sell / repay a bond
+                                             F1: reports    F8: sound  Shift F8: music
+LINES AND LAND                               F5: save    F9: saves   F12: photo
+T Streetcar  Y Sewer  L Levee                Ctrl+Z: undo the last build (six months)
+K Buy land (a whole square)                  Enter / Backspace: accept / decline an offer
+J Pave a street
 X Bulldoze (the town's own land only)        Shift+K: day and night (or always day)
                                              Esc: menu    F2: this sheet";
 

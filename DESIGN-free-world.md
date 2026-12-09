@@ -78,7 +78,10 @@ short report.
 - **E. Everything else ported.** Water, sewers, floods and levees, fire
   and crime, farms, streetcars and depots, the railway and its stations,
   events and offers, overlays, the minimap, the timeline.
-- **F. Finish.** The demo town and tutorial rebuilt on the new world,
+- **F. Finish.** First, the tile game's toolbar icons (redrawn for the
+  free world's tools, new ones for raised, levee, buy land, pave and
+  parking) and its demand meters for homes, shops and mills (Kyle, 9 Dec
+  2026). Then the demo town and tutorial rebuilt on the new world,
   walkers, undo, saves, performance, then balance (a full run from 1885
   to 2020 that buys land as it grows, and fixes for what it shows), and
   the open bugs: the toolbar running off the screen at 1600 px wide, and

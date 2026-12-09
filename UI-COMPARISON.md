@@ -12,9 +12,9 @@ Done, on master: 1 saves (1f0f06e), 2 undo (6e0d7ef), 3 icons and 4 the
 demand meter (a3cb52b), 5 locked tools and 6 the cursor's preview
 (ccafc71), 7 Widen (67d596c), 9 the top bar, 10 the Town box and the
 tool-pick click of 11 (35b7778), 13 the controls sheet (6e0d7ef).
+The building-finished chime of 11 (1972a58), and 12 shop-sign lettering
+(7f7ec97) and walkers (a39eb02).
 Waiting on Kyle: 8 College and Port (question D), and questions A to C.
-Later in milestone F, as planned: the building-finished chime (11),
-shop signs and walkers (12).
 
 ## Missing: to bring over
 

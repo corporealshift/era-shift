@@ -78,7 +78,14 @@ short report.
 - **E. Everything else ported.** Water, sewers, floods and levees, fire
   and crime, farms, streetcars and depots, the railway and its stations,
   events and offers, overlays, the minimap, the timeline.
-- **F. Finish.** First, the tile game's toolbar icons (redrawn for the
+- **F. Finish.** First, a full comparison of the two UIs: the tile
+  game's (last on master before the merge) against the free world's,
+  every panel, button, key, readout, window, sound and message, listed
+  with what the free world has, lacks or does differently, and every
+  missing feature brought over (Kyle, 9 Dec 2026). The list goes to Kyle
+  before the work starts; anything that no longer makes sense in the free
+  world is put to him as a question rather than dropped. Known so far: the
+  tile game's toolbar icons (redrawn for the
   free world's tools, new ones for raised, levee, buy land, pave and
   parking) and its demand meters for homes, shops and mills (Kyle, 9 Dec
   2026). Then the tutorial rebuilt on the new world (done; no demo

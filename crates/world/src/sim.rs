@@ -1420,7 +1420,9 @@ mod tests {
             last = g.month_tick();
         }
         assert!(last.pop > 60, "{last:?}");
-        assert!(last.employed > 20 && last.employed <= last.pop, "{last:?}");
+        // (The mills across the street need a depot since step 2: the work
+        // here is the shops and the police station.)
+        assert!(last.employed > 12 && last.employed <= last.pop, "{last:?}");
         assert!(last.avg_commute > 0.0 && last.avg_commute < COMMUTE_BUDGET);
         assert!(g.plots.iter().filter(|p| p.street == lone_street).all(|p| p.building.is_none()));
         assert!(g.plots.iter().any(|p| p.building.is_some_and(|b| b.level >= 2)), "some rise a level");

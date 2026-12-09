@@ -82,7 +82,7 @@ line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 | **7 8 9 0** | Zone homes, shops, mills, farms: click a plot, drag to paint, shift-click a whole side of the street. **U** unzones. **P** makes a plot a parking lot (motor age). |
 | **B** | The services, one after another: police, fire, school, park, hospital, railway depot, waterworks, sewage works, grain elevator, mall. Click beside a road on the town's land. The same tool on one of its own kind brings it up to date. |
 | **T Y L** | Streetcar track along a road (again: take it up), sewers under a road, a levee along a bank. |
-| **K J** | Buy land (a whole square next to the town's own), pave a street to the era's surface. |
+| **W J K** | Widen a road where it stands (lane to street, street to avenue from 1900, avenue to boulevard from 1910: the new way's price less a quarter back for the old, and it clears what the wider bed runs over), pave a street to the era's surface, buy land (a whole square next to the town's own). |
 | **X** | Bulldoze (on the town's own land; the county keeps the way in and the railway). |
 | **O** / **Shift+O** | Next / last overlay: access, condition, desirability, occupancy, traffic, crime, pollution, police, fire danger, schools, water, land value, wear, all services, fire cover, hospitals, parks, sewers. |
 | **Space [ ]** | Pause, 1x (a month in 4.5 s), 3x. |

@@ -243,6 +243,10 @@ impl EraCity {
                 Err(e) => godot_print!("[free] --save-free {path}: {e}"),
             }
         }
+        // --set-year Y: move a loaded town's calendar to January of Y.
+        if let Some(y) = arg("--set-year").and_then(|s| s.parse::<i32>().ok()) {
+            map.year_set(y);
+        }
         if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
             map.month = map.month / 12 * 12 + m.clamp(1, 12) - 1;
         }

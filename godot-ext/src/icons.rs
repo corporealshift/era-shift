@@ -147,6 +147,7 @@ pub const HOMES: usize = 4;
 pub const MILLS: usize = 5;
 pub const SHOPS: usize = 6;
 pub const BULLDOZE: usize = 7;
+pub const WIDEN: usize = 8;
 pub const PARKING: usize = 9;
 pub const POLICE: usize = 11;
 pub const FIRE: usize = 12;

@@ -23,7 +23,7 @@ B: the next service; click beside a road     F3 / F4: the services' budget
 LINES AND LAND                               F5: save    F9: saves   F12: photo
 T Streetcar  Y Sewer  L Levee                Ctrl+Z: undo the last build (six months)
 K Buy land (a whole square)                  Enter / Backspace: accept / decline an offer
-J Pave a street
+J Pave a street  W Widen a road
 X Bulldoze (the town's own land only)        Shift+K: day and night (or always day)
                                              Esc: menu    F2: this sheet";
 

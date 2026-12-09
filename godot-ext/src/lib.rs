@@ -769,6 +769,23 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--dozer") {
             self.free_dozer = true;
         }
+        // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B).
+        if let Some(k) = arg("--key") {
+            let key = match k.to_uppercase().as_str() {
+                "W" => Some(Key::W),
+                "J" => Some(Key::J),
+                "K" => Some(Key::K),
+                "Y" => Some(Key::Y),
+                "L" => Some(Key::L),
+                "T" => Some(Key::T),
+                "P" => Some(Key::P),
+                "B" => Some(Key::B),
+                _ => None,
+            };
+            if let Some(key) = key {
+                self.push_key(key);
+            }
+        }
         if let Some(w) = arg("--tool-way").and_then(|n| n.parse::<usize>().ok()).and_then(|n| era_world::net::Way::ALL.get(n.wrapping_sub(1)).copied()) {
             self.free_way = w;
         }
@@ -2451,11 +2468,12 @@ impl EraCity {
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
-                Key::Y | Key::L | Key::K | Key::J => {
+                Key::Y | Key::L | Key::K | Key::J | Key::W => {
                     let act = match k.get_keycode() {
                         Key::Y => free_ui::FreeAct::Sewer,
                         Key::L => free_ui::FreeAct::Levee,
                         Key::J => free_ui::FreeAct::Pave,
+                        Key::W => free_ui::FreeAct::Widen,
                         _ => free_ui::FreeAct::Land,
                     };
                     self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
@@ -2554,6 +2572,20 @@ impl EraCity {
                 Some(free_ui::FreeAct::Sewer) => {
                     match self.free.as_mut().map(|g| g.lay_sewer(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
+                Some(free_ui::FreeAct::Widen) => {
+                    match self.free.as_mut().map(|g| g.widen(p)) {
+                        Some(Ok((to, cost))) => {
+                            self.synth.play(sound::Sfx::Build);
+                            self.show_toast(&format!("Widened to {} {}, ${cost:.0}", if to == era_world::net::Way::Avenue { "an" } else { "a" }, to.name().to_lowercase()));
+                        }
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
                             self.show_toast(&why);
@@ -2749,6 +2781,18 @@ impl EraCity {
                         None => String::new(),
                     };
                     format!("Buy land (K): {what}{left}")
+                } else if self.free_line == Some(free_ui::FreeAct::Widen) {
+                    let what = match g.plan_widen(p) {
+                        Ok(w) => {
+                            let mut t = format!("{} to {}, ${:.0}, ${:.0} a month more", w.from.name(), w.to.name().to_lowercase(), w.cost, w.upkeep);
+                            if let Some(l) = w.loss.text() {
+                                t += &format!("\n{l}");
+                            }
+                            t
+                        }
+                        Err(why) => why,
+                    };
+                    format!("Widen (W): {what}")
                 } else if self.free_line == Some(free_ui::FreeAct::Pave) {
                     let what = match g.plan_pave(p) {
                         Ok((_, surf, cost)) => format!("{} for ${cost:.0}", era_world::modern::SURFACE_NAMES[surf as usize]),

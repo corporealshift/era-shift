@@ -315,6 +315,14 @@ impl EraCity {
             Act::Quit => {
                 if let Some(g) = self.free.as_ref() {
                     godot_print!("[play-video] {} at {}: {} people, ${:.0}", era_world::finance::month_name(g.month), f, g.population(), g.money);
+                    // --video-save FILE: the town it ends with, for screenshots.
+                    let args: Vec<String> = std::env::args().collect();
+                    if let Some(path) = args.iter().position(|a| a == "--video-save").and_then(|i| args.get(i + 1)) {
+                        match std::fs::write(path, g.encode()) {
+                            Ok(()) => godot_print!("[play-video] saved to {path}"),
+                            Err(e) => godot_print!("[play-video] --video-save {path}: {e}"),
+                        }
+                    }
                 }
                 self.base().get_tree().quit();
                 false

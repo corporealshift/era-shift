@@ -59,6 +59,12 @@ pub enum BKind {
     Mill,
     Factory,
     Farmstead,
+    /// The later eras' denser buildings (the tile game's density.rs).
+    Apartment,
+    Townhouse,
+    Garden,
+    Tower,
+    Office,
 }
 
 impl BKind {
@@ -68,6 +74,39 @@ impl BKind {
             BKind::Shop | BKind::Store => Zone::Com,
             BKind::Mill | BKind::Factory => Zone::Ind,
             BKind::Farmstead => Zone::Farm,
+            BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower => Zone::Res,
+            BKind::Office => Zone::Com,
+        }
+    }
+
+    /// The era whose style it is built in (0 rail, 1 motor, 2 postwar,
+    /// 3 modern).
+    pub fn era_rank(self) -> u8 {
+        match self {
+            BKind::Detached | BKind::Apartment | BKind::Factory | BKind::Store | BKind::Townhouse => 1,
+            BKind::Garden => 2,
+            BKind::Tower | BKind::Office => 3,
+            _ => 0,
+        }
+    }
+
+    /// Kinds that stand on a block (two plots merged).
+    pub fn big(self) -> bool {
+        matches!(self, BKind::Tower | BKind::Office)
+    }
+
+    /// The later eras' kinds (they don't merge further).
+    pub fn later(self) -> bool {
+        matches!(self, BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower | BKind::Office)
+    }
+
+    /// How much it crowds its neighbours' land.
+    pub fn crowding(self) -> f32 {
+        match self {
+            BKind::Tenement | BKind::Apartment | BKind::Garden => 1.0,
+            BKind::Tower => 1.5,
+            BKind::Rowhouse | BKind::Townhouse => 0.3,
+            _ => 0.0,
         }
     }
 }
@@ -106,6 +145,12 @@ pub struct Building {
     /// and the months they took to come.
     #[serde(default)]
     pub crew: Option<(u32, u8)>,
+    /// The decade-style it was built (or last restyled) in.
+    #[serde(default)]
+    pub style: u8,
+    /// A streetcar-suburb house: roomier than a cottage, never replaced.
+    #[serde(default)]
+    pub suburb: bool,
 }
 
 fn one() -> f32 {
@@ -124,6 +169,11 @@ impl BKind {
             BKind::Mill => 40,
             BKind::Factory => 50,
             BKind::Farmstead => 8,
+            BKind::Apartment => 28,
+            BKind::Townhouse => 20,
+            BKind::Garden => 44,
+            BKind::Tower => 160,
+            BKind::Office => 120,
         }
     }
     pub fn name(self) -> &'static str {
@@ -137,6 +187,11 @@ impl BKind {
             BKind::Mill => "Mill",
             BKind::Factory => "Factory",
             BKind::Farmstead => "Farm",
+            BKind::Apartment => "Apartment block",
+            BKind::Townhouse => "Townhouses",
+            BKind::Garden => "Garden apartments",
+            BKind::Tower => "Apartment tower",
+            BKind::Office => "Office building",
         }
     }
     /// What it's called merged across two plots.
@@ -151,6 +206,11 @@ impl BKind {
             BKind::Cottage => "Villa",
             BKind::Detached => "Estate house",
             BKind::Farmstead => "Farm",
+            BKind::Apartment => "Apartment court",
+            BKind::Townhouse => "Townhouse row",
+            BKind::Garden => "Garden court",
+            BKind::Tower => "Apartment tower",
+            BKind::Office => "Office tower",
         }
     }
     /// Houses that grow by wealth into villas rather than by density.
@@ -165,13 +225,17 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None }
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false }
     }
     /// Room at its level (merged: a villa holds 1.3 houses, others two
     /// plots' worth and a quarter more).
     pub fn level_cap(&self) -> u16 {
         let c = self.kind.capacity() as f32 * [1.0, 1.3, 1.6][(self.level.clamp(1, 3) - 1) as usize];
-        let c = if self.wide > 1 && self.kind.wealthy() {
+        let c = if self.kind.big() {
+            c // the block's capacity is the tower's own
+        } else if self.suburb {
+            c * crate::sim::SUBURB_CAP as f32 / self.kind.capacity() as f32
+        } else if self.wide > 1 && self.kind.wealthy() {
             c * 1.3
         } else if self.wide > 1 {
             c * 2.0 * 1.25

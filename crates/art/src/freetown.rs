@@ -36,6 +36,19 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     }
     let v = b.variant % BUILDING_VARIANTS;
     let l = b.level.clamp(1, 3);
+    // The later eras' kinds, in the style they went up in.
+    let k3 = b.variant % crate::models::LATER_VARIANTS;
+    let high = b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1);
+    let long = b.wide > 1;
+    match b.kind {
+        BKind::Apartment => return Some(Model::Apartment(v, l)),
+        BKind::Townhouse => return Some(Model::Townhouse(b.style.saturating_sub(1).min(crate::models::TOWNHOUSE_STYLES - 1), k3, l)),
+        BKind::Garden => return Some(Model::Block(if b.style >= 4 { 2 } else { 0 }, k3, l)),
+        BKind::Tower => return Some(Model::Tower(high, k3, if long { l + 3 } else { l })),
+        BKind::Office => return Some(Model::Office(high, k3, if long { l + 3 } else { l })),
+        BKind::Cottage if b.suburb => return Some(Model::Suburban(v, l)),
+        _ => {}
+    }
     if b.wide > 1 {
         let k = match b.kind {
             BKind::Shop => 0,
@@ -58,6 +71,7 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
         BKind::Mill => Model::Mill(b.variant % WORKS_VARIANTS, l),
         BKind::Factory => Model::Factory(b.variant % WORKS_VARIANTS, l),
         BKind::Farmstead => Model::Farmstead(crate::scene::farm_era(year), b.variant % 4),
+        BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower | BKind::Office => return None, // above
     })
 }
 

@@ -427,6 +427,7 @@ impl Game {
         let base = match b.kind {
             BKind::Tenement => 0.0010,
             BKind::Rowhouse => 0.00025,
+            BKind::Apartment => 0.0002,
             _ => 0.00005,
         };
         let y = self.year_f();

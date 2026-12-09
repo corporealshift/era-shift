@@ -21,6 +21,7 @@ mod settings;
 mod shots;
 mod sound;
 mod tutorial;
+mod video;
 use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
 use godot::classes::environment::{AmbientSource, BgMode, ToneMapper};
@@ -457,6 +458,8 @@ pub struct EraCity {
     menu_speed: u32,
     /// The tutorial.
     tut: tutorial::State,
+    /// --play-video: the scripted game being played.
+    video: Option<video::Video>,
     /// A game is under way (the menu offers Resume rather than Continue).
     in_game: bool,
     help_panel: Option<Gd<PanelContainer>>,
@@ -596,6 +599,7 @@ impl INode3D for EraCity {
             menu_speed: 1,
             in_game: false,
             tut: tutorial::State::default(),
+            video: None,
             help_panel: None,
             confirm_panel: None,
             confirm_label: None,
@@ -664,7 +668,7 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // Scripted runs (the selftest, screenshots, videos) save to a
         // throwaway folder, never over the player's town, and don't autosave.
-        const SCRIPTED: [&str; 7] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow", "--tutorial-run"];
+        const SCRIPTED: [&str; 8] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow", "--tutorial-run", "--play-video"];
         if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
             self.scripted = true;
             era_world::saves::redirect(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
@@ -749,7 +753,10 @@ impl INode3D for EraCity {
         // `--menu` and `--controls` show those (for screenshots).
         let direct = args.iter().any(|a| a.starts_with("--"));
         self.in_game = direct;
-        if !direct || args.iter().any(|a| a == "--menu") {
+        if args.iter().any(|a| a == "--play-video") {
+            self.video = Some(video::Video::new());
+        }
+        if !direct || args.iter().any(|a| a == "--menu" || a == "--play-video") {
             self.show_menu(false);
             self.toast_left = 0.0;
         }
@@ -772,6 +779,7 @@ impl INode3D for EraCity {
         self.free_autosave_step(dt);
         self.poll_ui();
         self.tutorial_step();
+        self.video_step();
         self.camera_keys(dt);
         self.tour_step(dt);
         self.place_camera(dt);

@@ -54,6 +54,11 @@ plays the tutorial through and checks each step comes up (with
 `--tutorial-shots DIR`, a picture of each); `--tutorial` starts it, and
 `--tutorial-step N` opens it at step N, for screenshots.
 
+`-- --play-video` plays a game from scratch as a careful player would (the
+menu, streets drawn one at a time, a depot, zoning by what the town wants,
+services as it grows, fourteen years at speed) and quits; record it with
+`godot --path godot --write-movie out.avi --fixed-fps 30 -- --play-video`.
+
 Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--overlay N`, `--reports N`, `--hour H` or `--night`, `--month M`,
 `--nohud`, `--shot FILE`, `--menu`, `--controls`, `--card`,

@@ -202,35 +202,8 @@ impl EraCity {
         }
     }
 
-    /// A spot beside the railway, on the town's land, where a depot would
-    /// stand on live track: the nearest such to `near`.
     fn depot_spot(&self, near: [f32; 2]) -> Option<[f32; 2]> {
-        let g = self.free.as_ref()?;
-        let r = &g.map.rail;
-        let mut spots = Vec::new();
-        for w in r.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(1e-3);
-            let n = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
-            for t in 0..(len as usize * 2) {
-                let f = t as f32 / (len * 2.0);
-                let p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-                for side in [-1.0, 1.0] {
-                    for off in [1.3, 1.8, 2.4] {
-                        let q = [p[0] + n[0] * side * off, p[1] + n[1] * side * off];
-                        if g.owns(q) {
-                            spots.push(q);
-                        }
-                    }
-                }
-            }
-        }
-        let d = |p: &[f32; 2]| (p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2);
-        spots.sort_by(|x, y| d(x).total_cmp(&d(y)));
-        spots.into_iter().take(400).find(|&q| {
-            let mut c = g.clone();
-            c.build_service(Service::Depot, q).is_ok() && !Rail::new(&c).depots(&c).is_empty()
-        })
+        depot_spot(self.free.as_ref()?, near)
     }
 
     /// Zone up to `n` plots of zone `z`, nearest `near` first (or farthest).
@@ -357,4 +330,34 @@ impl EraCity {
         self.tut.pending = true;
         self.start_from_menu(TUTORIAL_SEED);
     }
+}
+
+/// A spot beside the railway, on the town's land, where a depot would stand
+/// on live track: the nearest such to `near`.
+pub(crate) fn depot_spot(g: &Game, near: [f32; 2]) -> Option<[f32; 2]> {
+    let r = &g.map.rail;
+    let mut spots = Vec::new();
+    for w in r.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(1e-3);
+        let n = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+        for t in 0..(len as usize * 2) {
+            let f = t as f32 / (len * 2.0);
+            let p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+            for side in [-1.0, 1.0] {
+                for off in [1.3, 1.8, 2.4] {
+                    let q = [p[0] + n[0] * side * off, p[1] + n[1] * side * off];
+                    if g.owns(q) {
+                        spots.push(q);
+                    }
+                }
+            }
+        }
+    }
+    let d = |p: &[f32; 2]| (p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2);
+    spots.sort_by(|x, y| d(x).total_cmp(&d(y)));
+    spots.into_iter().take(400).find(|&q| {
+        let mut c = g.clone();
+        c.build_service(Service::Depot, q).is_ok() && !Rail::new(&c).depots(&c).is_empty()
+    })
 }

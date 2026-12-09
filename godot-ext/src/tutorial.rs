@@ -115,7 +115,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "Save it",
-        text: "Press F5 to save the town (F9 loads it, and Continue on the menu brings it back). The game also saves itself every five minutes of play.",
+        text: "Press F5 to save the town into a slot. F9 lists your saves, and Continue on the menu brings back the latest. The game also autosaves every five minutes of play, in separate slots that take turns.",
         tool: None,
         done: |_, s| s.saves > s.base_saves,
     },

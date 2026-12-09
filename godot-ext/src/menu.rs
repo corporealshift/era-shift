@@ -18,7 +18,7 @@ U Unzone  P Parking (motor age)              Space: pause    [ 1x    ] 3x
 SERVICES                                     F3 / F4: the services' budget
 B: the next service; click beside a road     F10 / F11: sell / repay a bond
 (again on one: bring it up to date)          F1: reports    F8: sound  Shift F8: music
-                                             F5: save    F9: load    F12: photo
+                                             F5: save    F9: saves   F12: photo
 LINES AND LAND                               Enter / Backspace: accept / decline an offer
 T Streetcar  Y Sewer  L Levee
 K Buy land (a whole square)  J Pave a street
@@ -49,7 +49,7 @@ impl EraCity {
         };
         let resume = big("Resume", "menu_resume");
         col.add_child(&resume);
-        let cont = big("Continue the saved town", "menu_continue");
+        let cont = big("Continue (the latest save)", "menu_continue");
         col.add_child(&cont);
         let mut row = HBoxContainer::new_alloc();
         let mut new = big("New town", "menu_new");
@@ -62,6 +62,7 @@ impl EraCity {
         row.add_child(&seed);
         col.add_child(&row);
         col.add_child(&big("Tutorial: your first town", "menu_tutorial"));
+        col.add_child(&big("Saves…  (F9)", "menu_saves"));
         col.add_child(&big("Controls  (F2)", "toggle_help"));
         // Sound and music: on or off, and how loud; kept between sessions.
         let st = self.settings;
@@ -125,29 +126,6 @@ impl EraCity {
         root.add_child(&help);
         self.help_panel = Some(help);
 
-        // "Start over?" box.
-        let mut confirm = PanelContainer::new_alloc();
-        centre(&mut confirm);
-        let mut ccol = VBoxContainer::new_alloc();
-        ccol.add_theme_constant_override("separation", 10);
-        let mut msg = label("", 17);
-        msg.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        msg.set_custom_minimum_size(Vector2::new(420.0, 0.0));
-        ccol.add_child(&msg);
-        let mut crow = HBoxContainer::new_alloc();
-        for (text, method) in [("Start the new town", "confirm_yes"), ("Keep playing", "confirm_no")] {
-            let mut b = Button::new_alloc();
-            b.set_text(text);
-            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
-            b.connect("pressed", &Callable::from_object_method(&me, method));
-            crow.add_child(&b);
-        }
-        ccol.add_child(&crow);
-        confirm.add_child(&ccol);
-        confirm.set_visible(false);
-        root.add_child(&confirm);
-        self.confirm_panel = Some(confirm);
-        self.confirm_label = Some(msg);
     }
 
     pub(crate) fn menu_open(&self) -> bool {
@@ -158,10 +136,6 @@ impl EraCity {
         self.help_panel.as_ref().is_some_and(|p| p.is_visible())
     }
 
-    pub(crate) fn confirm_open(&self) -> bool {
-        self.confirm_panel.as_ref().is_some_and(|p| p.is_visible())
-    }
-
     /// Show the main menu. `playing`: opened from a game in progress (Esc),
     /// so it offers Resume and pauses; at start it offers Continue.
     pub(crate) fn show_menu(&mut self, playing: bool) {
@@ -170,7 +144,7 @@ impl EraCity {
             self.set_speed(0);
         }
         self.in_game = playing;
-        let saved = free_ui::free_save_path().exists();
+        let saved = era_world::saves::newest().is_some();
         if let Some(b) = self.menu_resume_button.as_mut() {
             b.set_visible(playing);
         }
@@ -221,15 +195,8 @@ impl EraCity {
     /// would be lost.
     pub(crate) fn start_from_menu(&mut self, seed: i64) {
         self.hide_menu();
-        if self.in_game && self.free.as_ref().is_some_and(|g| g.population() > 0) {
-            self.confirm_seed = Some(seed);
-            if let Some(l) = self.confirm_label.as_mut() {
-                l.set_text("Start a new town? The one in play is lost unless it was saved (F5).");
-            }
-            if let Some(p) = self.confirm_panel.as_mut() {
-                p.set_visible(true);
-                p.reset_size();
-            }
+        if self.town_at_stake() {
+            self.ask(saves_ui::Pending::NewGame(seed));
         } else {
             self.start_game(seed);
         }
@@ -257,10 +224,15 @@ impl EraCity {
 
     #[func]
     pub fn menu_continue(&mut self) {
+        let Some(newest) = era_world::saves::newest() else { return };
         self.hide_menu();
-        self.end_tutorial();
-        self.free_load();
-        self.in_game = true;
+        self.load_from(newest.slot);
+    }
+
+    #[func]
+    pub fn menu_saves(&mut self) {
+        self.hide_menu();
+        self.show_saves(true);
     }
 
     #[func]
@@ -270,26 +242,6 @@ impl EraCity {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885)
         });
         self.start_from_menu(seed);
-    }
-
-    #[func]
-    pub fn confirm_yes(&mut self) {
-        if let Some(p) = self.confirm_panel.as_mut() {
-            p.set_visible(false);
-        }
-        if let Some(seed) = self.confirm_seed.take() {
-            self.start_game(seed);
-        }
-    }
-
-    #[func]
-    pub fn confirm_no(&mut self) {
-        if let Some(p) = self.confirm_panel.as_mut() {
-            p.set_visible(false);
-        }
-        self.confirm_seed = None;
-        self.tut.pending = false;
-        self.show_menu(self.in_game);
     }
 
     #[func]

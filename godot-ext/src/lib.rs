@@ -17,6 +17,7 @@ mod free_ui;
 mod menu;
 mod music;
 mod reports;
+mod saves_ui;
 mod settings;
 mod shots;
 mod sound;
@@ -465,8 +466,20 @@ pub struct EraCity {
     help_panel: Option<Gd<PanelContainer>>,
     confirm_panel: Option<Gd<PanelContainer>>,
     confirm_label: Option<Gd<Label>>,
-    /// The valley the start-over box would start.
-    confirm_seed: Option<i64>,
+    confirm_yes_button: Option<Gd<Button>>,
+    /// What the confirm box will do on yes.
+    confirm: Option<saves_ui::Pending>,
+    /// The Saves window (F9) and its rows.
+    saves_panel: Option<Gd<PanelContainer>>,
+    saves_rows: Option<Gd<VBoxContainer>>,
+    /// The slot F5 writes to (the one this town was saved to or loaded
+    /// from), and the month it was last saved, autosaves included.
+    slot: Option<era_world::saves::Slot>,
+    saved_month: Option<u32>,
+    autosave_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    /// --saves-run: the frame and the failures so far; --saves-shots DIR.
+    saves_run: Option<(u32, u32)>,
+    saves_shots: Option<std::path::PathBuf>,
     // screenshots: (frames left, path)
     shot: Option<(u32, String)>,
     /// Photo mode (F12): frames to wait with the HUD hidden, then the file.
@@ -603,7 +616,15 @@ impl INode3D for EraCity {
             help_panel: None,
             confirm_panel: None,
             confirm_label: None,
-            confirm_seed: None,
+            confirm_yes_button: None,
+            confirm: None,
+            saves_panel: None,
+            saves_rows: None,
+            slot: None,
+            saved_month: None,
+            autosave_job: None,
+            saves_run: None,
+            saves_shots: None,
             shot: None,
             photo: None,
             orbit: None,
@@ -668,7 +689,7 @@ impl INode3D for EraCity {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // Scripted runs (the selftest, screenshots, videos) save to a
         // throwaway folder, never over the player's town, and don't autosave.
-        const SCRIPTED: [&str; 8] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow", "--tutorial-run", "--play-video"];
+        const SCRIPTED: [&str; 9] = ["--load", "--shot", "--free-selftest", "--orbit", "--ways", "--grow", "--tutorial-run", "--play-video", "--saves-run"];
         if args.iter().any(|a| SCRIPTED.contains(&a.as_str())) {
             self.scripted = true;
             era_world::saves::redirect(std::env::temp_dir().join(format!("era-shift-scripted-{}", std::process::id())));
@@ -763,6 +784,10 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--controls") {
             self.toggle_help();
         }
+        if args.iter().any(|a| a == "--saves-run") {
+            self.saves_run = Some((0, 0));
+            self.saves_shots = arg("--saves-shots").map(std::path::PathBuf::from);
+        }
         if tutorial {
             self.begin_tutorial(arg("--tutorial-step").and_then(|s| s.parse::<usize>().ok()).map(|n| n.saturating_sub(1)).unwrap_or(0));
             if args.iter().any(|a| a == "--tutorial-run") {
@@ -776,9 +801,10 @@ impl INode3D for EraCity {
         let dt = (delta as f32).min(0.1);
         self.clock += dt;
         self.free_selftest_step();
-        self.free_autosave_step(dt);
+        self.autosave_step(dt);
         self.poll_ui();
         self.tutorial_step();
+        self.saves_run_step();
         self.video_step();
         self.camera_keys(dt);
         self.tour_step(dt);
@@ -838,7 +864,7 @@ impl INode3D for EraCity {
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         // The menu, the controls sheet and the start-over box hold the keys.
-        let boxed = self.menu_open() || self.help_open() || self.confirm_open();
+        let boxed = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open();
         if !boxed && self.free_input(&event) {
             return;
         }
@@ -971,16 +997,6 @@ impl EraCity {
     }
 
     #[func]
-    pub fn save_game(&mut self) {
-        self.free_save();
-    }
-
-    #[func]
-    pub fn load_game(&mut self) {
-        self.free_load();
-    }
-
-    #[func]
     pub fn toggle_reports(&mut self) {
         let on = !self.reports_open();
         self.show_reports(on);
@@ -1002,7 +1018,12 @@ impl EraCity {
 
 impl EraCity {
     /// Play `g`: forget what was drawn for the last town.
-    pub(crate) fn start_with(&mut self, g: Game) {
+    pub(crate) fn start_with(&mut self, mut g: Game) {
+        if g.town_id == 0 {
+            g.town_id = saves_ui::fresh_town_id(g.map.seed ^ g.month as u64);
+        }
+        self.slot = None;
+        self.saved_month = None;
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
         self.ui_era = ui_era(g.year());
         self.free = Some(g);
@@ -1381,7 +1402,7 @@ impl EraCity {
         col.add_child(&label("Tab hides this panel, H the whole HUD, F2 the keys", 11));
         let mut files = HBoxContainer::new_alloc();
         let mut money_row = HBoxContainer::new_alloc();
-        for (k, (text, method)) in [("Save  F5", "save_game"), ("Load  F9", "load_game"), ("Reports  F1", "toggle_reports"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")].into_iter().enumerate() {
+        for (k, (text, method)) in [("Save  F5", "save_game"), ("Saves  F9", "load_game"), ("Reports  F1", "toggle_reports"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")].into_iter().enumerate() {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.add_theme_font_size_override("font_size", 13);
@@ -1522,6 +1543,7 @@ impl EraCity {
         self.build_menu_ui(&mut root);
         self.build_free_ui(&mut root);
         self.build_tutorial_ui(&mut root);
+        self.build_saves_ui(&mut root);
         root.set_theme(&era_theme(0));
         layer.add_child(&root);
         self.ui_root = Some(root.clone());
@@ -1650,6 +1672,13 @@ impl EraCity {
                 self.confirm_yes();
             } else if key == Key::ESCAPE {
                 self.confirm_no();
+            }
+            return;
+        }
+        // The Saves window: F9 or Esc closes it; it holds the other keys.
+        if self.saves_open() {
+            if key == Key::ESCAPE || key == Key::F9 {
+                self.close_saves();
             }
             return;
         }

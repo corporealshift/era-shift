@@ -44,6 +44,10 @@ pub struct Game {
     /// Monthly records and yearly books.
     #[serde(default)]
     pub history: crate::records::History,
+    /// The town's own number, so a save slot can tell whether it holds this
+    /// town or another (0 until the front end gives it one).
+    #[serde(default)]
+    pub town_id: u64,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -64,7 +68,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0 };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();

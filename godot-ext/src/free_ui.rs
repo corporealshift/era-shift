@@ -1,6 +1,5 @@
 //! The toolbar (ways, raised, zones, services, lines, land, bulldoze,
-//! speed), the top bar's line, and saving the town to its file (F5, F9, an
-//! autosave every five minutes of unpaused play; never in scripted runs).
+//! speed) and the top bar's line. Saving is in `saves_ui.rs`.
 
 use super::*;
 use era_world::net::Way;
@@ -35,14 +34,6 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
     let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").replace("Railway depot", "Depot").to_string(), FreeAct::Service(s))).collect();
     vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Lines", vec![("T Streetcar".to_string(), FreeAct::Tram), ("Y Sewer".to_string(), FreeAct::Sewer), ("L Levee".to_string(), FreeAct::Levee)]), ("Land", vec![("K Buy land".to_string(), FreeAct::Land), ("J Pave".to_string(), FreeAct::Pave)]), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
 }
-
-/// Where the town is saved.
-pub(crate) fn free_save_path() -> std::path::PathBuf {
-    era_world::saves::free_path()
-}
-
-/// Seconds of unpaused play between autosaves.
-const AUTOSAVE_SECS: f32 = 300.0;
 
 impl EraCity {
     pub(crate) fn build_free_ui(&mut self, root: &mut Gd<Control>) {
@@ -190,55 +181,15 @@ impl EraCity {
         ))
     }
 
-    pub(crate) fn free_save(&mut self) {
-        let Some(g) = self.free.as_ref() else { return };
-        let path = free_save_path();
-        let r = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, g.encode()));
-        match r {
-            Ok(()) => {
-                self.tut.saves += 1;
-                self.show_toast(&format!("Saved the town ({})", path.display()));
-            }
-            Err(e) => self.show_toast(&format!("Couldn't save: {e}")),
-        }
-    }
-
-    pub(crate) fn free_load(&mut self) {
-        let path = free_save_path();
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| era_world::game::Game::decode(&b).map_err(|e| e.to_string())) {
-            Ok(g) => {
-                self.start_with(g);
-                self.set_speed(0);
-                self.show_toast("Loaded the town");
-            }
-            Err(e) => self.show_toast(&format!("Couldn't load {}: {e}", path.display())),
-        }
-    }
-
-    /// Unpaused play counts towards the free world's autosave.
-    pub(crate) fn free_autosave_step(&mut self, dt: f32) {
-        if self.scripted || self.speed == 0 {
-            return;
-        }
-        self.autosave_t += dt;
-        if self.autosave_t >= AUTOSAVE_SECS {
-            self.autosave_t = 0.0;
-            if let Some(g) = self.free.as_ref() {
-                let _ = std::fs::write(free_save_path(), g.encode());
-                godot_print!("[autosave] free world");
-            }
-        }
-    }
-
     /// The money and file keys; the rest go on to `key`.
     pub(crate) fn free_swallow(&mut self, k: &Gd<InputEventKey>) -> bool {
         let key = k.get_keycode();
         if key == Key::F5 {
-            self.free_save();
+            self.quick_save();
             return true;
         }
         if key == Key::F9 {
-            self.free_load();
+            self.load_game();
             return true;
         }
         if (key == Key::ENTER || key == Key::KP_ENTER || key == Key::BACKSPACE) && self.free.as_ref().is_some_and(|g| g.offers.open.is_some()) {

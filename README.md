@@ -41,10 +41,16 @@ pulsing on the toolbar; it moves on by itself when a step is done, and can
 be left at any time. Esc in play brings the menu back and pauses; any
 command-line flag goes straight into a game.
 
-The town saves to `free-world.sav` in `~/.local/share/era-shift` (or
-`$XDG_DATA_HOME/era-shift`, or `$ERA_SHIFT_SAVE_DIR`): F5 saves, F9 loads,
-and it autosaves every five minutes of unpaused play. Scripted runs
-(screenshots, the selftest) use a temporary folder and never autosave.
+Saves live in `~/.local/share/era-shift` (or `$XDG_DATA_HOME/era-shift`, or
+`$ERA_SHIFT_SAVE_DIR`): five slots (`free-slot-N.sav`) and three autosaves
+that take turns (`free-autosave-N.sav`, every five minutes of unpaused
+play). F5 saves the town to its slot; F9 opens the Saves window, which lists
+every save and loads any of them. Loading over an unsaved town, saving over
+a different town, and starting afresh all ask first. Continue on the menu
+loads the latest save. A save from before the slots (`free-world.sav`)
+still lists and loads. Scripted runs (screenshots, the selftest) use a
+temporary folder and never autosave; `-- --saves-run` checks all of the
+above from a script (`--saves-shots DIR` for pictures).
 
 `-- --free-selftest --seed 1` plays a few minutes of building purely
 through injected key and mouse events (a street from the road's end, a bent
@@ -83,7 +89,7 @@ line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 | **F6 F7 F3 F4 F10 F11** | Tax down and up, the services' budget down and up, sell and repay a bond. |
 | **Enter / Backspace** | Accept or decline an offer. |
 | **F1** | Reports: the report card, the budget by line, people, services, and the town decade by decade. |
-| **F5 F9 F12** | Save, load, photo (to `~/Pictures/era-shift`). |
+| **F5 F9 F12** | Save, the Saves window, photo (to `~/Pictures/era-shift`). |
 | **F8 / Shift+F8** | Sound, music. **Shift+K**: day and night, or always day. |
 | **Mouse** | Right drag orbits, middle drag pans, wheel zooms; arrows pan, Home resets. The minimap: click or drag to look there. **Tab** hides the side panel, **H** the whole HUD, **F2** shows the keys. |
 

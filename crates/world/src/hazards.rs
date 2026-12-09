@@ -382,7 +382,7 @@ mod tests {
     /// A street of tenements on both sides (and, with `wide`, the far side
     /// across an avenue instead).
     fn row(way: Way) -> (Game, Vec<usize>, Vec<usize>) {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e6;
         g.year_set(1905);
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);

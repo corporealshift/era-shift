@@ -711,7 +711,7 @@ impl Game {
     /// cost, or None if nothing changed.
     pub fn zone_plot(&mut self, k: usize, zone: Option<Zone>) -> Option<f64> {
         let p = self.plots.get(k)?;
-        if (p.zone == zone && !p.parking) || p.building.is_some() {
+        if (p.zone == zone && !p.parking) || p.building.is_some() || (zone.is_some() && !self.owns(p.centre)) {
             return None;
         }
         let cost = if zone.is_some() { ZONE_COST * crate::net::price_index(self.year()) } else { 0.0 };
@@ -761,6 +761,9 @@ impl Game {
         if p.parking {
             return Err("Already a parking lot".into());
         }
+        if !self.owns(p.centre) {
+            return Err("The town doesn't own that land".into());
+        }
         let cost = (PARKING_COST * crate::net::price_index(self.year())).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
@@ -794,7 +797,7 @@ mod tests {
     use crate::net::Way;
 
     fn flat_game() -> Game {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.map.water = Default::default();
         g.map.ground = crate::ground::Ground::flat(SIZE);
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);

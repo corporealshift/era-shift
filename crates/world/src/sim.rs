@@ -14,7 +14,6 @@ use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
 use crate::services::Service;
 use crate::rail::{Rail, DEPOT_REACH};
 use crate::water::wet;
-use crate::{OX, OY, VH, VW};
 
 pub const BASE_TAX_PCT: f32 = 10.0;
 pub const MIN_TAX_PCT: f32 = 5.0;
@@ -142,9 +141,6 @@ impl Rng {
     }
 }
 
-fn in_valley(p: P) -> bool {
-    p[0] >= OX && p[1] >= OY && p[0] <= OX + VW && p[1] <= OY + VH
-}
 
 impl Game {
     /// Which segments are joined by road to the way into the valley or to
@@ -204,6 +200,9 @@ impl Game {
     /// take it up: (the cost, or why not).
     pub fn plan_tram(&self, p: P) -> Result<(usize, bool, f64), String> {
         let s = self.tram_seg_at(p).ok_or("Streetcar track goes on a road")?;
+        if !self.owns(eval(&self.net.bez(s), 0.5)) {
+            return Err("The town doesn't own that land".into());
+        }
         let l = length(&self.net.bez(s)) as f64;
         let lay = !self.net.segs[s].tram;
         let cost = (l * if lay { TRAM_COST } else { TRAM_LIFT_COST } * crate::net::price_index(self.year())).round();
@@ -1244,9 +1243,9 @@ impl Game {
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
             let bz = self.net.bez(s);
-            // The county keeps up what lies beyond the valley, and the
-            // ways the map came with.
-            if g.county || !in_valley(eval(&bz, 0.5)) {
+            // The county keeps up the ways the map came with, and what lies
+            // beyond the valley on land the town doesn't own.
+            if g.county || !self.town_pays(eval(&bz, 0.5)) {
                 continue;
             }
             let l = length(&bz) as f64;
@@ -1391,7 +1390,7 @@ mod tests {
     use crate::services::Service;
 
     fn town(seed: u64) -> (Game, P) {
-        let mut g = Game::new(seed);
+        let mut g = Game::open(seed);
         g.money = 1e6;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 16.0, y]), Way::Street, false);
@@ -1462,7 +1461,7 @@ mod tests {
         // Homes at one end of a long street, a police station at the
         // other: by streetcar, more get to work and quicker.
         let run = |tram: bool| {
-            let mut g = Game::new(9);
+            let mut g = Game::open(9);
             g.money = 1e6;
             let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
             g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);

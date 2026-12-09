@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn walking_is_slower_than_driving_and_expressways_are_cars_only() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e7;
         g.net = Default::default();
         g.year_set(1950);

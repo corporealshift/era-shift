@@ -202,6 +202,9 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
     }
+    if !g.owns(c) {
+        return Err("The town doesn't own that land (buy it with the Land tool)".into());
+    }
     if kind == Service::GrainElevator && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A grain elevator backs onto the railway".into());
     }
@@ -252,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_school_fronts_its_road_and_plots_give_way() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.map.water = Default::default();
         g.map.ground = crate::ground::Ground::flat(crate::SIZE);
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);

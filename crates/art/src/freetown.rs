@@ -243,8 +243,34 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
             _ => {}
         }
     }
+    // The town line: white posts and a rope along the edge of its land.
+    for [a, b] in g.town_line() {
+        let n = (dist(a, b) / 1.0).round().max(1.0) as usize;
+        for k in 0..=n {
+            let q = lerp(a, b, k as f32 / n as f32);
+            if g.map.wet(q) {
+                continue;
+            }
+            let y = ground_y(&g.map, q[0], q[1]);
+            m.block([q[0] - 0.02, y, q[1] - 0.02], [q[0] + 0.02, y + 0.16, q[1] + 0.02], TOWN_LINE);
+            if k < n {
+                let r = lerp(a, b, (k as f32 + 1.0) / n as f32);
+                if !g.map.wet(r) {
+                    let yr = ground_y(&g.map, r[0], r[1]);
+                    let d = norm(sub(r, q));
+                    let s = mul(left(d), 0.006);
+                    let (p0, p1) = (add(q, s), sub(q, s));
+                    let (p2, p3) = (sub(r, s), add(r, s));
+                    m.quad_out([p0[0], y + 0.12, p0[1]], [p1[0], y + 0.12, p1[1]], [p2[0], yr + 0.12, p2[1]], [p3[0], yr + 0.12, p3[1]], TOWN_LINE, [q[0], y - 1.0, q[1]]);
+                }
+            }
+        }
+    }
     m
 }
+
+/// The posts and rope of the town line.
+const TOWN_LINE: Rgba = [0.92, 0.9, 0.84, 1.0];
 
 /// A key that changes whenever what `plots` draws does.
 pub fn key(g: &Game, all: bool) -> u64 {
@@ -255,6 +281,9 @@ pub fn key(g: &Game, all: bool) -> u64 {
     };
     eat(g.plots.len() as u64);
     eat(g.services.len() as u64 * 7919);
+    for (k, &o) in g.land.owned.iter().enumerate() {
+        eat((k as u64) << 1 | o as u64);
+    }
     for p in &g.plots {
         eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
         eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0));

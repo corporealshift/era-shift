@@ -113,7 +113,7 @@ mod tests {
     /// A street from the way in along the railway, zoned for mills on the
     /// rail side; with `depot`, a depot beside it on the track.
     fn mill_street(depot: bool) -> Game {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e6;
         let r = g.map.rail.clone();
         // A street parallel to the track, 2.2 units off it.
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_depot_needs_the_track_behind_it() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e6;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 8.0, y]), Way::Street, false);

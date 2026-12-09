@@ -940,6 +940,10 @@ impl INode3D for EraCity {
             };
             // --ways "way:x0,z0[,bx,bz],x1,z1[,r];...": build ways (valley
             // coordinates; r: raised), with money enough, for screenshots.
+            // Shot towns are laid out over the whole map.
+            if arg("--ways").is_some() || args.iter().any(|a| a == "--own-all") {
+                map.own_all();
+            }
             if let Some(spec) = arg("--ways") {
                 map.money = map.money.max(1e6);
                 if let Some(y) = arg("--year").and_then(|y| y.parse::<i32>().ok()) {
@@ -3790,8 +3794,12 @@ impl EraCity {
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
-                Key::Y | Key::L => {
-                    let act = if k.get_keycode() == Key::Y { free_ui::FreeAct::Sewer } else { free_ui::FreeAct::Levee };
+                Key::Y | Key::L | Key::K => {
+                    let act = match k.get_keycode() {
+                        Key::Y => free_ui::FreeAct::Sewer,
+                        Key::L => free_ui::FreeAct::Levee,
+                        _ => free_ui::FreeAct::Land,
+                    };
                     self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
                     self.free_tram = false;
                     self.free_parking = false;
@@ -3891,6 +3899,20 @@ impl EraCity {
                 Some(free_ui::FreeAct::Sewer) => {
                     match self.free.as_mut().map(|g| g.lay_sewer(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
+                Some(free_ui::FreeAct::Land) => {
+                    match self.free.as_mut().map(|g| g.buy_land(p)) {
+                        Some(Ok(cost)) => {
+                            self.synth.play(sound::Sfx::Build);
+                            self.show_toast(&format!("Bought the land, ${cost:.0}"));
+                        }
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
                             self.show_toast(&why);
@@ -4094,6 +4116,17 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     "Bulldoze (X)".to_string()
+                } else if self.free_line == Some(free_ui::FreeAct::Land) {
+                    let what = match era_world::land::parcel_of(p).map(|k| g.land_refused(k)) {
+                        Some(None) => format!("${:.0} for this square", g.land_cost()),
+                        Some(Some(why)) => why,
+                        None => "off the map".into(),
+                    };
+                    let left = match g.land_left() {
+                        Some(n) => format!("; {n} more allowed this era"),
+                        None => String::new(),
+                    };
+                    format!("Buy land (K): {what}{left}")
                 } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
                     let what = match g.plan_sewer(p) {
                         Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),

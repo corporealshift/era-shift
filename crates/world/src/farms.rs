@@ -349,7 +349,7 @@ mod tests {
     use crate::plots::Zone;
 
     fn farm_town(seed: u64) -> (Game, Vec<usize>) {
-        let mut g = Game::new(seed);
+        let mut g = Game::open(seed);
         g.money = 1e7;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 20.0, y]), Way::Street, false);

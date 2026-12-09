@@ -17,6 +17,7 @@ pub(crate) enum FreeAct {
     Sewer,
     Levee,
     Parking,
+    Land,
     Dozer,
 }
 
@@ -32,7 +33,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct)>)> {
         ("P Parking".to_string(), FreeAct::Parking),
     ];
     let services = Service::ALL.iter().map(|&s| (s.name().replace(" station", "").replace("Railway depot", "Depot").to_string(), FreeAct::Service(s))).collect();
-    vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Lines", vec![("T Streetcar".to_string(), FreeAct::Tram), ("Y Sewer".to_string(), FreeAct::Sewer), ("L Levee".to_string(), FreeAct::Levee)]), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
+    vec![("Build (R: raised)", ways), ("Zone (shift-click: a whole side)", zones), ("Services (B)", services), ("Lines", vec![("T Streetcar".to_string(), FreeAct::Tram), ("Y Sewer".to_string(), FreeAct::Sewer), ("L Levee".to_string(), FreeAct::Levee)]), ("Land", vec![("K Buy land".to_string(), FreeAct::Land)]), ("Clear", vec![("X Bulldoze".to_string(), FreeAct::Dozer)])]
 }
 
 /// Where the free world is saved: beside the tile game's saves, in a file
@@ -111,6 +112,8 @@ impl EraCity {
             self.free_line
         } else if self.free_parking {
             Some(FreeAct::Parking)
+        } else if self.free_line == Some(FreeAct::Land) {
+            Some(FreeAct::Land)
         } else if let Some(s) = self.free_service {
             Some(FreeAct::Service(s))
         } else if let Some(z) = self.free_zone {
@@ -128,7 +131,7 @@ impl EraCity {
             let act = self.free_buttons[pressed.unwrap()].1;
             self.free_dozer = act == FreeAct::Dozer;
             self.free_tram = act == FreeAct::Tram;
-            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee).then_some(act);
+            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee | FreeAct::Land).then_some(act);
             self.free_parking = act == FreeAct::Parking;
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };

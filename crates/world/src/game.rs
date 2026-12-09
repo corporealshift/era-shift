@@ -32,6 +32,9 @@ pub struct Game {
     pub utilities: crate::utilities::Utilities,
     #[serde(default)]
     pub farm_book: crate::farms::FarmBook,
+    /// The land the town owns.
+    #[serde(default)]
+    pub land: crate::land::Land,
 }
 
 /// What building a way would do: its length on the ground, over water and
@@ -52,7 +55,8 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default() };
+        g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
@@ -129,6 +133,9 @@ impl Game {
         };
         if way.from_year() > year {
             return (fail(plan, format!("{}s arrive in {}", way.name(), way.from_year())), net, vec![]);
+        }
+        if !self.owns_line(b) {
+            return (fail(plan, "The town doesn't own that land (buy it with the Land tool)".into()), net, vec![]);
         }
         if b.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > SIZE[0] || q[1] > SIZE[1]) {
             return (fail(plan, "That runs off the map".into()), net, vec![]);
@@ -331,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_new_game_has_its_railway_and_road() {
-        let g = Game::new(9);
+        let g = Game::open(9);
         assert!(g.net.segs.iter().any(|s| s.way == Way::Rail));
         assert!(g.net.segs.iter().any(|s| s.way == Way::Lane));
         // They don't meet (the road runs alongside the line).
@@ -340,7 +347,7 @@ mod tests {
 
     #[test]
     fn building_charges_by_length_and_era_and_refuses_what_it_should() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         let y = g.map.road[1][1];
         let x = g.map.road[1][0];
         // A street on from the end of the road.
@@ -368,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_raised_road_ramps_from_the_ground_and_bulldozing_takes_it() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e6;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 4.0, y]), Way::Street, false);

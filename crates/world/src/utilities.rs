@@ -203,6 +203,9 @@ impl Game {
     /// Lay a sewer along the road stretch at p: (segment, cost) or why not.
     pub fn plan_sewer(&self, p: P) -> Result<(usize, f64), String> {
         let s = self.tram_seg_at(p).ok_or("Sewers run under a road")?;
+        if !self.owns(eval(&self.net.bez(s), 0.5)) {
+            return Err("The town doesn't own that land".into());
+        }
         if self.net.segs[s].sewer {
             return Err("There's a sewer under this stretch".into());
         }
@@ -225,6 +228,9 @@ impl Game {
         let l = dist(a, b);
         if l < 0.5 {
             return Err("Drag it out along the bank".into());
+        }
+        if !self.owns(a) || !self.owns(b) {
+            return Err("The town doesn't own that land".into());
         }
         if (0..=8).any(|k| self.map.wet(lerp(a, b, k as f32 / 8.0))) {
             return Err("Levees stand on the bank, not in the water".into());
@@ -680,7 +686,7 @@ mod tests {
     use crate::net::Way;
 
     fn river_game() -> Game {
-        (1..40).map(Game::new).find(|g| !g.map.water.rivers.is_empty()).expect("a map with a river")
+        (1..40).map(Game::open).find(|g| !g.map.water.rivers.is_empty()).expect("a map with a river")
     }
 
     #[test]
@@ -696,7 +702,7 @@ mod tests {
 
     #[test]
     fn a_waterworks_pipes_water_along_its_mains() {
-        let mut g = Game::new(9);
+        let mut g = Game::open(9);
         g.money = 1e7;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 40.0, y]), Way::Street, false);

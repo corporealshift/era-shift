@@ -19,6 +19,32 @@ pub struct Mesh {
     /// (0 or 1: not stretched) puts that many more window columns along
     /// X, so the panes come out their usual width.
     pub stretch_x: f32,
+    /// The doors drawn so far, and the windows with the indices each was
+    /// drawn with: a window never covers a door (whichever comes first,
+    /// the door takes the window's place).
+    pub doors: Vec<Opening>,
+    pub panes: Vec<(Opening, std::ops::Range<usize>)>,
+    /// Windows left out (or taken out) for doors.
+    pub panes_dropped: usize,
+}
+
+/// A door or window on a wall: the wall (along X, in a plane of z; or
+/// along Z, in a plane of x), its span along the wall and from its foot
+/// (or sill) to its top, frames, shutters and lintels included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub along_x: bool,
+    pub plane: f32,
+    pub u: [f32; 2],
+    pub y: [f32; 2],
+}
+
+impl Opening {
+    /// Whether two openings cover each other: on the same wall (or one
+    /// just in front of the other), overlapping along it and in height.
+    pub fn meets(&self, o: &Opening) -> bool {
+        self.along_x == o.along_x && (self.plane - o.plane).abs() < 0.06 && self.u[0] < o.u[1] && o.u[0] < self.u[1] && self.y[0] < o.y[1] && o.y[0] < self.y[1]
+    }
 }
 
 pub fn sub(a: V3, b: V3) -> V3 {
@@ -152,6 +178,24 @@ pub fn darken(c: Rgba, k: f32) -> Rgba {
 impl Mesh {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A door on the front (+Z) wall at z, centred at cx, `w` wide and `h`
+    /// high (with its frame and fanlight): windows drawn over it already
+    /// are taken out, and none will be drawn over it.
+    pub fn mark_door(&mut self, cx: f32, z: f32, w: f32, h: f32) {
+        let d = Opening { along_x: true, plane: z, u: [cx - w / 2.0 - 0.016, cx + w / 2.0 + 0.016], y: [0.0, h + 0.05] };
+        for (o, r) in self.panes.iter_mut() {
+            if r.start < r.end && o.meets(&d) {
+                let first = self.indices[r.start];
+                for i in r.clone() {
+                    self.indices[i] = first;
+                }
+                *r = r.start..r.start;
+                self.panes_dropped += 1;
+            }
+        }
+        self.doors.push(d);
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -699,9 +743,18 @@ impl Mesh {
                         let p = |u: f32, y: f32, d: f32| -> V3 {
                             if along_x { [u, y, plane + out * d] } else { [plane + out * d, y, u] }
                         };
+                        let fw = (u1 - u0) * 0.09;
+                        // No window over a door: the door takes its place.
+                        let shut = self.shutters.is_some() && floors <= 3 && n <= 4;
+                        let reach = if shut { (u1 - u0) * 0.42 + fw * 0.3 } else { fw };
+                        let pane = Opening { along_x, plane, u: [u0 - reach, u1 + reach], y: [wy0 - fw * 0.8, wy1 + fw * 1.5] };
+                        if self.doors.iter().any(|d| d.meets(&pane)) {
+                            self.panes_dropped += 1;
+                            continue;
+                        }
+                        let start = self.indices.len();
                         self.quad_out(p(u0, wy0, e), p(u1, wy0, e), p(u1, wy1, e), p(u0, wy1, e), color, inside);
                         // Painted frame, a sash bar and a mullion, and a sill.
-                        let fw = (u1 - u0) * 0.09;
                         let d = e + 0.002;
                         let frame = WINDOW_FRAME;
                         for (ua, ub, ya, yb) in [
@@ -733,6 +786,7 @@ impl Mesh {
                         let (sa, sb, sy) = (u0 - fw, u1 + fw, wy0 - fw * 0.8);
                         self.quad_out(p(sa, sy, d + 0.008), p(sb, sy, d + 0.008), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);
                         self.quad_out(p(sa, wy0, 0.0), p(sb, wy0, 0.0), p(sb, wy0, d + 0.008), p(sa, wy0, d + 0.008), sill, inside);
+                        self.panes.push((pane, start..self.indices.len()));
                     }
                 }
             }

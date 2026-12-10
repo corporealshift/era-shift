@@ -500,6 +500,7 @@ fn v(x: f32, y: f32, z: f32) -> V3 {
 
 /// A door on the front (+Z) face of a wall at z.
 fn door(m: &mut Mesh, cx: f32, z: f32, w: f32, h: f32, color: Rgba) {
+    m.mark_door(cx, z, w, h);
     let e = 0.007;
     if h >= 0.09 && w <= 0.12 {
         // A frame, a fanlight over the door and a step in front.
@@ -3909,6 +3910,21 @@ fn flame(m: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_window_covers_a_door() {
+        let mut fixed = Vec::new();
+        for model in Model::all() {
+            let m = model.build();
+            for (o, r) in &m.panes {
+                assert!(r.start == r.end || !m.doors.iter().any(|d| d.meets(o)), "{model:?}: a window over a door");
+            }
+            if m.panes_dropped > 0 {
+                fixed.push(format!("{model:?} {}", m.panes_dropped));
+            }
+        }
+        eprintln!("{} models had windows where their doors are: {}", fixed.len(), fixed.join(", "));
+    }
 
     #[test]
     fn every_model_builds_with_sane_geometry() {

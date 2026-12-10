@@ -347,7 +347,7 @@ impl Game {
                     tech: crate::modern::tech_name(s.kind, s.tech.max(crate::modern::tech_floor(s.kind))),
                     behind: self.behind(k),
                     wear: s.wear,
-                    staff: s.staff,
+                    staff: s.crew(),
                     wanted: self.site_jobs(k),
                 }
             })

@@ -190,7 +190,13 @@ New design calls go back to Kyle as questions.
      company offers to build a coal plant at no cost, out of town. It
      keeps the rates (the town's own plants serve first), builds nothing
      more, can't be bulldozed; the Power tool on it buys it out for 60%
-     of a new plant;
+     of a new plant. It brings its own crew for the jobs no one in the
+     town takes, so it always runs at full staff (Kyle, 10 Dec: "the
+     company plant should bring its own staff if no locals take the
+     jobs, or a warning should show to make it clear to the player why
+     the power isn't working"). A town plant below three quarters of its
+     staff says so on its panel ("Short of staff ...: no one out of work
+     lives within a commute of it") and in the news, once a year;
   7. wooden poles and wires along the streets that carry power, until
      the lines go underground in 1970; the Power overlay.
   Balance, maps 1 to 24, 1885–2020: 8 reach 2021, the mean year a run
@@ -205,7 +211,8 @@ New design calls go back to Kyle as questions.
   none to 2021). With power, 7 reach 2021, mean 1971 (the same rule
   with a slightly different autoplayer gave 9 and 1974). The autoplayer
   now builds its own plant when the electric company's can't find hands
-  (seed 19: the company's plant stood out of town with 0 of 18 staff).
+  (seed 19: the company's plant stood out of town with 0 of 18 staff;
+  since then the company brings its own crew).
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

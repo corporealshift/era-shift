@@ -125,6 +125,22 @@ pub struct PowerBook {
     pub sales: f64,
     pub costs: f64,
     pub warned: i32,
+    /// The last year a town plant short of staff was reported.
+    pub short_warned: i32,
+}
+
+/// Below this share of its staff a town plant is reported short.
+pub const SHORT_STAFFED: f32 = 0.75;
+
+/// Why a town plant makes little power: its jobs go unfilled.
+fn short_of_staff(s: &Site) -> String {
+    let kind = PLANTS[s.tech.min(WIND) as usize];
+    format!(
+        "Short of staff: the {} has {} of the {} workers it needs. No one out of work lives within a commute of it; build homes near it, or streets or a line that bring workers in.",
+        kind.name.to_lowercase(),
+        s.staff,
+        s.staff_needed()
+    )
 }
 
 impl Site {
@@ -135,6 +151,17 @@ impl Site {
     /// Staff it needs (a power plant by its kind).
     pub fn staff_needed(&self) -> u16 {
         if self.kind == Service::Power { PLANTS[self.tech.min(WIND) as usize].staff } else { self.kind.staff() }
+    }
+    /// Who works it: its staff from the town, and for the electric
+    /// company's plant the crew it brings in for the jobs no one in the
+    /// town takes (Kyle: "the company plant should bring its own staff if
+    /// no locals take the jobs").
+    pub fn crew(&self) -> u16 {
+        if self.kind == Service::Power && self.private { self.staff.max(self.staff_needed()) } else { self.staff }
+    }
+    /// How fully it's worked (0..1).
+    pub fn staffing(&self) -> f32 {
+        (self.crew() as f32 / self.staff_needed().max(1) as f32).min(1.0)
     }
 }
 
@@ -230,8 +257,7 @@ impl Game {
         let mut made = vec![0.0f32; plants.len()];
         for (i, &w) in plants.iter().enumerate() {
             let site = &self.services[w];
-            let staffing = (site.staff as f32 / site.staff_needed().max(1) as f32).min(1.0);
-            made[i] = PLANTS[site.tech.min(WIND) as usize].capacity * staffing * (1.0 - crate::wear::WORN_SERVICE * site.wear);
+            made[i] = PLANTS[site.tech.min(WIND) as usize].capacity * site.staffing() * (1.0 - crate::wear::WORN_SERVICE * site.wear);
             let Some(sp) = site_spots[w] else { continue };
             let reach = power_reach(yf) * if site.tech == HYDRO { 2.0 } else { 1.0 } * WALK_MIN;
             let mut seeds = Vec::new();
@@ -311,8 +337,8 @@ impl Game {
     pub fn plant_smoke(&self) -> Vec<(P, f32)> {
         self.services
             .iter()
-            .filter(|s| s.kind == Service::Power && s.staff > 0)
-            .map(|s| (s.centre(), PLANTS[s.tech.min(WIND) as usize].smoke * (0.4 + 0.6 * (s.staff as f32 / s.staff_needed().max(1) as f32).min(1.0))))
+            .filter(|s| s.kind == Service::Power && s.crew() > 0)
+            .map(|s| (s.centre(), PLANTS[s.tech.min(WIND) as usize].smoke * (0.4 + 0.6 * s.staffing())))
             .filter(|s| s.1 > 0.0)
             .collect()
     }
@@ -351,6 +377,14 @@ impl Game {
             self.power.warned = y;
             self.say(&msg);
         }
+        // A town plant short of staff, once a year: say why its power is low.
+        if self.power.short_warned != y
+            && let Some(s) = self.services.iter().find(|s| s.kind == Service::Power && !s.private && s.staffing() < SHORT_STAFFED)
+        {
+            let msg = format!("{} The plant makes only as much power as it has staff.", short_of_staff(s));
+            self.power.short_warned = y;
+            self.say(&msg);
+        }
     }
 
     /// Share of buildings' people with power (0..1), weighted by what
@@ -377,7 +411,11 @@ impl Game {
         let s = &self.services[k];
         let kind = PLANTS[s.tech.min(WIND) as usize];
         let out = self.power.out.get(k).copied().unwrap_or(0.0);
-        let mut t = format!("{}: {}/{} staff, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity);
+        let mut t = if s.private && s.staff < s.staff_needed() {
+            format!("{}: {} of its {} staff from the town and the rest brought in by the company, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
+        } else {
+            format!("{}: {}/{} staff, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
+        };
         if s.private {
             match self.plan_buyout(k) {
                 Ok(c) => t += &format!("; the electric company's (it keeps the rates): click with the Power tool to buy it out for ${c:.0}"),
@@ -386,6 +424,9 @@ impl Game {
         } else {
             let net = POWER_RATE * out as f64 - kind.fixed - kind.fuel * out as f64;
             t += &format!("; ${net:+.0} a month");
+        }
+        if !s.private && s.staffing() < SHORT_STAFFED {
+            t += &format!("\n{}", short_of_staff(s));
         }
         if self.power.load > 1.02 * self.power.capacity {
             t += &format!("\nThe town wants {:.0} and its plants make {:.0}: brownouts, until another plant is built", self.power.load, self.power.capacity);
@@ -591,6 +632,35 @@ mod tests {
         assert_eq!(g.money, 0.0);
         // Once there's a plant, no more offers; and none after 1915.
         assert!(g.offer_site(OfferKind::PowerFranchise).is_none());
+    }
+
+    #[test]
+    fn the_company_brings_its_own_crew_and_a_short_town_plant_says_why() {
+        let (mut g, [x, y]) = street(1900);
+        plant(&mut g, COAL, [x + 1.5, y + 1.0]).unwrap();
+        let k = g.services.len() - 1;
+        // No one from the town works it: the company's plant still runs.
+        g.services[k].staff = 0;
+        g.services[k].private = true;
+        tick(&mut g);
+        assert!(g.power.out[k] > 0.0 && g.plots.iter().any(|p| p.st.power > 0.99));
+        assert!(g.plant_info(k).contains("brought in by the company"), "{}", g.plant_info(k));
+        assert_eq!(g.plant_smoke().len(), 1);
+        assert_eq!(g.service_rows()[k].staff, PLANTS[COAL as usize].staff);
+        // The town's own, unstaffed, makes nothing and says why: on its
+        // panel, and in the news once a year.
+        g.services[k].private = false;
+        tick(&mut g);
+        assert_eq!(g.power.out[k], 0.0);
+        assert!(g.plant_info(k).contains("Short of staff"), "{}", g.plant_info(k));
+        let n = g.log.len();
+        g.power_month();
+        g.power_month();
+        assert_eq!(g.log.len(), n + 1);
+        assert!(g.log[n].contains("Short of staff"), "{}", g.log[n]);
+        // Staffed, it's quiet.
+        staff_all(&mut g);
+        assert!(!g.plant_info(k).contains("Short of staff"));
     }
 
     #[test]

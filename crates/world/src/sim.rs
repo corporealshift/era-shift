@@ -1154,8 +1154,11 @@ impl Game {
             if zone == Zone::Res {
                 self.town.housing_demand = (self.town.housing_demand - kind.capacity() as f32).max(0.0);
             }
-            let mut b = Building::new(kind, (rng.next() * 251.0) as u8);
-            b.style = self.style_now();
+            let style = self.style_now();
+            let variant = if zone == Zone::Res { self.home_variant(k, style, rng.next()) } else { (rng.next() * 251.0) as u8 };
+            let mut b = Building::new(kind, variant);
+            b.style = style;
+            b.setting = self.setting_for(k, kind);
             if kind == BKind::Cottage && self.suburb_site(k) {
                 b.suburb = true;
                 b.cap = SUBURB_CAP;
@@ -1348,6 +1351,7 @@ impl Game {
             let (first, second) = if dist(pa.front[1], pb.front[0]) < 0.08 { (&pa, &pb) } else { (&pb, &pa) };
             let (ba, bb) = (pa.building.unwrap(), pb.building.unwrap());
             let mut nb = Building::new(kind, ba.variant);
+            nb.setting = ba.setting;
             nb.level = ba.level.max(bb.level);
             nb.wide = 2;
             nb.cap = nb.level_cap();
@@ -1892,6 +1896,7 @@ impl Game {
             y if y >= 1980 => 4,
             y if y >= 1960 => 3,
             y if y >= era::POSTWAR_YEAR => 2,
+            y if y >= era::SHIFT_YEAR => 1,
             _ => 0,
         }
     }
@@ -2016,6 +2021,7 @@ impl Game {
             let mut nb = Building::new(want, b.variant);
             nb.wide = b.wide;
             nb.style = self.style_now();
+            nb.setting = b.setting;
             nb.cap = nb.level_cap();
             nb.occ = b.occ.min(nb.cap);
             self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
@@ -2182,6 +2188,7 @@ impl Game {
                 }
                 let mut nb = Building::new(b.kind, b.variant);
                 nb.style = now;
+                nb.setting = b.setting;
                 nb.wide = b.wide;
                 nb.cap = nb.level_cap();
                 nb.occ = b.occ.min(nb.cap);
@@ -2202,6 +2209,7 @@ impl Game {
             let kind = b.kind.successor().unwrap();
             let mut nb = Building::new(kind, b.variant);
             nb.style = now;
+            nb.setting = b.setting;
             nb.wide = b.wide;
             nb.cap = nb.level_cap();
             nb.occ = b.occ.min(nb.cap);

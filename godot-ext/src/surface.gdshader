@@ -12,6 +12,9 @@ varying flat float seed;
 varying flat float seed_tree;
 /// Height of the instance's origin: the ground a building stands on.
 varying flat float base_y;
+/// A building's wear (`freetown::wear_look`): 0 as built, 1 shabby, 2 run
+/// down, 3 empty and boarded up, 4 spruced up.
+varying flat float look;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
@@ -97,6 +100,12 @@ void vertex() {
 	// A paved lot (reach past 1500) is draped over the ground itself, each
 	// point at the ground's height under it, so no slope or hump buries it.
 	float reach = INSTANCE_CUSTOM.w;
+	// A building's reach carries its wear look in steps of 10.
+	look = 0.0;
+	if (reach < 100.0) {
+		look = floor(reach / 10.0);
+		reach -= look * 10.0;
+	}
 	if (reach > 0.0 && VERTEX.y < reach) {
 		vec3 o = MODEL_MATRIX[3].xyz;
 		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -514,6 +523,61 @@ void fragment() {
 	} else if (code == BARK) {
 		vec2 t = normalize(vec2(-wn.z, wn.x) + 1e-4);
 		c *= 0.8 + 0.35 * noise2(vec2(dot(xz, t) * 120.0, wp.y * 12.0));
+	}
+	// Wear and renovation: grime, flaking paint, patched roofs, long grass
+	// and boarded windows on run-down buildings; fresh paint and washed
+	// glass on spruced-up ones.
+	if (look > 0.5 && code != LEAVES && code != FOLIAGE && code != BARK && code != NEON && code != BACKLIT && code != LAMP) {
+		vec2 uv = wall_uv();
+		float lum = dot(c, vec3(0.3, 0.59, 0.11));
+		if (look < 3.5) {
+			float g = look / 3.0;
+			// Flaking paint and patched roofs only once it is run down.
+			float rot = clamp(look - 1.0, 0.0, 2.0) / 2.0;
+			c = mix(c, vec3(lum), 0.3 * g);
+			if (abs(wn.y) < 0.5) {
+				float h = wp.y - base_y;
+				float streak = smoothstep(0.45, 0.85, noise2(vec2(uv.x * 38.0, uv.y * 2.0)));
+				c *= 1.0 - g * (0.22 * streak * detail(0.03) + 0.18 * smoothstep(0.08, 0.0, h));
+				if (code == SIDING || code == PAINT || code == STUCCO || code == PLAIN || code == PLANKS) {
+					// Small flecks of bare grey wood, darker than light paint and
+					// a little lighter than dark stain.
+					float t = 0.7 - 0.08 * g;
+					float flake = smoothstep(t, t + 0.05, fbm2(uv * vec2(36.0, 44.0) + seed_tree * 9.0));
+					vec3 worn = mix(vec3(lum), vec3(0.42, 0.38, 0.32), 0.5) * 0.8;
+					c = mix(c, worn, 0.7 * flake * rot * detail(0.012));
+				}
+			} else if (code == SHINGLE || code == SLATE || code == TILE || code == TARROOF) {
+				float patchy = smoothstep(0.62, 0.8, noise2(xz * 48.0 + seed_tree * 5.0)) * detail(0.02);
+				c = mix(c, c * vec3(0.72, 0.8, 0.62), patchy * 0.8 * rot);
+			} else if (code == GRASS) {
+				float n = fbm2(xz * 9.0);
+				c = mix(c, mix(vec3(0.40, 0.36, 0.18), vec3(0.30, 0.24, 0.16), n), 0.55 * g);
+			}
+			if (code == GLASS) {
+				float boarded = look > 2.5 ? 0.75 : (look > 1.5 ? 0.2 : 0.0);
+				if (seed < boarded) {
+					float plank = fract(uv.y / 0.018);
+					c = vec3(0.30, 0.24, 0.17) * (0.85 + 0.15 * noise2(vec2(uv.x * 30.0, floor(uv.y / 0.018))));
+					c *= mix(1.0, 0.7, smoothstep(0.85, 1.0, plank) * detail(0.018));
+					rough = 0.95;
+					spec = 0.1;
+					emit = vec3(0.0);
+				} else {
+					c *= 0.75;
+					if (look > 2.5) {
+						emit = vec3(0.0);
+					}
+				}
+			}
+		} else {
+			c = mix(vec3(lum), c, 1.18) * 1.06;
+			if (code == GLASS) {
+				rough = 0.04;
+			} else if (code == GRASS) {
+				c = mix(c, vec3(0.14, 0.34, 0.09), 0.2);
+			}
+		}
 	}
 	// Autumn: broadleaf crowns (lighter greens than the pines) turn.
 	if (autumn > 0.0 && code == LEAVES) {

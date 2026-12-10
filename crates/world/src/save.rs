@@ -52,6 +52,8 @@ impl Game {
             g.town.power_from = g.year_f().max(crate::power::POWER_MATTERS);
         }
         g.redraw_ground();
+        g.settle_looks();
+        g.mark_corners();
         Ok(g)
     }
 }

@@ -6,6 +6,8 @@ use crate::mesh::*;
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
 mod air;
+mod homes;
+pub use homes::HOME_LOOKS;
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
@@ -73,6 +75,24 @@ pub enum Model {
     Ship,
     /// A park: its era's look and its layout (`parks`).
     Park(u8, u8),
+    /// Homes and shops by setting, era and trade (`homes`): painted
+    /// Victorian row houses (variant, level); seventies garden apartments;
+    /// a corner store (era, variant, level, cross street on the right);
+    /// the diner and the drive-in; a cabin by the water (era, variant,
+    /// level) and its boathouse (era); a mansion on a hill (era, variant,
+    /// level); company housing (0 double house, 1 row; variant, level);
+    /// and a spruced-up street's new porch (kind) and awning (colour).
+    Victorian(u8, u8),
+    GardenApt(u8, u8),
+    Corner(u8, u8, u8, bool),
+    Diner(u8),
+    DriveIn(u8),
+    Cabin(u8, u8, u8),
+    Boathouse(u8),
+    Mansion(u8, u8, u8),
+    MillHouse(u8, u8, u8),
+    Porch(u8),
+    Awning(u8),
     /// A power plant of its kind (`power`), a wind turbine's rotor at one
     /// of its angles, a power pole and the wires to the next.
     Plant(u8),
@@ -203,6 +223,29 @@ impl Model {
         parks.extend((0..3).map(Model::Hangar));
         parks.extend((0..FIELD_LOOKS).map(Model::Terminal));
         parks.extend([Model::ControlTower, Model::Garage, Model::Windsock]);
+        for l in 1..=3 {
+            for k in 0..BUILDING_VARIANTS {
+                parks.push(Model::Victorian(k, l));
+            }
+            for k in 0..LATER_VARIANTS {
+                parks.push(Model::GardenApt(k, l));
+            }
+            for k in 0..homes::HOME_LOOKS {
+                for era in 0..2 {
+                    parks.extend([Model::Corner(era, k, l, true), Model::Corner(era, k, l, false)]);
+                }
+                for era in 0..3 {
+                    parks.extend([Model::Cabin(era, k, l), Model::Mansion(era, k, l)]);
+                }
+            }
+            for kind in 0..2 {
+                for k in 0..2 {
+                    parks.push(Model::MillHouse(kind, k, l));
+                }
+            }
+        }
+        parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
+        parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
                 parks.extend([Model::Plane(e, part, false), Model::Plane(e, part, true)]);
@@ -408,6 +451,17 @@ impl Model {
             Model::Garage => air::garage(&mut m),
             Model::Windsock => air::windsock(&mut m),
             Model::Plane(e, part, climb) => air::plane(&mut m, e, part, climb),
+            Model::Victorian(v, l) => homes::victorian(&mut m, v, l),
+            Model::GardenApt(v, l) => homes::garden_apt(&mut m, v, l),
+            Model::Corner(e, v, l, right) => homes::corner_store(&mut m, e, v, l, right),
+            Model::Diner(v) => homes::diner(&mut m, v),
+            Model::DriveIn(v) => homes::drive_in(&mut m, v),
+            Model::Cabin(e, v, l) => homes::cabin(&mut m, e, v, l),
+            Model::Boathouse(e) => homes::boathouse(&mut m, e),
+            Model::Mansion(e, v, l) => homes::mansion(&mut m, e, v, l),
+            Model::MillHouse(k, v, l) => homes::mill_house(&mut m, k, v, l),
+            Model::Porch(k) => homes::porch(&mut m, k),
+            Model::Awning(k) => homes::awning(&mut m, k),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
@@ -2771,7 +2825,7 @@ fn tree_shape(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
     // Broadleaf trees: a trunk that forks into two or three limbs, and a
     // crown of overlapping irregular lumps, lighter on top and toward the
     // sun, the lumps varied in tone.
-    let seed = (var as u32 + 1) * 7919 + (x * 1000.0) as i32 as u32 * 31 + (z * 1000.0) as i32 as u32;
+    let seed = (var as u32 + 1).wrapping_mul(7919).wrapping_add(((x * 1000.0) as i32 as u32).wrapping_mul(31)).wrapping_add((z * 1000.0) as i32 as u32);
     // Trunk to `h`, then `n` limbs up and out into the crown, each forking
     // into twigs that reach its edge: the shape a bare tree keeps in winter.
     // The crown is centred at height `cy` with radius `cr`.
@@ -5260,8 +5314,9 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
     }
 }
 
-/// Townhouse styles: 0 motor age, then the four later decades.
-pub const TOWNHOUSE_STYLES: u8 = 5;
+/// Townhouse styles: 0 motor age, then the four later decades; 5 the
+/// 2000s' gabled townhomes over garages (beside 4's flat-roofed ones).
+pub const TOWNHOUSE_STYLES: u8 = 6;
 /// Tower and office styles: 0 1970s, 1 1980s-90s, 2 2000s on.
 pub const HIGHRISE_STYLES: u8 = 3;
 
@@ -5328,6 +5383,7 @@ fn townhouse(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.block(v(0.5 * (a + b) - 0.05, 0.0, z1), v(0.5 * (a + b) + 0.05, 0.02, z1 + 0.05), CONCRETE);
             }
         }
+        5 => homes::townhomes(m, var, lvl),
         _ => {
             // 2000s on: flat-roofed in panels, roof terraces, big windows.
             let hh = h + fh;

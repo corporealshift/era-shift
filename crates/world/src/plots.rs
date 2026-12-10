@@ -151,6 +151,14 @@ pub struct Building {
     /// A streetcar-suburb house: roomier than a cottage, never replaced.
     #[serde(default)]
     pub suburb: bool,
+    /// The setting a home went up in (`looks`): by the water, on a hill,
+    /// by the mills. Looks only.
+    #[serde(default = "unset")]
+    pub setting: u8,
+}
+
+fn unset() -> u8 {
+    crate::looks::SETTING_UNSET
 }
 
 fn one() -> f32 {
@@ -225,7 +233,7 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false }
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN }
     }
     /// Room at its level (merged: a villa holds 1.3 houses, others two
     /// plots' worth and a quarter more).
@@ -324,6 +332,10 @@ pub struct Plot {
     /// neighbouring ones are one park (`Game::green_parks`).
     #[serde(default)]
     pub green: bool,
+    /// Which side a cross street runs along (`Game::corner_side`), worked
+    /// out afresh when plots are laid out or loaded.
+    #[serde(skip)]
+    pub corner: i8,
 }
 
 impl Plot {
@@ -733,7 +745,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                     taken.add(q, 1, id);
                 }
                 taken.add(centroid(&poly), 1, id);
-                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false });
+                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, corner: 0 });
             }
         }
     }
@@ -765,6 +777,7 @@ impl Game {
             .collect();
         self.plots = lay_out(self, &keep);
         self.redraw_ground();
+        self.mark_corners();
         // Plots kept from before take their street from the fresh layout of
         // the plot nearest them on the same side.
         let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();

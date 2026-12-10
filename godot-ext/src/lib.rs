@@ -569,6 +569,8 @@ pub struct EraCity {
     free_tram: bool,
     /// The overlay shown (O cycles), and what it was drawn for.
     free_overlay: Overlay,
+    /// --gallery: models stood in a row for screenshots (model, where, yaw).
+    gallery: Vec<(Model, [f32; 2], f32)>,
     free_overlay_key: Option<(Overlay, u32, u64)>,
     /// The sewer, levee, land or paving tool.
     free_line: Option<free_ui::FreeAct>,
@@ -734,6 +736,7 @@ impl INode3D for EraCity {
             free_dozer: false,
             free_tram: false,
             free_overlay: Overlay::None,
+            gallery: Vec::new(),
             free_overlay_key: None,
             free_line: None,
             free_parking: false,
@@ -903,6 +906,22 @@ impl INode3D for EraCity {
         // flight, smoke, rotors where a shot wants them).
         if let Some(t) = arg("--clock").and_then(|s| s.parse::<f32>().ok()) {
             self.clock = t;
+        }
+        // --gallery "Model;Model;..." (as Debug prints them, e.g.
+        // "House(0,1,2)") --gallery-at x,z,step[,yaw[,per_row]]: stand those
+        // models in rows on the ground, for looking at new art.
+        if let Some(spec) = arg("--gallery") {
+            let names: HashMap<String, Model> = Model::all().into_iter().map(|m| (format!("{m:?}").replace(' ', ""), m)).collect();
+            let at: Vec<f32> = arg("--gallery-at").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let (x0, z0, step) = (at.first().copied().unwrap_or(30.0) + OX as f32, at.get(1).copied().unwrap_or(30.0) + OY as f32, at.get(2).copied().unwrap_or(1.6));
+            let yaw = at.get(3).copied().unwrap_or(0.0);
+            let per = at.get(4).copied().unwrap_or(8.0).max(1.0) as usize;
+            for (i, name) in spec.split(';').map(|n| n.replace(' ', "")).filter(|n| !n.is_empty()).enumerate() {
+                match names.get(&name) {
+                    Some(&m) => self.gallery.push((m, [x0 + (i % per) as f32 * step, z0 + (i / per) as f32 * step], yaw)),
+                    None => godot_print!("[free] gallery: no model {name}"),
+                }
+            }
         }
         if let Some(path) = arg("--shot") {
             let frames = arg("--shot-frames").and_then(|s| s.parse().ok());
@@ -2480,6 +2499,12 @@ impl EraCity {
             }
         }
         town.extend(era_art::freetown::services(game));
+        for &(m, at, yaw) in &self.gallery {
+            let mut inst = era_art::Instance::new(m, [at[0], 0.0, at[1]], yaw);
+            let foot = [[at[0] - 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] + 0.5], [at[0] - 0.5, at[1] + 0.5]];
+            era_art::freetown::stand(&mut inst, game, &foot);
+            town.push(inst);
+        }
         town.extend(era_art::freetown::plant_motion(game, self.clock));
         town.extend(era_art::freetown::air_motion(game, self.clock));
         let pk = (era_art::freetown::key(game, false), game.year() as u32, game.net.segs.len());

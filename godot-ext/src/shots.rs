@@ -1,7 +1,7 @@
 //! Laying out a town from the command line, for screenshots and tests:
 //! --ways, --zone, --zone-area, --parking, --parks, --plants, --lay-sewers, --lay-levees,
 //! --trams, --services (--staff), --grow (with --keep-up, --later, --accept-offers),
-//! --river-flood, --ignite, --burnout, --save-free, --month, --own-all,
+//! --river-flood, --ignite, --burnout, --save-free, --month, --own-all, --condition,
 //! --year. Coordinates are in valley units (from OX, OY).
 
 use super::*;
@@ -96,6 +96,33 @@ impl EraCity {
             }
             map.month = y;
             godot_print!("[free] laid {laid} parking lots");
+        }
+        // --condition "x,z,r,cond[,value]": every building within r of
+        // (x, z) in that condition (and on land of that value, all let),
+        // to show a street run down or spruced up.
+        if let Some(spec) = arg("--condition") {
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() < 4 {
+                    continue;
+                }
+                let at = [n[0] + OX as f32, n[1] + OY as f32];
+                let mut k = 0;
+                for p in map.plots.iter_mut().filter(|p| era_world::geom::dist(p.centre, at) <= n[2]) {
+                    if let Some(b) = p.building.as_mut() {
+                        b.condition = n[3];
+                        b.abandoned = n[3] <= 0.0;
+                        if !b.abandoned {
+                            b.occ = b.cap;
+                        }
+                        if let Some(&v) = n.get(4) {
+                            p.st.land_value = v;
+                        }
+                        k += 1;
+                    }
+                }
+                godot_print!("[free] {k} buildings in condition {}", n[3]);
+            }
         }
         // --parks "x,z;x,z": parks on the plots at each point.
         if let Some(spec) = arg("--parks") {

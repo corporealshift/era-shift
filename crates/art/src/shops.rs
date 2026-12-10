@@ -78,7 +78,7 @@ const POSTWAR: [Trade; 10] = [
     ("Records", &["{A} Records", "Spin City Records"]),
     ("Lounge", &["The {A} Lounge", "{A} Cocktails"]),
     ("Donuts", &["{A} Donuts", "{S}'s Donuts"]),
-    ("Fashions", &["{S}'s Fashions", "{A} Fashions"]),
+    ("Laundromat", &["{A} Laundromat", "{S}'s Wash-O-Mat"]),
     ("Pharmacy", &["{S} Drug Store", "{S} Pharmacy"]),
     ("Bowling", &["{A} Lanes", "{S} Bowl"]),
 ];
@@ -128,6 +128,8 @@ pub fn sign_style(model: Model) -> Option<u8> {
     match model {
         Model::Shop(..) => Some(0),
         Model::Store(..) => Some(1),
+        Model::Corner(era, ..) => Some(era.min(1)),
+        Model::Diner(_) | Model::DriveIn(_) => Some(2),
         Model::Retail(0, ..) => Some(2),
         Model::Retail(1 | 2, ..) => Some(3),
         Model::Retail(..) => Some(4),
@@ -135,16 +137,33 @@ pub fn sign_style(model: Model) -> Option<u8> {
     }
 }
 
-/// The trade, name and sign of the shop on tile `i` drawn as `model`.
-pub fn shop_sign(i: usize, model: Model) -> Option<ShopSign> {
-    let style = sign_style(model)?;
-    let (trades, words, chains, chain_share): (&[Trade], &[&str; 6], &[(&str, &str)], u32) = match style {
+type Era = (&'static [Trade], &'static [&'static str; 6], &'static [(&'static str, &'static str)], u32);
+
+fn era_trades(style: u8) -> Era {
+    match style {
         0 => (&RAIL, &RAIL_WORDS, &[], 0),
         1 => (&MOTOR, &MOTOR_WORDS, &MOTOR_CHAINS, 15),
         2 => (&POSTWAR, &POSTWAR_WORDS, &POSTWAR_CHAINS, 25),
         3 => (&LATE, &LATE_WORDS, &LATE_CHAINS, 55),
         _ => (&MODERN, &MODERN_WORDS, &MODERN_CHAINS, 50),
-    };
+    }
+}
+
+/// Just the trade the shop on tile `i` follows in sign style `style` (as
+/// `shop_sign` has it), without making up its name.
+pub fn trade(i: usize, style: u8) -> &'static str {
+    let (trades, _, chains, chain_share) = era_trades(style);
+    let salt = 700 + style as u32 * 10;
+    if !chains.is_empty() && hash(i, salt) % 100 < chain_share {
+        return chains[hash(i, salt + 1) as usize % chains.len()].0;
+    }
+    trades[hash(i, salt + 2) as usize % trades.len()].0
+}
+
+/// The trade, name and sign of the shop on tile `i` drawn as `model`.
+pub fn shop_sign(i: usize, model: Model) -> Option<ShopSign> {
+    let style = sign_style(model)?;
+    let (trades, words, chains, chain_share) = era_trades(style);
     let salt = 700 + style as u32 * 10;
     let colour = (hash(i, salt + 5) % SIGN_COLOURS as u32) as u8;
     if !chains.is_empty() && hash(i, salt) % 100 < chain_share {

@@ -274,6 +274,29 @@ New design calls go back to Kyle as questions.
   year a run ends 1979 against 1974. Eight maps last longer (three by
   40 years or more), six end sooner (map 6 in 1960, not 2021), ten end
   the same year: the autoplayer's usual scatter, a little to the good.
+- **More kinds of homes and shops** (Kyle, 10 Dec: more variety in
+  growable and special buildings, "send it all"). Part one, the buildings
+  that grow, is looks only; the 24 balance maps run the same to the month
+  (`looks.rs`; art in `models/homes.rs`):
+  1. era styles by neighbourhood: some horse-age rowhouses are painted
+     Victorian rows; most interwar houses are bungalows; some 1970s homes
+     are garden apartments; some 2000s homes are townhomes. Houses on a
+     street share two plans (`home_variant`), so a block reads as built
+     together, and an old street keeps its look until a house is rebuilt;
+  2. a shop or store on a corner before the motor age is a corner store
+     with flats over it (`Plot::corner`, worked out from the roads, not
+     saved);
+  3. postwar stores whose sign says diner or drive-in look the part; the
+     postwar trades gain a laundromat (barbers, hardware, video rental were
+     already in);
+  4. wear: the shader greys, streaks, flecks and boards up run-down and
+     abandoned buildings, and freshens buildings on rich, full, well-kept
+     streets, which also get porches (houses) and awnings (shops). The look
+     rides in the instance's ground reach (`HUG + 10 * look`);
+  5. the land: `Building::setting` (saved; old saves work it out on
+     loading) puts cabins with boathouses by the water, mansions on high,
+     dear ground (land value 0.65 and up) and mill housing within 3 units
+     of a mill.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

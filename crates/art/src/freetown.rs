@@ -120,6 +120,9 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     let k3 = b.variant % crate::models::LATER_VARIANTS;
     let high = b.style.saturating_sub(3).min(crate::models::HIGHRISE_STYLES - 1);
     let long = b.wide > 1;
+    if !long && let Some(m) = homes_model(p, &b, l) {
+        return Some(m);
+    }
     // From the postwar era, houses, apartments, stores and works go up
     // in their era's style (the tile game's).
     if b.style >= 2 && !long && matches!(b.kind, BKind::Detached | BKind::Apartment | BKind::Store | BKind::Factory) {
@@ -164,6 +167,194 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
         BKind::Farmstead => Model::Farmstead(crate::scene::farm_era(year), b.variant % 4),
         BKind::Apartment | BKind::Townhouse | BKind::Garden | BKind::Tower | BKind::Office => return None, // above
     })
+}
+
+/// One-plot homes and shops drawn by their setting, corner, era or trade
+/// (`models::homes`), if any applies.
+fn homes_model(p: &Plot, b: &era_world::plots::Building, l: u8) -> Option<Model> {
+    use era_world::looks::*;
+    let hv = b.variant % crate::models::HOME_LOOKS;
+    let single = matches!(b.kind, BKind::Cottage | BKind::Detached) && !b.suburb;
+    match (b.kind, b.setting) {
+        _ if single && b.setting == WATERSIDE => return Some(Model::Cabin(match b.style { 0 | 1 => 0, 2 | 3 => 1, _ => 2 }, hv, l)),
+        // Queen Anne for the rail era's, Colonial Revival between the wars
+        // (detached houses are all motor-age: saves from before style 1
+        // have them at 0), modern after.
+        _ if single && b.setting == HILLTOP => return Some(Model::Mansion(if b.style >= 2 { 2 } else if b.kind == BKind::Detached || b.style == 1 { 1 } else { 0 }, hv, l)),
+        (BKind::Cottage, MILL_TOWN) if !b.suburb => return Some(Model::MillHouse(0, b.variant % 2, l)),
+        (BKind::Rowhouse, MILL_TOWN) => return Some(Model::MillHouse(1, b.variant % 2, l)),
+        _ => {}
+    }
+    match b.kind {
+        // Corner stores, flats over them, before the war.
+        BKind::Shop | BKind::Store if b.style <= 1 && p.corner != 0 => Some(Model::Corner(b.style.min(1), hv, l, p.corner > 0)),
+        // Painted bay-fronted rows for three in eight rail-era terraces.
+        BKind::Rowhouse if b.style == 0 && b.variant % 8 >= 5 => Some(Model::Victorian(b.variant % BUILDING_VARIANTS, l)),
+        // Between the wars most new houses are bungalows (the detached
+        // house's later looks).
+        BKind::Detached if b.style <= 1 && b.variant % 8 >= 2 => Some(Model::Detached(4 + b.variant % 4, l)),
+        // Postwar to the seventies: garden apartments round a court.
+        BKind::Garden if b.style == 3 => Some(Model::GardenApt(b.variant % crate::models::LATER_VARIANTS, l)),
+        // 2000s: gabled townhomes over garages, beside the flat-roofed ones.
+        BKind::Townhouse if b.style >= 5 && b.variant % 3 != 2 => Some(Model::Townhouse(5, b.variant % crate::models::LATER_VARIANTS, l)),
+        // The postwar strip's diner and drive-in.
+        BKind::Store if b.style == 2 => match crate::shops::trade(plot_id(p), 2) {
+            "Diner" => Some(Model::Diner(hv)),
+            "Drive-in" => Some(Model::DriveIn(hv)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Steps of the ground reach that carry a building's wear look to the
+/// surface shader (its reach proper is `HUG`, well under one step).
+pub const WEAR_STEP: f32 = 10.0;
+/// Land this cheap looks poor; this dear, well kept and full, spruced up.
+pub const POOR_LAND: f32 = 0.33;
+pub const RICH_LAND: f32 = 0.78;
+
+/// How worn or spruced up a plot's building looks: 0 as built, 1 shabby
+/// (getting worn, or on poor land), 2 run down, 3 empty and boarded up,
+/// 4 spruced up (fresh paint, and new porches or shopfronts: `add_ons`).
+pub fn wear_look(p: &Plot) -> u8 {
+    let Some(b) = p.building else { return 0 };
+    if b.ruin || b.fire > 0 || b.kind == BKind::Farmstead {
+        return 0;
+    }
+    if b.abandoned {
+        return 3;
+    }
+    let poor = p.st.land_value < POOR_LAND && matches!(b.kind.zone(), Zone::Res | Zone::Com);
+    if b.condition < 0.35 {
+        2
+    } else if b.condition < 0.6 || poor {
+        1
+    } else if b.condition >= 0.85 && p.st.land_value >= RICH_LAND && b.occupancy() >= 0.7 {
+        4
+    } else {
+        0
+    }
+}
+
+/// Where a model's front doors have room for a new porch: (x, z of the
+/// wall) for each (measured once).
+fn porch_spots(m: Model) -> Vec<[f32; 2]> {
+    use std::sync::{LazyLock, Mutex};
+    static SPOTS: LazyLock<Mutex<HashMap<Model, Vec<[f32; 2]>>>> = LazyLock::new(Default::default);
+    if let Some(v) = SPOTS.lock().unwrap().get(&m) {
+        return v.clone();
+    }
+    let mesh = m.build();
+    let spots: Vec<[f32; 2]> = mesh
+        .doors
+        .iter()
+        .filter(|d| d.along_x && d.plane > 0.0 && d.plane < 0.36 && d.u[1] - d.u[0] < 0.1)
+        .map(|d| [0.5 * (d.u[0] + d.u[1]), d.plane])
+        .filter(|&[x, z]| {
+            !mesh.positions.iter().any(|q| (q[0] - x).abs() < 0.1 && q[2] > z + 0.02 && q[2] < z + 0.11 && q[1] > 0.03 && q[1] < 0.2)
+        })
+        .collect();
+    SPOTS.lock().unwrap().insert(m, spots.clone());
+    spots
+}
+
+/// Where a shop model's ground-floor front has room for an awning: (z of
+/// the wall, x from, x to), measured once.
+fn awning_spot(m: Model) -> Option<[f32; 3]> {
+    use std::sync::{LazyLock, Mutex};
+    static SPOTS: LazyLock<Mutex<HashMap<Model, Option<[f32; 3]>>>> = LazyLock::new(Default::default);
+    if let Some(v) = SPOTS.lock().unwrap().get(&m) {
+        return *v;
+    }
+    let mesh = m.build();
+    let low = |q: &&[f32; 3]| q[1] > 0.02 && q[1] < 0.1 && q[0].abs() < 0.3;
+    let zf = mesh.positions.iter().filter(low).map(|q| q[2]).fold(f32::MIN, f32::max);
+    let spot = (zf > 0.0 && zf < 0.4).then(|| {
+        let on: Vec<f32> = mesh.positions.iter().filter(|q| (q[2] - zf).abs() < 0.004 && q[1] < 0.1).map(|q| q[0]).collect();
+        let (x0, x1) = (on.iter().copied().fold(0.0f32, f32::min).max(-0.46), on.iter().copied().fold(0.0f32, f32::max).min(0.46));
+        let clear = !mesh.positions.iter().any(|q| q[2] > zf + 0.01 && q[2] < zf + 0.09 && q[1] > 0.06 && q[1] < 0.15 && q[0] > x0 && q[0] < x1);
+        (clear && x1 - x0 > 0.3).then_some([zf, x0, x1])
+    });
+    let spot = spot.flatten();
+    SPOTS.lock().unwrap().insert(m, spot);
+    spot
+}
+
+/// Where a cabin by the water keeps its boat: the nearest shore behind
+/// or beside it, the boathouse's doors toward the water.
+fn boathouse_at(g: &Game, p: &Plot) -> Option<([f32; 3], f32)> {
+    let ground = &g.map.ground;
+    let mut best: Option<(f32, P)> = None;
+    for i in 0..24 {
+        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+        let d = [a.cos(), a.sin()];
+        if dot(d, p.face) > 0.3 {
+            continue; // not out over the street
+        }
+        for s in 0..18 {
+            let r = 0.55 + 0.1 * s as f32;
+            let q = add(p.centre, mul(d, r));
+            if !ground.inside(q) {
+                break;
+            }
+            if era_world::water::wet(ground, q) {
+                if best.is_none_or(|(br, _)| r < br) {
+                    best = Some((r, d));
+                }
+                break;
+            }
+        }
+    }
+    let (r, d) = best?;
+    let at = add(p.centre, mul(d, r - 0.04));
+    if g.net.over_way(at, 0.0) || g.plots.iter().any(|q| !std::ptr::eq(q, p) && era_world::plots::inside(&q.poly, at)) {
+        return None;
+    }
+    Some(([at[0], crate::terrain::WATER_Y + 0.03, at[1]], d[0].atan2(d[1])))
+}
+
+/// What a building has besides itself: a cabin's boathouse; once its
+/// street is spruced up, a new porch at each free front door of a house
+/// and a new awning and planters on a shopfront.
+fn add_ons(g: &Game, p: &Plot, m: Model, look: u8, base: &Instance, out: &mut Vec<Instance>) {
+    let b = p.building.unwrap();
+    if matches!(m, Model::Cabin(..))
+        && let Some((at, yaw)) = boathouse_at(g, p)
+    {
+        out.push(Instance::new(Model::Boathouse((b.style >= 2) as u8), at, yaw));
+    }
+    if look != 4 {
+        return;
+    }
+    let c = base.pos;
+    let place = |lx: f32, lz: f32| {
+        let o = rot_y([lx, 0.0, lz], base.yaw);
+        [c[0] + o[0], c[1], c[2] + o[2]]
+    };
+    // An add-on stands on the building's floor, its feet down the same
+    // slope (the ground's height carried over to its own origin).
+    let on_base = |mut i: Instance| {
+        i.ground = base.ground;
+        i.ground[2] += base.ground[0] * (i.pos[0] - c[0]) + base.ground[1] * (i.pos[2] - c[2]);
+        i.tint = base.tint;
+        i
+    };
+    match m {
+        Model::Cottage(..) | Model::Detached(..) | Model::House(..) | Model::Townhouse(..) | Model::MillHouse(..) => {
+            for [x, z] in porch_spots(m) {
+                out.push(on_base(Instance::new(Model::Porch((b.style >= 2) as u8), place(x, z), base.yaw)));
+            }
+        }
+        Model::Shop(..) | Model::Store(..) | Model::Retail(..) => {
+            if let Some([z, x0, x1]) = awning_spot(m) {
+                let mut aw = on_base(Instance::new(Model::Awning(b.variant % 4), place(0.5 * (x0 + x1), z), base.yaw));
+                aw.scale[0] = x1 - x0;
+                out.push(aw);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A model's box: x and z extents and its top (measured once).
@@ -261,6 +452,10 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         let b = p.building.unwrap();
         let mut inst = Instance::new(m, [p.centre[0], 0.0, p.centre[1]], p.yaw());
         stand(&mut inst, g, &p.foot);
+        // How worn or spruced up it looks (the surface shader reads it
+        // off the ground reach).
+        let look = wear_look(p);
+        inst.ground[3] += WEAR_STEP * look as f32;
         let y = inst.pos[1];
         let burn = p.st.burn;
         if b.fire > 0 {
@@ -307,7 +502,11 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
         let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
+        let base = inst;
         out.push(inst);
+        if age >= BUILD_SECONDS && b.fire == 0 && !b.ruin {
+            add_ons(g, p, m, look, &base, &mut out);
+        }
         // The shop's sign, once it's up.
         if age >= BUILD_SECONDS
             && let Some((sign, emblem, _)) = sign_at(g, p, m)
@@ -1168,5 +1367,34 @@ mod tests {
         let out = buildings(&g, 12.0, Overlay::None, &mut rise);
         assert!(drawn(&out, &g, 4).scale[1] > 0.8);
         assert!(drawn(&out, &g, 0).scale[1] > 0.8);
+    }
+}
+
+#[cfg(test)]
+mod add_on_tests {
+    use super::*;
+
+    #[test]
+    fn spruced_houses_find_room_for_porches_and_shops_for_awnings() {
+        let mut porches = Vec::new();
+        let mut awnings = Vec::new();
+        for m in Model::all() {
+            match m {
+                Model::Cottage(..) | Model::Detached(..) | Model::House(..) | Model::Townhouse(..) | Model::MillHouse(..) => {
+                    if !porch_spots(m).is_empty() {
+                        porches.push(m);
+                    }
+                }
+                Model::Shop(..) | Model::Store(..) | Model::Retail(..) => {
+                    if awning_spot(m).is_some() {
+                        awnings.push(m);
+                    }
+                }
+                _ => {}
+            }
+        }
+        eprintln!("porches: {} {:?}", porches.len(), &porches[..porches.len().min(12)]);
+        eprintln!("awnings: {} {:?}", awnings.len(), &awnings[..awnings.len().min(12)]);
+        assert!(porches.len() >= 10 && awnings.len() >= 5);
     }
 }

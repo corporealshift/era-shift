@@ -383,6 +383,23 @@ New design calls go back to Kyle as questions.
     across a car's length (`freetraffic::HALF_CAR`). Roads are level
     across, so no roll; walkers stay upright (Kyle: "cars don't change
     based on the slope, so they look weird on a hill").
+  - night lights (Kyle picked all three: lamps and headlamps light walls
+    and cars, reach farther and aren't limited to the nearest 48;
+    windows and shopfronts spill light onto the sidewalk; tail lights).
+    `lamplight.rs`: street lamps by the curb on every street with a
+    sidewalk on the town's land, `LAMP_GAP` apart (both sides on avenues
+    and boulevards), gas until `ELECTRIC_LAMPS` (1905), then electric
+    on arms. They and the windows' spill (out from a building's front
+    wall; shopfronts brightest, dimmer without electric power) are
+    splatted into one RG8 map over the valley (`glow`, `GLOW_STEP`
+    0.125), redrawn when the lamps change and every six months. The
+    surface shader reads it a little out along each surface's normal, so
+    walls facing a lamp catch it, and fades it with height above the
+    drawn ground, so it lights walls and cars but not roofs. Moving
+    lights (headlamp pools ahead, red tail glows behind) are the 64
+    nearest the camera, each with its own colour. Tail lamps are
+    `mat::TAIL` (34), and cars', trucks' and fire engines' glass is
+    `CAR_GLASS`, so it isn't lit at night like a window.
   BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
   little better; mean end 1965, 2 reach 2021. The default runs are
   unchanged.

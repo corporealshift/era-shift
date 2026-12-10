@@ -152,6 +152,8 @@ pub mod mat {
     pub const NEON: u8 = 32;
     /// A backlit plastic sign face: lit from inside at night.
     pub const BACKLIT: u8 = 33;
+    /// A tail lamp: its own colour by day, glowing at night.
+    pub const TAIL: u8 = 34;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

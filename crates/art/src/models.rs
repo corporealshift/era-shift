@@ -2979,8 +2979,9 @@ fn car(m: &mut Mesh, var: u8) {
     }
     // Bumper.
     m.block(v(-0.06, 0.038, 0.125), v(0.06, 0.046, 0.132), chrome);
+    tail_lamps(m, 0.038, 0.066, -0.11);
     // Windscreen frame and glass.
-    m.block(v(-0.046, 0.09, 0.045), v(0.046, 0.14, 0.049), GLASS);
+    m.block(v(-0.046, 0.09, 0.045), v(0.046, 0.14, 0.049), CAR_GLASS);
     match var % 4 {
         0 => {
             // Open tourer: seats, folded hood behind, a spare on the back.
@@ -3000,7 +3001,7 @@ fn car(m: &mut Mesh, var: u8) {
             m.cuboid(v(-0.047, 0.06, -0.105), v(0.047, 0.155, 0.045), paint, black);
             for sx in [-0.0475f32, 0.0475] {
                 for (z0, z1) in [(-0.09f32, -0.03f32), (-0.02, 0.035)] {
-                    m.quad_out(v(sx, 0.1, z0), v(sx, 0.1, z1), v(sx, 0.145, z1), v(sx, 0.145, z0), WINDOW, v(0.0, 0.12, (z0 + z1) / 2.0));
+                    m.quad_out(v(sx, 0.1, z0), v(sx, 0.1, z1), v(sx, 0.145, z1), v(sx, 0.145, z0), CAR_GLASS, v(0.0, 0.12, (z0 + z1) / 2.0));
                 }
             }
             m.block(v(-0.04, 0.155, -0.09), v(0.04, 0.16, 0.0), chrome);
@@ -3011,9 +3012,9 @@ fn car(m: &mut Mesh, var: u8) {
             m.cuboid(v(-0.047, 0.06, -0.1), v(0.047, 0.088, 0.045), paint, paint);
             m.cuboid(v(-0.045, 0.088, -0.035), v(0.045, 0.14, 0.045), paint, black);
             for sx in [-0.0455f32, 0.0455] {
-                m.quad_out(v(sx, 0.1, -0.025), v(sx, 0.1, 0.035), v(sx, 0.132, 0.035), v(sx, 0.132, -0.025), WINDOW, v(0.0, 0.12, 0.0));
+                m.quad_out(v(sx, 0.1, -0.025), v(sx, 0.1, 0.035), v(sx, 0.132, 0.035), v(sx, 0.132, -0.025), CAR_GLASS, v(0.0, 0.12, 0.0));
             }
-            m.block(v(-0.04, 0.095, -0.0355), v(0.04, 0.13, -0.034), WINDOW);
+            m.block(v(-0.04, 0.095, -0.0355), v(0.04, 0.13, -0.034), CAR_GLASS);
             m.cylinder_x(0.064, 0.08, 0.07, 0.03, 0.026, 10, WHEEL, chrome);
         }
         _ => {
@@ -3021,7 +3022,7 @@ fn car(m: &mut Mesh, var: u8) {
             m.cuboid(v(-0.05, 0.06, -0.11), v(0.05, 0.17, 0.04), paint, darken(paint, 0.8));
             m.block(v(-0.0505, 0.13, -0.1), v(0.0505, 0.155, 0.0), rgb(0.92, 0.88, 0.75));
             for sx in [-0.0505f32, 0.0505] {
-                m.quad_out(v(sx, 0.1, 0.005), v(sx, 0.1, 0.038), v(sx, 0.15, 0.038), v(sx, 0.15, 0.005), WINDOW, v(0.0, 0.12, 0.02));
+                m.quad_out(v(sx, 0.1, 0.005), v(sx, 0.1, 0.038), v(sx, 0.15, 0.038), v(sx, 0.15, 0.005), CAR_GLASS, v(0.0, 0.12, 0.02));
             }
         }
     }
@@ -3043,6 +3044,7 @@ fn truck(m: &mut Mesh) {
     let black = with(rgb(0.08, 0.08, 0.09), mat::PAINT);
     let chrome = with(rgb(0.7, 0.7, 0.66), mat::METAL);
     m.cuboid(v(-0.06, 0.035, -0.2), v(0.06, 0.055, 0.19), black, black); // frame
+    tail_lamps(m, 0.05, 0.04, -0.2);
     m.cuboid(v(-0.042, 0.055, 0.12), v(0.042, 0.11, 0.19), paint, paint); // bonnet
     m.block(v(-0.04, 0.05, 0.19), v(0.04, 0.115, 0.197), chrome);
     m.block(v(-0.033, 0.058, 0.197), v(0.033, 0.108, 0.199), darken(chrome, 0.4));
@@ -3051,9 +3053,9 @@ fn truck(m: &mut Mesh) {
         m.block(v(sx - 0.012, 0.06, 0.09), v(sx + 0.012, 0.07, 0.19), black); // fenders
     }
     m.cuboid(v(-0.06, 0.055, 0.05), v(0.06, 0.16, 0.12), paint, black); // cab
-    m.block(v(-0.05, 0.11, 0.12), v(0.05, 0.15, 0.123), GLASS);
+    m.block(v(-0.05, 0.11, 0.12), v(0.05, 0.15, 0.123), CAR_GLASS);
     for sx in [-0.0605f32, 0.0605] {
-        m.quad_out(v(sx, 0.11, 0.06), v(sx, 0.11, 0.11), v(sx, 0.15, 0.11), v(sx, 0.15, 0.06), WINDOW, v(0.0, 0.12, 0.085));
+        m.quad_out(v(sx, 0.11, 0.06), v(sx, 0.11, 0.11), v(sx, 0.15, 0.11), v(sx, 0.15, 0.06), CAR_GLASS, v(0.0, 0.12, 0.085));
     }
     driver(m, -0.025, 0.07, 0.085, rgb(0.3, 0.28, 0.22));
     // Stake bed.
@@ -3421,6 +3423,7 @@ fn fire_engine(m: &mut Mesh) {
     let chrome = with(rgb(0.75, 0.74, 0.70), mat::METAL);
     let black = with(rgb(0.08, 0.08, 0.09), mat::PAINT);
     m.cuboid(v(-0.06, 0.035, -0.21), v(0.06, 0.06, 0.2), black, black); // frame
+    tail_lamps(m, 0.05, 0.042, -0.21);
     m.cuboid(v(-0.045, 0.06, 0.11), v(0.045, 0.11, 0.2), red, red); // bonnet
     m.block(v(-0.043, 0.055, 0.2), v(0.043, 0.118, 0.207), brass); // radiator
     m.block(v(-0.036, 0.062, 0.207), v(0.036, 0.11, 0.209), darken(brass, 0.4));
@@ -3429,7 +3432,7 @@ fn fire_engine(m: &mut Mesh) {
         m.block(v(sx - 0.014, 0.065, 0.09), v(sx + 0.014, 0.075, 0.2), black); // fenders
     }
     m.block(v(-0.07, 0.04, 0.215), v(0.07, 0.05, 0.222), chrome); // bumper
-    m.block(v(-0.05, 0.11, 0.105), v(0.05, 0.16, 0.11), GLASS); // windscreen
+    m.block(v(-0.05, 0.11, 0.105), v(0.05, 0.16, 0.11), CAR_GLASS); // windscreen
     m.cuboid(v(-0.06, 0.06, 0.04), v(0.06, 0.1, 0.11), red, with(rgb(0.25, 0.15, 0.1), mat::PLANKS)); // seat
     driver(m, -0.025, 0.1, 0.07, rgb(0.1, 0.1, 0.18));
     driver(m, 0.025, 0.1, 0.07, rgb(0.1, 0.1, 0.18));
@@ -3486,6 +3489,16 @@ fn fire_wagon(m: &mut Mesh) {
 
 /// Lamp glass and headlamps: glow at night.
 pub const LAMP_GLOW: Rgba = with([1.0, 0.95, 0.75, 1.0], mat::LAMP);
+/// A motor vehicle's tail lamps: red, lit after dark.
+pub const TAIL_LAMP: Rgba = with([0.78, 0.07, 0.05, 1.0], mat::TAIL);
+
+/// A pair of tail lamps across the back at z (facing -Z), x apart from
+/// the middle, at height y.
+fn tail_lamps(m: &mut Mesh, x: f32, y: f32, z: f32) {
+    for sx in [-x, x] {
+        m.block(v(sx - 0.008, y, z - 0.004), v(sx + 0.008, y + 0.012, z), TAIL_LAMP);
+    }
+}
 
 /// Props: 0 gas lamp, 1 electric street light (arm toward +Z), 2 telegraph
 /// pole, 3 hydrant, 4 bench, 5 bush, 6 flowers, 7 rock.
@@ -4146,7 +4159,8 @@ fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     m.block(v(x - hx * 0.8, 0.045, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
 }
 
-/// The glass of a parked car: dark, not lit up at night like a window.
+/// The glass of a car, parked or on the move: dark, not lit up at night
+/// like a window.
 const CAR_GLASS: Rgba = with([0.14, 0.17, 0.22, 1.0], mat::METAL);
 
 /// A painted parking lot with cars along the front (z from z0 to 0.5).

@@ -6,6 +6,7 @@ pub mod freeoverlay;
 pub mod freetown;
 pub mod freetraffic;
 pub mod freeworld;
+pub mod lamplight;
 pub mod mesh;
 pub mod models;
 pub mod overlay;

@@ -632,6 +632,9 @@ pub struct EraCity {
     /// town's key, the year, the ways).
     free_poles: Vec<era_art::Instance>,
     free_poles_key: Option<(u64, u32, usize)>,
+    /// What the map of night light was last drawn for (the poles' key and
+    /// the half-year).
+    free_glow_key: Option<((u64, u32, usize), u32)>,
 }
 
 #[godot_api]
@@ -783,6 +786,7 @@ impl INode3D for EraCity {
             free_trees_zoned: 0,
             free_poles: Vec::new(),
             free_poles_key: None,
+            free_glow_key: None,
         }
     }
 
@@ -2250,11 +2254,15 @@ impl EraCity {
         }
     }
 
-    /// Street lamps and headlamps nearest the camera light pools of ground
-    /// at night: up to `MAX_POOLS` of them go to the surface shader.
+    /// The moving lights nearest the camera, at night: each vehicle's
+    /// headlamps cast a pool ahead of it and its tail lamps a red glow
+    /// behind; up to `MAX_POOLS` go to the surface shader. (Street lamps
+    /// and windows are in the map of light, `lamplight::glow`.)
     fn light_pools(&mut self, list: &[era_art::scene::Instance]) {
-        const MAX_POOLS: usize = 48;
-        let mut pools: Vec<(f32, Vector4)> = Vec::new();
+        const MAX_POOLS: usize = 64;
+        const HEAD: [f32; 4] = [1.0, 0.92, 0.72, 0.0];
+        const TAIL: [f32; 4] = [0.65, 0.05, 0.03, 0.0];
+        let mut pools: Vec<(f32, Vector4, [f32; 4])> = Vec::new();
         if self.lamps_on > 0.0 {
             let (tx, tz) = (self.target.x, self.target.z);
             let reach = (self.dist * 1.2).max(6.0);
@@ -2262,29 +2270,33 @@ impl EraCity {
                 let (s, c) = inst.yaw.sin_cos();
                 let k = inst.scale[0];
                 let at = |x: f32, y: f32, z: f32| [inst.pos[0] + (c * x + s * z) * k, inst.pos[1] + y * k, inst.pos[2] + (-s * x + c * z) * k];
-                // (where the light falls, radius)
-                let (p, r) = match inst.model {
-                    Model::Prop(era_art::models::PROP_GAS_LAMP) => (at(0.0, 0.21, 0.0), 0.32),
-                    Model::Prop(era_art::models::PROP_STREET_LIGHT) => (at(0.0, 0.29, 0.09), 0.45),
-                    Model::Car(_) | Model::Truck | Model::FireEngine => (at(0.0, 0.08, 0.3), 0.16),
-                    Model::Streetcar => (at(0.0, 0.08, 0.42), 0.18),
-                    Model::Locomotive => (at(0.0, 0.2, 0.55), 0.25),
+                // (where the light falls, radius, colour), ahead and behind.
+                let lights: [Option<([f32; 3], f32, [f32; 4])>; 2] = match inst.model {
+                    Model::Car(_) => [Some((at(0.0, 0.06, 0.34), 0.24, HEAD)), Some((at(0.0, 0.05, -0.16), 0.1, TAIL))],
+                    Model::Truck | Model::FireEngine => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
+                    Model::Streetcar => [Some((at(0.0, 0.07, 0.56), 0.26, HEAD)), None],
+                    Model::Locomotive => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
                     _ => continue,
                 };
-                let d2 = (p[0] - tx).powi(2) + (p[2] - tz).powi(2);
-                if d2 < reach * reach {
-                    pools.push((d2, Vector4::new(p[0], p[1], p[2], r)));
+                for (p, r, col) in lights.into_iter().flatten() {
+                    let d2 = (p[0] - tx).powi(2) + (p[2] - tz).powi(2);
+                    if d2 < reach * reach {
+                        pools.push((d2, Vector4::new(p[0], p[1], p[2], r), col));
+                    }
                 }
             }
             pools.sort_by(|a, b| a.0.total_cmp(&b.0));
             pools.truncate(MAX_POOLS);
         }
         let n = pools.len() as i32;
-        let mut arr: Vec<Vector4> = pools.into_iter().map(|p| p.1).collect();
+        let mut arr: Vec<Vector4> = pools.iter().map(|p| p.1).collect();
+        let mut tint: Vec<Vector4> = pools.iter().map(|p| Vector4::new(p.2[0], p.2[1], p.2[2], 0.0)).collect();
         arr.resize(MAX_POOLS, Vector4::ZERO);
+        tint.resize(MAX_POOLS, Vector4::ZERO);
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("pool_count", &n.to_variant());
             m.set_shader_parameter("pools", &PackedVector4Array::from(arr.as_slice()).to_variant());
+            m.set_shader_parameter("pool_tint", &PackedVector4Array::from(tint.as_slice()).to_variant());
         }
     }
 
@@ -2527,7 +2539,20 @@ impl EraCity {
         let pk = (era_art::freetown::key(game, false), game.year() as u32, game.net.segs.len());
         if self.free_poles_key != Some(pk) {
             self.free_poles = era_art::freetown::poles(game);
+            self.free_poles.extend(era_art::lamplight::street_lamps(game));
             self.free_poles_key = Some(pk);
+        }
+        // The map of night light: when the lamps change, and every six
+        // months as buildings fill, empty and get power.
+        if self.free_glow_key != Some((pk, game.month / 6)) {
+            let (nx, ny, data) = era_art::lamplight::glow(game, &self.free_poles);
+            if let (Some(m), Some(img)) = (self.material.as_mut(), godot::classes::Image::create_from_data(nx as i32, ny as i32, false, godot::classes::image::Format::RG8, &PackedByteArray::from(data.as_slice())))
+                && let Some(t) = godot::classes::ImageTexture::create_from_image(&img)
+            {
+                m.set_shader_parameter("glow", &t.to_variant());
+                m.set_shader_parameter("glow_step", &era_art::lamplight::GLOW_STEP.to_variant());
+            }
+            self.free_glow_key = Some((pk, game.month / 6));
         }
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.

@@ -30,9 +30,16 @@ uniform float lamps = 0.0;
 uniform float day = 1.0;
 uniform vec3 window_tint = vec3(1.0, 0.8, 0.5);
 uniform vec3 lamp_tint = vec3(1.0, 0.9, 0.6);
-/// Pools of lamplight: xyz where the light is, w its radius.
+/// Moving lights (headlamps, tail lights): xyz where the light falls, w
+/// its radius; and each one's colour.
 uniform int pool_count = 0;
-uniform vec4 pools[48];
+uniform vec4 pools[64];
+uniform vec4 pool_tint[64];
+/// The map of night light (`lamplight::glow`), one texel `glow_step`
+/// apart from the map's corner: street lamps' light in red, the spill
+/// of lit windows in green.
+uniform sampler2D glow : filter_linear, repeat_disable, hint_default_black;
+uniform float glow_step = 0.125;
 /// The drawn ground's heights, one texel per lattice point `height_step`
 /// apart from the map's corner, for lots draped over it.
 uniform sampler2D heights : filter_nearest, repeat_disable;
@@ -90,6 +97,7 @@ const float CROP_ROW = 30.0;
 const float FOAM = 31.0;
 const float NEON = 32.0;
 const float BACKLIT = 33.0;
+const float TAIL = 34.0;
 
 void vertex() {
 	// Standing on the ground (INSTANCE_CUSTOM: the ground's rise along x
@@ -473,6 +481,10 @@ void fragment() {
 	} else if (code == LAMP) {
 		emit = lamp_tint * lamp_tint * lamps * 4.0;
 		rough = 0.3;
+	} else if (code == TAIL) {
+		// A tail lamp: red glass by day, lit after dark.
+		emit = c * lamps * 3.0;
+		rough = 0.3;
 	} else if (code == NEON) {
 		// Gas in a tube: its own colour, a little lit by day, vivid at night.
 		emit = c * (0.35 + 3.5 * lamps);
@@ -611,18 +623,38 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;
-	// Lamplight falls on whatever faces the lamp, brightest right below it.
+	// Street lamps and lit windows, from the map of light. It's read a
+	// little out along the way a surface faces, so a wall facing a lamp
+	// catches its light and one facing away doesn't. Lamps light walls
+	// and cars up to about their own height (not roofs); windows mostly
+	// the ground in front of them.
+	if (lamps > 0.0 || lights > 0.0) {
+		vec2 span = vec2(textureSize(glow, 0)) * glow_step;
+		vec2 gl = texture(glow, (wp.xz + wn.xz * 0.12) / span).rg;
+		if (gl.r + gl.g > 0.002) {
+			float up = textureSize(heights, 0).x > 1 ? wp.y - ground_at(wp.xz) : 0.0;
+			float face = 0.55 + 0.45 * max(wn.y, 0.0);
+			float lamp_k = gl.r * (1.0 - smoothstep(0.2, 0.55, up)) * face * lamps;
+			float win_k = gl.g * (1.0 - smoothstep(0.04, 0.3, up)) * face * lights;
+			emit += ALBEDO * (lamp_tint * lamp_k * 0.8 + window_tint * win_k * 1.0);
+		}
+	}
+	// Moving lights fall on whatever faces them, up to a little above
+	// their own height.
 	if (lamps > 0.0 && pool_count > 0) {
 		vec3 lit = vec3(0.0);
 		for (int i = 0; i < pool_count; i++) {
 			vec3 d = pools[i].xyz - wp;
 			float r = pools[i].w;
 			float flat_d2 = dot(d.xz, d.xz);
-			float fall = exp(-flat_d2 / (r * r)) * smoothstep(-0.05, 0.02, d.y);
+			if (flat_d2 > 9.0 * r * r) {
+				continue;
+			}
+			float fall = exp(-flat_d2 / (r * r)) * smoothstep(-0.2, 0.0, d.y);
 			float facing = clamp(dot(wn, normalize(d)) * 0.7 + 0.3, 0.0, 1.0);
-			lit += vec3(fall * facing);
+			lit += pool_tint[i].rgb * (fall * facing);
 		}
-		emit += ALBEDO * lamp_tint * min(lit, vec3(1.6)) * lamps * 1.4;
+		emit += ALBEDO * min(lit, vec3(1.6)) * lamps * 1.4;
 	}
 	EMISSION = emit;
 }

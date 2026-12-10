@@ -697,6 +697,26 @@ impl Mesh {
         }
     }
 
+    /// A flat sheet at height y over x0..x1, z0..z1, cut into n by n
+    /// squares (so it can bend where it is draped over the ground), with
+    /// its edge carried `skirt` down below it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, n: usize, skirt: f32, color: Rgba) {
+        let at = |i: usize, j: usize| -> (f32, f32) { (x0 + (x1 - x0) * i as f32 / n as f32, z0 + (z1 - z0) * j as f32 / n as f32) };
+        for i in 0..n {
+            for j in 0..n {
+                let ((a, b), (c, d)) = (at(i, j), at(i + 1, j + 1));
+                self.quad_out([a, y, b], [c, y, b], [c, y, d], [a, y, d], color, [0.5 * (a + c), y - 1.0, 0.5 * (b + d)]);
+            }
+        }
+        let mid = [0.5 * (x0 + x1), y, 0.5 * (z0 + z1)];
+        for k in 0..n {
+            for (p, q) in [(at(k, 0), at(k + 1, 0)), (at(k, n), at(k + 1, n)), (at(0, k), at(0, k + 1)), (at(n, k), at(n, k + 1))] {
+                self.quad_out([p.0, y - skirt, p.1], [q.0, y - skirt, q.1], [q.0, y, q.1], [p.0, y, p.1], color, mid);
+            }
+        }
+    }
+
     /// A row of windows on the four walls of a box: `floors` storeys,
     /// `cols` windows per storey along X sides and `cols_z` along Z sides.
     pub fn windows(

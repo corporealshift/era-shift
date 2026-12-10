@@ -32,6 +32,10 @@ const FORECOURT: Rgba = with([0.58, 0.55, 0.50, 1.0], mat::PAVING);
 pub const HUG: f32 = 0.03;
 /// Lawns, lots and yards lie on the ground whole, with what stands on them.
 pub const LAY: f32 = 1000.0;
+/// Car parks are draped over the ground, every point of them at the
+/// ground's height under it (the shader has the heights), so a hump or a
+/// hollow never buries the asphalt or its cars.
+pub const DRAPE: f32 = 2000.0;
 
 /// The ground under an outline, fitted with a plane in drawn heights: its
 /// rise along x and along z, and its height at `o`.
@@ -74,6 +78,23 @@ pub fn lay(inst: &mut Instance, g: &Game, foot: &[P]) {
     let (gx, gz, h0) = ground_plane(g, foot, o);
     inst.pos[1] = h0;
     inst.ground = [gx, gz, h0, LAY];
+}
+
+/// Drape a car park over the ground under it (see `DRAPE`).
+pub fn drape(inst: &mut Instance, g: &Game) {
+    let h = ground_y(&g.map, inst.pos[0], inst.pos[2]);
+    inst.pos[1] = h;
+    inst.ground = [0.0, 0.0, h, DRAPE];
+}
+
+/// Lay grounds on the ground under their outline: paved car parks and
+/// empty lots draped over it, anything else on its plane.
+fn lay_grounds(inst: &mut Instance, g: &Game, foot: &[P]) {
+    if matches!(inst.model, Model::Grounds(crate::models::GROUNDS_PARKING | crate::models::GROUNDS_DEAD_LOT)) {
+        drape(inst, g);
+    } else {
+        lay(inst, g, foot);
+    }
 }
 
 /// The outline of square k of n across a service's site.
@@ -225,7 +246,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         if p.parking {
             let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
-            lay(&mut lot, g, &p.foot);
+            drape(&mut lot, g);
             out.push(lot);
             continue;
         }
@@ -623,7 +644,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             if let Some(gk) = grounds {
                 let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
                 gi.scale = [w, 1.0, d];
-                lay(&mut gi, g, &s.corners);
+                lay_grounds(&mut gi, g, &s.corners);
                 out.push(gi);
             }
             // The rail yard's tracks lie along the railway behind it.
@@ -711,7 +732,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 _ => GROUNDS_GREEN,
             };
             let mut gi = Instance::new(Model::Grounds(k), at(q), s.yaw());
-            lay(&mut gi, g, &square_of(s, 1, sq.len()));
+            lay_grounds(&mut gi, g, &square_of(s, 1, sq.len()));
             out.push(gi);
         }
     }

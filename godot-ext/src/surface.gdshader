@@ -30,6 +30,28 @@ uniform vec3 lamp_tint = vec3(1.0, 0.9, 0.6);
 /// Pools of lamplight: xyz where the light is, w its radius.
 uniform int pool_count = 0;
 uniform vec4 pools[48];
+/// The drawn ground's heights, one texel per lattice point `height_step`
+/// apart from the map's corner, for lots draped over it.
+uniform sampler2D heights : filter_nearest, repeat_disable;
+uniform float height_step = 0.25;
+
+/// The drawn ground's height at a point on the map, as the terrain mesh
+/// has it: two flat triangles per lattice cell, split from (i+1, j) to
+/// (i, j+1).
+float ground_at(vec2 p) {
+	ivec2 n = textureSize(heights, 0);
+	vec2 f = clamp(p / height_step, vec2(0.0), vec2(n - ivec2(1)) - 0.001);
+	ivec2 i = ivec2(floor(f));
+	vec2 uv = f - vec2(i);
+	float a = texelFetch(heights, i, 0).r;
+	float b = texelFetch(heights, i + ivec2(1, 0), 0).r;
+	float d = texelFetch(heights, i + ivec2(0, 1), 0).r;
+	float c = texelFetch(heights, i + ivec2(1, 1), 0).r;
+	if (uv.x + uv.y <= 1.0) {
+		return a + (b - a) * uv.x + (d - a) * uv.y;
+	}
+	return c + (d - c) * (1.0 - uv.x) + (b - c) * (1.0 - uv.y);
+}
 
 const float PLAIN = 0.0;
 const float GRASS = 1.0;
@@ -72,11 +94,13 @@ void vertex() {
 	// point follows it; 0 for none). A building's foot is carried down
 	// the slope to the ground where it falls away, a little under it so
 	// no seam shows; a lawn or lot (a big reach) lies on the ground whole.
+	// A paved lot (reach past 1500) is draped over the ground itself, each
+	// point at the ground's height under it, so no slope or hump buries it.
 	float reach = INSTANCE_CUSTOM.w;
 	if (reach > 0.0 && VERTEX.y < reach) {
 		vec3 o = MODEL_MATRIX[3].xyz;
 		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float g = INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
+		float g = reach > 1500.0 ? ground_at(w.xz) : INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
 		float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
 		float shift = g - o.y;
 		if (reach < 100.0) {

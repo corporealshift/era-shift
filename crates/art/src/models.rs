@@ -4590,7 +4590,9 @@ fn grounds(m: &mut Mesh, k: u8) {
         }
         GROUNDS_PARKING | GROUNDS_DEAD_LOT => {
             let full = k == GROUNDS_PARKING;
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), LOT);
+            // Draped over the ground (see freetown::DRAPE): a fine sheet
+            // that bends with it, its edge carried a little down into it.
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.006, 24, 0.03, LOT);
             for row in 0..3 {
                 let z = -0.34 + 0.32 * row as f32;
                 for c in 0..6 {

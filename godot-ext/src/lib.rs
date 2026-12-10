@@ -2346,6 +2346,15 @@ impl EraCity {
                 if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
                     n.set_mesh(&around);
                 }
+                // The heights for car parks draped over the ground.
+                let f = game.map.ground.drawn();
+                let bytes: Vec<u8> = f.v.iter().flat_map(|h| era_art::freeworld::draw_y(*h).to_le_bytes()).collect();
+                if let (Some(m), Some(img)) = (self.material.as_mut(), godot::classes::Image::create_from_data(f.nx as i32, f.ny as i32, false, godot::classes::image::Format::RF, &PackedByteArray::from(bytes.as_slice())))
+                    && let Some(t) = godot::classes::ImageTexture::create_from_image(&img)
+                {
+                    m.set_shader_parameter("heights", &t.to_variant());
+                    m.set_shader_parameter("height_step", &f.step.to_variant());
+                }
                 self.free_ground = Some(gk);
             }
             if self.base().try_get_node_as::<MeshInstance3D>("FreeWays").is_none() {

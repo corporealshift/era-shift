@@ -199,18 +199,23 @@ impl Game {
         Ok(cost)
     }
 
-    /// Put a site down: empty plots under it give way, and a hydro plant
-    /// (as a port) gets its flat ground out to the water.
+    /// Put a site down: empty plots under it give way, a hydro plant (as a
+    /// port) gets its flat ground out to the water, and an airport, a
+    /// fairground, a stadium or a drive-in is levelled.
     pub(crate) fn put_site(&mut self, site: Site) {
         self.plots.retain(|pl| pl.building.is_some() || crate::plots::shared(&pl.poly, &site.corners) <= 0.05);
         if matches!(site.kind, Service::Port | Service::Lighthouse) || (site.kind == Service::Power && site.tech == HYDRO) {
             self.lay_quay(&site);
         }
-        if matches!(site.kind, Service::Airport | Service::Airfield) {
+        // Fields laid flat: runways, a fair's racetrack and midway, a
+        // stadium's pitch, a drive-in's rows (Kyle: "the fair grounds need
+        // to level the terrain when they get placed so that they make
+        // sense").
+        if matches!(site.kind, Service::Airport | Service::Airfield | Service::CountyFair | Service::Stadium | Service::DriveIn) {
             self.lay_field(&site);
-            if site.kind == Service::Airport {
-                self.town.air_grant = false;
-            }
+        }
+        if site.kind == Service::Airport {
+            self.town.air_grant = false;
         }
         self.services.push(site);
         self.refresh_plots();

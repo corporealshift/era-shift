@@ -567,6 +567,37 @@ mod tests {
     }
 
     #[test]
+    fn a_fairground_a_stadium_and_a_drive_in_level_their_ground() {
+        for (kind, year) in [(Service::CountyFair, 1900), (Service::Stadium, 1920), (Service::DriveIn, 1950)] {
+            let mut g = flat_town();
+            g.year_set(year);
+            // Ground that climbs away from the street and along it.
+            let f = &mut g.map.ground.height;
+            for j in 0..f.ny {
+                for i in 0..f.nx {
+                    let p = f.pos(i, j);
+                    let h = f.at(i, j) + 0.12 * (p[1] - 20.0).max(0.0) + 0.05 * (p[0] - 20.0).max(0.0);
+                    f.set(i, j, h);
+                }
+            }
+            // (Clear of the street's own bed, which is left as it is.)
+            let at = |s: &crate::services::Site, u: f32, v: f32| lerp(lerp(s.corners[0], s.corners[1], u), lerp(s.corners[3], s.corners[2], u), v);
+            let spread = |g: &Game, s: &crate::services::Site| {
+                let hs: Vec<f32> = [0.1f32, 0.5, 0.9].iter().flat_map(|&u| [0.2f32, 0.5, 0.9].map(|v| g.map.height(at(s, u, v)))).collect();
+                hs.iter().fold(f32::MIN, |a, &b| a.max(b)) - hs.iter().fold(f32::MAX, |a, &b| a.min(b))
+            };
+            let k = g.services.len();
+            g.build_service(kind, [28.0, 21.5]).unwrap();
+            let s = g.services[k].clone();
+            assert!(spread(&g, &s) < 0.02, "{kind:?}: {}", spread(&g, &s));
+            // Level with its street, and the drawn ground with it.
+            let (front, mid) = (at(&s, 0.5, 0.0), at(&s, 0.5, 0.5));
+            assert!((g.map.height(mid) - g.map.height(front)).abs() < 0.02, "{kind:?}");
+            assert!((g.map.ground.drawn().sample(mid) - g.map.height(mid)).abs() < 0.02, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn the_fair_and_the_drive_in_close_and_leave_their_land() {
         let mut g = flat_town();
         assert!(g.landmark_locked(Service::DriveIn).is_some());

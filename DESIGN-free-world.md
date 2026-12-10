@@ -359,6 +359,10 @@ New design calls go back to Kyle as questions.
     town is 2% more appealing;
   - malls park true-size cars in their own lot (`GROUNDS_MALL_LOT`), and
     parked cars' glass no longer lights up at night.
+  - a county fairground, a stadium and a drive-in are levelled at their
+    street's height when built (`lay_field`, as airports; Kyle: "the
+    fair grounds need to level the terrain when they get placed so that
+    they make sense").
   BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
   little better; mean end 1965, 2 reach 2021. The default runs are
   unchanged.

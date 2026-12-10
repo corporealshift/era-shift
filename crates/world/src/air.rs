@@ -206,8 +206,9 @@ impl Game {
         t
     }
 
-    /// Level an airport's or airfield's site at its street's height,
-    /// easing back into the ground round it.
+    /// Level a site (an airport's or airfield's, a county fairground's, a
+    /// stadium's, a drive-in's) at its street's height, easing back into
+    /// the ground round it.
     pub(crate) fn lay_field(&mut self, site: &Site) {
         let front = lerp(site.corners[0], site.corners[1], 0.5);
         let y = self.map.height(front);

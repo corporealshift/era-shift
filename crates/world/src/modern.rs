@@ -151,6 +151,9 @@ impl Game {
     /// Check a refit of service k: its cost and what it will run.
     pub fn plan_modernise(&self, k: usize) -> Result<(f64, &'static str), String> {
         let s = &self.services[k];
+        if s.kind.is_landmark() {
+            return Err(format!("The {} never needs bringing up to date", s.kind.name().to_lowercase()));
+        }
         if !modernises(s.kind) && s.kind != Service::Waterworks {
             return Err(format!("A {} doesn't modernise", s.kind.name().to_lowercase()));
         }

@@ -631,6 +631,8 @@ pub struct SignLabel {
     pub name: String,
     pub ink: Rgba,
     pub style: u8,
+    /// Letters one under another (a movie palace's blade sign).
+    pub vertical: bool,
 }
 
 /// The lettering on the shop signs within `reach` of (x, z), nearest
@@ -649,7 +651,14 @@ pub fn shop_labels(g: &Game, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sign
         let ink = crate::shops::ink(sign.style, sign.colour);
         for (dz, turn) in [(f[2] + 0.003, 0.0), (-(f[2] + 0.003), std::f32::consts::PI)] {
             let pos = add3(inst.pos, rot_y([f[0], f[1], dz], inst.yaw));
-            out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style }));
+            out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style, vertical: false }));
+        }
+    }
+    for s in g.services.iter().filter(|s| s.kind.is_landmark()) {
+        let c = s.centre();
+        let d2 = (c[0] - x).powi(2) + (c[1] - z).powi(2);
+        if d2 <= reach * reach {
+            out.extend(landmark_labels(g, s).into_iter().map(|l| (d2, l)));
         }
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -670,6 +679,68 @@ fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
         let (p0, p1) = (lerp(a, b, k as f32 / steps as f32), lerp(a, b, (k + 1) as f32 / steps as f32));
         let (q0, q1) = (add(p0, mul(n, w)), add(p1, mul(n, w)));
         m.quad_out([p0[0], y(p0), p0[1]], [p1[0], y(p1), p1[1]], [q1[0], y(q1), q1[1]], [q0[0], y(q0), q0[1]], col, [p0[0], y(p0) - 1.0, p0[1]]);
+    }
+}
+
+/// Names a movie palace may have.
+const PALACES: [&str; 8] = ["Rialto", "Majestic", "Palace", "Bijou", "Regent", "Strand", "Lyric", "Empress"];
+
+/// The lettering on a landmark: the town's name on its water tower and
+/// over the station's doors; the opera house's, museum's and courthouse's
+/// names on their fronts; a movie palace's on its marquee and down its
+/// blade sign (lit in its heyday and once restored).
+fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
+    use crate::models::civic::{PALACE_BLADE, PALACE_MARQUEE, TOWER_TANK};
+    use era_world::services::Service;
+    let c = s.centre();
+    let mut inst = Instance::new(Model::WaterTower, [c[0], 0.0, c[1]], s.yaw());
+    stand(&mut inst, g, &s.corners);
+    let yaw = s.yaw();
+    let at = |p: [f32; 3]| add3(inst.pos, rot_y(p, yaw));
+    let paint = [0.16, 0.20, 0.34, 1.0];
+    let carved = [0.30, 0.26, 0.20, 1.0];
+    let label = |p: [f32; 3], turn: f32, width: f32, height: f32, name: String, ink: Rgba, style: u8, vertical: bool| SignLabel { pos: at(p), yaw: yaw + turn, width, height, name, ink, style, vertical };
+    let town = g.town_name();
+    // A name that stays with the site (whatever else is built or pulled down).
+    let k = (c[0] * 13.0 + c[1] * 7.0).abs() as usize;
+    match s.kind {
+        Service::WaterTower => {
+            let (r, y0, y1) = TOWER_TANK;
+            let y = 0.5 * (y0 + y1);
+            [(r + 0.004, 0.0), (-(r + 0.004), std::f32::consts::PI)].into_iter().map(|(z, t)| label([0.0, y, z], t, 1.5 * r, 0.06, town.to_uppercase(), paint, 0, false)).collect()
+        }
+        Service::GrandStation => vec![label([0.0, 0.595, 0.86 + 0.08 + 0.003], 0.0, 0.7, 0.045, town.to_uppercase(), carved, 0, false)],
+        Service::OperaHouse => vec![label([0.0, 0.555, 0.78 + 0.04 + 0.003], 0.0, 1.0, 0.05, format!("{} Opera House", town).to_uppercase(), carved, 0, false)],
+        Service::Museum => vec![label([0.0, 0.32, 0.345 + 0.003], 0.0, 0.6, 0.03, "MUSEUM OF ART".into(), carved, 0, false)],
+        Service::Courthouse => vec![label([0.0, 0.32, 0.4 + 0.003], 0.0, 0.38, 0.03, "COURTHOUSE".into(), carved, 0, false)],
+        Service::MoviePalace => {
+            let lit = g.draw_of(s.kind) >= 0.5;
+            let name = PALACES[(k + g.map.seed as usize) % PALACES.len()];
+            let (mz, my0, my1) = PALACE_MARQUEE;
+            let (bz, by0, by1) = PALACE_BLADE;
+            let (style, marquee_ink, blade_ink) = if lit { (3, [0.10, 0.08, 0.08, 1.0], [1.0, 0.86, 0.40, 1.0]) } else { (0, [0.26, 0.24, 0.22, 1.0], [0.5, 0.42, 0.3, 1.0]) };
+            let front = if lit { format!("THE {}", name.to_uppercase()) } else { "CLOSED".to_string() };
+            let mid = 0.5 * (0.85 + bz + 0.04);
+            let mut v = vec![label([0.0, 0.5 * (my0 + my1), mz + 0.062 + 0.004], 0.0, 0.8, my1 - my0 - 0.024, front, marquee_ink, style, false)];
+            for (x, t) in [(0.034, std::f32::consts::FRAC_PI_2), (-0.034, -std::f32::consts::FRAC_PI_2)] {
+                v.push(label([x, 0.5 * (by0 + by1), mid], t, 0.07, by1 - by0, name.to_uppercase(), blade_ink, if lit { 2 } else { 0 }, true));
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The wear look (as `wear_look`) of a landmark drawing `d`.
+fn landmark_look(d: f32) -> u8 {
+    if d < 0.3 {
+        2
+    } else if d < 0.55 {
+        1
+    } else if d >= 1.2 {
+        4
+    } else {
+        0
     }
 }
 
@@ -825,6 +896,12 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
             Service::Airport => Model::Field(era_world::air::airport_look(s.tech)),
             Service::Airfield => Model::Field(4),
+            Service::GrandStation => Model::GrandStation,
+            Service::Courthouse => Model::Courthouse,
+            Service::WaterTower => Model::WaterTower,
+            Service::OperaHouse => Model::OperaHouse,
+            Service::Museum => Model::Museum((g.draw_of(s.kind) >= 1.1) as u8),
+            Service::MoviePalace => Model::MoviePalace((g.draw_of(s.kind) < 0.5) as u8),
         };
         if matches!(s.kind, Service::Airport | Service::Airfield) {
             out.extend(airport(g, s));
@@ -833,7 +910,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) {
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
@@ -844,6 +921,8 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 Model::Fairground => Some(crate::models::GROUNDS_FAIR),
                 Model::Asylum | Model::College => Some(GROUNDS_GREEN),
                 Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
+                Model::GrandStation | Model::OperaHouse | Model::MoviePalace(_) => Some(crate::models::GROUNDS_PLAZA),
+                Model::Courthouse | Model::Museum(_) => Some(GROUNDS_GREEN),
                 _ => None,
             };
             if let Some(gk) = grounds {
@@ -858,6 +937,10 @@ pub fn services(g: &Game) -> Vec<Instance> {
             stand(&mut mi, g, &s.corners);
             if m == Model::Fairground && g.offers.fair_until.is_none() {
                 mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
+            }
+            // A landmark out of favour looks it; one in its heyday shines.
+            if s.kind.is_landmark() {
+                mi.ground[3] += WEAR_STEP * landmark_look(g.draw_of(s.kind)) as f32;
             }
             out.push(mi);
             continue;

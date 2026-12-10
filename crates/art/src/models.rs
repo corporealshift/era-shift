@@ -6,6 +6,7 @@ use crate::mesh::*;
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
 mod air;
+pub(crate) mod civic;
 mod homes;
 pub use homes::HOME_LOOKS;
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
@@ -93,6 +94,15 @@ pub enum Model {
     MillHouse(u8, u8, u8),
     Porch(u8),
     Awning(u8),
+    /// The landmarks (`era_world::civic`): the grand station, the town
+    /// hall, the water tower, the opera house, the museum (with its glass
+    /// wing or not) and the movie palace (lit or dark).
+    GrandStation,
+    Courthouse,
+    WaterTower,
+    OperaHouse,
+    Museum(u8),
+    MoviePalace(u8),
     /// A power plant of its kind (`power`), a wind turbine's rotor at one
     /// of its angles, a power pole and the wires to the next.
     Plant(u8),
@@ -245,6 +255,7 @@ impl Model {
             }
         }
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
+        parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
         parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
@@ -462,6 +473,12 @@ impl Model {
             Model::MillHouse(k, v, l) => homes::mill_house(&mut m, k, v, l),
             Model::Porch(k) => homes::porch(&mut m, k),
             Model::Awning(k) => homes::awning(&mut m, k),
+            Model::GrandStation => civic::grand_station(&mut m),
+            Model::Courthouse => civic::courthouse(&mut m),
+            Model::WaterTower => civic::water_tower(&mut m),
+            Model::OperaHouse => civic::opera_house(&mut m),
+            Model::Museum(k) => civic::museum(&mut m, k > 0),
+            Model::MoviePalace(k) => civic::movie_palace(&mut m, k == 0),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),

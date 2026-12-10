@@ -599,6 +599,11 @@ pub struct EraCity {
     free_plant: Option<u8>,
     free_bar: Option<Gd<PanelContainer>>,
     free_buttons: Vec<(Gd<Button>, free_ui::FreeAct)>,
+    /// The landmarks' menu, and the landmark last chosen from it.
+    landmark_menu: Option<Gd<godot::classes::PopupMenu>>,
+    free_landmark: era_world::services::Service,
+    /// Frames until the landmarks' menu opens by itself (`--landmarks`).
+    landmarks_pending: u8,
     free_button_last: Option<usize>,
     free_raised_button: Option<Gd<Button>>,
     /// The toolbar's labels, and its labelled width while it's shown
@@ -754,6 +759,9 @@ impl INode3D for EraCity {
             free_plant: None,
             free_bar: None,
             free_buttons: Vec::new(),
+            landmark_menu: None,
+            free_landmark: era_world::services::Service::GrandStation,
+            landmarks_pending: 0,
             free_button_last: None,
             free_raised_button: None,
             free_button_texts: Vec::new(),
@@ -850,6 +858,10 @@ impl INode3D for EraCity {
             if let Some(key) = key {
                 self.push_key(key);
             }
+        }
+        // --landmarks: the landmarks' menu open (for a screenshot).
+        if args.iter().any(|a| a == "--landmarks") {
+            self.landmarks_pending = 8;
         }
         if let Some(w) = arg("--tool-way").and_then(|n| n.parse::<usize>().ok()).and_then(|n| era_world::net::Way::ALL.get(n.wrapping_sub(1)).copied()) {
             self.free_way = w;
@@ -2307,9 +2319,10 @@ impl EraCity {
             };
             // A long name on a small board goes on two lines, broken at the
             // space nearest the middle.
-            let text = sign_lines(&s.name, s.width / s.height);
+            // A blade sign's letters run down it, one to a line.
+            let text = if s.vertical { s.name.chars().filter(|c| *c != ' ').map(String::from).collect::<Vec<_>>().join("\n") } else { sign_lines(&s.name, s.width / s.height) };
             let lines = text.lines().count() as f32;
-            let n = text.lines().map(|t| t.chars().count()).max().unwrap_or(4).max(4) as f32;
+            let n = text.lines().map(|t| t.chars().count()).max().unwrap_or(4).max(if s.vertical { 1 } else { 4 }) as f32;
             // Fit the name to the face: about 0.62 em a character, lines
             // 1.15 em apart.
             let px = (s.width * 0.86 / (0.68 * 48.0 * n)).min(s.height * 0.62 / (48.0 * (1.0 + 1.15 * (lines - 1.0))));
@@ -2785,6 +2798,14 @@ impl EraCity {
                     self.free_line = None;
                     self.free_parking = false;
                     self.free_pts.clear();
+                }
+                Key::B if k.is_shift_pressed() => {
+                    // The next landmark that can be built now.
+                    let all = era_world::civic::LANDMARKS;
+                    let from = self.free_service.and_then(|s| all.iter().position(|&x| x == s)).map(|k| k + 1).unwrap_or(0);
+                    let open = |s| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
+                    let next = (0..all.len()).map(|k| all[(from + k) % all.len()]).find(|&s| open(s)).unwrap_or(all[0]);
+                    self.pick_landmark_kind(next);
                 }
                 Key::B => {
                     use era_world::services::Service;
@@ -3335,6 +3356,8 @@ impl EraCity {
                             t += &format!("; OUT OF DATE, {:.0}% of its flights: its tool again refits it for ${:.0}", era_world::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0, g.modernise_cost(k));
                         }
                         t
+                    } else if s.kind.is_landmark() {
+                        g.landmark_info(k)
                     } else if s.kind == era_world::services::Service::Depot {
                         let rail = era_world::rail::Rail::new(g);
                         let live = rail.depots(g).iter().any(|d| d.0 == k);

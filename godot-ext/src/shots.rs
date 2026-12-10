@@ -205,7 +205,7 @@ impl EraCity {
         if let Some(spec) = arg("--services") {
             for part in spec.split(';') {
                 let Some((k, rest)) = part.split_once(':') else { continue };
-                let Some(kind) = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
+                let Some(kind) = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k.to_lowercase() || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
                     // (Shots may place what the date hasn't unlocked yet.)
@@ -232,7 +232,7 @@ impl EraCity {
                             let mut it = part.splitn(3, ':');
                             let y: i32 = it.next()?.trim().parse().ok()?;
                             let k = it.next()?.to_lowercase();
-                            let kind = era_world::services::Service::ALL.into_iter().find(|x| x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k)))?;
+                            let kind = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k)))?;
                             let n: Vec<f32> = it.next()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                             (n.len() == 2).then(|| (y, kind, [n[0] + OX as f32, n[1] + OY as f32]))
                         })

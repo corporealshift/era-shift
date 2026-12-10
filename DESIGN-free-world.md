@@ -297,6 +297,31 @@ New design calls go back to Kyle as questions.
      loading) puts cabins with boathouses by the water, mansions on high,
      dear ground (land value 0.65 and up) and mill housing within 3 units
      of a mill.
+  Part two, landmarks the town builds (`civic.rs`; art in
+  `models/civic.rs`), behind one Landmarks button in the Services group
+  (Shift+B goes through them). Nothing changes unless one is built; none
+  ever needs bringing up to date. Each has a draw by year (`civic::draw`)
+  that scales what it takes and what it lifts, and upkeep that rises as
+  the draw falls:
+  1. grand station (3 by 2, on a street two units from the railway): a
+     depot too, and newcomers by train; its draw falls with the car share
+     and its upkeep climbs to more than double;
+  2. courthouse (2 by 1, one to a town): land within six units worth up
+     to 15% more; the county pays most of its keep;
+  3. water tower (1 by 1, $300) with the town's made-up name
+     (`civic::town_name`, from the seed): 3% more appeal;
+  4. opera house (2 by 2): Kyle's "good always": slumps 1945-60 to under
+     half, comes back 1975-95 to 135%;
+  5. museum (2 by 1): the same arc a little later, to 150% by 2005 (and a
+     glass wing);
+  6. movie palace (1 by 2, from 1915): the busiest door until television,
+     dark in the 1960s and 70s, a revival house from the late 1980s.
+     Marquee and blade sign with a made-up name (`PALACES`).
+  In its good years each pays its keep at the door and a little over; in
+  a slump it costs the town. BALANCE_LANDMARKS=1 has the test player build
+  one a year once the town reaches 2,500 people: it spends $15-18k on
+  them before 1916, and 4 maps of 24 reach 2021 instead of 7 (mean end
+  1968, against 1979). Asked Kyle whether they should be cheaper.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

@@ -11,6 +11,8 @@ pub(crate) enum FreeAct {
     Way(Way),
     Zone(Option<Zone>),
     Service(Service),
+    /// The landmarks' picker (the tool is then `Service(landmark)`).
+    Landmark,
     Tram,
     Sewer,
     Levee,
@@ -75,6 +77,14 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
         ("Build", ways),
         ("Zone", zones),
         ("Services (B)", services),
+        (
+            "Landmarks",
+            vec![one(
+                "Landmarks",
+                FreeAct::Landmark,
+                "Landmarks (Shift+B goes through them): a grand station, a courthouse, a water tower, an opera house, a museum, a movie palace. Click to choose one. Each draws people and lifts the streets around it, more in some eras than others",
+            )],
+        ),
         (
             "Lines",
             vec![
@@ -157,9 +167,16 @@ fn icon_of(act: FreeAct) -> usize {
             Service::Power => POWER,
             Service::Airport => AIRPORT,
             Service::Airfield => AIRFIELD,
-            // Landmarks come by offer, never from the toolbar.
+            Service::GrandStation => GRAND_STATION,
+            Service::Courthouse => COURTHOUSE,
+            Service::WaterTower => WATER_TOWER,
+            Service::OperaHouse => OPERA,
+            Service::Museum => MUSEUM,
+            Service::MoviePalace => MOVIES,
+            // Landmarks that come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },
+        FreeAct::Landmark => LANDMARK,
         FreeAct::Tram => STREETCAR,
         FreeAct::Sewer => SEWER,
         FreeAct::Levee => LEVEE,
@@ -169,6 +186,11 @@ fn icon_of(act: FreeAct) -> usize {
         FreeAct::Widen => WIDEN,
         FreeAct::Dozer => BULLDOZE,
     }
+}
+
+/// A service's icon (for the landmarks' menu).
+pub(crate) fn service_icon(s: Service) -> usize {
+    icon_of(FreeAct::Service(s))
 }
 
 /// Why a tool can't be used yet, if it can't.
@@ -277,6 +299,12 @@ impl EraCity {
         bar.add_child(&row);
         root.add_child(&bar);
         self.free_bar = Some(bar);
+        let mut menu = godot::classes::PopupMenu::new_alloc();
+        menu.add_theme_font_size_override("font_size", 14);
+        let me = self.to_gd();
+        menu.connect("id_pressed", &Callable::from_object_method(&me, "pick_landmark"));
+        root.add_child(&menu);
+        self.landmark_menu = Some(menu);
     }
 
     fn free_act_now(&self) -> Option<FreeAct> {
@@ -447,8 +475,19 @@ impl EraCity {
     /// Follow the free toolbar (clicked) and keep it showing the tool and
     /// speed chosen by keys.
     pub(crate) fn poll_free_ui(&mut self) {
+        if self.landmarks_pending > 0 {
+            self.landmarks_pending -= 1;
+            if self.landmarks_pending == 0 {
+                self.open_landmarks();
+                self.pick_landmark_kind(self.free_landmark);
+            }
+        }
         let pressed = self.free_buttons.iter().position(|(b, _)| b.is_pressed());
-        if pressed.is_some() && pressed != self.free_button_last {
+        if pressed.is_some() && pressed != self.free_button_last && self.free_buttons[pressed.unwrap()].1 == FreeAct::Landmark {
+            // The picker: the last landmark is in hand meanwhile.
+            self.open_landmarks();
+            self.pick_landmark_kind(self.free_landmark);
+        } else if pressed.is_some() && pressed != self.free_button_last {
             let act = self.free_buttons[pressed.unwrap()].1;
             self.free_dozer = act == FreeAct::Dozer;
             self.free_tram = act == FreeAct::Tram;
@@ -463,7 +502,11 @@ impl EraCity {
             self.free_pts.clear();
         }
         let now = self.free_act_now();
-        let want = self.free_buttons.iter().position(|(_, a)| Some(*a) == now);
+        let shown = match now {
+            Some(FreeAct::Service(s)) if s.is_landmark() => Some(FreeAct::Landmark),
+            n => n,
+        };
+        let want = self.free_buttons.iter().position(|(_, a)| Some(*a) == shown);
         if want != pressed {
             for (i, (b, _)) in self.free_buttons.iter_mut().enumerate() {
                 b.set_pressed_no_signal(Some(i) == want);
@@ -606,8 +649,60 @@ impl EraCity {
     }
 }
 
+impl EraCity {
+    /// Show the landmarks' menu by its button, each with its price and
+    /// (greyed) why it can't be built yet.
+    pub(crate) fn open_landmarks(&mut self) {
+        let Some(g) = self.free.as_ref() else { return };
+        let Some(mut menu) = self.landmark_menu.clone() else { return };
+        menu.clear();
+        for (id, &s) in era_world::civic::LANDMARKS.iter().enumerate() {
+            let price = (s.cost() * era_world::net::price_index(g.year())).round();
+            let text = format!("{}  ${price:.0}", s.name());
+            menu.add_icon_item(&tool_icon(service_icon(s)), &text);
+            menu.set_item_id(id as i32, id as i32);
+            menu.set_item_tooltip(id as i32, &era_world::civic::blurb(s));
+            if let Some(why) = g.service_locked(s) {
+                menu.set_item_disabled(id as i32, true);
+                menu.set_item_tooltip(id as i32, &why);
+            }
+        }
+        let at = self
+            .free_buttons
+            .iter()
+            .find(|(_, a)| *a == FreeAct::Landmark)
+            .map(|(b, _)| b.get_screen_position())
+            .unwrap_or(Vector2::new(400.0, 400.0));
+        menu.reset_size();
+        let h = menu.get_size().y as f32;
+        menu.set_position(godot::builtin::Vector2i::new(at.x as i32, (at.y - h - 4.0).max(0.0) as i32));
+        menu.popup();
+    }
+
+    /// Take a landmark's tool in hand.
+    pub(crate) fn pick_landmark_kind(&mut self, s: Service) {
+        self.free_landmark = s;
+        self.free_service = Some(s);
+        self.free_plant = None;
+        self.free_zone = None;
+        self.free_dozer = false;
+        self.free_tram = false;
+        self.free_line = None;
+        self.free_parking = false;
+        self.free_pts.clear();
+    }
+}
+
 #[godot_api(secondary)]
 impl EraCity {
+    /// A landmark chosen from the menu.
+    #[func]
+    pub fn pick_landmark(&mut self, id: i64) {
+        if let Some(&s) = era_world::civic::LANDMARKS.get(id as usize) {
+            self.pick_landmark_kind(s);
+        }
+    }
+
     /// Ctrl+Z / the Undo button: take back the last build.
     #[func]
     pub fn undo_last(&mut self) {

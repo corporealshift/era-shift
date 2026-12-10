@@ -270,6 +270,8 @@ fn balance_1885_to_2020() {
     // BALANCE_NO_POWER: a town that never has power (no plants, and the
     // electric company turned away).
     let no_power = std::env::var("BALANCE_NO_POWER").is_ok();
+    // BALANCE_LANDMARKS=1: build one of each landmark once the town can afford it.
+    let landmarks = std::env::var("BALANCE_LANDMARKS").is_ok();
     // The first streets before the clock starts.
     for _ in 0..4 {
         pl.street(&mut g);
@@ -325,6 +327,20 @@ fn balance_1885_to_2020() {
                 if have < need && g.service_locked(s).is_none() && g.money > 3000.0 + RESERVE {
                     if let Some(c) = if s == Service::Park { green(&mut g, mid) } else { place(&mut g, s, mid) } {
                         pl.events.push(format!("{} ${c:.0}", s.name()));
+                    }
+                }
+            }
+            // One landmark a year at most, once the town is a good size and has the money.
+            if landmarks && st.pop >= 2500 {
+                for s in era_world::civic::LANDMARKS {
+                    let price = s.cost() * era_world::net::price_index(year);
+                    if g.services.iter().any(|x| x.kind == s) || g.service_locked(s).is_some() || g.money < 3.0 * price + RESERVE || st.expenses > st.income {
+                        continue;
+                    }
+                    let near = if s == Service::GrandStation { depot(&g).unwrap_or(mid) } else { mid };
+                    if let Some(c) = place(&mut g, s, near) {
+                        pl.events.push(format!("{} ${c:.0}", s.name()));
+                        break;
                     }
                 }
             }

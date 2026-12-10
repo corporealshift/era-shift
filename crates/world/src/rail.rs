@@ -80,7 +80,7 @@ impl Rail {
         g.services
             .iter()
             .enumerate()
-            .filter(|(_, s)| matches!(s.kind, Service::Depot | Service::RailYard))
+            .filter(|(_, s)| matches!(s.kind, Service::Depot | Service::RailYard | Service::GrandStation))
             .filter_map(|(k, s)| {
                 let (seg, t, _, _) = g.net.nearest_on(s.centre(), DEPOT_TRACK, |x| x.way == Way::Rail)?;
                 if !self.live(g, seg) {

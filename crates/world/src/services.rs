@@ -43,6 +43,15 @@ pub enum Service {
     /// (`air`).
     Airport,
     Airfield,
+    /// Landmarks the town may build (`civic`): the grand station (a depot
+    /// too), the courthouse, the water tower, the opera house, the museum
+    /// and the movie palace.
+    GrandStation,
+    Courthouse,
+    WaterTower,
+    OperaHouse,
+    Museum,
+    MoviePalace,
 }
 
 impl Service {
@@ -85,6 +94,12 @@ impl Service {
             Service::Power => "Power plant",
             Service::Airport => "Airport",
             Service::Airfield => "Airfield",
+            Service::GrandStation => "Grand station",
+            Service::Courthouse => "Courthouse",
+            Service::WaterTower => "Water tower",
+            Service::OperaHouse => "Opera house",
+            Service::Museum => "Museum",
+            Service::MoviePalace => "Movie palace",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -106,6 +121,12 @@ impl Service {
             Service::Power => crate::power::PLANTS[0].cost,
             Service::Airport => 5000.0,
             Service::Airfield => 1200.0,
+            Service::GrandStation => 4000.0,
+            Service::Courthouse => 2500.0,
+            Service::WaterTower => 300.0,
+            Service::OperaHouse => 3000.0,
+            Service::Museum => 2500.0,
+            Service::MoviePalace => 1800.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -128,14 +149,21 @@ impl Service {
             Service::Power => 0.0,
             Service::Airport => 50.0,
             Service::Airfield => 6.0,
+            // A landmark's upkeep rises and falls with its draw (`civic`).
+            Service::GrandStation => 30.0,
+            Service::Courthouse => 15.0,
+            Service::WaterTower => 2.0,
+            Service::OperaHouse => 25.0,
+            Service::Museum => 20.0,
+            Service::MoviePalace => 12.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
     /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
-            Service::School | Service::Hospital | Service::College | Service::Port | Service::Power => 2.0,
-            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground => 3.0,
+            Service::School | Service::Hospital | Service::College | Service::Port | Service::Power | Service::Courthouse | Service::OperaHouse | Service::Museum => 2.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation => 3.0,
             Service::Asylum => 2.0,
             Service::Airport => 8.0,
             Service::Airfield => 4.0,
@@ -147,6 +175,7 @@ impl Service {
         match self {
             // A port reaches back from its street over the bank.
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power | Service::Airport => 2.0,
+            Service::GrandStation | Service::OperaHouse | Service::MoviePalace => 2.0,
             _ => 1.0,
         }
     }
@@ -206,6 +235,12 @@ impl Service {
             Service::Power => crate::power::PLANTS[0].staff,
             Service::Airport => 30,
             Service::Airfield => 3,
+            Service::GrandStation => 20,
+            Service::Courthouse => 12,
+            Service::WaterTower => 0,
+            Service::OperaHouse => 15,
+            Service::Museum => 10,
+            Service::MoviePalace => 12,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -351,6 +386,9 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     }
     if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A depot backs onto the railway".into());
+    }
+    if kind == Service::GrandStation && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+        return Err("A grand station backs onto the railway: put it on a street two units from the tracks".into());
     }
     if kind == Service::Port && !backs_on_water(g, &site) {
         return Err("A port backs onto the water: put it on a street along the shore".into());

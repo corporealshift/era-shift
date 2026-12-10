@@ -884,6 +884,7 @@ impl Game {
             }
             d += self.mall_desir(p.centre, zone);
             d += self.landmark_desir(p.centre);
+            d += self.civic_desir(p.centre, zone);
             // A town that has fallen behind the times loses families and trade.
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
@@ -974,6 +975,7 @@ impl Game {
             }
             v += (0.025 * homes).min(0.3);
             v -= (CROWD_LV * crowd).min(CROWD_LV_MAX);
+            v += self.civic_value(p.centre);
             self.plots[k].st.land_value = v.max(0.0);
         }
     }
@@ -1050,7 +1052,7 @@ impl Game {
         let open = jobs - employed;
         let unemployed = pop - employed;
         let pull = ((open - unemployed) * 0.15).max(0.0);
-        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf) + 3.0 * self.colleges() as f32) * econ;
+        let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf) + 3.0 * self.colleges() as f32 + self.civic_arrivals()) * econ;
         let (mut desir, mut homes) = (0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building
@@ -1061,7 +1063,7 @@ impl Game {
                 homes += b.occ as f32;
             }
         }
-        let appeal = if homes > 0.0 { (desir / homes / APPEAL_NORM).clamp(0.3, 1.5) } else { 1.0 };
+        let appeal = if homes > 0.0 { (desir / homes / APPEAL_NORM).clamp(0.3, 1.5) } else { 1.0 } * self.civic_appeal();
         let scaled = pop * era::town_growth_rate(yf) * appeal * econ / (12.0 * (STEPS_PER_MONTH - 1) as f32);
         let draw = (1.0 - (self.town.tax_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT).clamp(0.5, 1.25);
         let mut n = rng.round((base + scaled + pull) * draw);
@@ -1396,7 +1398,7 @@ impl Game {
             };
         }
         l.produce = self.farm_book.food_income;
-        l.enterprise = self.mall_income() + self.landmark_income() - self.relief_grant();
+        l.enterprise = self.mall_income() + self.landmark_income() + self.civic_income() - self.relief_grant();
         l.grants = self.farm_aid() + self.relief_grant();
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
@@ -1420,7 +1422,7 @@ impl Game {
         l.services += self
             .services
             .iter()
-            .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { 1.0 })
+            .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) })
             .sum::<f64>()
             * self.town.service_budget as f64;
         let green: f32 = self.plots.iter().filter(|p| p.green).map(|p| p.area()).sum();

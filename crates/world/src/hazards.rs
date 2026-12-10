@@ -106,6 +106,7 @@ impl Game {
             Service::SewageWorks if self.year() < crate::utilities::SEWAGE_WORKS_YEAR => Some(format!("Sewage works come in {}", crate::utilities::SEWAGE_WORKS_YEAR)),
             Service::Mall if self.year() < crate::malls::MALL_YEAR => Some(format!("Shopping malls arrive in {}", crate::malls::MALL_YEAR)),
             Service::TownCentre => Some("Redevelop a dead mall to make a town centre (the Mall tool on it)".into()),
+            s if s.is_landmark() => self.landmark_locked(s),
             Service::College if !self.town.college_unlocked => {
                 use crate::services::{COLLEGE_MAX_CRIME, COLLEGE_MONTHS, COLLEGE_POP};
                 let st = &self.town.stats;

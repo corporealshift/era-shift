@@ -175,8 +175,15 @@ pub const UNZONE: usize = 32;
 pub const POWER: usize = 33;
 pub const AIRPORT: usize = 34;
 pub const AIRFIELD: usize = 35;
+pub const LANDMARK: usize = 36;
+pub const GRAND_STATION: usize = 37;
+pub const COURTHOUSE: usize = 38;
+pub const WATER_TOWER: usize = 39;
+pub const OPERA: usize = 40;
+pub const MUSEUM: usize = 41;
+pub const MOVIES: usize = 42;
 #[cfg(test)]
-pub const COUNT: usize = 36;
+pub const COUNT: usize = 43;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -524,6 +531,75 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.poly(&[(0.42, 0.2), (0.48, 0.14), (0.54, 0.2), (0.54, 0.3), (0.86, 0.3), (0.86, 0.38), (0.54, 0.38), (0.52, 0.66), (0.64, 0.7), (0.64, 0.75), (0.48, 0.74), (0.32, 0.75), (0.32, 0.7), (0.44, 0.66), (0.42, 0.38), (0.1, 0.38), (0.1, 0.3), (0.42, 0.3)], ink);
             c.rect(0.82, 0.55, 0.85, 0.92, ink);
             c.poly(&[(0.85, 0.55), (0.98, 0.6), (0.98, 0.66), (0.85, 0.64)], accent);
+        }
+        LANDMARK | MUSEUM => {
+            // A temple front: pediment, columns, steps (the museum hangs a
+            // banner between its columns).
+            c.poly(&[(0.12, 0.34), (0.5, 0.12), (0.88, 0.34)], if k == LANDMARK { accent } else { ink });
+            c.rect(0.14, 0.36, 0.86, 0.42, ink);
+            for x in [0.2, 0.36, 0.56, 0.72] {
+                c.rect(x, 0.44, x + 0.08, 0.76, ink);
+            }
+            c.rect(0.1, 0.78, 0.9, 0.84, ink);
+            c.rect(0.06, 0.86, 0.94, 0.92, ink);
+            if k == MUSEUM {
+                c.rect(0.45, 0.46, 0.55, 0.66, accent);
+            }
+        }
+        GRAND_STATION => {
+            // The train shed's arch and the clock tower beside it.
+            c.ring(0.42, 0.78, 0.36, 0.08, ink);
+            c.rect(0.0, 0.78, 1.0, 1.0, CLEAR);
+            for x in [0.24, 0.42, 0.6] {
+                c.line((x, 0.5), (x, 0.78), 0.04, ink);
+            }
+            c.rect(0.04, 0.78, 0.8, 0.86, ink);
+            c.rect(0.76, 0.14, 0.94, 0.86, ink);
+            c.poly(&[(0.74, 0.16), (0.85, 0.04), (0.96, 0.16)], ink);
+            c.circle(0.85, 0.3, 0.06, accent);
+        }
+        COURTHOUSE => {
+            // Two wings, the centre with its clock tower and flag.
+            c.rect(0.08, 0.5, 0.92, 0.88, ink);
+            c.poly(&[(0.06, 0.52), (0.2, 0.4), (0.8, 0.4), (0.94, 0.52)], ink);
+            c.rect(0.4, 0.2, 0.6, 0.5, ink);
+            c.poly(&[(0.38, 0.22), (0.5, 0.08), (0.62, 0.22)], accent);
+            c.circle(0.5, 0.32, 0.06, accent);
+            for x in [0.16, 0.28, 0.66, 0.78] {
+                c.rect(x, 0.6, x + 0.06, 0.7, CLEAR);
+            }
+            c.rect(0.45, 0.7, 0.55, 0.88, CLEAR);
+        }
+        WATER_TOWER => {
+            // A tank with a pointed roof on splayed legs.
+            c.rect(0.26, 0.24, 0.74, 0.5, ink);
+            c.poly(&[(0.24, 0.25), (0.5, 0.08), (0.76, 0.25)], ink);
+            c.rect(0.26, 0.33, 0.74, 0.4, accent);
+            c.line((0.32, 0.5), (0.2, 0.94), 0.06, ink);
+            c.line((0.68, 0.5), (0.8, 0.94), 0.06, ink);
+            c.line((0.3, 0.6), (0.7, 0.8), 0.04, ink);
+            c.line((0.7, 0.6), (0.3, 0.8), 0.04, ink);
+            c.rect(0.47, 0.5, 0.53, 0.94, ink);
+        }
+        OPERA => {
+            // A domed front with arches below.
+            c.circle(0.5, 0.36, 0.18, accent);
+            c.rect(0.3, 0.36, 0.7, 0.42, ink);
+            c.rect(0.1, 0.42, 0.9, 0.9, ink);
+            for x in [0.22, 0.44, 0.66] {
+                c.rect(x, 0.62, x + 0.12, 0.9, CLEAR);
+                c.circle(x + 0.06, 0.62, 0.06, CLEAR);
+            }
+            c.rect(0.06, 0.88, 0.94, 0.94, ink);
+        }
+        MOVIES => {
+            // The front, its blade sign and the marquee over the doors.
+            c.rect(0.16, 0.3, 0.84, 0.92, ink);
+            c.rect(0.42, 0.04, 0.58, 0.6, accent);
+            c.rect(0.06, 0.6, 0.94, 0.72, accent);
+            for x in [0.26, 0.42, 0.58] {
+                c.rect(x, 0.78, x + 0.12, 0.92, CLEAR);
+            }
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

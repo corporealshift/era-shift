@@ -63,11 +63,11 @@ pub const POWER_YEAR: i32 = 1895;
 /// From when homes and shops want power, and over how many years it comes
 /// to matter fully; mills ten years behind them.
 pub const POWER_MATTERS: f32 = 1900.0;
-pub const POWER_RAMP: f32 = 20.0;
-pub const MILLS_LATER: f32 = 10.0;
+pub const POWER_RAMP: f32 = 15.0;
+pub const MILLS_LATER: f32 = 5.0;
 /// What going without costs a home or shop's appeal, and a mill's.
-pub const UNPOWERED_DESIR: f32 = 0.10;
-pub const UNPOWERED_DESIR_MILL: f32 = 0.12;
+pub const UNPOWERED_DESIR: f32 = 0.35;
+pub const UNPOWERED_DESIR_MILL: f32 = 0.40;
 /// When the town's lines go underground (the art stops drawing poles).
 pub const LINES_BURIED: i32 = 1970;
 /// Buying the electric company's plant costs this share of a new one.
@@ -535,11 +535,13 @@ mod tests {
     fn going_without_power_matters_from_1900_and_to_mills_later() {
         let (mut g, _) = street(1899);
         assert_eq!(g.power_matters(Zone::Res), 0.0);
-        g.month = (1910 - 1885) * 12;
+        let at = |y: f32| ((y - 1885.0) * 12.0).round() as u32;
+        g.month = at(POWER_MATTERS + POWER_RAMP / 2.0);
         assert!((g.power_matters(Zone::Res) - 0.5).abs() < 0.01);
-        assert_eq!(g.power_matters(Zone::Ind), 0.0);
         assert_eq!(g.power_matters(Zone::Farm), 0.0);
-        g.month = (1920 - 1885) * 12;
+        g.month = at(POWER_MATTERS + MILLS_LATER - 1.0);
+        assert_eq!(g.power_matters(Zone::Ind), 0.0);
+        g.month = at(POWER_MATTERS + MILLS_LATER + POWER_RAMP / 2.0);
         assert!((g.power_matters(Zone::Ind) - 0.5).abs() < 0.01);
         g.month = (1930 - 1885) * 12;
         assert_eq!(g.power_matters(Zone::Com), 1.0);

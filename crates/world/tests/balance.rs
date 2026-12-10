@@ -249,6 +249,9 @@ fn balance_1885_to_2020() {
     let mut pnet = 0.0f64;
     let t0 = std::time::Instant::now();
     let trace = std::env::var("BALANCE_TRACE").is_ok();
+    // BALANCE_NO_POWER: a town that never has power (no plants, and the
+    // electric company turned away).
+    let no_power = std::env::var("BALANCE_NO_POWER").is_ok();
     // The first streets before the clock starts.
     for _ in 0..4 {
         pl.street(&mut g);
@@ -259,7 +262,9 @@ fn balance_1885_to_2020() {
             break;
         }
         if g.month % 3 == 0 {
-            if g.offers.open.is_some() {
+            if no_power && g.offers.open.as_ref().is_some_and(|o| o.kind == era_world::events::OfferKind::PowerFranchise) {
+                g.decline_offer();
+            } else if g.offers.open.is_some() {
                 g.accept_offer();
                 if let Some(l) = g.log.last() {
                     pl.events.push(format!("offer: {l}"));
@@ -307,13 +312,15 @@ fn balance_1885_to_2020() {
             }
             // Power: a plant before going without it matters, another when
             // the grid runs short or buildings are left dark.
-            if year >= 1897 && g.service_locked(Service::Power).is_none() {
+            if year >= 1897 && !no_power && g.service_locked(Service::Power).is_none() {
                 let plants = g.services.iter().filter(|x| x.kind == Service::Power).count();
                 let short = g.power.capacity > 0.0 && g.power.load > 0.9 * g.power.capacity;
                 let dark: Vec<P> = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.occ > 0) && p.st.power < 0.5).map(|p| p.centre).collect();
                 let lit = plants > 0 && g.power_share() >= 0.6;
-                // Wait for the last plant to be working, one a year at most.
-                let working = g.services.iter().filter(|x| x.kind == Service::Power).all(|x| 2 * x.staff >= x.staff_needed());
+                // Wait for the last plant to be working, one a year at most
+                // (the electric company's may never find hands: it doesn't
+                // hold the town back from building its own).
+                let working = g.services.iter().filter(|x| x.kind == Service::Power && !x.private).all(|x| 2 * x.staff >= x.staff_needed());
                 if (plants == 0 || short || !lit) && working && year > pl.plant_year {
                     // The biggest knot of dark buildings.
                     let at = if !short && !dark.is_empty() && plants > 0 {

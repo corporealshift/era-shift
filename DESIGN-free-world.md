@@ -177,10 +177,13 @@ New design calls go back to Kyle as questions.
   3. the town sells power at 5¢ a unit (the ledger's "Power sales")
      and pays each plant's upkeep and fuel ("Power plants"): a
      well-loaded coal plant earns about $40 a month;
-  4. from 1900 a building without power loses appeal, slowly, up to a
-     tenth (homes and shops by 1920; mills ten years later, up to 0.12);
-     before 1900 power is a bonus. A loaded save starts the clock in the
-     year it's loaded;
+  4. from 1900 a building without power loses appeal, up to 0.35 for
+     homes and shops by 1915 and 0.40 for mills (from 1905, fully by
+     1920); before 1900 power is a bonus. A loaded save starts the clock
+     in the year it's loaded. (Kyle, 10 Dec: "not providing power should
+     drive cities to lose quickly. like 1920. not making it until 2000
+     without power". It was up to a tenth over twenty years, and mills
+     0.12 ten years later.) A town that never has power empties out;
   5. coal, oil and gas smoke counts in pollution within 5 units, as a
      mill's does;
   6. 1895–1915, once the town has 400 people and no plant, an electric
@@ -196,6 +199,13 @@ New design calls go back to Kyle as questions.
   give 9–11 and 1980–1984, so power is within the autoplayer's noise.
   Taking out the plant smoke, or the appeal loss, didn't lengthen the
   runs (means 1975 and 1974): also within the noise.
+  With item 4 as it now stands: the autoplayer without power (no
+  plants, the electric company turned away) collapses on every map,
+  1914–1928, mean 1919 (on the old rule it lasted 1923–1996, mean 1944,
+  none to 2021). With power, 7 reach 2021, mean 1971 (the same rule
+  with a slightly different autoplayer gave 9 and 1974). The autoplayer
+  now builds its own plant when the electric company's can't find hands
+  (seed 19: the company's plant stood out of town with 0 of 18 staff).
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

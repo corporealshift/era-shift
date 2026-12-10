@@ -1604,6 +1604,8 @@ mod tests {
     fn commuters_load_the_road_and_cars_come_with_the_motor_age() {
         let (mut g, [x, y]) = town(9);
         g.year_set(1935);
+        // (Power is another test's business.)
+        g.town.power_from = 3000.0;
         // A motor-age town paves its streets (dirt puts people off).
         for sg in g.net.segs.iter_mut() {
             sg.paved = crate::modern::ASPHALT;

@@ -319,6 +319,7 @@ impl Game {
         self.power_month();
         self.air_month();
         self.modern_month();
+        self.civic_month();
         self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {
             self.arrivals(&mut st, &mut rng);
@@ -697,7 +698,7 @@ impl Game {
                 .filter_map(|&(j, _)| self.plots[j].building)
                 .map(|b| match (site.kind, b.kind.zone()) {
                     (Service::School, Zone::Res) => b.occ as f32 * 0.2,
-                    (Service::School | Service::Hospital, _) => 0.0,
+                    (Service::School | Service::Hospital | Service::Sanatorium, _) => 0.0,
                     _ => b.occ as f32,
                 })
                 .sum();
@@ -706,6 +707,7 @@ impl Game {
                     Service::Police => (POLICE_CAPACITY / load.max(1.0)).min(1.0),
                     Service::School => (SCHOOL_CAPACITY / load.max(1.0)).min(1.0),
                     Service::Hospital => (HOSPITAL_CAPACITY / load.max(1.0)).min(1.0),
+                    Service::Sanatorium => crate::civic::SANATORIUM_CARE,
                     _ => 1.0,
                 };
             for (j, t) in reached {
@@ -714,7 +716,7 @@ impl Game {
                 let slot = match site.kind {
                     Service::Police => &mut st.police,
                     Service::Fire => &mut st.fire,
-                    Service::Hospital => &mut st.health,
+                    Service::Hospital | Service::Sanatorium => &mut st.health,
                     _ => &mut st.school,
                 };
                 *slot = slot.max(v);

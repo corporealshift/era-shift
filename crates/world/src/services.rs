@@ -44,14 +44,21 @@ pub enum Service {
     Airport,
     Airfield,
     /// Landmarks the town may build (`civic`): the grand station (a depot
-    /// too), the courthouse, the water tower, the opera house, the museum
-    /// and the movie palace.
+    /// too), the courthouse, the water tower, the opera house, the museum,
+    /// the movie palace, the county fairground, the sanatorium (the
+    /// hospital from 1950), the drive-in theater, the stadium and the
+    /// lighthouse.
     GrandStation,
     Courthouse,
     WaterTower,
     OperaHouse,
     Museum,
     MoviePalace,
+    CountyFair,
+    Sanatorium,
+    DriveIn,
+    Stadium,
+    Lighthouse,
 }
 
 impl Service {
@@ -100,6 +107,11 @@ impl Service {
             Service::OperaHouse => "Opera house",
             Service::Museum => "Museum",
             Service::MoviePalace => "Movie palace",
+            Service::CountyFair => "County fairground",
+            Service::Sanatorium => "Sanatorium",
+            Service::DriveIn => "Drive-in theater",
+            Service::Stadium => "Stadium",
+            Service::Lighthouse => "Lighthouse",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -127,6 +139,11 @@ impl Service {
             Service::OperaHouse => 3000.0,
             Service::Museum => 2500.0,
             Service::MoviePalace => 1800.0,
+            Service::CountyFair => 2000.0,
+            Service::Sanatorium => 2000.0,
+            Service::DriveIn => 1500.0,
+            Service::Stadium => 9000.0,
+            Service::Lighthouse => 800.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -156,6 +173,11 @@ impl Service {
             Service::OperaHouse => 25.0,
             Service::Museum => 20.0,
             Service::MoviePalace => 12.0,
+            Service::CountyFair => 10.0,
+            Service::Sanatorium => 20.0,
+            Service::DriveIn => 6.0,
+            Service::Stadium => 40.0,
+            Service::Lighthouse => 4.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -164,6 +186,8 @@ impl Service {
         match self {
             Service::School | Service::Hospital | Service::College | Service::Port | Service::Power | Service::Courthouse | Service::OperaHouse | Service::Museum => 2.0,
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation => 3.0,
+            Service::CountyFair | Service::DriveIn | Service::Stadium => 3.0,
+            Service::Sanatorium => 2.0,
             Service::Asylum => 2.0,
             Service::Airport => 8.0,
             Service::Airfield => 4.0,
@@ -176,6 +200,7 @@ impl Service {
             // A port reaches back from its street over the bank.
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power | Service::Airport => 2.0,
             Service::GrandStation | Service::OperaHouse | Service::MoviePalace => 2.0,
+            Service::CountyFair | Service::DriveIn | Service::Stadium => 2.0,
             _ => 1.0,
         }
     }
@@ -208,6 +233,13 @@ pub struct Site {
     /// The electric company's crew, kept on when the town bought it out.
     #[serde(default)]
     pub crew_kept: bool,
+    /// A hospital that was the sanatorium (and still looks it).
+    #[serde(default)]
+    pub sanatorium: bool,
+    /// A stadium's game-day crowd that the roads can bring (0..1), worked
+    /// out each month.
+    #[serde(skip)]
+    pub access: f32,
 }
 
 impl Service {
@@ -241,6 +273,11 @@ impl Service {
             Service::OperaHouse => 15,
             Service::Museum => 10,
             Service::MoviePalace => 12,
+            Service::CountyFair => 6,
+            Service::Sanatorium => 15,
+            Service::DriveIn => 6,
+            Service::Stadium => 30,
+            Service::Lighthouse => 2,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -249,7 +286,7 @@ impl Service {
             Service::Police => 8.0,
             Service::Fire => 6.0,
             Service::School => 10.0,
-            Service::Hospital => 12.0,
+            Service::Hospital | Service::Sanatorium => 12.0,
             _ => 0.0,
         }
     }
@@ -315,7 +352,7 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
@@ -356,7 +393,7 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     }
     // A port's quay and pier may stand over the bank and the water; its
     // warehouses stand on dry, level ground by the street.
-    let (dry, level_at) = if kind == Service::Port || hydro { (&street_half, centroid(&street_half)) } else { (&pts, c) };
+    let (dry, level_at) = if matches!(kind, Service::Port | Service::Lighthouse) || hydro { (&street_half, centroid(&street_half)) } else { (&pts, c) };
     if dry.iter().any(|&x| wet(&g.map.ground, x)) {
         return Err("Not in the water".into());
     }
@@ -392,6 +429,9 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     }
     if kind == Service::Port && !backs_on_water(g, &site) {
         return Err("A port backs onto the water: put it on a street along the shore".into());
+    }
+    if kind == Service::Lighthouse && !backs_on_water(g, &site) {
+        return Err("A lighthouse stands on the shore: put it on a street along the sea or a lake".into());
     }
     if hydro && !(backs_on_water(g, &site) && matches!(crate::utilities::body_near(g, c, 3.0), Some((crate::utilities::Body::River(_), _)))) {
         return Err("A hydro plant backs onto a river: put it on a street along the bank".into());

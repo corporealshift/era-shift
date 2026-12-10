@@ -199,7 +199,7 @@ impl Game {
     /// (as a port) gets its flat ground out to the water.
     pub(crate) fn put_site(&mut self, site: Site) {
         self.plots.retain(|pl| pl.building.is_some() || crate::plots::shared(&pl.poly, &site.corners) <= 0.05);
-        if site.kind == Service::Port || (site.kind == Service::Power && site.tech == HYDRO) {
+        if matches!(site.kind, Service::Port | Service::Lighthouse) || (site.kind == Service::Power && site.tech == HYDRO) {
             self.lay_quay(&site);
         }
         if matches!(site.kind, Service::Airport | Service::Airfield) {

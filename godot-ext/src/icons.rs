@@ -182,8 +182,13 @@ pub const WATER_TOWER: usize = 39;
 pub const OPERA: usize = 40;
 pub const MUSEUM: usize = 41;
 pub const MOVIES: usize = 42;
+pub const COUNTY_FAIR: usize = 43;
+pub const SANATORIUM: usize = 44;
+pub const DRIVE_IN: usize = 45;
+pub const STADIUM: usize = 46;
+pub const LIGHTHOUSE: usize = 47;
 #[cfg(test)]
-pub const COUNT: usize = 43;
+pub const COUNT: usize = 48;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -600,6 +605,62 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             for x in [0.26, 0.42, 0.58] {
                 c.rect(x, 0.78, x + 0.12, 0.92, CLEAR);
             }
+        }
+        COUNTY_FAIR => {
+            // A Ferris wheel on its legs, a striped tent by it.
+            c.ring(0.42, 0.4, 0.3, 0.06, ink);
+            for (dx, dy) in [(0.3, 0.0), (-0.3, 0.0), (0.0, 0.3), (0.0, -0.3), (0.21, 0.21), (-0.21, 0.21), (0.21, -0.21), (-0.21, -0.21)] {
+                c.line((0.42, 0.4), (0.42 + dx, 0.4 + dy), 0.03, ink);
+                c.circle(0.42 + dx, 0.4 + dy + 0.04, 0.045, accent);
+            }
+            c.line((0.42, 0.4), (0.24, 0.94), 0.05, ink);
+            c.line((0.42, 0.4), (0.6, 0.94), 0.05, ink);
+            c.poly(&[(0.66, 0.94), (0.8, 0.6), (0.96, 0.94)], accent);
+        }
+        SANATORIUM => {
+            // A long building with porches along it, a cupola in the middle.
+            c.rect(0.04, 0.42, 0.96, 0.9, ink);
+            c.poly(&[(0.02, 0.44), (0.14, 0.32), (0.86, 0.32), (0.98, 0.44)], ink);
+            c.rect(0.4, 0.18, 0.6, 0.36, ink);
+            c.poly(&[(0.38, 0.2), (0.5, 0.06), (0.62, 0.2)], accent);
+            for y in [0.56, 0.72] {
+                c.rect(0.08, y, 0.92, y + 0.04, CLEAR);
+            }
+            c.rect(0.45, 0.76, 0.55, 0.9, accent);
+        }
+        DRIVE_IN => {
+            // The big screen on its legs, a car facing it.
+            c.rect(0.1, 0.08, 0.9, 0.5, ink);
+            c.rect(0.16, 0.14, 0.84, 0.44, accent);
+            c.rect(0.2, 0.5, 0.26, 0.66, ink);
+            c.rect(0.74, 0.5, 0.8, 0.66, ink);
+            c.rect(0.24, 0.78, 0.76, 0.88, ink);
+            c.poly(&[(0.34, 0.78), (0.4, 0.68), (0.6, 0.68), (0.66, 0.78)], ink);
+            c.circle(0.34, 0.9, 0.06, ink);
+            c.circle(0.66, 0.9, 0.06, ink);
+        }
+        STADIUM => {
+            // A bowl of stands round the field, light towers at its ends.
+            c.ring(0.5, 0.62, 0.36, 0.12, ink);
+            c.circle(0.5, 0.62, 0.22, accent);
+            c.rect(0.0, 0.62, 1.0, 1.0, CLEAR);
+            c.rect(0.12, 0.6, 0.88, 0.7, ink);
+            for x in [0.08, 0.86] {
+                c.rect(x, 0.1, x + 0.06, 0.7, ink);
+                c.rect(x - 0.04, 0.06, x + 0.1, 0.16, accent);
+            }
+            c.rect(0.06, 0.74, 0.94, 0.86, ink);
+        }
+        LIGHTHOUSE => {
+            // A banded tower, its lamp lit, on the rocks; beams either side.
+            c.poly(&[(0.38, 0.86), (0.44, 0.3), (0.56, 0.3), (0.62, 0.86)], ink);
+            c.rect(0.41, 0.52, 0.59, 0.62, accent);
+            c.rect(0.4, 0.24, 0.6, 0.3, ink);
+            c.rect(0.44, 0.14, 0.56, 0.24, accent);
+            c.poly(&[(0.42, 0.14), (0.5, 0.06), (0.58, 0.14)], ink);
+            c.poly(&[(0.4, 0.17), (0.04, 0.08), (0.04, 0.28)], accent);
+            c.poly(&[(0.6, 0.17), (0.96, 0.08), (0.96, 0.28)], accent);
+            c.rect(0.2, 0.86, 0.8, 0.94, ink);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

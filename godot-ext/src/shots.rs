@@ -213,11 +213,22 @@ impl EraCity {
                     map.month = map.month.max(15 * 12);
                     map.town.fire_unlocked = true;
                     map.town.college_unlocked = true;
-                    let r = map.build_service(kind, [n[0] + OX as f32, n[1] + OY as f32]);
+                    let at = [n[0] + OX as f32, n[1] + OY as f32];
+                    let mut r = map.build_service(kind, at);
+                    // A landmark of other years: built in one of its own.
+                    for yr in [1920, 1950, 1960] {
+                        if r.is_err() && kind.is_landmark() && map.landmark_locked(kind).is_some() {
+                            map.year_set(yr);
+                            r = map.build_service(kind, at);
+                        }
+                    }
                     (map.month, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
                     godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
                 }
             }
+            // What the date does to them (a sanatorium after 1950 is the
+            // hospital; the fair and the drive-in are gone in their years).
+            map.civic_month();
         }
         if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
             // --keep-up Y: from year Y, pave every street with the best

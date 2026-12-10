@@ -1,7 +1,11 @@
 //! Landmarks the town may choose to build (Kyle's list): the grand
-//! station, the opera house, the museum, the movie palace, the courthouse
-//! and the water tower. Every one is optional, and a town that builds none
-//! plays as before. Their pull rises and falls with the times, but none of
+//! station, the opera house, the museum, the movie palace, the courthouse,
+//! the water tower, the county fairground, the sanatorium, the drive-in
+//! theater, the stadium and the lighthouse. Every one is optional, and a
+//! town that builds none plays as before. Some belong to their years: the
+//! fair moves on in 1956 and the drive-in closes in 1988, each leaving its
+//! land free to build on, and the sanatorium becomes the town's hospital
+//! in 1950. Their pull rises and falls with the times, but none of
 //! them is ever behind the times: they don't modernise, and they never
 //! count against the town as out of date (Kyle: "opera/play house could be
 //! good always"; "maybe it slumps in value or goes up in cost then returns
@@ -14,7 +18,19 @@ use crate::plots::Zone;
 use crate::services::Service;
 
 /// The landmarks, in the order the picker lists them.
-pub const LANDMARKS: [Service; 6] = [Service::GrandStation, Service::Courthouse, Service::WaterTower, Service::OperaHouse, Service::Museum, Service::MoviePalace];
+pub const LANDMARKS: [Service; 11] = [
+    Service::GrandStation,
+    Service::Courthouse,
+    Service::WaterTower,
+    Service::OperaHouse,
+    Service::Museum,
+    Service::MoviePalace,
+    Service::CountyFair,
+    Service::Sanatorium,
+    Service::DriveIn,
+    Service::Stadium,
+    Service::Lighthouse,
+];
 
 /// The first year movie palaces are built.
 pub const MOVIE_YEAR: i32 = 1915;
@@ -27,6 +43,33 @@ pub const TOWER_APPEAL: f32 = 0.03;
 /// How far (units) the courthouse lifts land values, and by how much.
 pub const HALL_REACH: f32 = 6.0;
 pub const HALL_VALUE: f32 = 0.15;
+/// The county fair: built until 1950; it moves to the state fairgrounds
+/// in 1956. Its gate money comes in the fair month (August), when the town
+/// also appeals more to people passing through.
+pub const FAIR_LAST: i32 = 1950;
+pub const FAIR_CLOSES: i32 = 1956;
+pub const FAIR_GATE: f64 = 360.0;
+pub const FAIR_APPEAL: f32 = 0.10;
+/// The sanatorium: built until 1945; with the new drugs its beds empty
+/// and in 1950 it becomes the town's hospital. Until then it gives the
+/// streets it reaches this much of a hospital's care.
+pub const SANATORIUM_LAST: i32 = 1945;
+pub const HOSPITAL_YEAR: i32 = 1950;
+pub const SANATORIUM_CARE: f32 = 0.6;
+/// The drive-in: built 1948 to 1980; it closes in 1988.
+pub const DRIVE_IN_YEAR: i32 = 1948;
+pub const DRIVE_IN_LAST: i32 = 1980;
+pub const DRIVE_IN_CLOSES: i32 = 1988;
+/// The stadium: from 1910. On game days the crowd drives in (as many car
+/// trips as this, times the share of trips by car), and it comes only as
+/// far as the roads within `STADIUM_ROADS` of it, and its parking lots,
+/// have room.
+pub const STADIUM_YEAR: i32 = 1910;
+pub const STADIUM_CROWD: f32 = 900.0;
+pub const STADIUM_ROADS: f32 = 3.0;
+pub const STADIUM_LOT: f32 = 40.0;
+/// A lighthouse draws visitors to the shore.
+pub const LIGHTHOUSE_APPEAL: f32 = 0.02;
 
 impl Service {
     /// Whether it's one of the landmarks above.
@@ -69,6 +112,11 @@ pub fn draw(kind: Service, y: f32, car_share: f32) -> f32 {
                 ramp(1985.0, 2000.0, 0.25, 0.9)
             }
         }
+        // County fairs fade after the war, as the state fair takes over.
+        Service::CountyFair => ramp(1940.0, 1955.0, 1.0, 0.4),
+        // Full summer nights until the videotape and the land under it
+        // dearer than the tickets.
+        Service::DriveIn => ramp(1975.0, 1986.0, 1.0, 0.25),
         _ => 1.0,
     }
 }
@@ -94,6 +142,10 @@ fn takings(kind: Service) -> f64 {
         Service::OperaHouse => 35.0,
         Service::Museum => 26.0,
         Service::MoviePalace => 30.0,
+        Service::Sanatorium => 25.0,
+        Service::DriveIn => 30.0,
+        Service::Stadium => 160.0,
+        Service::Lighthouse => 6.0,
         _ => 0.0,
     }
 }
@@ -108,6 +160,9 @@ fn pull(kind: Service) -> (f32, f32, f32) {
         Service::OperaHouse => (6.0, 0.08, 0.08),
         Service::Museum => (5.0, 0.06, 0.06),
         Service::MoviePalace => (4.0, 0.03, 0.10),
+        Service::CountyFair => (4.0, 0.0, 0.06),
+        Service::Stadium => (5.0, -0.02, 0.10),
+        Service::Lighthouse => (4.0, 0.04, 0.02),
         _ => (0.0, 0.0, 0.0),
     }
 }
@@ -125,6 +180,11 @@ impl Game {
         match s {
             Service::MoviePalace if self.year() < MOVIE_YEAR => Some(format!("Movie palaces come with the feature film ({MOVIE_YEAR})")),
             Service::Courthouse if self.services.iter().any(|x| x.kind == Service::Courthouse) => Some("The town has its courthouse (one to a town)".into()),
+            Service::CountyFair if self.year() > FAIR_LAST => Some("County fairs are moving to the state fairgrounds: none are laid out after 1950".into()),
+            Service::Sanatorium if self.year() > SANATORIUM_LAST => Some("The new drugs are emptying the sanatoriums: none are built after 1945".into()),
+            Service::DriveIn if self.year() < DRIVE_IN_YEAR => Some(format!("Drive-in theaters come with the postwar car ({DRIVE_IN_YEAR})")),
+            Service::DriveIn if self.year() > DRIVE_IN_LAST => Some("Nobody builds drive-ins now: there is videotape at home, and the land is worth more".into()),
+            Service::Stadium if self.year() < STADIUM_YEAR => Some(format!("Concrete stadiums come in {STADIUM_YEAR}")),
             _ => None,
         }
     }
@@ -146,7 +206,7 @@ impl Game {
             let dd = (dist(s.centre(), c) - 0.5 * s.kind.depth()).max(0.0);
             if dd <= r {
                 let work = if s.kind.staff() == 0 { 1.0 } else { s.staffing() };
-                d += amount * self.draw_of(s.kind) * work * (1.0 - dd / (r + 1.0));
+                d += amount * self.pull_of(s) * work * (1.0 - dd / (r + 1.0));
             }
         }
         d
@@ -169,9 +229,81 @@ impl Game {
         v
     }
 
+    /// How strongly landmark s draws this month: its draw, or for a
+    /// stadium, how much of its crowd the roads bring.
+    fn pull_of(&self, s: &crate::services::Site) -> f32 {
+        if s.kind == Service::Stadium { s.access } else { self.draw_of(s.kind) }
+    }
+
+    /// Whether this is the fair month (August).
+    pub fn fair_month(&self) -> bool {
+        self.month % 12 == 7
+    }
+
+    /// What landmark s takes this month.
+    fn takings_of(&self, s: &crate::services::Site) -> f64 {
+        let at = match s.kind {
+            Service::CountyFair if self.fair_month() => FAIR_GATE,
+            _ => takings(s.kind),
+        };
+        at * self.pull_of(s) as f64 * s.staffing() as f64
+    }
+
     /// What the landmarks take at the door a month.
     pub fn civic_income(&self) -> f64 {
-        self.services.iter().filter(|s| s.kind.is_landmark()).map(|s| takings(s.kind) * self.draw_of(s.kind) as f64 * s.staffing() as f64).sum()
+        self.services.iter().filter(|s| s.kind.is_landmark()).map(|s| self.takings_of(s)).sum()
+    }
+
+    /// How much of a game-day crowd could reach a stadium at c: the room
+    /// left on the roads near it, and its parking lots, against the cars
+    /// the crowd comes in (1: all of it).
+    pub fn stadium_access(&self, c: P) -> f32 {
+        let crowd = STADIUM_CROWD * era::car_share(self.year_f()).max(0.05);
+        let mut room = 0.0;
+        for (k, sg) in self.net.segs.iter().enumerate() {
+            if !sg.way.is_road() {
+                continue;
+            }
+            let bz = self.net.bez(k);
+            if (0..=4).any(|i| dist(eval(&bz, i as f32 / 4.0), c) <= STADIUM_ROADS) {
+                room += (crate::route::capacity(sg.way) - sg.vol).max(0.0);
+            }
+        }
+        room += self.plots.iter().filter(|p| p.parking && dist(p.centre, c) <= STADIUM_ROADS + 1.0).count() as f32 * STADIUM_LOT;
+        (room / crowd).min(1.0)
+    }
+
+    /// The landmarks' month: the stadiums' game-day access; the sanatorium
+    /// becomes the hospital, and the fair and the drive-in close, in their
+    /// years (the land is free again).
+    pub fn civic_month(&mut self) {
+        let y = self.year();
+        for k in 0..self.services.len() {
+            if self.services[k].kind == Service::Stadium {
+                self.services[k].access = self.stadium_access(self.services[k].centre());
+            }
+        }
+        if y >= HOSPITAL_YEAR {
+            let tech = self.tech_for(Service::Hospital);
+            let mut changed = false;
+            for s in self.services.iter_mut().filter(|s| s.kind == Service::Sanatorium) {
+                (s.kind, s.sanatorium, s.tech) = (Service::Hospital, true, tech);
+                changed = true;
+            }
+            if changed {
+                self.say("The new drugs have emptied the sanatorium's beds: it is the town's hospital now.");
+            }
+        }
+        for (kind, year, why) in [
+            (Service::CountyFair, FAIR_CLOSES, "The county fair has moved to the state fairgrounds. The old fairground's land is free to build on."),
+            (Service::DriveIn, DRIVE_IN_CLOSES, "The drive-in has shown its last picture: with videotape at home and land dear, its lot is free to build on."),
+        ] {
+            if y >= year && self.services.iter().any(|s| s.kind == kind) {
+                self.services.retain(|s| s.kind != kind);
+                self.refresh_plots();
+                self.say(why);
+            }
+        }
     }
 
     /// The landmark's upkeep this year against its listed upkeep (1 for
@@ -186,9 +318,21 @@ impl Game {
         STATION_ARRIVALS * best * self.draw_of(Service::GrandStation)
     }
 
-    /// How much more the town appeals for its water tower.
+    /// How much more the town appeals for its water tower, its lighthouse
+    /// and (in August) its county fair.
     pub fn civic_appeal(&self) -> f32 {
-        if self.services.iter().any(|s| s.kind == Service::WaterTower) { 1.0 + TOWER_APPEAL } else { 1.0 }
+        let has = |k: Service| self.services.iter().any(|s| s.kind == k);
+        let mut a = 1.0;
+        if has(Service::WaterTower) {
+            a += TOWER_APPEAL;
+        }
+        if has(Service::Lighthouse) {
+            a += LIGHTHOUSE_APPEAL;
+        }
+        if self.fair_month() && has(Service::CountyFair) {
+            a += FAIR_APPEAL * self.draw_of(Service::CountyFair);
+        }
+        a
     }
 
     /// What a landmark's panel says: its staff, how it draws, what it
@@ -196,6 +340,7 @@ impl Game {
     pub fn landmark_info(&self, k: usize) -> String {
         let s = &self.services[k];
         let d = self.draw_of(s.kind);
+        let acc = if s.kind == Service::Stadium { self.stadium_access(s.centre()) } else { 0.0 };
         let mood = match s.kind {
             Service::GrandStation if d >= 0.9 => "the way into town: trains full, newcomers arriving",
             Service::GrandStation if d >= 0.4 => "the trains are emptying as people take to their cars",
@@ -208,15 +353,39 @@ impl Game {
             Service::OperaHouse | Service::Museum | Service::MoviePalace => "people are coming back",
             Service::Courthouse => "the court and the town's offices: land near it is worth more",
             Service::WaterTower => "the town's name on the skyline: a little more appeal to newcomers",
+            Service::CountyFair if self.fair_month() => "the fair is on: the grandstand full, the midway lit, prize cattle in the barns",
+            Service::CountyFair if d >= 0.9 => "quiet until the fair in August",
+            Service::CountyFair => "the crowds go to the state fair now; it will move there in 1956",
+            Service::Sanatorium => "fresh air and rest for the consumptive, and care for the streets around it; it becomes the hospital in 1950",
+            Service::DriveIn if d >= 0.9 => "a double feature every summer night",
+            Service::DriveIn => "fewer cars every summer; it closes in 1988",
+            Service::Stadium if acc >= 0.9 => "game days sell out: the roads bring the whole crowd",
+            Service::Stadium if acc >= 0.4 => "on game days the roads jam and part of the crowd stays home: widen the roads near it or add parking",
+            Service::Stadium => "on game days the crowd can't get in: it needs wide roads and parking near it",
+            Service::Lighthouse => "the keeper's light on the shore, and visitors to see it",
             _ => "",
         };
         let staff = if s.kind.staff() > 0 { format!(", {}/{} staff", s.staff, s.kind.staff()) } else { String::new() };
         let upkeep = s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64;
-        let take = takings(s.kind) * d as f64 * s.staffing() as f64;
-        let from = if s.kind == Service::Courthouse { "from the county" } else { "at the door" };
-        let money = if take > 0.0 { format!("; ${upkeep:.0} a month to keep, ${take:.0} {from}") } else { format!("; ${upkeep:.0} a month to keep") };
+        let take = self.takings_of(s);
+        let from = match s.kind {
+            Service::Courthouse => "from the county",
+            Service::Sanatorium => "from patients' fees",
+            _ => "at the door",
+        };
+        let money = if s.kind == Service::CountyFair {
+            format!("; ${upkeep:.0} a month to keep, ${:.0} at the gate each August", FAIR_GATE * d as f64 * s.staffing() as f64)
+        } else if take > 0.0 {
+            format!("; ${upkeep:.0} a month to keep, ${take:.0} {from}")
+        } else {
+            format!("; ${upkeep:.0} a month to keep")
+        };
         let name = if s.kind == Service::WaterTower { format!("{} water tower", self.town_name()) } else { s.kind.name().to_string() };
-        let pull = if matches!(s.kind, Service::Courthouse | Service::WaterTower) { String::new() } else { format!(" (draw {:.0}%)", d * 100.0) };
+        let pull = match s.kind {
+            Service::Courthouse | Service::WaterTower | Service::Sanatorium | Service::Lighthouse => String::new(),
+            Service::Stadium => format!(" (game-day crowd {:.0}%)", acc * 100.0),
+            _ => format!(" (draw {:.0}%)", d * 100.0),
+        };
         format!("{name}{staff}: {mood}{pull}{money}")
     }
 
@@ -236,6 +405,11 @@ pub fn blurb(s: Service) -> String {
         Service::OperaHouse => "Lifts the homes, shops and land around it. Out of fashion in the television years, when it costs more to keep; then back, better than before. It never needs bringing up to date",
         Service::Museum => "Like the opera house, a little later: dusty after the war, then the age of the blockbuster show (and a new glass wing)",
         Service::MoviePalace => "From 1915. Pays its way while the town goes to the pictures and lifts the shops by it; dark through the television years; restored in the end",
+        Service::CountyFair => "Until 1950; takes a lot of land. Gate money every August, when the town appeals more and the shops near it do well. The fair moves to the state grounds in 1956 and the land is free to build on",
+        Service::Sanatorium => "Until 1945. Rest cures for the county's consumptives: patients' fees, and some of a hospital's care for the streets it reaches. In 1950 it becomes the town's hospital",
+        Service::DriveIn => "From 1948 to 1980; takes a lot of land. Summer nights at the pictures pay its way until the videotape; it closes in 1988 and the land is free to build on",
+        Service::Stadium => "From 1910. Big crowds on game days, and trade for the shops near it, but only as many as the roads and parking lots near it can bring in",
+        Service::Lighthouse => "On the shore (put it on a street along the sea or a lake). Visitors come to see it: a little more appeal, and homes near it like the view",
         _ => "",
     };
     format!("{} (${:.0} to build in 1885 money, ${:.0} a month): {what}", s.name(), s.cost(), s.upkeep())
@@ -299,6 +473,93 @@ mod tests {
         assert!(g.build_service(Service::GrandStation, [23.0, 18.8]).unwrap_err().contains("railway"));
         // Nothing here modernises, so none of it is ever behind the times.
         assert!(LANDMARKS.iter().all(|&s| !crate::modern::modernises(s)));
+    }
+
+    /// Staff landmark kind fully, as a town with people would.
+    fn staff(g: &mut Game, kind: Service) {
+        for s in g.services.iter_mut().filter(|s| s.kind == kind) {
+            s.staff = kind.staff();
+        }
+    }
+
+    #[test]
+    fn the_fair_and_the_drive_in_close_and_leave_their_land() {
+        let mut g = flat_town();
+        assert!(g.landmark_locked(Service::DriveIn).is_some());
+        let plots = g.plots.len();
+        g.build_service(Service::CountyFair, [28.0, 21.5]).unwrap();
+        staff(&mut g, Service::CountyFair);
+        assert!(g.plots.len() < plots);
+        // Gate money comes in August, and the town appeals more then.
+        g.month = (1900 - crate::game::START_YEAR) as u32 * 12 + 6;
+        let (july, calm) = (g.civic_income(), g.civic_appeal());
+        g.month += 1;
+        assert!(g.fair_month() && g.civic_income() > july + 300.0 && g.civic_appeal() > calm + 0.05);
+        g.year_set(1955);
+        g.civic_month();
+        assert!(g.services.iter().any(|s| s.kind == Service::CountyFair));
+        assert!(g.landmark_locked(Service::CountyFair).is_some());
+        g.year_set(FAIR_CLOSES);
+        g.civic_month();
+        assert!(g.services.is_empty() && g.plots.len() == plots, "{} plots, {plots} before", g.plots.len());
+        assert!(g.log.last().unwrap().contains("free to build on"));
+        // The drive-in, in its years, on the same land.
+        g.year_set(1950);
+        g.build_service(Service::DriveIn, [28.0, 21.5]).unwrap();
+        staff(&mut g, Service::DriveIn);
+        assert!(g.civic_income() > 25.0);
+        g.year_set(1981);
+        assert!(g.landmark_locked(Service::DriveIn).is_some());
+        g.year_set(DRIVE_IN_CLOSES);
+        g.civic_month();
+        assert!(g.services.is_empty() && g.plots.len() == plots);
+    }
+
+    #[test]
+    fn the_sanatorium_becomes_the_hospital() {
+        let mut g = flat_town();
+        g.year_set(1890);
+        assert!(g.build_service(Service::Hospital, [28.0, 21.2]).is_err());
+        g.build_service(Service::Sanatorium, [28.0, 21.2]).unwrap();
+        g.year_set(1946);
+        assert!(g.landmark_locked(Service::Sanatorium).is_some());
+        g.year_set(HOSPITAL_YEAR - 1);
+        g.civic_month();
+        assert_eq!(g.services[0].kind, Service::Sanatorium);
+        g.year_set(HOSPITAL_YEAR);
+        g.civic_month();
+        let s = &g.services[0];
+        assert!(s.kind == Service::Hospital && s.sanatorium && g.behind(0) == 0);
+        assert!(g.log.last().unwrap().contains("hospital"));
+    }
+
+    #[test]
+    fn a_stadium_fills_as_far_as_the_roads_bring_its_crowd() {
+        let mut g = flat_town();
+        g.year_set(1905);
+        assert!(g.landmark_locked(Service::Stadium).is_some());
+        g.year_set(1960);
+        g.build_service(Service::Stadium, [28.0, 21.5]).unwrap();
+        staff(&mut g, Service::Stadium);
+        let c = g.services[0].centre();
+        let one_street = g.stadium_access(c);
+        g.civic_month();
+        let thin = g.civic_income();
+        assert!(one_street < 0.3, "{one_street}");
+        // A boulevard behind it brings the crowd, and the gate money.
+        g.build_way(&straight([20.0, c[1] + 2.6], [36.0, c[1] + 2.6]), crate::net::Way::Boulevard, false);
+        let wide = g.stadium_access(c);
+        g.civic_month();
+        assert!(wide > 2.0 * one_street && g.civic_income() > 2.0 * thin, "{one_street} {wide}");
+        // Before the motor age the crowd walks or takes the streetcar.
+        g.year_set(1912);
+        assert!(g.stadium_access(c) > 0.9);
+    }
+
+    #[test]
+    fn a_lighthouse_wants_the_shore() {
+        let mut g = flat_town();
+        assert!(g.build_service(Service::Lighthouse, [28.0, 21.2]).unwrap_err().contains("shore"));
     }
 
     #[test]

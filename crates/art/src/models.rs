@@ -6,6 +6,7 @@ use crate::mesh::*;
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
 mod air;
+pub(crate) mod amenity;
 pub(crate) mod civic;
 mod homes;
 pub use homes::HOME_LOOKS;
@@ -94,15 +95,22 @@ pub enum Model {
     MillHouse(u8, u8, u8),
     Porch(u8),
     Awning(u8),
-    /// The landmarks (`era_world::civic`): the grand station, the town
-    /// hall, the water tower, the opera house, the museum (with its glass
-    /// wing or not) and the movie palace (lit or dark).
+    /// The landmarks (`era_world::civic`): the grand station, the
+    /// courthouse, the water tower, the opera house, the museum (with its
+    /// glass wing or not), the movie palace (lit or dark), the county
+    /// fairground, the sanatorium (as built, or the hospital it becomes),
+    /// the drive-in (with cars or not), the stadium and the lighthouse.
     GrandStation,
     Courthouse,
     WaterTower,
     OperaHouse,
     Museum(u8),
     MoviePalace(u8),
+    CountyFair,
+    Sanatorium(u8),
+    DriveInTheater(u8),
+    Stadium,
+    Lighthouse,
     /// A power plant of its kind (`power`), a wind turbine's rotor at one
     /// of its angles, a power pole and the wires to the next.
     Plant(u8),
@@ -256,6 +264,7 @@ impl Model {
         }
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
+        parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse]);
         parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
@@ -479,6 +488,11 @@ impl Model {
             Model::OperaHouse => civic::opera_house(&mut m),
             Model::Museum(k) => civic::museum(&mut m, k > 0),
             Model::MoviePalace(k) => civic::movie_palace(&mut m, k == 0),
+            Model::CountyFair => amenity::county_fair(&mut m),
+            Model::Sanatorium(k) => amenity::sanatorium(&mut m, k > 0),
+            Model::DriveInTheater(k) => amenity::drive_in(&mut m, k == 0),
+            Model::Stadium => amenity::stadium(&mut m),
+            Model::Lighthouse => amenity::lighthouse(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),

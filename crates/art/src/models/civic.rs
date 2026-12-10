@@ -67,7 +67,7 @@ fn tower_clocks(m: &mut Mesh, cx: f32, cz: f32, half: f32, cy: f32, r: f32) {
 
 /// A tall round-headed window on a front wall at z: glass under a fan,
 /// with iron mullions.
-fn arched_window(m: &mut Mesh, cx: f32, w: f32, y0: f32, y1: f32, z: f32) {
+pub(super) fn arched_window(m: &mut Mesh, cx: f32, w: f32, y0: f32, y1: f32, z: f32) {
     let back = v(cx, 0.5 * (y0 + y1), z - 1.0);
     let r = w / 2.0;
     let spring = y1 - r;

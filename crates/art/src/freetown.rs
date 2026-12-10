@@ -654,7 +654,7 @@ pub fn shop_labels(g: &Game, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sign
             out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style, vertical: false }));
         }
     }
-    for s in g.services.iter().filter(|s| s.kind.is_landmark()) {
+    for s in g.services.iter().filter(|s| s.kind.is_landmark() || s.sanatorium) {
         let c = s.centre();
         let d2 = (c[0] - x).powi(2) + (c[1] - z).powi(2);
         if d2 <= reach * reach {
@@ -684,12 +684,15 @@ fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
 
 /// Names a movie palace may have.
 const PALACES: [&str; 8] = ["Rialto", "Majestic", "Palace", "Bijou", "Regent", "Strand", "Lyric", "Empress"];
+/// Names a drive-in may have.
+const DRIVE_INS: [&str; 8] = ["Skyview", "Moonlite", "Twilight", "Sunset", "Hi-Way", "Stardust", "Comet", "Big Sky"];
 
 /// The lettering on a landmark: the town's name on its water tower and
 /// over the station's doors; the opera house's, museum's and courthouse's
 /// names on their fronts; a movie palace's on its marquee and down its
 /// blade sign (lit in its heyday and once restored).
 fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
+    use crate::models::amenity::{DRIVE_IN_NAME, FAIR_GATE, STADIUM_NAME};
     use crate::models::civic::{PALACE_BLADE, PALACE_MARQUEE, TOWER_TANK};
     use era_world::services::Service;
     let c = s.centre();
@@ -726,6 +729,26 @@ fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
                 v.push(label([x, 0.5 * (by0 + by1), mid], t, 0.07, by1 - by0, name.to_uppercase(), blade_ink, if lit { 2 } else { 0 }, true));
             }
             v
+        }
+        Service::CountyFair => {
+            let (x, y, z) = FAIR_GATE;
+            vec![label([x, y, z + 0.003], 0.0, 0.3, 0.035, "COUNTY FAIR".into(), [0.96, 0.94, 0.86, 1.0], 0, false)]
+        }
+        Service::Sanatorium => vec![label([0.0, 0.2, 0.333], 0.0, 0.36, 0.03, format!("{town} Sanatorium").to_uppercase(), carved, 0, false)],
+        Service::Hospital => vec![label([0.0, 0.2, 0.333], 0.0, 0.36, 0.03, format!("{town} Hospital").to_uppercase(), carved, 0, false)],
+        Service::DriveIn => {
+            let open = g.draw_of(s.kind) >= 0.5;
+            let (x, y, z) = DRIVE_IN_NAME;
+            let name = DRIVE_INS[(k + g.map.seed as usize) % DRIVE_INS.len()];
+            let (ink, style) = if open { ([1.0, 0.28, 0.46, 1.0], 2) } else { ([0.78, 0.66, 0.6, 1.0], 0) };
+            vec![
+                label([x, y + 0.06, z + 0.004], 0.0, 1.1, 0.1, name.to_uppercase(), ink, style, false),
+                label([x, y - 0.1, z + 0.004], 0.0, 0.7, 0.04, "DRIVE-IN THEATER".into(), [0.98, 0.9, 0.6, 1.0], style, false),
+            ]
+        }
+        Service::Stadium => {
+            let (x, y, z) = STADIUM_NAME;
+            vec![label([x, y - 0.04, z + 0.004], 0.0, 1.6, 0.05, format!("{town} Memorial Stadium").to_uppercase(), [0.92, 0.88, 0.78, 1.0], 0, false)]
         }
         _ => Vec::new(),
     }
@@ -902,7 +925,13 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::OperaHouse => Model::OperaHouse,
             Service::Museum => Model::Museum((g.draw_of(s.kind) >= 1.1) as u8),
             Service::MoviePalace => Model::MoviePalace((g.draw_of(s.kind) < 0.5) as u8),
+            Service::CountyFair => Model::CountyFair,
+            Service::Sanatorium => Model::Sanatorium(0),
+            Service::DriveIn => Model::DriveInTheater((g.draw_of(s.kind) < 0.5) as u8),
+            Service::Stadium => Model::Stadium,
+            Service::Lighthouse => Model::Lighthouse,
         };
+        let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
         if matches!(s.kind, Service::Airport | Service::Airfield) {
             out.extend(airport(g, s));
             continue;
@@ -910,7 +939,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() {
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() || s.sanatorium {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
@@ -923,6 +952,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
                 Model::GrandStation | Model::OperaHouse | Model::MoviePalace(_) => Some(crate::models::GROUNDS_PLAZA),
                 Model::Courthouse | Model::Museum(_) => Some(GROUNDS_GREEN),
+                Model::Sanatorium(_) => Some(GROUNDS_GREEN),
                 _ => None,
             };
             if let Some(gk) = grounds {
@@ -934,7 +964,11 @@ pub fn services(g: &Game) -> Vec<Instance> {
             // The rail yard's tracks lie along the railway behind it.
             let mut mi = Instance::new(m, at(c), if m == Model::RailYard { s.yaw() + std::f32::consts::PI } else { s.yaw() });
             mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
-            stand(&mut mi, g, &s.corners);
+            // A lighthouse stands on its quay, level with the street (its
+            // back is out over the bank, as a port's is).
+            let [f0, f1, b1, b0] = s.corners;
+            let foot = if s.kind == Service::Lighthouse { vec![f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)] } else { s.corners.to_vec() };
+            stand(&mut mi, g, &foot);
             if m == Model::Fairground && g.offers.fair_until.is_none() {
                 mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
             }

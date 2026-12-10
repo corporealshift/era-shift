@@ -322,6 +322,27 @@ New design calls go back to Kyle as questions.
   one a year once the town reaches 2,500 people: it spends $15-18k on
   them before 1916, and 4 maps of 24 reach 2021 instead of 7 (mean end
   1968, against 1979). Asked Kyle whether they should be cheaper.
+  Part three, five more landmarks, each of its years (art in
+  `models/amenity.rs`; `Game::civic_month` closes and converts them):
+  7. county fairground (3 by 2, until 1950): quiet but for August, when
+     it takes $360 at the gate and the town is 10% more appealing; the
+     state fair draws its crowds from 1940, and it closes in 1956 and
+     frees its land;
+  8. sanatorium (2 by 1, until 1945): care for the streets around it at
+     60% of a hospital's, and patients' fees; from 1950 it is the town's
+     hospital (`Site::sanatorium` keeps its look, with a cross and a wing);
+  9. drive-in theater (3 by 2, 1948-80): fades from 1975 and closes in
+     1988, freeing its lot; a picture on the screen and a neon name
+     (`DRIVE_INS`) while it trades;
+  10. stadium (3 by 2, from 1910, $9,000): its draw is the share of a
+     game-day crowd (900 people times the car share) that the roads can
+     bring: the room left on segments within 3 units, and 40 cars a
+     parking lot within 4 (`Game::stadium_access`, kept in `Site::access`);
+  11. lighthouse (1 by 1, $800, on a street backing on the sea or a
+     lake, a quay behind it like a port's): 2% more appeal.
+  With all eleven, BALANCE_LANDMARKS=1 builds about ten a map before
+  1920: 2 maps of 24 reach 2021 (mean end 1964). The default runs are
+  unchanged.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

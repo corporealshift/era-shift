@@ -53,6 +53,8 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::GrainElevator => "Elevator",
                 Service::Mall => "Mall",
                 Service::Power => "Power",
+                Service::Airport => "Airport",
+                Service::Airfield => "Airfield",
                 s => s.name().trim_end_matches(" station"),
             };
             let key = service_key(s).map(|k| k.1).unwrap_or("");
@@ -60,6 +62,8 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
                 Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
                 Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
+                Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
+                Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",
                 Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
                 _ => "click beside a road",
             };
@@ -107,6 +111,8 @@ pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
         Service::GrainElevator => (Key::SLASH, "/"),
         Service::Mall => (Key::S, "S"),
         Service::Power => (Key::E, "E"),
+        Service::Airport => (Key::A, "A"),
+        Service::Airfield => (Key::I, "I"),
         _ => return None,
     })
 }
@@ -149,6 +155,8 @@ fn icon_of(act: FreeAct) -> usize {
             Service::GrainElevator => GRAIN_ELEVATOR,
             Service::Mall | Service::TownCentre => MALL,
             Service::Power => POWER,
+            Service::Airport => AIRPORT,
+            Service::Airfield => AIRFIELD,
             // Landmarks come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },

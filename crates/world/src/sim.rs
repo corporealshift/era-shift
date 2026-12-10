@@ -96,11 +96,14 @@ pub struct Town {
     /// power came gets it from the year it loads in).
     #[serde(default)]
     pub power_from: f32,
+    /// The federal airport grant, taken and not yet spent.
+    #[serde(default)]
+    pub air_grant: bool,
 }
 
 impl Default for Town {
     fn default() -> Self {
-        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0, college_unlocked: false, college_streak: 0, power_from: crate::power::POWER_MATTERS }
+        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0, college_unlocked: false, college_streak: 0, power_from: crate::power::POWER_MATTERS, air_grant: false }
     }
 }
 
@@ -190,8 +193,8 @@ impl Game {
                     starts.push(sp.seg);
                 }
             }
-            // Ships call at a port.
-            for s in self.services.iter().filter(|s| s.kind == crate::services::Service::Port) {
+            // Ships call at a port; planes land at a working airport.
+            for s in self.services.iter().filter(|s| s.kind == crate::services::Service::Port || (s.kind == crate::services::Service::Airport && s.staff > 0)) {
                 if let Some(sp) = route::spot_near(net, lerp(s.corners[0], s.corners[1], 0.5), 1.6) {
                     starts.push(sp.seg);
                 }
@@ -314,6 +317,7 @@ impl Game {
         self.bridges_age(&mut || rng.next());
         self.water_month();
         self.power_month();
+        self.air_month();
         self.modern_month();
         self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {
@@ -904,6 +908,8 @@ impl Game {
                 let cost = if zone == Zone::Ind { crate::power::UNPOWERED_DESIR_MILL } else { crate::power::UNPOWERED_DESIR };
                 d -= want * cost * (1.0 - pst.power.min(1.0));
             }
+            // Runway noise; fly-in living by an airfield.
+            d += self.air_desir(self.plots[k].centre, zone);
             if pst.sick > 0 {
                 d -= 0.15;
             }
@@ -1113,7 +1119,7 @@ impl Game {
         if ind_jobs > pop * 1.3 + 40.0 {
             ind_n = 0;
         }
-        let mut com_n = ((pop * 0.12 - com_cap) / 10.0).ceil() as i32;
+        let mut com_n = ((pop * 0.12 + self.air_shops() - com_cap) / 10.0).ceil() as i32;
         let ts = era::truck_share(yf);
         for k in lots {
             if rng.next() > 0.35 {
@@ -1402,6 +1408,7 @@ impl Game {
         l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         l.services = self.utilities_upkeep();
         (l.power, l.plants) = (self.power.sales, self.power.costs);
+        l.fees = self.air.fees;
         l.repairs = self.town.repairs;
         (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
         // Streetcar track, wherever it runs.
@@ -1446,7 +1453,7 @@ impl Game {
         let open = st.jobs as f32 - st.employed as f32;
         st.demand = [
             (self.town.housing_demand / 20.0).clamp(-1.0, 1.0) * 2.0 - 1.0,
-            ((pop * 0.12 - com_cap) / 30.0).clamp(-1.0, 1.0),
+            ((pop * 0.12 + self.air_shops() - com_cap) / 30.0).clamp(-1.0, 1.0),
             (((pop - st.employed as f32) + 20.0 + pop * 0.05 - open) / 80.0).clamp(-1.0, 1.0),
         ];
         st.demand[0] = st.demand[0].clamp(-1.0, 1.0);

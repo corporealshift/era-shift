@@ -202,6 +202,12 @@ impl Game {
         if site.kind == Service::Port || (site.kind == Service::Power && site.tech == HYDRO) {
             self.lay_quay(&site);
         }
+        if matches!(site.kind, Service::Airport | Service::Airfield) {
+            self.lay_field(&site);
+            if site.kind == Service::Airport {
+                self.town.air_grant = false;
+            }
+        }
         self.services.push(site);
         self.refresh_plots();
     }

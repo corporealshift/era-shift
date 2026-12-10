@@ -899,6 +899,11 @@ impl INode3D for EraCity {
         if let Some(g) = &self.free {
             self.target.y = era_art::freeworld::surface_y(&g.map, self.target.x, self.target.z);
         }
+        // --clock T: start the animation clock at T seconds (planes in
+        // flight, smoke, rotors where a shot wants them).
+        if let Some(t) = arg("--clock").and_then(|s| s.parse::<f32>().ok()) {
+            self.clock = t;
+        }
         if let Some(path) = arg("--shot") {
             let frames = arg("--shot-frames").and_then(|s| s.parse().ok());
             self.shot = Some((frames.unwrap_or(30), path));
@@ -2476,6 +2481,7 @@ impl EraCity {
         }
         town.extend(era_art::freetown::services(game));
         town.extend(era_art::freetown::plant_motion(game, self.clock));
+        town.extend(era_art::freetown::air_motion(game, self.clock));
         let pk = (era_art::freetown::key(game, false), game.year() as u32, game.net.segs.len());
         if self.free_poles_key != Some(pk) {
             self.free_poles = era_art::freetown::poles(game);
@@ -3297,6 +3303,13 @@ impl EraCity {
                     let s = &g.services[k];
                     if s.kind == era_world::services::Service::Power {
                         g.plant_info(k)
+                    } else if matches!(s.kind, era_world::services::Service::Airport | era_world::services::Service::Airfield) {
+                        let mut t = g.air_info(k);
+                        let behind = g.behind(k);
+                        if behind > 0 {
+                            t += &format!("; OUT OF DATE, {:.0}% of its flights: its tool again refits it for ${:.0}", era_world::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0, g.modernise_cost(k));
+                        }
+                        t
                     } else if s.kind == era_world::services::Service::Depot {
                         let rail = era_world::rail::Rail::new(g);
                         let live = rail.depots(g).iter().any(|d| d.0 == k);

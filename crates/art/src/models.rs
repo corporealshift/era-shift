@@ -5,6 +5,8 @@ use crate::mesh::*;
 
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
+mod air;
+pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
@@ -77,6 +79,16 @@ pub enum Model {
     Rotor(u8),
     Pole,
     Wires,
+    /// An airport's field (by look; `air::AIRFIELD_LOOK` the airfield's),
+    /// a hangar, a terminal (by look), the control tower, a parking
+    /// garage, the windsock; a plane's part (era, part, climbing).
+    Field(u8),
+    Hangar(u8),
+    Terminal(u8),
+    ControlTower,
+    Garage,
+    Windsock,
+    Plane(u8, u8, bool),
     Hospital,
     SteelWorks,
     RailYard,
@@ -164,6 +176,11 @@ impl Model {
                 | Model::Ruin(_)
                 | Model::Park(..)
                 | Model::Plant(_)
+                | Model::Field(_)
+                | Model::Hangar(_)
+                | Model::Terminal(_)
+                | Model::ControlTower
+                | Model::Garage
                 | Model::Hospital
                 | Model::SteelWorks
                 | Model::RailYard
@@ -182,6 +199,15 @@ impl Model {
         parks.extend((0..PLANT_KINDS).map(Model::Plant));
         parks.extend((0..ROTOR_STEPS).map(Model::Rotor));
         parks.extend([Model::Pole, Model::Wires]);
+        parks.extend((0..=air::AIRFIELD_LOOK).map(Model::Field));
+        parks.extend((0..3).map(Model::Hangar));
+        parks.extend((0..FIELD_LOOKS).map(Model::Terminal));
+        parks.extend([Model::ControlTower, Model::Garage, Model::Windsock]);
+        for e in 0..PLANE_ERAS {
+            for part in 0..air::PLANE_PARTS {
+                parks.extend([Model::Plane(e, part, false), Model::Plane(e, part, true)]);
+            }
+        }
         let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
         v.extend((0..crate::shops::EMBLEMS).map(Model::Emblem));
         v.extend([
@@ -375,6 +401,13 @@ impl Model {
             Model::Rotor(k) => power::rotor(&mut m, k),
             Model::Pole => power::pole(&mut m),
             Model::Wires => power::wires(&mut m),
+            Model::Field(k) => air::field(&mut m, k),
+            Model::Hangar(k) => air::hangar(&mut m, k),
+            Model::Terminal(k) => air::terminal(&mut m, k),
+            Model::ControlTower => air::tower(&mut m),
+            Model::Garage => air::garage(&mut m),
+            Model::Windsock => air::windsock(&mut m),
+            Model::Plane(e, part, climb) => air::plane(&mut m, e, part, climb),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
@@ -3941,7 +3974,7 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if model == Model::Ship {
+            if matches!(model, Model::Ship | Model::Plane(..)) {
                 continue; // a vessel, not a building on a lot
             }
             let reach = match model {

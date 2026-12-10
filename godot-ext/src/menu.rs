@@ -21,13 +21,14 @@ SERVICES (click beside a road; again on      TIME AND MONEY
 Z Police  F Fire  C School  V College        F6 / F7: tax down / up
 N Park  M Hospital  G Water  ' Sewage        F3 / F4: the services' budget
 D Depot  Q Port  / Elevator  S Mall          F10 / F11: sell / repay a bond
-E Power (E again: another kind of plant)     F1: reports    F8: sound  Shift F8: music
-LINES AND LAND                               F5: save    F9: saves   F12: photo
-T Streetcar  Y Sewer  L Levee                Ctrl+Z: undo the last build (six months)
-K Buy land (a whole square)                  Enter / Backspace: accept / decline an offer
-J Pave a street  W Widen a road
-X Bulldoze (the town's own land only)        Shift+K: day and night (or always day)
-                                             Esc: menu    F2: this sheet";
+E Power (again: another kind of plant)       F1: reports    F8: sound  Shift F8: music
+A Airport  I Airfield                        F5: save    F9: saves   F12: photo
+                                             Ctrl+Z: undo the last build (six months)
+LINES AND LAND                               Enter / Backspace: accept / decline an offer
+T Streetcar  Y Sewer  L Levee
+K Buy land (a whole square)                  Shift+K: day and night (or always day)
+J Pave a street  W Widen a road              Esc: menu    F2: this sheet
+X Bulldoze (the town's own land only)";
 
 impl EraCity {
     pub(crate) fn build_menu_ui(&mut self, root: &mut Gd<Control>) {

@@ -39,10 +39,14 @@ pub enum Service {
     Port,
     /// A power plant (1895), its kind in `Site::tech` (`power::PLANTS`).
     Power,
+    /// The commercial airport (1928) and the recreational airfield (1975)
+    /// (`air`).
+    Airport,
+    Airfield,
 }
 
 impl Service {
-    pub const ALL: [Service; 13] = [
+    pub const ALL: [Service; 15] = [
         Service::Police,
         Service::Fire,
         Service::School,
@@ -51,6 +55,8 @@ impl Service {
         Service::Hospital,
         Service::Depot,
         Service::Port,
+        Service::Airport,
+        Service::Airfield,
         Service::Waterworks,
         Service::SewageWorks,
         Service::Power,
@@ -77,6 +83,8 @@ impl Service {
             Service::College => "College",
             Service::Port => "Port",
             Service::Power => "Power plant",
+            Service::Airport => "Airport",
+            Service::Airfield => "Airfield",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -96,6 +104,8 @@ impl Service {
             Service::College => 3500.0,
             Service::Port => 1500.0,
             Service::Power => crate::power::PLANTS[0].cost,
+            Service::Airport => 5000.0,
+            Service::Airfield => 1200.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -116,6 +126,8 @@ impl Service {
             Service::Port => 15.0,
             // A plant's upkeep and fuel go by its kind and output (`power`).
             Service::Power => 0.0,
+            Service::Airport => 50.0,
+            Service::Airfield => 6.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -125,6 +137,8 @@ impl Service {
             Service::School | Service::Hospital | Service::College | Service::Port | Service::Power => 2.0,
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground => 3.0,
             Service::Asylum => 2.0,
+            Service::Airport => 8.0,
+            Service::Airfield => 4.0,
             _ => 1.0,
         }
     }
@@ -132,7 +146,7 @@ impl Service {
     pub fn depth(self) -> f32 {
         match self {
             // A port reaches back from its street over the bank.
-            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power => 2.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power | Service::Airport => 2.0,
             _ => 1.0,
         }
     }
@@ -190,6 +204,8 @@ impl Service {
             Service::College => 40,
             Service::Port => 20,
             Service::Power => crate::power::PLANTS[0].staff,
+            Service::Airport => 30,
+            Service::Airfield => 3,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -312,6 +328,14 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     if g.map.ground.slope(level_at) > MAX_SLOPE {
         return Err("Too steep there".into());
     }
+    // An airport's field is levelled, within reason.
+    if matches!(kind, Service::Airport | Service::Airfield) {
+        let hs: Vec<f32> = pts.iter().map(|&x| g.map.height(x)).collect();
+        let (lo, hi) = hs.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        if hi - lo > crate::air::FIELD_RELIEF {
+            return Err("Too hilly to level for a runway: find flatter ground".into());
+        }
+    }
     let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
@@ -340,7 +364,10 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     if g.plots.iter().any(|pl| pl.building.is_some() && shared(&pl.poly, &corners) > 0.05) {
         return Err("A building stands there (bulldoze it first)".into());
     }
-    let cost = (site.cost() * price_index(g.year())).round();
+    let mut cost = (site.cost() * price_index(g.year())).round();
+    if kind == Service::Airport && g.town.air_grant {
+        cost = (cost / 2.0).round(); // the federal grant pays half
+    }
     if cost > g.money {
         return Err(format!("Not enough money (${cost:.0} needed)"));
     }

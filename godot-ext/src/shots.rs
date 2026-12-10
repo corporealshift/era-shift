@@ -1,6 +1,6 @@
 //! Laying out a town from the command line, for screenshots and tests:
 //! --ways, --zone, --zone-area, --parking, --parks, --plants, --lay-sewers, --lay-levees,
-//! --trams, --services, --grow (with --keep-up, --later, --accept-offers),
+//! --trams, --services (--staff), --grow (with --keep-up, --later, --accept-offers),
 //! --river-flood, --ignite, --burnout, --save-free, --month, --own-all,
 //! --year. Coordinates are in valley units (from OX, OY).
 
@@ -284,12 +284,15 @@ impl EraCity {
                 }
             }
         }
-        // The plants staffed and the grid worked out, for the picture.
-        if arg("--plants").is_some() {
-            for s in map.services.iter_mut().filter(|s| s.kind == era_world::services::Service::Power) {
+        // The plants staffed and the grid worked out, airports flying,
+        // for the picture.
+        if arg("--plants").is_some() || args.iter().any(|a| a == "--staff") {
+            use era_world::services::Service;
+            for s in map.services.iter_mut().filter(|s| matches!(s.kind, Service::Power | Service::Airport | Service::Airfield)) {
                 s.staff = s.staff_needed();
             }
             map.refresh_power();
+            map.air_month();
         }
         if let Some(path) = arg("--save-free") {
             match std::fs::write(&path, map.encode()) {

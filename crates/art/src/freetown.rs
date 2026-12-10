@@ -624,7 +624,13 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::College => Model::College,
             Service::Port => Model::Port,
             Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
+            Service::Airport => Model::Field(era_world::air::airport_look(s.tech)),
+            Service::Airfield => Model::Field(4),
         };
+        if matches!(s.kind, Service::Airport | Service::Airfield) {
+            out.extend(airport(g, s));
+            continue;
+        }
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
@@ -749,6 +755,143 @@ fn plant_frame(g: &Game, s: &era_world::services::Site) -> impl Fn(f32, f32, f32
     let (w, d) = (s.kind.width(), s.kind.depth());
     let h = 1.0 + 0.35 * (w.min(d) - 1.0);
     move |lx: f32, ly: f32, lz: f32| [c[0] + cs * w * lx + sn * d * lz, y0 + h * ly, c[1] - sn * w * lx + cs * d * lz]
+}
+
+/// Where a point of an airport's site lies: `x` along it from its middle
+/// (its own +x), `d` back from the street; and its yaw.
+fn field_at(g: &Game, s: &era_world::services::Site) -> (impl Fn(f32, f32) -> [f32; 3], f32) {
+    let c = s.centre();
+    let ys = s.yaw();
+    let (sn, cs) = ys.sin_cos();
+    let half = s.kind.depth() / 2.0;
+    let front = lerp(s.corners[0], s.corners[1], 0.5);
+    let y = ground_y(&g.map, front[0], front[1]);
+    (move |x: f32, d: f32| {
+        let z = half - d;
+        [c[0] + cs * x + sn * z, y, c[1] - sn * x + cs * z]
+    }, ys)
+}
+
+/// An airport or airfield: the field over its site, its buildings as its
+/// era has them, planes waiting on the apron in their airlines' colours.
+fn airport(g: &Game, s: &era_world::services::Site) -> Vec<Instance> {
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    let (at, ys) = field_at(g, s);
+    let field = s.kind == Service::Airfield;
+    let look = if field { 4 } else { era_world::air::airport_look(s.tech) };
+    let c = s.centre();
+    let mut fi = Instance::new(Model::Field(look), [c[0], ground_y(&g.map, c[0], c[1]), c[1]], ys);
+    fi.scale = [s.kind.width(), 1.0, s.kind.depth()];
+    lay(&mut fi, g, &s.corners);
+    out.push(fi);
+    let put = |m: Model, x: f32, d: f32, sc: f32, yaw: f32, out: &mut Vec<Instance>| {
+        let p = at(x, d);
+        let mut i = Instance::new(m, p, yaw);
+        i.scale = [sc; 3];
+        out.push(i);
+    };
+    let parts: &[(Model, f32, f32, f32)] = match look {
+        0 => &[(Model::Terminal(0), -1.6, 0.3, 1.2), (Model::Hangar(0), -2.9, 0.45, 1.3), (Model::Windsock, 0.3, 0.9, 1.0)],
+        1 => &[(Model::Terminal(1), -2.6, 0.34, 1.6), (Model::Hangar(1), 2.2, 0.42, 1.4), (Model::Windsock, 0.8, 0.95, 1.0)],
+        2 => &[(Model::Terminal(2), -2.5, 0.36, 1.8), (Model::ControlTower, -0.6, 0.35, 1.3), (Model::Hangar(1), 2.4, 0.42, 1.4)],
+        3 => &[(Model::Garage, -3.55, 0.33, 0.8), (Model::Terminal(3), -2.1, 0.36, 1.7), (Model::ControlTower, -0.5, 0.35, 1.3), (Model::Hangar(1), 2.4, 0.42, 1.4)],
+        _ => &[(Model::Hangar(2), 0.9, 0.2, 1.0), (Model::Windsock, 1.8, 0.3, 0.8)],
+    };
+    for &(m, x, d, sc) in parts {
+        put(m, x, d, sc, ys, &mut out);
+    }
+    if (1..=3).contains(&look) {
+        let p = at(0.9, 0.33);
+        let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), p, ys);
+        lot.scale = [1.6, 1.0, 0.6];
+        lay(&mut lot, g, &[at2(&at, -0.1, 0.03), at2(&at, 1.9, 0.03), at2(&at, 1.9, 0.63), at2(&at, -0.1, 0.63)]);
+        out.push(lot);
+    }
+    // Planes waiting on the apron, one for each airline (light planes at
+    // an airfield), heading along the field.
+    let carriers: Vec<u8> = if field { vec![1, 7] } else if s.staff > 0 { g.air.carriers.clone() } else { Vec::new() };
+    let era = plane_era(look);
+    for (i, &id) in carriers.iter().take(3).enumerate() {
+        let (x, d) = if field { (-1.6 + 0.55 * i as f32, 0.3) } else { (-3.45 + 0.95 * i as f32, 0.92) };
+        out.extend(plane(at(x, d), ys + std::f32::consts::FRAC_PI_2, era, id, false));
+    }
+    out
+}
+
+fn at2(at: &impl Fn(f32, f32) -> [f32; 3], x: f32, d: f32) -> P {
+    let p = at(x, d);
+    [p[0], p[2]]
+}
+
+/// The planes an airport of this look sees.
+fn plane_era(look: u8) -> u8 {
+    if look >= 4 { crate::models::LIGHT_PLANE } else { look }
+}
+
+/// A plane of this era in airline `id`'s colours at p, heading `yaw`.
+fn plane(p: [f32; 3], yaw: f32, era: u8, id: u8, climb: bool) -> Vec<Instance> {
+    let sc = [0.55, 0.65, 0.8, 0.75, 0.38][era.min(4) as usize];
+    let (tail, line) = crate::models::LIVERIES[id as usize % crate::models::LIVERIES.len()];
+    (0..3u8)
+        .map(|part| {
+            let mut i = Instance::new(Model::Plane(era, part, climb), p, yaw);
+            i.scale = [sc; 3];
+            if part > 0 {
+                let c = if part == 1 { tail } else { line };
+                i.tint = [c[0], c[1], c[2], 1.0];
+            }
+            i
+        })
+        .collect()
+}
+
+/// Planes taking off and landing at the working airports and airfields:
+/// one rolls out and climbs away, the next comes in and lands, in turn.
+pub fn air_motion(g: &Game, time: f32) -> Vec<Instance> {
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    for (k, s) in g.services.iter().enumerate().filter(|(_, s)| matches!(s.kind, Service::Airport | Service::Airfield) && s.staff > 0) {
+        let field = s.kind == Service::Airfield;
+        let (at, ys) = field_at(g, s);
+        let look = if field { 4 } else { era_world::air::airport_look(s.tech) };
+        let era = plane_era(look);
+        let carriers: Vec<u8> = if field { vec![3, 9] } else { g.air.carriers.clone() };
+        if carriers.is_empty() {
+            continue;
+        }
+        // Runway: where along it a plane starts its roll and lifts off.
+        let (d, x0, x1, len) = if field { (0.6, -1.7, 0.4, 0.5) } else { (0.5 * (crate::models::RUNWAY.0 + crate::models::RUNWAY.1), -3.6, 1.0, 1.0) };
+        let period = if field { 30.0 } else { 40.0 };
+        let ph = (time / period + k as f32 * 0.37).fract();
+        let east = ys + std::f32::consts::FRAC_PI_2;
+        if ph < 0.45 {
+            let t = ph / 0.45;
+            let (x, y, climb) = if t < 0.5 {
+                (x0 + (x1 - x0) * (t / 0.5).powi(2), 0.0, false)
+            } else {
+                let u = (t - 0.5) / 0.5;
+                let v = 2.0 * (x1 - x0);
+                (x1 + v * u + 3.0 * len * u * u, 2.5 * len * u.powf(1.5), u > 0.03)
+            };
+            let mut p = at(x, d);
+            p[1] += y;
+            out.extend(plane(p, east, era, carriers[0], climb));
+        } else if ph < 0.95 {
+            let t = (ph - 0.5).max(0.0) / 0.45;
+            let (x, y) = if t < 0.55 {
+                let u = t / 0.55;
+                (x0 - 10.0 * len + (10.0 * len + 0.2) * u, 2.4 * len * (1.0 - u))
+            } else {
+                let u = (t - 0.55) / 0.45;
+                (x0 + 0.2 + (x1 - x0 - 0.6) * (1.0 - (1.0 - u).powi(2)), 0.0)
+            };
+            let mut p = at(x, d);
+            p[1] += y;
+            out.extend(plane(p, east, era, carriers[1 % carriers.len()], false));
+        }
+    }
+    out
 }
 
 /// What moves at the power plants: smoke from the stacks of those

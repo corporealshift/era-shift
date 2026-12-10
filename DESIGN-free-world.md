@@ -214,6 +214,55 @@ New design calls go back to Kyle as questions.
   now builds its own plant when the electric company's can't find hands
   (seed 19: the company's plant stood out of town with 0 of 18 staff;
   since then the company brings its own crew).
+- **Airports** (the scope's picks: "Go with its picks"; Kyle: "have it
+  make up imaginary airline companies for the planes too"):
+  1. the Airport tool (A), from 1928: 8 by 2 beside a road, its field
+     levelled to the street's height (refused where the site rises or
+     falls more than 0.6), $5,000 (1885 dollars, by the price index;
+     $7,580 in 1928), $50 a month (more as it's refitted, as other
+     services), 30 staff.
+     It's drawn as its technology has it: a grass field with a hangar
+     and an office; paved runways, a brick terminal and a car park
+     (1945); the jet runway, a glass terminal and the control tower
+     (1970); the regional airport and its parking garage (1985). The
+     tool again refits it, as other services;
+  2. passengers: the town's residents and shop workers times the trips
+     a person makes by air (0.005 a month in 1928, 0.02 in 1945, 0.05
+     in 1960, 0.08 in 1980, 0.11 by 2020), times the economy, its
+     staffing and how up to date it is. Each brings a tenth of a shop's
+     worth of trade (visitors and business), and pays 25¢ in landing
+     fees times the era's prosperity ("Landing fees" in the ledger);
+     the airport's panel sets the fees against its upkeep;
+  3. runway noise: homes beside the runway lose up to 0.12 appeal,
+     shops half that, out to 1.5 units for the early planes, 2 from
+     1945, 3.5 for the loud first jets (1970), 2.5 for later ones;
+  4. the Airfield tool (I), from 1975: 4 by 1, $1,200, $6 a month, 3
+     staff: light planes, fees on 0.006 trips a resident a month, and
+     homes within 4 units gain up to 0.03 (the fly-in life);
+  5. made-up airlines: twelve invented names, each with its own colours
+     on the planes' tails and cheatlines, named for their era (Larkspur
+     Air Lines or Aerial Transport before 1946, Airways or Skyways to
+     1980, Air or Express after). One flies from the town, and another
+     for each 150 passengers a month, up to four; the line-up changes
+     about every fifteen years, with news when a new one starts. The
+     planes go by era (a trimotor, a twin-prop airliner, a four-engine
+     jet from 1970, a twin jet from 1985, light planes at the
+     airfield): one waits on the apron for each airline, and
+     they take off and land along the runway;
+  6. 1946–1970, a town of 1,500 with no airport: Washington offers to
+     pay half its first airport (accept or decline, as other offers).
+  Balance, maps 1 to 24, the autoplayer building an airport once the
+  town has 4,000 people and an airfield at 2,500, on the edge of its
+  land: every map ends in the same year as without them (7 reach 2021,
+  mean 1974). Of the four that built an airport, three were bigger in
+  2015 (map 4, an airport in 1933: 5,216 people against 4,431; map 6,
+  1933: 8,948 against 2,169; map 17, 1960 with the grant: 8,883 against
+  7,925), and one that built it in 2009 a little smaller (4,389 against
+  4,628); the three with only an airfield were 2–11% smaller. A first
+  try, with the airport at $8,000 and the autoplayer building one at
+  2,500 people as soon as it could, near the middle of town: the 1928
+  airports (a loss each month, then the Depression) cost two maps their
+  run to 2021 and left their towns half the size.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

@@ -10,6 +10,7 @@ pub mod mapgen;
 pub mod net;
 pub mod plots;
 pub mod power;
+pub mod air;
 pub mod farms;
 pub mod finance;
 pub mod records;

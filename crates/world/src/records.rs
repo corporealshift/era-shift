@@ -29,11 +29,14 @@ pub struct Ledger {
     pub power: f64,
     #[serde(default)]
     pub plants: f64,
+    /// Airport landing fees.
+    #[serde(default)]
+    pub fees: f64,
 }
 
 impl Ledger {
     pub fn income(&self) -> f64 {
-        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants + self.power
+        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants + self.power + self.fees
     }
     pub fn expenses(&self) -> f64 {
         self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft + self.plants
@@ -49,6 +52,7 @@ impl Ledger {
             ("Enterprises", self.enterprise),
             ("Grants", self.grants),
             ("Power sales", self.power),
+            ("Landing fees", self.fees),
             ("Streets", -self.streets),
             ("Railway", -self.railway),
             ("Tramways", -self.tramways),
@@ -81,6 +85,7 @@ impl Ledger {
         self.overdraft += o.overdraft;
         self.power += o.power;
         self.plants += o.plants;
+        self.fees += o.fees;
     }
 }
 

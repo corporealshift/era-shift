@@ -173,8 +173,10 @@ pub const RAISED: usize = 30;
 pub const PAVE: usize = 31;
 pub const UNZONE: usize = 32;
 pub const POWER: usize = 33;
+pub const AIRPORT: usize = 34;
+pub const AIRFIELD: usize = 35;
 #[cfg(test)]
-pub const COUNT: usize = 34;
+pub const COUNT: usize = 36;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -511,6 +513,17 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
                 c.rect(x, 0.12, x + 0.05, 0.2, ink);
             }
             c.poly(&[(0.72, 0.08), (0.52, 0.5), (0.66, 0.5), (0.56, 0.92), (0.88, 0.4), (0.72, 0.4), (0.84, 0.08)], accent);
+        }
+        AIRPORT => {
+            // An airliner seen from above, nose up, over a runway's end.
+            c.rect(0.1, 0.86, 0.9, 0.92, accent);
+            c.poly(&[(0.5, 0.06), (0.56, 0.16), (0.56, 0.36), (0.92, 0.52), (0.92, 0.58), (0.56, 0.5), (0.55, 0.7), (0.68, 0.78), (0.68, 0.82), (0.5, 0.78), (0.32, 0.82), (0.32, 0.78), (0.45, 0.7), (0.44, 0.5), (0.08, 0.58), (0.08, 0.52), (0.44, 0.36), (0.44, 0.16)], ink);
+        }
+        AIRFIELD => {
+            // A light plane, high wing straight across, and a windsock.
+            c.poly(&[(0.42, 0.2), (0.48, 0.14), (0.54, 0.2), (0.54, 0.3), (0.86, 0.3), (0.86, 0.38), (0.54, 0.38), (0.52, 0.66), (0.64, 0.7), (0.64, 0.75), (0.48, 0.74), (0.32, 0.75), (0.32, 0.7), (0.44, 0.66), (0.42, 0.38), (0.1, 0.38), (0.1, 0.3), (0.42, 0.3)], ink);
+            c.rect(0.82, 0.55, 0.85, 0.92, ink);
+            c.poly(&[(0.85, 0.55), (0.98, 0.6), (0.98, 0.66), (0.85, 0.64)], accent);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

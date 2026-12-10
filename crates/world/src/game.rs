@@ -55,6 +55,8 @@ pub struct Game {
     /// Last month's grid: load, capacity, each plant's output, the money.
     #[serde(default)]
     pub power: crate::power::PowerBook,
+    #[serde(default)]
+    pub air: crate::air::AirBook,
 }
 
 /// See `Game::ground_laid`: 1 since ports have quays.
@@ -103,7 +105,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();

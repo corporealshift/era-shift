@@ -117,6 +117,24 @@ fn plant(g: &mut Game, kind: u8, p: P, reserve: f64) -> Option<f64> {
     None
 }
 
+/// An airport or airfield on free plots at the edge of town, away from
+/// p and where fewest live (for the noise), keeping `reserve`.
+fn airfield(g: &mut Game, kind: Service, p: P, reserve: f64) -> Option<f64> {
+    let homes = |g: &Game, c: P| g.plots.iter().filter(|q| q.building.is_some_and(|b| b.kind.zone() == Zone::Res) && d2(q.centre, c) < 36.0).count();
+    let mut ks: Vec<(usize, f32, usize)> = (0..g.plots.len()).filter(|&k| g.plots[k].building.is_none() && g.owns(g.plots[k].centre)).map(|k| (homes(g, g.plots[k].centre), d2(g.plots[k].centre, p), k)).collect();
+    ks.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    for (_, _, k) in ks.into_iter().take(300) {
+        let c = g.plots[k].centre;
+        if let Ok((_, cost)) = services::place(g, kind, c) {
+            if cost + reserve > g.money {
+                return None;
+            }
+            return g.build_service(kind, c).ok();
+        }
+    }
+    None
+}
+
 impl Player {
     /// The next grid street: the nearest to the road's end, on the town's
     /// own dry land, joined to what's built. Built if it can be paid for.
@@ -332,6 +350,15 @@ fn balance_1885_to_2020() {
                     if let Some(c) = plant(&mut g, kind, at, 1000.0 + RESERVE) {
                         pl.plant_year = year;
                         pl.events.push(format!("{} plant ${c:.0}", era_world::power::PLANTS[kind as usize].short));
+                    }
+                }
+            }
+            // An airport once the town is big enough to fill one; an
+            // airfield once it's a fair size.
+            for (kind, from) in [(Service::Airport, 4000u32), (Service::Airfield, 2500)] {
+                if g.service_locked(kind).is_none() && st.pop >= from && !g.services.iter().any(|x| x.kind == kind) && g.money > 3000.0 + RESERVE {
+                    if let Some(c) = airfield(&mut g, kind, mid, 3000.0 + RESERVE) {
+                        pl.events.push(format!("{} ${c:.0}", kind.name()));
                     }
                 }
             }

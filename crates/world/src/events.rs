@@ -21,6 +21,7 @@ pub enum OfferKind {
     PublicWorks,
     /// An electric company builds and runs a coal plant, keeping the rates.
     PowerFranchise,
+    AirportGrant,
 }
 
 /// An offer on the table: what, where (a landmark's site, or the
@@ -59,7 +60,7 @@ pub const RELIEF_STAKE: f64 = 1500.0;
 pub const FRANCHISE_TRACK: f32 = 40.0;
 
 impl OfferKind {
-    pub const ALL: [OfferKind; 8] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks, OfferKind::PowerFranchise];
+    pub const ALL: [OfferKind; 9] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks, OfferKind::PowerFranchise, OfferKind::AirportGrant];
 
     pub fn landmark(self) -> Option<Service> {
         match self {
@@ -81,6 +82,7 @@ impl OfferKind {
             OfferKind::Highway => "The state will build a highway through town",
             OfferKind::PublicWorks => "Washington offers public-works relief",
             OfferKind::PowerFranchise => "An electric company seeks a franchise",
+            OfferKind::AirportGrant => "Washington offers to help build an airport",
         }
     }
 
@@ -115,6 +117,10 @@ impl OfferKind {
             OfferKind::PowerFranchise => (
                 "The company builds a coal-fired power station and runs it: electric light for every building its lines reach, at no cost to the town.",
                 "It keeps the rates and builds nothing more as the town grows; more power is up to the town. Buying it out costs 60% of a new plant.",
+            ),
+            OfferKind::AirportGrant => (
+                "Under the Federal Airport Act the government pays half of the town's first airport, wherever the town builds it.",
+                "The town pays the other half, and the airport's upkeep; the offer lapses in 1970.",
             ),
         }
     }
@@ -191,6 +197,7 @@ impl Game {
             OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => site(nearest(self.landmark_sites(Service::Fairground).into_iter().filter(|s| self.homes_near(s.centre(), 4.5) >= 2).collect(), false)),
             OfferKind::Highway if y >= 1922 && era::car_share(self.year_f()) >= 0.35 => self.highway_line(centre).map(|l| (None, Some(l))),
             OfferKind::PublicWorks if y >= 1933 && pop > 0 && self.jobless_share() >= 0.12 => Some((None, None)),
+            OfferKind::AirportGrant if (crate::air::GRANT_YEAR..crate::air::GRANT_END).contains(&y) && pop >= 1500 && !self.services.iter().any(|s| s.kind == Service::Airport) => Some((None, None)),
             OfferKind::PowerFranchise if (crate::power::POWER_YEAR..1915).contains(&y) && pop >= 400 && !self.services.iter().any(|s| s.kind == Service::Power) => {
                 // The company pays for it: any site the town could build on.
                 let mut rich = self.clone();
@@ -333,6 +340,7 @@ impl Game {
                 self.offers.franchise = true;
                 self.say(&format!("The streetcar company laid {n:.0} units of track."));
             }
+            OfferKind::AirportGrant => self.town.air_grant = true,
             OfferKind::PublicWorks => {
                 self.money -= RELIEF_STAKE;
                 self.offers.relief_until = Some(self.month + RELIEF_MONTHS);

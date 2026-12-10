@@ -69,6 +69,102 @@ struct Voice {
     seed: u32,
 }
 
+/// One crackle: a short ringing tick of noise at its own pitch.
+#[derive(Default, Clone, Copy)]
+struct Crack {
+    env: f32,
+    fall: f32,
+    fc: f32,
+    pan: f32,
+    f: Svf,
+}
+
+/// A fire's sound. No plain broadband noise (it reads as static or
+/// wind): a rumble low-passed to below 200 Hz whose level surges and
+/// dies back, a little airy rush that rises with it, sparse crackles in
+/// clusters (each a decaying tick at a random pitch, mostly small, a few
+/// loud), and the odd pop: a low thump with a snap on top.
+#[derive(Default)]
+struct Blaze {
+    roar: Svf,
+    rush: Svf,
+    flicker: f32,
+    flicker_to: f32,
+    flicker_t: f32,
+    cluster: f32,
+    cracks: [Crack; 6],
+    pop_env: f32,
+    pop_phase: f32,
+    pop_freq: f32,
+    pop_pan: f32,
+    pop_snap: Svf,
+    next_pop: f32,
+}
+
+impl Blaze {
+    /// Next frame (left, right, reverb send) for a fire of strength `k`
+    /// (0..2).
+    fn run(&mut self, rng: &mut Rng, k: f32) -> (f32, f32, f32) {
+        let dt = 1.0 / RATE;
+        let level = k.min(2.0);
+        // The surge: a level wandering between targets a few times a second.
+        self.flicker_t -= dt;
+        if self.flicker_t <= 0.0 {
+            self.flicker_t = 0.12 + 0.5 * rng.unit();
+            self.flicker_to = 0.45 + 0.8 * rng.unit();
+        }
+        self.flicker += (self.flicker_to - self.flicker) * dt / 0.18;
+        let surge = self.flicker.max(0.0);
+        let n = rng.noise();
+        let roar = self.roar.run(n, 140.0, 0.6).0 * 0.8 * surge;
+        let rush = self.rush.run(rng.noise(), 520.0, 0.5).1 * 0.05 * surge * surge;
+        // Crackles: sparse, in clusters that flare with the surge.
+        if rng.unit() < 0.5 * dt {
+            self.cluster = 1.0;
+        }
+        self.cluster *= 1.0 - dt / 0.35;
+        let rate = (9.0 + 55.0 * self.cluster) * level * (0.5 + surge);
+        if rng.unit() < rate * dt
+            && let Some(c) = self.cracks.iter_mut().find(|c| c.env < 0.002)
+        {
+            let u = rng.unit();
+            c.env = 0.12 + 0.88 * u * u * u;
+            let tau = 0.0006 + 0.0035 * rng.unit();
+            c.fall = (-dt / tau).exp();
+            c.fc = 1100.0 + 4200.0 * rng.unit();
+            c.pan = 2.0 * rng.unit() - 1.0;
+        }
+        let (mut cl, mut cr) = (0.0, 0.0);
+        for c in self.cracks.iter_mut().filter(|c| c.env >= 0.002) {
+            let v = c.f.run(rng.noise() * c.env, c.fc, 2.5).1;
+            c.env *= c.fall;
+            cl += v * (0.5 - 0.4 * c.pan);
+            cr += v * (0.5 + 0.4 * c.pan);
+        }
+        // A pop: a thump dropping in pitch, with a snap.
+        self.next_pop -= dt * level;
+        if self.next_pop <= 0.0 {
+            self.next_pop = 0.7 + 2.5 * rng.unit();
+            self.pop_env = 0.6 + 0.4 * rng.unit();
+            self.pop_freq = 120.0 + 120.0 * rng.unit();
+            self.pop_pan = 1.2 * rng.unit() - 0.6;
+        }
+        let mut pop = 0.0;
+        if self.pop_env > 0.001 {
+            self.pop_phase += self.pop_freq / RATE;
+            self.pop_freq *= 1.0 - dt * 6.0;
+            let thump = sin1(self.pop_phase) * self.pop_env;
+            let snap = self.pop_snap.run(rng.noise() * self.pop_env * self.pop_env, 900.0, 0.9).1;
+            pop = 0.5 * thump + 1.6 * snap;
+            self.pop_env *= 1.0 - dt / 0.03;
+        }
+        let g = 0.75 * level;
+        let l = (roar + rush) * g + (cl * 0.9 + pop * (0.5 - 0.4 * self.pop_pan)) * g;
+        let r = (roar * 0.93 + rush) * g + (cr * 0.9 + pop * (0.5 + 0.4 * self.pop_pan)) * g;
+        (l, r, (cl + cr + pop) * 0.12 * g)
+    }
+}
+
 /// Something passing by: a car or a carriage, panning across.
 struct Pass {
     t: f32,
@@ -93,8 +189,7 @@ pub struct Synth {
     pub amb: Ambience,
     smooth: Ambience,
     voices: Vec<Voice>,
-    roar: Lp,
-    crackle: Lp,
+    blaze: Blaze,
     passes: Vec<Pass>,
     clop_f: Svf,
     clop_env: f32,
@@ -128,8 +223,7 @@ impl Synth {
             amb: Ambience::default(),
             smooth: Ambience::default(),
             voices: Vec::new(),
-            roar: Lp::default(),
-            crackle: Lp::default(),
+            blaze: Blaze::default(),
             passes: Vec::new(),
             clop_f: Svf::default(),
             clop_env: 0.0,
@@ -304,14 +398,13 @@ impl Synth {
         r += (pass_out.1 + clop * 0.3) * detail;
         send += clop * 0.15 * detail;
 
-        // Fire: roar and crackle.
+        // Fire: a low roar that surges and falls back, crackles in bursts,
+        // and now and then a pop as something gives way.
         if s.fires > 0.01 {
-            let n = self.noise();
-            let roar = self.roar.run(n, 0.03) * 0.25 * s.fires.min(2.0);
-            let pop = if self.rand01() < 0.0015 * s.fires.min(2.0) { self.noise() * 1.5 } else { 0.0 };
-            let c = self.crackle.run(pop, 0.6);
-            l += roar + c * 0.5;
-            r += roar * 0.9 + c * 0.35;
+            let (fl, fr, fs) = self.blaze.run(&mut self.rng, s.fires.min(2.0));
+            l += fl;
+            r += fr;
+            send += fs;
         }
 
         // Birdsong by day, not in winter, fewer as traffic grows.
@@ -664,7 +757,7 @@ fn preview() {
     let scenes: [(f32, Ambience, &[(f32, Sfx)]); 6] = [
         (5.0, Ambience { town: 0.0, ..Default::default() }, &[(1.0, Sfx::Click), (2.0, Sfx::Build), (3.0, Sfx::Build)]),
         (7.0, Ambience { town: 0.6, horses: 0.8, trains: 1.0, ..Default::default() }, &[(1.0, Sfx::Whistle), (4.0, Sfx::Offer), (5.5, Sfx::Cash)]),
-        (6.0, Ambience { town: 0.7, horses: 0.6, fires: 2.0, ..Default::default() }, &[(0.2, Sfx::FireBell)]),
+        (10.0, Ambience { town: 0.7, horses: 0.6, fires: 2.0, ..Default::default() }, &[(0.2, Sfx::FireBell)]),
         (4.0, Ambience { town: 0.8, horses: 0.3, cars: 0.2, ..Default::default() }, &[(0.3, Sfx::EraChime)]),
         (8.0, Ambience { town: 1.0, cars: 0.8, horses: 0.0, trains: 0.3, ..Default::default() }, &[(2.0, Sfx::Bulldoze), (4.0, Sfx::Denied)]),
         (6.0, Ambience { town: 0.6, horses: 0.3, ..Default::default() }, &[(0.5, Sfx::Build), (2.0, Sfx::Done), (3.6, Sfx::Done)]),

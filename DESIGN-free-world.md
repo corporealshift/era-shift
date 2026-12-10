@@ -263,6 +263,17 @@ New design calls go back to Kyle as questions.
   2,500 people as soon as it could, near the middle of town: the 1928
   airports (a loss each month, then the Depression) cost two maps their
   run to 2021 and left their towns half the size.
+- **Refits** (Kyle, 10 Dec: "refits should be cheaper for everything.
+  not the full price of building new"): bringing a service up to date
+  costs a third of its build price for each era it catches up, and never
+  more than two thirds, however far behind (it was the whole price for
+  each era, as in the tile game). The waterworks' upgrades go by the same
+  rule (they were $1,400 and $2,200, against $1,600 to build one).
+  Balance, maps 1 to 24 (the autoplayer refits whatever it can afford
+  each January): 7 reach 2021, as before, but not the same 7; the mean
+  year a run ends 1979 against 1974. Eight maps last longer (three by
+  40 years or more), six end sooner (map 6 in 1960, not 2021), ten end
+  the same year: the autoplayer's usual scatter, a little to the good.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

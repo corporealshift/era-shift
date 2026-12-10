@@ -18,8 +18,18 @@ pub const TOP_TECH: u8 = 6;
 pub const BEHIND_EFF: [f32; 3] = [1.0, 0.6, 0.3];
 /// Upkeep multiplier by the technology a service runs.
 pub const TECH_UPKEEP: [f64; 7] = [1.0, 1.1, 1.25, 1.45, 1.7, 1.95, 2.2];
-/// Refit cost per era caught up, as a share of the build cost.
-pub const MODERNISE_SHARE: f64 = 1.0;
+/// Refit cost per era caught up, as a share of the build cost, and the
+/// most a refit costs however far behind: always well under building new
+/// (Kyle, 10 Dec: "refits should be cheaper for everything. not the full
+/// price of building new"; it was the whole price for each era).
+pub const MODERNISE_SHARE: f64 = 1.0 / 3.0;
+pub const MODERNISE_MAX: f64 = 2.0 / 3.0;
+
+/// What refitting something that cost `build` new costs, `steps` eras
+/// behind (in 1885 dollars).
+pub fn refit_price(build: f64, steps: u8) -> f64 {
+    build * (MODERNISE_SHARE * steps as f64).min(MODERNISE_MAX)
+}
 
 pub const DIRT: u8 = 0;
 pub const SETTS: u8 = 1;
@@ -130,10 +140,8 @@ impl Game {
         if tech >= now {
             return 0.0;
         }
-        let c = if s.kind == Service::Waterworks {
-            crate::utilities::WATER_UPGRADE_COST[now as usize]
-        } else if modernises(s.kind) {
-            MODERNISE_SHARE * s.kind.cost() * (now - tech) as f64
+        let c = if s.kind == Service::Waterworks || modernises(s.kind) {
+            refit_price(s.kind.cost(), now - tech)
         } else {
             0.0
         };
@@ -310,6 +318,14 @@ impl Game {
 mod tests {
     use super::*;
     use crate::geom::straight;
+
+    #[test]
+    fn a_refit_costs_a_third_of_new_an_era_and_never_as_much_as_new() {
+        assert!((refit_price(900.0, 1) - 300.0).abs() < 1e-9);
+        assert!((refit_price(900.0, 2) - 600.0).abs() < 1e-9);
+        assert!((refit_price(900.0, 5) - 600.0).abs() < 1e-9);
+        assert_eq!(refit_price(900.0, 0), 0.0);
+    }
 
     #[test]
     fn services_fall_behind_and_streets_get_paved() {

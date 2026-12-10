@@ -31,7 +31,6 @@ pub const WATER_HEAD: [f32; 3] = [0.7, 1.3, 1.7];
 pub const WATER_REACH: [f32; 3] = [10.0, 14.0, 18.0];
 /// People one fully staffed works can supply.
 pub const WATER_CAPACITY: [f32; 3] = [2000.0, 3500.0, 6000.0];
-pub const WATER_UPGRADE_COST: [f64; 3] = [0.0, 1400.0, 2200.0];
 pub const WATER_UPKEEP_EXTRA: [f64; 3] = [0.0, 8.0, 16.0];
 /// Months wells (and an open reservoir) stay foul after a flood.
 pub const FOUL_MONTHS: u8 = 6;
@@ -297,7 +296,7 @@ impl Game {
         if s.tech >= t {
             return Err(format!("Already {}", WATER_TECH_NAMES[s.tech.min(2) as usize].to_lowercase()));
         }
-        let cost = (WATER_UPGRADE_COST[t as usize] * price_index(self.year())).round();
+        let cost = (crate::modern::refit_price(Service::Waterworks.cost(), t - s.tech) * price_index(self.year())).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }

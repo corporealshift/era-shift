@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="sans-serif">
+<rect width="960" height="440" fill="#1b1d1a"/>
+<line x1="70" x2="940" y1="293.5" y2="293.5" stroke="#3a3d38" stroke-width="1"/>
+<text x="62" y="297.5" fill="#9c9c9c" font-size="12" text-anchor="end">1940</text>
+<line x1="70" x2="940" y1="239.5" y2="239.5" stroke="#3a3d38" stroke-width="1"/>
+<text x="62" y="243.5" fill="#9c9c9c" font-size="12" text-anchor="end">1960</text>
+<line x1="70" x2="940" y1="185.5" y2="185.5" stroke="#3a3d38" stroke-width="1"/>
+<text x="62" y="189.5" fill="#9c9c9c" font-size="12" text-anchor="end">1980</text>
+<line x1="70" x2="940" y1="131.5" y2="131.5" stroke="#3a3d38" stroke-width="1"/>
+<text x="62" y="135.5" fill="#9c9c9c" font-size="12" text-anchor="end">2000</text>
+<line x1="70" x2="940" y1="74.8" y2="74.8" stroke="#3a3d38" stroke-width="1"/>
+<text x="62" y="78.8" fill="#9c9c9c" font-size="12" text-anchor="end">2021</text>
+<text x="936" y="68.8" fill="#9c9c9c" font-size="12" text-anchor="end">reached the end of the game</text>
+<text x="88.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">1</text>
+<text x="124.3" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">2</text>
+<text x="160.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">3</text>
+<text x="196.8" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">4</text>
+<text x="233.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">5</text>
+<text x="269.4" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">6</text>
+<text x="305.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">7</text>
+<text x="341.9" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">8</text>
+<text x="378.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">9</text>
+<text x="414.4" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">10</text>
+<text x="450.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">11</text>
+<text x="486.9" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">12</text>
+<text x="523.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">13</text>
+<text x="559.4" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">14</text>
+<text x="595.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">15</text>
+<text x="631.9" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">16</text>
+<text x="668.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">17</text>
+<text x="704.4" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">18</text>
+<text x="740.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">19</text>
+<text x="776.9" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">20</text>
+<text x="813.1" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">21</text>
+<text x="849.4" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">22</text>
+<text x="885.6" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">23</text>
+<text x="921.9" y="406" fill="#9c9c9c" font-size="12" text-anchor="middle">24</text>
+<text x="505" y="428" fill="#9c9c9c" font-size="12" text-anchor="middle">map</text>
+<line x1="88.1" x2="88.1" y1="185.5" y2="74.8" stroke="#5a5d58" stroke-width="2"/>
+<line x1="160.6" x2="160.6" y1="282.7" y2="118.0" stroke="#5a5d58" stroke-width="2"/>
+<line x1="269.4" x2="269.4" y1="74.8" y2="239.5" stroke="#5a5d58" stroke-width="2"/>
+<line x1="305.6" x2="305.6" y1="250.3" y2="217.9" stroke="#5a5d58" stroke-width="2"/>
+<line x1="378.1" x2="378.1" y1="109.9" y2="166.6" stroke="#5a5d58" stroke-width="2"/>
+<line x1="450.6" x2="450.6" y1="147.7" y2="158.5" stroke="#5a5d58" stroke-width="2"/>
+<line x1="523.1" x2="523.1" y1="282.7" y2="277.3" stroke="#5a5d58" stroke-width="2"/>
+<line x1="559.4" x2="559.4" y1="228.7" y2="74.8" stroke="#5a5d58" stroke-width="2"/>
+<line x1="595.6" x2="595.6" y1="282.7" y2="277.3" stroke="#5a5d58" stroke-width="2"/>
+<line x1="631.9" x2="631.9" y1="261.1" y2="220.6" stroke="#5a5d58" stroke-width="2"/>
+<line x1="668.1" x2="668.1" y1="74.8" y2="107.2" stroke="#5a5d58" stroke-width="2"/>
+<line x1="704.4" x2="704.4" y1="261.1" y2="274.6" stroke="#5a5d58" stroke-width="2"/>
+<line x1="740.6" x2="740.6" y1="277.3" y2="147.7" stroke="#5a5d58" stroke-width="2"/>
+<line x1="776.9" x2="776.9" y1="255.7" y2="277.3" stroke="#5a5d58" stroke-width="2"/>
+<circle cx="88.1" cy="185.5" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 1, refits at full price: 1980</title></circle>
+<circle cx="124.3" cy="296.2" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 2, refits at full price: 1939</title></circle>
+<circle cx="160.6" cy="282.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 3, refits at full price: 1944</title></circle>
+<circle cx="196.8" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 4, refits at full price: 2021</title></circle>
+<circle cx="233.1" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 5, refits at full price: 2021</title></circle>
+<circle cx="269.4" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 6, refits at full price: 2021</title></circle>
+<circle cx="305.6" cy="250.3" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 7, refits at full price: 1956</title></circle>
+<circle cx="341.9" cy="315.1" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 8, refits at full price: 1932</title></circle>
+<circle cx="378.1" cy="109.9" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 9, refits at full price: 2008</title></circle>
+<circle cx="414.4" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 10, refits at full price: 2021</title></circle>
+<circle cx="450.6" cy="147.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 11, refits at full price: 1994</title></circle>
+<circle cx="486.9" cy="293.5" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 12, refits at full price: 1940</title></circle>
+<circle cx="523.1" cy="282.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 13, refits at full price: 1944</title></circle>
+<circle cx="559.4" cy="228.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 14, refits at full price: 1964</title></circle>
+<circle cx="595.6" cy="282.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 15, refits at full price: 1944</title></circle>
+<circle cx="631.9" cy="261.1" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 16, refits at full price: 1952</title></circle>
+<circle cx="668.1" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 17, refits at full price: 2021</title></circle>
+<circle cx="704.4" cy="261.1" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 18, refits at full price: 1952</title></circle>
+<circle cx="740.6" cy="277.3" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 19, refits at full price: 1946</title></circle>
+<circle cx="776.9" cy="255.7" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 20, refits at full price: 1954</title></circle>
+<circle cx="813.1" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 21, refits at full price: 2021</title></circle>
+<circle cx="849.4" cy="296.2" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 22, refits at full price: 1939</title></circle>
+<circle cx="885.6" cy="74.8" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 23, refits at full price: 2021</title></circle>
+<circle cx="921.9" cy="301.6" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"><title>map 24, refits at full price: 1937</title></circle>
+<rect x="83.1" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 1, cheaper refits: 2021</title></rect>
+<rect x="119.3" y="291.2" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 2, cheaper refits: 1939</title></rect>
+<rect x="155.6" y="113.0" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 3, cheaper refits: 2005</title></rect>
+<rect x="191.8" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 4, cheaper refits: 2021</title></rect>
+<rect x="228.1" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 5, cheaper refits: 2021</title></rect>
+<rect x="264.4" y="234.5" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 6, cheaper refits: 1960</title></rect>
+<rect x="300.6" y="212.9" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 7, cheaper refits: 1968</title></rect>
+<rect x="336.9" y="310.1" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 8, cheaper refits: 1932</title></rect>
+<rect x="373.1" y="161.6" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 9, cheaper refits: 1987</title></rect>
+<rect x="409.4" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 10, cheaper refits: 2021</title></rect>
+<rect x="445.6" y="153.5" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 11, cheaper refits: 1990</title></rect>
+<rect x="481.9" y="288.5" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 12, cheaper refits: 1940</title></rect>
+<rect x="518.1" y="272.3" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 13, cheaper refits: 1946</title></rect>
+<rect x="554.4" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 14, cheaper refits: 2021</title></rect>
+<rect x="590.6" y="272.3" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 15, cheaper refits: 1946</title></rect>
+<rect x="626.9" y="215.6" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 16, cheaper refits: 1967</title></rect>
+<rect x="663.1" y="102.2" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 17, cheaper refits: 2009</title></rect>
+<rect x="699.4" y="269.6" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 18, cheaper refits: 1947</title></rect>
+<rect x="735.6" y="142.7" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 19, cheaper refits: 1994</title></rect>
+<rect x="771.9" y="272.3" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 20, cheaper refits: 1946</title></rect>
+<rect x="808.1" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 21, cheaper refits: 2021</title></rect>
+<rect x="844.4" y="291.2" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 22, cheaper refits: 1939</title></rect>
+<rect x="880.6" y="69.8" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 23, cheaper refits: 2021</title></rect>
+<rect x="916.9" y="296.6" width="10" height="10" rx="2" fill="#338ced" stroke="#1b1d1a" stroke-width="2"><title>map 24, cheaper refits: 1937</title></rect>
+<rect x="70" y="21" width="10" height="10" rx="2" fill="#338ced"/><text x="86" y="30" fill="#efefef" font-size="13">Cheaper refits: 7 of 24 reach 2021, average end 1979</text>
+<circle cx="555" cy="26" r="4.5" fill="none" stroke="#9c9c9c" stroke-width="1.5"/><text x="566" y="30" fill="#9c9c9c" font-size="13">Full-price refits: 7 of 24, average end 1974</text>
+</svg>

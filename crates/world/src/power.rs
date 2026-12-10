@@ -61,7 +61,7 @@ pub const POWER_RATE: f64 = 0.05;
 /// The first plants.
 pub const POWER_YEAR: i32 = 1895;
 /// From when homes and shops want power, and over how many years it comes
-/// to matter fully; mills ten years behind them.
+/// to matter fully; mills five years behind them.
 pub const POWER_MATTERS: f32 = 1900.0;
 pub const POWER_RAMP: f32 = 15.0;
 pub const MILLS_LATER: f32 = 5.0;

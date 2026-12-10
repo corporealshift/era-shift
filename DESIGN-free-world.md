@@ -343,6 +343,25 @@ New design calls go back to Kyle as questions.
   With all eleven, BALANCE_LANDMARKS=1 builds about ten a map before
   1920: 2 maps of 24 reach 2021 (mean end 1964). The default runs are
   unchanged.
+  Part four (`models/campus.rs`, `civic.rs`):
+  - the college grows a building for each tech era (`Model::College`
+    1-6): Old Main; gothic halls and a library (1915); dorms, "State
+    College" (1945); a science tower, "State University" (1970); a
+    computing centre (1985); an incubator and solar panels (2000). Its
+    staff grows with it (`COLLEGE_STAFF`, 40 to 120), so it adds jobs as
+    the century goes on; `cover` divides by `staff_needed`, not the
+    kind's base staff;
+  - 12. historic district ($500, 1 by 1, from the preservation law of
+    1966): a marker on a street corner. Buildings at least 50 years old
+    within 5 units are kept as built: they are not densified, restyled
+    or merged, and wear half as fast; in fair repair they show
+    restored (wear look 4). Land near it is worth 10% more, and the
+    town is 2% more appealing;
+  - malls park true-size cars in their own lot (`GROUNDS_MALL_LOT`), and
+    parked cars' glass no longer lights up at night.
+  BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
+  little better; mean end 1965, 2 reach 2021. The default runs are
+  unchanged.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

@@ -3364,7 +3364,7 @@ impl EraCity {
                         format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
                     } else {
                         use era_world::modern::*;
-                        let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.kind.staff());
+                        let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
                         if modernises(s.kind) || s.kind == era_world::services::Service::Waterworks {
                             t += &format!("; runs {}", tech_name(s.kind, s.tech.max(tech_floor(s.kind))));
                             let behind = g.behind(k);

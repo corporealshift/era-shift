@@ -648,7 +648,7 @@ impl Game {
             if site.kind.staff() == 0 {
                 continue;
             }
-            let staffing = site.staff as f32 / site.kind.staff() as f32
+            let staffing = site.staff as f32 / site.staff_needed() as f32
                 * self.town.service_budget
                 * crate::modern::BEHIND_EFF[self.behind(k).min(2) as usize]
                 * (1.0 - crate::wear::WORN_SERVICE * site.wear);
@@ -1182,7 +1182,9 @@ impl Game {
     /// Age wears buildings, rents keep them up, empty ones rot.
     fn aging(&mut self) {
         let era2 = self.year() >= era::SHIFT_YEAR;
+        let districts = self.districts();
         for p in self.plots.iter_mut() {
+            let kept = !districts.is_empty() && p.building.is_some_and(|b| !b.ruin && b.age_months >= crate::civic::HISTORIC_AGE) && districts.iter().any(|&d| dist(d, p.centre) <= crate::civic::HISTORIC_REACH);
             let (desir, crime) = (p.st.desir, p.st.crime_level);
             let Some(b) = p.building.as_mut() else { continue };
             if b.abandoned {
@@ -1195,6 +1197,9 @@ impl Game {
             }
             if b.occ == 0 && b.age_months > 6 {
                 dc -= 0.006;
+            }
+            if kept && dc < 0.0 {
+                dc *= 0.5; // grants keep the old buildings up
             }
             b.condition = (b.condition + dc).clamp(0.0, 1.0);
             if b.condition < 0.08 && b.occ == 0 {
@@ -1294,7 +1299,7 @@ impl Game {
     fn ready_to_merge(&self, k: usize) -> Option<BKind> {
         let p = &self.plots[k];
         let b = p.building?;
-        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && b.wide == 1 && !b.abandoned && b.age_months >= MERGE_AGE && b.condition >= 0.6 && p.st.linked;
+        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && b.wide == 1 && !b.abandoned && b.age_months >= MERGE_AGE && b.condition >= 0.6 && p.st.linked && !self.kept_as_built(k);
         if !sound {
             return None;
         }
@@ -1889,6 +1894,11 @@ mod tests {
         let near: Vec<f32> = g.plots.iter().filter(|p| dist(p.centre, c) < 3.0).map(|p| p.st.college).collect();
         assert!(!near.is_empty() && near.iter().all(|&v| v > 0.5), "{near:?}");
         assert!(g.plots.iter().filter(|p| dist(p.centre, c) > COLLEGE_RADIUS).all(|p| p.st.college == 0.0));
+        // Refitted after the war, the campus grows, and so do its jobs.
+        let before = g.site_jobs(0);
+        g.services[0].tech = 5;
+        assert_eq!(g.site_jobs(0), crate::services::COLLEGE_STAFF[5]);
+        assert!(g.site_jobs(0) > before && g.services[0].staffing() < 1.0, "it has places to fill");
     }
 }
 
@@ -1969,6 +1979,7 @@ impl Game {
     pub(crate) fn densify(&mut self, rand: &mut dyn FnMut() -> f32) {
         let mut done: Vec<(&'static str, BKind)> = Vec::new();
         let mut need = self.office_need();
+        let districts = self.districts();
         let mut offices = 0;
         for k in 0..self.plots.len() {
             if need < 0.5 || offices >= OFFICE_INFILL_MAX {
@@ -1976,7 +1987,7 @@ impl Game {
             }
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if !matches!(b.kind, BKind::Shop | BKind::Store) || b.wide < 2 || b.fire > 0 || b.ruin || p.st.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) {
+            if !matches!(b.kind, BKind::Shop | BKind::Store) || b.wide < 2 || b.fire > 0 || b.ruin || p.st.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) || crate::civic::kept_in(self, k, &districts) {
                 continue;
             }
             if rand() > INFILL_P {
@@ -2010,7 +2021,7 @@ impl Game {
             if b.kind.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.kind.big() {
                 continue;
             }
-            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 {
+            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || crate::civic::kept_in(self, k, &districts) {
                 continue;
             }
             let wide = b.wide > 1;
@@ -2148,6 +2159,9 @@ impl Game {
         if b.kind.successor().is_none() || b.suburb {
             return Some("current style");
         }
+        if self.kept_as_built(k) {
+            return Some("kept as it was built: it's in a historic district");
+        }
         if self.year_f() < era::SHIFT_YEAR as f32 + 2.0 {
             return Some("builders are still learning the new style");
         }
@@ -2178,6 +2192,7 @@ impl Game {
     /// look.
     pub(crate) fn renewal(&mut self, rand: &mut dyn FnMut() -> f32) {
         let now = self.style_now();
+        let districts = self.districts();
         let mut restyled = 0;
         if now >= 3 {
             for k in 0..self.plots.len() {
@@ -2187,7 +2202,7 @@ impl Game {
                     continue;
                 }
                 let tired = b.abandoned || b.condition < 0.45 || b.occupancy() < 0.5;
-                if b.style.max(1) + 2 > now || !tired || p.st.desir < 0.35 || rand() > 0.04 {
+                if b.style.max(1) + 2 > now || !tired || p.st.desir < 0.35 || crate::civic::kept_in(self, k, &districts) || rand() > 0.04 {
                     continue;
                 }
                 let mut nb = Building::new(b.kind, b.variant);

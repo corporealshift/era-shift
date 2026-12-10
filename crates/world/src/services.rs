@@ -59,6 +59,7 @@ pub enum Service {
     DriveIn,
     Stadium,
     Lighthouse,
+    HistoricDistrict,
 }
 
 impl Service {
@@ -112,6 +113,7 @@ impl Service {
             Service::DriveIn => "Drive-in theater",
             Service::Stadium => "Stadium",
             Service::Lighthouse => "Lighthouse",
+            Service::HistoricDistrict => "Historic district",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -144,6 +146,7 @@ impl Service {
             Service::DriveIn => 1500.0,
             Service::Stadium => 9000.0,
             Service::Lighthouse => 800.0,
+            Service::HistoricDistrict => 500.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -178,6 +181,7 @@ impl Service {
             Service::DriveIn => 6.0,
             Service::Stadium => 40.0,
             Service::Lighthouse => 4.0,
+            Service::HistoricDistrict => 15.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -278,6 +282,7 @@ impl Service {
             Service::DriveIn => 6,
             Service::Stadium => 30,
             Service::Lighthouse => 2,
+            Service::HistoricDistrict => 0,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -304,6 +309,11 @@ pub const COLLEGE_MAX_CRIME: f32 = 0.06;
 pub const COLLEGE_MONTHS: u32 = 24;
 /// How far (units) a college lifts the streets around it.
 pub const COLLEGE_RADIUS: f32 = 7.0;
+/// Staff a college needs at each technology. The campus grows at each
+/// refit, and from the postwar boom so do its jobs: dormitories, then
+/// research labs, a computer centre and a tech incubator (the town's jobs
+/// when the mills go).
+pub const COLLEGE_STAFF: [u16; 7] = [40, 40, 40, 60, 80, 100, 120];
 
 impl Site {
     pub fn centre(&self) -> P {

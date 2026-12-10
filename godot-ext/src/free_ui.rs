@@ -82,7 +82,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             vec![one(
                 "Landmarks",
                 FreeAct::Landmark,
-                "Landmarks (Shift+B goes through them): a grand station, a courthouse, a water tower, an opera house, a museum, a movie palace, a county fairground, a sanatorium, a drive-in, a stadium, a lighthouse. Click to choose one. Each draws people and lifts the streets around it, more in some eras than others",
+                "Landmarks (Shift+B goes through them): a grand station, a courthouse, a water tower, an opera house, a museum, a movie palace, a county fairground, a sanatorium, a drive-in, a stadium, a lighthouse, a historic district. Click to choose one. Each draws people and lifts the streets around it, more in some eras than others",
             )],
         ),
         (
@@ -178,6 +178,7 @@ fn icon_of(act: FreeAct) -> usize {
             Service::DriveIn => DRIVE_IN,
             Service::Stadium => STADIUM,
             Service::Lighthouse => LIGHTHOUSE,
+            Service::HistoricDistrict => HISTORIC,
             // Landmarks that come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },

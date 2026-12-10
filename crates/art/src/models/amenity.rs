@@ -413,3 +413,53 @@ pub(super) fn lighthouse(m: &mut Mesh) {
         m.lump(v(x, 0.02, z), [0.09, 0.05, 0.06], s, with([0.46, 0.44, 0.42, 1.0], mat::ROCK));
     }
 }
+
+/// Where the marker's sign board's face is (x, y of its middle, z).
+pub const MARKER_SIGN: (f32, f32, f32) = (0.0, 0.17, 0.32);
+
+/// A historic district's marker (1 by 1): a brick-paved corner with a
+/// cast-iron sign on two posts facing the street (the town's name and
+/// HISTORIC DISTRICT in gilt), gas lamps either side, and behind them
+/// benches round a little stone fountain under two trees.
+pub(super) fn historic_marker(m: &mut Mesh) {
+    let from = m.positions.len();
+    let paving = with([0.62, 0.34, 0.26, 1.0], mat::BRICK);
+    let iron = with([0.10, 0.16, 0.12, 1.0], mat::METAL);
+    let board = with([0.12, 0.26, 0.18, 1.0], mat::PAINT);
+    let stone = with([0.70, 0.67, 0.60, 1.0], mat::STONE);
+    m.block(v(-0.46, 0.0, -0.46), v(0.46, 0.01, 0.46), paving);
+    m.block(v(-0.46, 0.0, 0.42), v(0.46, 0.016, 0.46), stone); // a granite kerb along the street
+    // The sign.
+    let (_, sy, sz) = MARKER_SIGN;
+    for x in [-0.21f32, 0.21] {
+        m.cylinder(x, sz - 0.01, 0.0, 0.25, 0.009, 8, iron, iron);
+        m.sphere(v(x, 0.255, sz - 0.01), [0.014, 0.014, 0.014], iron, 8, 4);
+    }
+    m.block(v(-0.2, sy - 0.055, sz - 0.016), v(0.2, sy + 0.055, sz - 0.004), board);
+    m.block(v(-0.205, sy + 0.055, sz - 0.018), v(0.205, sy + 0.064, sz - 0.002), iron);
+    m.block(v(-0.205, sy - 0.064, sz - 0.018), v(0.205, sy - 0.055, sz - 0.002), iron);
+    // Gas lamps.
+    for x in [-0.38f32, 0.38] {
+        let z = 0.3;
+        m.cylinder(x, z, 0.0, 0.03, 0.022, 8, iron, iron);
+        m.cylinder(x, z, 0.03, 0.27, 0.008, 6, iron, iron);
+        m.block(v(x - 0.022, 0.27, z - 0.022), v(x + 0.022, 0.32, z + 0.022), LANTERN);
+        m.cone(x, z, 0.32, 0.35, 0.03, 6, iron);
+    }
+    // The fountain and benches round it.
+    let fz = -0.12;
+    m.cylinder(0.0, fz, 0.0, 0.05, 0.13, 14, stone, stone);
+    m.cylinder(0.0, fz, 0.05, 0.052, 0.115, 14, with([0.22, 0.38, 0.46, 1.0], mat::WATER), with([0.22, 0.38, 0.46, 1.0], mat::WATER));
+    m.cylinder(0.0, fz, 0.05, 0.13, 0.016, 8, stone, stone);
+    m.cylinder(0.0, fz, 0.13, 0.15, 0.04, 10, stone, stone);
+    for (x, z, along_x) in [(0.0, 0.12, true), (0.0, -0.36, true), (-0.28, fz, false), (0.28, fz, false)] {
+        let (hx, hz) = if along_x { (0.1, 0.022) } else { (0.022, 0.1) };
+        m.block(v(x - hx, 0.03, z - hz), v(x + hx, 0.04, z + hz), BENCHES);
+        for (dx, dz) in [(-0.8, -0.8), (0.8, -0.8), (-0.8, 0.8), (0.8, 0.8)] {
+            m.block(v(x + dx * hx - 0.005, 0.0, z + dz * hz - 0.005), v(x + dx * hx + 0.005, 0.03, z + dz * hz + 0.005), iron);
+        }
+    }
+    tree(m, 0, -0.32, -0.34, 1.0);
+    tree(m, 2, 0.33, -0.33, 1.0);
+    fit(m, from, 1.0, 1.0);
+}

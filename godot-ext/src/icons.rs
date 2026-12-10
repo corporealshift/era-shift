@@ -187,8 +187,9 @@ pub const SANATORIUM: usize = 44;
 pub const DRIVE_IN: usize = 45;
 pub const STADIUM: usize = 46;
 pub const LIGHTHOUSE: usize = 47;
+pub const HISTORIC: usize = 48;
 #[cfg(test)]
-pub const COUNT: usize = 48;
+pub const COUNT: usize = 49;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -661,6 +662,20 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.poly(&[(0.4, 0.17), (0.04, 0.08), (0.04, 0.28)], accent);
             c.poly(&[(0.6, 0.17), (0.96, 0.08), (0.96, 0.28)], accent);
             c.rect(0.2, 0.86, 0.8, 0.94, ink);
+        }
+        HISTORIC => {
+            // A sign board on two posts, a gas lamp either side, over a
+            // brick pavement.
+            c.rect(0.3, 0.3, 0.7, 0.58, ink);
+            c.rect(0.34, 0.36, 0.66, 0.52, accent);
+            c.rect(0.33, 0.58, 0.37, 0.86, ink);
+            c.rect(0.63, 0.58, 0.67, 0.86, ink);
+            for x in [0.14f32, 0.86] {
+                c.rect(x - 0.02, 0.3, x + 0.02, 0.86, ink);
+                c.rect(x - 0.06, 0.18, x + 0.06, 0.3, accent);
+                c.poly(&[(x - 0.07, 0.18), (x, 0.11), (x + 0.07, 0.18)], ink);
+            }
+            c.rect(0.04, 0.86, 0.96, 0.94, ink);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

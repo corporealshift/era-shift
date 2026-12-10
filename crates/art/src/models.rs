@@ -7,6 +7,7 @@ mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
 mod air;
 pub(crate) mod amenity;
+mod campus;
 pub(crate) mod civic;
 mod homes;
 pub use homes::HOME_LOOKS;
@@ -63,7 +64,9 @@ pub enum Model {
     Police,
     FireStation,
     School,
-    College,
+    /// The college's campus by its technology (1 to 6): it grows a
+    /// building or two at each refit (`models::campus`).
+    College(u8),
     /// A port's warehouse, quay and crane (its jetty is `Jetty`).
     Port,
     /// A timber jetty on piles, from the water's edge out along +Z.
@@ -111,6 +114,9 @@ pub enum Model {
     DriveInTheater(u8),
     Stadium,
     Lighthouse,
+    /// A historic district's marker: a brick corner with a cast-iron
+    /// sign, gas lamps and a fountain.
+    HistoricMarker,
     /// A power plant of its kind (`power`), a wind turbine's rotor at one
     /// of its angles, a power pole and the wires to the next.
     Plant(u8),
@@ -209,7 +215,7 @@ impl Model {
                 | Model::Police
                 | Model::FireStation
                 | Model::School
-                | Model::College
+                | Model::College(_)
                 | Model::Port
                 | Model::Ruin(_)
                 | Model::Park(..)
@@ -264,7 +270,7 @@ impl Model {
         }
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
-        parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse]);
+        parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::HistoricMarker]);
         parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
@@ -278,7 +284,6 @@ impl Model {
             Model::Police,
             Model::FireStation,
             Model::School,
-            Model::College,
             Model::Port,
             Model::Jetty,
             Model::Hospital,
@@ -350,6 +355,7 @@ impl Model {
         }
         v.extend([Model::Mall(0), Model::Mall(1), Model::TownCentre, Model::SchoolGen(0), Model::SchoolGen(1), Model::SchoolGen(2)]);
         v.extend((0..GROUNDS).map(Model::Grounds));
+        v.extend((1..=6).map(Model::College));
         for st in 0..LATER_STYLES {
             for k in 0..LATER_VARIANTS {
                 for l in 1..=3 {
@@ -456,7 +462,7 @@ impl Model {
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),
             Model::School => school(&mut m),
-            Model::College => college(&mut m),
+            Model::College(k) => campus::college(&mut m, k),
             Model::Port => port(&mut m),
             Model::Jetty => jetty(&mut m),
             Model::Park(look, var) => parks::park(&mut m, look, var),
@@ -493,6 +499,7 @@ impl Model {
             Model::DriveInTheater(k) => amenity::drive_in(&mut m, k == 0),
             Model::Stadium => amenity::stadium(&mut m),
             Model::Lighthouse => amenity::lighthouse(&mut m),
+            Model::HistoricMarker => amenity::historic_marker(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
@@ -2707,51 +2714,6 @@ fn school(m: &mut Mesh) {
     flagpole(m, -0.38, 0.38, 0.6, rgb(0.2, 0.3, 0.7));
 }
 
-fn college(m: &mut Mesh) {
-    let marble = rgb(0.90, 0.88, 0.83);
-    let (x0, z0, x1, z1) = (-0.42, -0.36, 0.42, 0.12);
-    let h = 0.42;
-    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), marble, rgb(0.6, 0.6, 0.58));
-    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 6, 3, WINDOW);
-    // Portico: steps, six columns and a pediment
-    m.block(v(-0.28, 0.0, z1), v(0.28, 0.04, 0.42), marble);
-    for i in 0..6 {
-        let x = -0.24 + 0.096 * i as f32;
-        m.cylinder(x, 0.36, 0.04, 0.38, 0.022, 8, marble, marble);
-    }
-    m.block(v(-0.28, 0.38, z1), v(0.28, 0.42, 0.42), marble);
-    m.gable(
-        -0.28,
-        z1,
-        0.28,
-        0.42,
-        0.42,
-        0.1,
-        true,
-        rgb(0.55, 0.55, 0.55),
-        marble,
-    );
-    // Drum and dome
-    m.cylinder(0.0, -0.14, h, h + 0.12, 0.14, 12, marble, marble);
-    for (y0, y1, r) in [
-        (0.12, 0.18, 0.14),
-        (0.18, 0.23, 0.12),
-        (0.23, 0.27, 0.085),
-        (0.27, 0.29, 0.04),
-    ] {
-        m.cylinder(
-            0.0,
-            -0.14,
-            h + y0,
-            h + y1,
-            r,
-            12,
-            rgb(0.42, 0.58, 0.52),
-            rgb(0.42, 0.58, 0.52),
-        );
-    }
-}
-
 fn port(m: &mut Mesh) {
     // Warehouse at the back, the quay in front with a crane over it (the
     // jetty is drawn on its own, down at the water).
@@ -4181,8 +4143,11 @@ fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     let paint = CAR_PAINT[k as usize % 4];
     let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
     m.block(v(x - hx, 0.01, z - hz), v(x + hx, 0.045, z + hz), paint);
-    m.block(v(x - hx * 0.8, 0.045, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), WINDOW);
+    m.block(v(x - hx * 0.8, 0.045, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
 }
+
+/// The glass of a parked car: dark, not lit up at night like a window.
+const CAR_GLASS: Rgba = with([0.14, 0.17, 0.22, 1.0], mat::METAL);
 
 /// A painted parking lot with cars along the front (z from z0 to 0.5).
 fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
@@ -4546,6 +4511,12 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     }
 }
 
+/// A mall lot's bays at true size (2 by 2 units): rows at z, bays from x.
+const MALL_ROWS: [f32; 3] = [0.3, 0.54, 0.78];
+const MALL_BAYS: usize = 21;
+const MALL_BAY0: f32 = -0.84;
+const MALL_BAY: f32 = 0.084;
+
 /// A shopping mall: 0 trading (anchor stores, a skylit atrium, a full
 /// lot), 1 dead (faded, signs gone, boarded doors, weeds in an empty lot).
 fn mall(m: &mut Mesh, dead: bool) {
@@ -4562,18 +4533,23 @@ fn mall(m: &mut Mesh, dead: bool) {
     m.gable(-0.16, z0 + 0.1, 0.16, z1 - 0.06, 0.2, 0.07, false, if dead { mix(GLASS, TAR, 0.5) } else { GLASS }, wall);
     m.cuboid(v(-0.07, 0.0, z1), v(0.07, 0.17, z1 + 0.05), mix(wall, TRIM, 0.5), TAR);
     m.block(v(-0.05, 0.0, z1 + 0.05), v(0.05, 0.11, z1 + 0.056), if dead { DARK_WOOD } else { GLASS });
-    m.block(v(-0.48, 0.0, 0.03), v(0.48, 0.005, 0.49), if dead { rgb(0.38, 0.38, 0.36) } else { LOT });
+    // (The lot is its grounds: GROUNDS_MALL_LOT, or the dead lot.)
     if dead {
-        for (x, z) in [(-0.3, 0.2), (0.12, 0.34), (0.36, 0.12), (-0.08, 0.42)] {
-            m.blob(v(x, 0.015, z), [0.04, 0.02, 0.03], LAWN);
-        }
         m.block(v(0.36, 0.0, 0.4), v(0.38, 0.3, 0.42), TRIM);
         m.block(v(0.3, 0.24, 0.395), v(0.44, 0.32, 0.425), rgb(0.5, 0.5, 0.48));
     } else {
-        for k in 0..12u8 {
-            let x = -0.42 + 0.075 * k as f32;
-            later_car(m, x, 0.12 + 0.18 * (k % 2) as f32, true, k);
+        // Cars in the bays at their true size: built full size, then
+        // shrunk into the unit square the mall's 2 by 2 instance stretches.
+        let from = m.positions.len();
+        for (row, &z) in MALL_ROWS.iter().enumerate() {
+            for k in 0..MALL_BAYS {
+                if (k * 7 + row * 3) % 5 == 0 {
+                    continue;
+                }
+                later_car(m, MALL_BAY0 + MALL_BAY * k as f32, z, true, (k + row) as u8);
+            }
         }
+        civic::fit(m, from, 2.0, 2.0);
         m.block(v(0.36, 0.0, 0.4), v(0.38, 0.36, 0.42), TRIM);
         m.block(v(0.29, 0.28, 0.395), v(0.45, 0.38, 0.425), POP[1]);
     }
@@ -4662,9 +4638,15 @@ pub const GROUNDS_FLOOD: u8 = 8;
 /// A port's quay: stone setts out to a wall dropping into the water at
 /// its far (+Z) edge, with bollards, a bit of cargo and a crane rail.
 pub const GROUNDS_QUAY: u8 = 9;
+/// A mall's lot: painted bays sized for true-size cars (the mall parks
+/// its own), lamp posts.
+pub const GROUNDS_MALL_LOT: u8 = 12;
 /// A works' plain gravel yard, fenced at the sides and back.
 pub const GROUNDS_WORKS: u8 = 10;
-pub const GROUNDS: u8 = 11;
+/// A campus lawn: a walk up from the street and one across the quad, the
+/// founder's statue where they cross (the campus plants its own trees).
+pub const GROUNDS_CAMPUS: u8 = 11;
+pub const GROUNDS: u8 = 13;
 
 fn grounds(m: &mut Mesh, k: u8) {
     let gravel = with(rgb(0.50, 0.47, 0.42), mat::BALLAST);
@@ -4706,6 +4688,19 @@ fn grounds(m: &mut Mesh, k: u8) {
         GROUNDS_FLOOD => {
             m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.035, 0.5), with(rgb(0.30, 0.42, 0.50), mat::WATER));
         }
+        GROUNDS_MALL_LOT => {
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.006, 24, 0.03, LOT);
+            for &z in &MALL_ROWS {
+                for k in 0..=MALL_BAYS {
+                    let x = (MALL_BAY0 + MALL_BAY * (k as f32 - 0.5)) / 2.0;
+                    m.block(v(x - 0.0015, 0.006, z / 2.0 - 0.035), v(x + 0.0015, 0.008, z / 2.0 + 0.035), TRIM);
+                }
+            }
+            for (x, z) in [(-0.45f32, 0.45f32), (0.45, 0.45), (0.0, 0.47)] {
+                m.block(v(x - 0.006, 0.0, z - 0.006), v(x + 0.006, 0.28, z + 0.006), IRON); // lamp posts
+                m.block(v(x - 0.03, 0.27, z - 0.012), v(x + 0.03, 0.29, z + 0.012), IRON);
+            }
+        }
         GROUNDS_PARKING | GROUNDS_DEAD_LOT => {
             let full = k == GROUNDS_PARKING;
             // Draped over the ground (see freetown::DRAPE): a fine sheet
@@ -4744,6 +4739,14 @@ fn grounds(m: &mut Mesh, k: u8) {
             }
             m.block(v(-0.40, 0.28, 0.27), v(0.40, 0.32, 0.46), IRON);
             m.block(v(-0.49, 0.006, 0.35), v(0.49, 0.012, 0.38), IRON);
+        }
+        GROUNDS_CAMPUS => {
+            let walk = with(rgb(0.80, 0.74, 0.58), mat::PAVING);
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
+            m.block(v(-0.035, 0.008, -0.3), v(0.035, 0.011, 0.5), walk);
+            m.block(v(-0.31, 0.008, -0.11), v(0.31, 0.011, -0.04), walk);
+            m.cylinder(0.0, -0.075, 0.011, 0.035, 0.05, 8, STONE, STONE);
+            m.cylinder(0.0, -0.075, 0.035, 0.1, 0.012, 6, rgb(0.36, 0.40, 0.36), rgb(0.36, 0.40, 0.36));
         }
         GROUNDS_WORKS => {
             m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), gravel);

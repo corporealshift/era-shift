@@ -1,7 +1,8 @@
 //! Landmarks the town may choose to build (Kyle's list): the grand
 //! station, the opera house, the museum, the movie palace, the courthouse,
 //! the water tower, the county fairground, the sanatorium, the drive-in
-//! theater, the stadium and the lighthouse. Every one is optional, and a
+//! theater, the stadium, the lighthouse and the historic district. Every
+//! one is optional, and a
 //! town that builds none plays as before. Some belong to their years: the
 //! fair moves on in 1956 and the drive-in closes in 1988, each leaving its
 //! land free to build on, and the sanatorium becomes the town's hospital
@@ -18,7 +19,7 @@ use crate::plots::Zone;
 use crate::services::Service;
 
 /// The landmarks, in the order the picker lists them.
-pub const LANDMARKS: [Service; 11] = [
+pub const LANDMARKS: [Service; 12] = [
     Service::GrandStation,
     Service::Courthouse,
     Service::WaterTower,
@@ -30,6 +31,7 @@ pub const LANDMARKS: [Service; 11] = [
     Service::DriveIn,
     Service::Stadium,
     Service::Lighthouse,
+    Service::HistoricDistrict,
 ];
 
 /// The first year movie palaces are built.
@@ -70,6 +72,16 @@ pub const STADIUM_ROADS: f32 = 3.0;
 pub const STADIUM_LOT: f32 = 40.0;
 /// A lighthouse draws visitors to the shore.
 pub const LIGHTHOUSE_APPEAL: f32 = 0.02;
+/// Historic districts come with the preservation law of 1966. Within
+/// HISTORIC_REACH of one, a building at least HISTORIC_AGE months old is
+/// kept as it was built: never rebuilt denser, merged with its neighbour
+/// or put up again in a newer style, and (with grants for its upkeep) it
+/// wears half as fast. Land there is worth more, and visitors come.
+pub const HISTORIC_YEAR: i32 = 1966;
+pub const HISTORIC_REACH: f32 = 5.0;
+pub const HISTORIC_AGE: u32 = 50 * 12;
+pub const HISTORIC_VALUE: f32 = 0.10;
+pub const HISTORIC_APPEAL: f32 = 0.02;
 
 impl Service {
     /// Whether it's one of the landmarks above.
@@ -163,6 +175,7 @@ fn pull(kind: Service) -> (f32, f32, f32) {
         Service::CountyFair => (4.0, 0.0, 0.06),
         Service::Stadium => (5.0, -0.02, 0.10),
         Service::Lighthouse => (4.0, 0.04, 0.02),
+        Service::HistoricDistrict => (HISTORIC_REACH, 0.03, 0.05),
         _ => (0.0, 0.0, 0.0),
     }
 }
@@ -185,6 +198,7 @@ impl Game {
             Service::DriveIn if self.year() < DRIVE_IN_YEAR => Some(format!("Drive-in theaters come with the postwar car ({DRIVE_IN_YEAR})")),
             Service::DriveIn if self.year() > DRIVE_IN_LAST => Some("Nobody builds drive-ins now: there is videotape at home, and the land is worth more".into()),
             Service::Stadium if self.year() < STADIUM_YEAR => Some(format!("Concrete stadiums come in {STADIUM_YEAR}")),
+            Service::HistoricDistrict if self.year() < HISTORIC_YEAR => Some(format!("Historic districts come with the preservation law of {HISTORIC_YEAR}")),
             _ => None,
         }
     }
@@ -218,6 +232,7 @@ impl Game {
         for s in &self.services {
             let (r, lift) = match s.kind {
                 Service::Courthouse => (HALL_REACH, HALL_VALUE),
+                Service::HistoricDistrict => (HISTORIC_REACH, HISTORIC_VALUE),
                 Service::OperaHouse | Service::Museum => (5.0, 0.08 * self.draw_of(s.kind)),
                 _ => continue,
             };
@@ -318,8 +333,8 @@ impl Game {
         STATION_ARRIVALS * best * self.draw_of(Service::GrandStation)
     }
 
-    /// How much more the town appeals for its water tower, its lighthouse
-    /// and (in August) its county fair.
+    /// How much more the town appeals for its water tower, its lighthouse,
+    /// its historic districts and (in August) its county fair.
     pub fn civic_appeal(&self) -> f32 {
         let has = |k: Service| self.services.iter().any(|s| s.kind == k);
         let mut a = 1.0;
@@ -328,6 +343,9 @@ impl Game {
         }
         if has(Service::Lighthouse) {
             a += LIGHTHOUSE_APPEAL;
+        }
+        if has(Service::HistoricDistrict) {
+            a += HISTORIC_APPEAL;
         }
         if self.fair_month() && has(Service::CountyFair) {
             a += FAIR_APPEAL * self.draw_of(Service::CountyFair);
@@ -365,6 +383,15 @@ impl Game {
             Service::Lighthouse => "the keeper's light on the shore, and visitors to see it",
             _ => "",
         };
+        let kept;
+        let mood = if s.kind == Service::HistoricDistrict {
+            let ds = [s.centre()];
+            let n = (0..self.plots.len()).filter(|&k| kept_in(self, k, &ds)).count();
+            kept = format!("{n} old building(s) kept as they were built; land near it is worth more, and visitors come to see the old streets");
+            kept.as_str()
+        } else {
+            mood
+        };
         let staff = if s.kind.staff() > 0 { format!(", {}/{} staff", s.staff, s.kind.staff()) } else { String::new() };
         let upkeep = s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64;
         let take = self.takings_of(s);
@@ -382,11 +409,21 @@ impl Game {
         };
         let name = if s.kind == Service::WaterTower { format!("{} water tower", self.town_name()) } else { s.kind.name().to_string() };
         let pull = match s.kind {
-            Service::Courthouse | Service::WaterTower | Service::Sanatorium | Service::Lighthouse => String::new(),
+            Service::Courthouse | Service::WaterTower | Service::Sanatorium | Service::Lighthouse | Service::HistoricDistrict => String::new(),
             Service::Stadium => format!(" (game-day crowd {:.0}%)", acc * 100.0),
             _ => format!(" (draw {:.0}%)", d * 100.0),
         };
         format!("{name}{staff}: {mood}{pull}{money}")
+    }
+
+    /// Where the historic districts are.
+    pub fn districts(&self) -> Vec<P> {
+        self.services.iter().filter(|s| s.kind == Service::HistoricDistrict).map(|s| s.centre()).collect()
+    }
+
+    /// Whether plot k's building is kept as it was built (`HISTORIC_AGE`).
+    pub fn kept_as_built(&self, k: usize) -> bool {
+        kept_in(self, k, &self.districts())
     }
 
     /// The town's name, painted on its water tower: made up from the
@@ -394,6 +431,13 @@ impl Game {
     pub fn town_name(&self) -> String {
         town_name(self.map.seed)
     }
+}
+
+/// Whether plot k's building is old enough to keep and stands within
+/// reach of one of the districts at ds.
+pub fn kept_in(g: &Game, k: usize, ds: &[P]) -> bool {
+    let p = &g.plots[k];
+    p.building.is_some_and(|b| !b.ruin && b.age_months >= HISTORIC_AGE) && ds.iter().any(|&d| dist(d, p.centre) <= HISTORIC_REACH)
 }
 
 /// What the landmarks' menu says about one.
@@ -410,6 +454,7 @@ pub fn blurb(s: Service) -> String {
         Service::DriveIn => "From 1948 to 1980; takes a lot of land. Summer nights at the pictures pay its way until the videotape; it closes in 1988 and the land is free to build on",
         Service::Stadium => "From 1910. Big crowds on game days, and trade for the shops near it, but only as many as the roads and parking lots near it can bring in",
         Service::Lighthouse => "On the shore (put it on a street along the sea or a lake). Visitors come to see it: a little more appeal, and homes near it like the view",
+        Service::HistoricDistrict => "From 1966. Within five units of it, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Land there is worth more and visitors come, but the old streets get no denser",
         _ => "",
     };
     format!("{} (${:.0} to build in 1885 money, ${:.0} a month): {what}", s.name(), s.cost(), s.upkeep())
@@ -480,6 +525,45 @@ mod tests {
         for s in g.services.iter_mut().filter(|s| s.kind == kind) {
             s.staff = kind.staff();
         }
+    }
+
+    #[test]
+    fn a_historic_district_keeps_its_old_buildings_as_built() {
+        use crate::plots::{BKind, Building};
+        let mut g = flat_town();
+        let homes: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].centre[1] < 20.0).collect();
+        assert!(homes.len() >= 4);
+        for &k in &homes {
+            let mut b = Building::new(BKind::Rowhouse, 0);
+            b.age_months = 70 * 12;
+            b.condition = 0.4;
+            g.plots[k].building = Some(b);
+        }
+        g.year_set(1960);
+        assert!(g.landmark_locked(Service::HistoricDistrict).is_some(), "not before 1966");
+        g.year_set(1972);
+        let (near, far) = (homes.iter().copied().min_by_key(|&k| (dist(g.plots[k].centre, [28.0, 20.0]) * 100.0) as i32).unwrap(), homes.iter().copied().max_by_key(|&k| (dist(g.plots[k].centre, [28.0, 20.0]) * 100.0) as i32).unwrap());
+        assert!(!g.kept_as_built(near));
+        let lv = g.civic_value(g.plots[near].centre);
+        let appeal = g.civic_appeal();
+        g.build_service(Service::HistoricDistrict, [28.0, 21.2]).unwrap();
+        // Old buildings near it are kept; those out of its reach, or young, aren't.
+        assert!(g.kept_as_built(near) && !g.kept_as_built(far), "{:?} {:?}", g.plots[near].centre, g.plots[far].centre);
+        let kept = "kept as it was built: it's in a historic district";
+        assert_eq!(g.renewal_blocker(near), Some(kept));
+        assert_ne!(g.renewal_blocker(far), Some(kept));
+        g.renewal(&mut || 0.0);
+        assert_eq!(g.plots[near].building.unwrap().kind, BKind::Rowhouse);
+        g.plots[near].building.as_mut().unwrap().age_months = 12;
+        assert!(!g.kept_as_built(near), "a young building isn't historic");
+        g.plots[near].building.as_mut().unwrap().age_months = 70 * 12;
+        // The land is worth more, the town appeals a little more, and its
+        // panel counts what it keeps.
+        assert!(g.civic_value(g.plots[near].centre) > lv + 0.05);
+        assert!(g.civic_appeal() > appeal);
+        let d = g.services.iter().position(|s| s.kind == Service::HistoricDistrict).unwrap();
+        let n = homes.iter().filter(|&&k| g.kept_as_built(k)).count();
+        assert!(g.landmark_info(d).contains(&format!("{n} old building(s) kept")), "{}", g.landmark_info(d));
     }
 
     #[test]

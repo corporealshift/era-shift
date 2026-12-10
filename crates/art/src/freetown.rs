@@ -90,7 +90,7 @@ pub fn drape(inst: &mut Instance, g: &Game) {
 /// Lay grounds on the ground under their outline: paved car parks and
 /// empty lots draped over it, anything else on its plane.
 fn lay_grounds(inst: &mut Instance, g: &Game, foot: &[P]) {
-    if matches!(inst.model, Model::Grounds(crate::models::GROUNDS_PARKING | crate::models::GROUNDS_DEAD_LOT)) {
+    if matches!(inst.model, Model::Grounds(crate::models::GROUNDS_PARKING | crate::models::GROUNDS_DEAD_LOT | crate::models::GROUNDS_MALL_LOT)) {
         drape(inst, g);
     } else {
         lay(inst, g, foot);
@@ -430,6 +430,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     rise.finished.clear();
     let mut seen = HashMap::with_capacity(rise.seen.len());
     let parks = park_layouts(g);
+    let districts = g.districts();
     for (k, p) in g.plots.iter().enumerate() {
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
             field(g, k, time, &mut out);
@@ -455,6 +456,8 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         // How worn or spruced up it looks (the surface shader reads it
         // off the ground reach).
         let look = wear_look(p);
+        // A historic district's old buildings are kept up: restored.
+        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept_in(g, k, &districts) { 4 } else { look };
         inst.ground[3] += WEAR_STEP * look as f32;
         let y = inst.pos[1];
         let burn = p.st.burn;
@@ -654,7 +657,7 @@ pub fn shop_labels(g: &Game, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sign
             out.push((d2, SignLabel { pos, yaw: inst.yaw + turn, width, height, name: sign.name.clone(), ink, style: sign.style, vertical: false }));
         }
     }
-    for s in g.services.iter().filter(|s| s.kind.is_landmark() || s.sanatorium) {
+    for s in g.services.iter().filter(|s| s.kind.is_landmark() || s.sanatorium || s.kind == era_world::services::Service::College) {
         let c = s.centre();
         let d2 = (c[0] - x).powi(2) + (c[1] - z).powi(2);
         if d2 <= reach * reach {
@@ -745,6 +748,25 @@ fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
                 label([x, y + 0.06, z + 0.004], 0.0, 1.1, 0.1, name.to_uppercase(), ink, style, false),
                 label([x, y - 0.1, z + 0.004], 0.0, 0.7, 0.04, "DRIVE-IN THEATER".into(), [0.98, 0.9, 0.6, 1.0], style, false),
             ]
+        }
+        Service::HistoricDistrict => {
+            use crate::models::amenity::MARKER_SIGN;
+            let (x, y, z) = MARKER_SIGN;
+            let gilt = [0.92, 0.80, 0.46, 1.0];
+            vec![
+                label([x, y + 0.026, z], 0.0, 0.36, 0.034, town.to_uppercase(), gilt, 0, false),
+                label([x, y - 0.024, z], 0.0, 0.36, 0.022, "HISTORIC DISTRICT".into(), gilt, 0, false),
+            ]
+        }
+        // Over the old hall's portico: a college, a state college once it
+        // has its dormitories, a university once it does research.
+        Service::College => {
+            let name = match s.tech {
+                0..=2 => format!("{town} College"),
+                3 => format!("{town} State College"),
+                _ => format!("{town} State University"),
+            };
+            vec![label([0.0, 0.36, 0.763], 0.0, 0.56, 0.028, name.to_uppercase(), carved, 0, false)]
         }
         Service::Stadium => {
             let (x, y, z) = STADIUM_NAME;
@@ -914,7 +936,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::RailYard => Model::RailYard,
             Service::Asylum => Model::Asylum,
             Service::Fairground => Model::Fairground,
-            Service::College => Model::College,
+            Service::College => Model::College(s.tech.clamp(1, 6)),
             Service::Port => Model::Port,
             Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
             Service::Airport => Model::Field(era_world::air::airport_look(s.tech)),
@@ -930,6 +952,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::DriveIn => Model::DriveInTheater((g.draw_of(s.kind) < 0.5) as u8),
             Service::Stadium => Model::Stadium,
             Service::Lighthouse => Model::Lighthouse,
+            Service::HistoricDistrict => Model::HistoricMarker,
         };
         let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
         if matches!(s.kind, Service::Airport | Service::Airfield) {
@@ -943,12 +966,13 @@ pub fn services(g: &Game) -> Vec<Instance> {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
-                Model::Mall(0) => Some(GROUNDS_PARKING),
+                Model::Mall(0) => Some(crate::models::GROUNDS_MALL_LOT),
                 Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
                 Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
                 Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
                 Model::Fairground => Some(crate::models::GROUNDS_FAIR),
-                Model::Asylum | Model::College => Some(GROUNDS_GREEN),
+                Model::Asylum => Some(GROUNDS_GREEN),
+                Model::College(_) => Some(crate::models::GROUNDS_CAMPUS),
                 Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
                 Model::GrandStation | Model::OperaHouse | Model::MoviePalace(_) => Some(crate::models::GROUNDS_PLAZA),
                 Model::Courthouse | Model::Museum(_) => Some(GROUNDS_GREEN),

@@ -50,7 +50,7 @@ fn clock(m: &mut Mesh, cx: f32, cy: f32, z: f32, r: f32) {
 }
 
 /// The same clock on all four faces of a square tower.
-fn tower_clocks(m: &mut Mesh, cx: f32, cz: f32, half: f32, cy: f32, r: f32) {
+pub(super) fn tower_clocks(m: &mut Mesh, cx: f32, cz: f32, half: f32, cy: f32, r: f32) {
     for turn in 0..4 {
         let from = m.positions.len();
         clock(m, 0.0, cy, half, r);
@@ -88,7 +88,7 @@ pub(super) fn arched_window(m: &mut Mesh, cx: f32, w: f32, y0: f32, y1: f32, z: 
 }
 
 /// Columns in a row along x at z, with a base and an entablature.
-fn colonnade(m: &mut Mesh, x0: f32, x1: f32, n: usize, z: f32, y0: f32, y1: f32, r: f32, stone: Rgba) {
+pub(super) fn colonnade(m: &mut Mesh, x0: f32, x1: f32, n: usize, z: f32, y0: f32, y1: f32, r: f32, stone: Rgba) {
     for i in 0..n {
         let x = x0 + (x1 - x0) * i as f32 / (n - 1).max(1) as f32;
         m.block(v(x - 1.4 * r, y0, z - 1.4 * r), v(x + 1.4 * r, y0 + 0.012, z + 1.4 * r), stone);
@@ -98,7 +98,7 @@ fn colonnade(m: &mut Mesh, x0: f32, x1: f32, n: usize, z: f32, y0: f32, y1: f32,
 }
 
 /// Wide steps up to a front, `n` treads from z0 out to z1.
-fn steps(m: &mut Mesh, x0: f32, x1: f32, z0: f32, z1: f32, h: f32, n: usize, stone: Rgba) {
+pub(super) fn steps(m: &mut Mesh, x0: f32, x1: f32, z0: f32, z1: f32, h: f32, n: usize, stone: Rgba) {
     for k in 0..n {
         let t = k as f32 / n as f32;
         let o = 0.02 * (n - k) as f32;

@@ -150,7 +150,11 @@ impl Site {
     }
     /// Staff it needs (a power plant by its kind).
     pub fn staff_needed(&self) -> u16 {
-        if self.kind == Service::Power { PLANTS[self.tech.min(WIND) as usize].staff } else { self.kind.staff() }
+        match self.kind {
+            Service::Power => PLANTS[self.tech.min(WIND) as usize].staff,
+            Service::College => crate::services::COLLEGE_STAFF[self.tech.min(crate::modern::TOP_TECH) as usize],
+            _ => self.kind.staff(),
+        }
     }
     /// Who works it: its staff from the town, and for the electric
     /// company's plant the crew it brings in for the jobs no one in the

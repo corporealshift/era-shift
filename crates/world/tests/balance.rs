@@ -333,8 +333,22 @@ fn balance_1885_to_2020() {
             // One landmark a year at most, once the town is a good size and has the money.
             if landmarks && st.pop >= 2500 {
                 for s in era_world::civic::LANDMARKS {
-                    let price = s.cost() * era_world::net::price_index(year);
-                    if g.services.iter().any(|x| x.kind == s) || g.service_locked(s).is_some() || g.money < 3.0 * price + RESERVE || st.expenses > st.income {
+                    // A historic district: painted over the plots within five
+                    // units of the middle (what its marker reached once),
+                    // when the town could have afforded the marker.
+                    let district = s == Service::HistoricDistrict;
+                    let price = if district { 500.0 } else { s.cost() } * era_world::net::price_index(year);
+                    let have = if district { g.plots.iter().any(|p| p.historic) } else { g.services.iter().any(|x| x.kind == s) };
+                    if have || g.service_locked(s).is_some() || g.money < 3.0 * price + RESERVE || st.expenses > st.income {
+                        continue;
+                    }
+                    if district {
+                        let ks: Vec<usize> = (0..g.plots.len()).filter(|&k| era_world::geom::dist(g.plots[k].centre, mid) <= 5.0).collect();
+                        let c: f64 = ks.into_iter().filter_map(|k| g.paint_historic(k, true).ok()).sum();
+                        if c > 0.0 {
+                            pl.events.push(format!("{} ${c:.0}", s.name()));
+                            break;
+                        }
                         continue;
                     }
                     let near = if s == Service::GrandStation { depot(&g).unwrap_or(mid) } else { mid };

@@ -146,7 +146,7 @@ impl Service {
             Service::DriveIn => 1500.0,
             Service::Stadium => 9000.0,
             Service::Lighthouse => 800.0,
-            Service::HistoricDistrict => 500.0,
+            Service::HistoricDistrict => crate::civic::HISTORIC_COST,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -181,7 +181,7 @@ impl Service {
             Service::DriveIn => 6.0,
             Service::Stadium => 40.0,
             Service::Lighthouse => 4.0,
-            Service::HistoricDistrict => 15.0,
+            Service::HistoricDistrict => 0.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -511,6 +511,9 @@ impl Game {
     /// Build a service fronting the road nearest p; empty plots under it
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
+        if kind == Service::HistoricDistrict {
+            return Err("Historic districts are painted over plots".into());
+        }
         let (site, cost) = place(self, kind, p)?;
         self.money -= cost;
         self.put_site(site);

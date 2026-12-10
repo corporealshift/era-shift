@@ -592,6 +592,9 @@ pub struct EraCity {
     /// while the button is held.
     free_zone: Option<Option<era_world::plots::Zone>>,
     free_painting: bool,
+    /// The historic district's tool paints plots in (or, begun on a
+    /// painted plot, out) for the rest of a drag.
+    free_hist_on: bool,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
     /// The kind of power plant the Power tool builds (None: the era's
@@ -755,6 +758,7 @@ impl INode3D for EraCity {
             free_seen: Vec::new(),
             free_zone: None,
             free_painting: false,
+            free_hist_on: true,
             free_service: None,
             free_plant: None,
             free_bar: None,
@@ -2449,10 +2453,10 @@ impl EraCity {
             }
             self.free_flood_key = Some(fk);
         }
-        let all = self.free_zone.is_some();
+        let all = self.free_zone.is_some() || self.free_service == Some(era_world::services::Service::HistoricDistrict);
         let (pk, zoned) = {
             let game = self.free.as_ref().unwrap();
-            (era_art::freetown::key(game, all), game.plots.iter().filter(|p| !p.bare()).count() + 1000 * game.services.len())
+            (era_art::freetown::key(game, all), game.plots.iter().filter(|p| p.cleared()).count() + 1000 * game.services.len())
         };
         if self.free_plots_key != Some(pk) {
             let game = self.free.as_ref().unwrap();
@@ -2533,8 +2537,12 @@ impl EraCity {
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;
             let (t, gd) = (inst.tint, inst.ground);
+            // Its axes in the world: sideways, up and forward (the nose
+            // raised by its pitch).
+            let (sp, cp) = inst.pitch.sin_cos();
+            let (x, y, z) = ([c, 0.0, -s], [-s * sp, cp, -c * sp], [s * cp, sp, c * cp]);
             by_model.entry(inst.model).or_default().extend_from_slice(&[
-                c * sx, 0.0, s * sz, px, 0.0, sy, 0.0, py, -s * sx, 0.0, c * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3],
+                x[0] * sx, y[0] * sy, z[0] * sz, px, x[1] * sx, y[1] * sy, z[1] * sz, py, x[2] * sx, y[2] * sy, z[2] * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3],
             ]);
         }
         for (model, mm) in self.multis.iter_mut() {
@@ -2571,17 +2579,41 @@ impl EraCity {
                 hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
             }
         }
-        let park_plot = (self.free_service == Some(era_world::services::Service::Park))
+        let hist_tool = self.free_service == Some(era_world::services::Service::HistoricDistrict);
+        if hist_tool {
+            // The district as painted so far, lightly.
+            for q in game.plots.iter().filter(|q| q.historic) {
+                let c = era_world::plots::centroid(&q.poly);
+                let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.04;
+                for w in 0..q.poly.len() {
+                    let (a, b) = (q.poly[w], q.poly[(w + 1) % q.poly.len()]);
+                    hm.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], [0.62, 0.26, 0.58, 0.25], [c[0], y(c) - 1.0, c[1]]);
+                }
+            }
+        }
+        let park_plot = (self.free_service == Some(era_world::services::Service::Park) || hist_tool)
             .then_some(self.free_hover)
             .flatten()
-            .filter(|&p| game.service_at(p).is_none())
+            .filter(|&p| hist_tool || game.service_at(p).is_none())
             .and_then(|p| game.plot_at(p));
         if let Some(k) = park_plot {
             let shift = godot::classes::Input::singleton().is_key_pressed(Key::SHIFT);
             let pk = &game.plots[k];
             let (st, l) = (pk.street, pk.left);
             for (j, q) in game.plots.iter().enumerate().filter(|(j, q)| if shift { q.street == st && q.left == l } else { *j == k }) {
-                let col = if game.plan_green(j).is_ok() { [0.3, 0.9, 0.4, 0.45] } else { [0.95, 0.3, 0.2, 0.45] };
+                let col = if hist_tool {
+                    // Painting in, plum; taking out, grey; can't, red.
+                    let on = !pk.historic;
+                    match game.plan_historic(j, on) {
+                        Ok(_) if on => [0.78, 0.36, 0.74, 0.5],
+                        Ok(_) => [0.55, 0.55, 0.55, 0.5],
+                        Err(_) => [0.95, 0.3, 0.2, 0.45],
+                    }
+                } else if game.plan_green(j).is_ok() {
+                    [0.3, 0.9, 0.4, 0.45]
+                } else {
+                    [0.95, 0.3, 0.2, 0.45]
+                };
                 let c = era_world::plots::centroid(&q.poly);
                 let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
                 for w in 0..q.poly.len() {
@@ -2688,6 +2720,14 @@ impl EraCity {
                 && let Some(k) = g.plot_at(p)
             {
                 g.zone_plot(k, zone);
+            }
+            if self.free_painting
+                && self.free_service == Some(era_world::services::Service::HistoricDistrict)
+                && let Some(p) = self.pick_free(mm.get_position())
+                && let Some(g) = self.free.as_mut()
+                && let Some(k) = g.plot_at(p)
+            {
+                let _ = g.paint_historic(k, self.free_hist_on);
             }
             return false;
         }
@@ -2884,6 +2924,43 @@ impl EraCity {
                 return true;
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
+            if self.free_service == Some(era_world::services::Service::HistoricDistrict)
+                && let Some(g) = self.free.as_mut()
+            {
+                // A historic district is painted over plots: one, a drag,
+                // or a whole side of the street; begun on a painted plot,
+                // they come out again.
+                match g.plot_at(p) {
+                    Some(k) => {
+                        let on = !g.plots[k].historic;
+                        self.free_hist_on = on;
+                        self.free_painting = true;
+                        let r = if mb.is_shift_pressed() {
+                            let (n, cost) = g.historic_side(k, on);
+                            if n > 0 { Ok(format!("{n} plots {}, ${cost:.0}", if on { "painted in" } else { "taken out" })) } else { g.plan_historic(k, on).map(|_| String::new()) }
+                        } else {
+                            g.paint_historic(k, on).map(|_| String::new())
+                        };
+                        match r {
+                            Ok(t) => {
+                                self.synth.play(sound::Sfx::Build);
+                                if !t.is_empty() {
+                                    self.show_toast(&t);
+                                }
+                            }
+                            Err(why) => {
+                                self.synth.play(sound::Sfx::Denied);
+                                self.show_toast(&why);
+                            }
+                        }
+                    }
+                    None => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast("Historic districts are painted over plots");
+                    }
+                }
+                return true;
+            }
             if self.free_service == Some(era_world::services::Service::Park)
                 && let Some(g) = self.free.as_mut()
                 && g.service_at(p).is_none()
@@ -3282,6 +3359,26 @@ impl EraCity {
                         Err(why) => why,
                     };
                     format!("Streetcar (T): {what}")
+                } else if self.free_service == Some(era_world::services::Service::HistoricDistrict) {
+                    let what = match g.plot_at(p) {
+                        Some(k) => {
+                            let pk = &g.plots[k];
+                            let on = !pk.historic;
+                            let age = match pk.building {
+                                Some(b) if b.ruin => "a ruin".to_string(),
+                                Some(b) if b.age_months >= era_world::civic::HISTORIC_AGE => format!("built {} years ago: it would be kept", b.age_months / 12),
+                                Some(b) => format!("built {} years ago: kept once it's {}", b.age_months / 12, era_world::civic::HISTORIC_AGE / 12),
+                                None => "nothing built".to_string(),
+                            };
+                            match g.plan_historic(k, on) {
+                                Ok(cost) if on => format!("${cost:.0} to paint in ({age}). Drag to paint, shift-click a whole side"),
+                                Ok(_) => format!("in the district ({age}); click to take it out, drag for more"),
+                                Err(why) => why,
+                            }
+                        }
+                        None => "Historic districts are painted over plots".into(),
+                    };
+                    format!("Historic district: {what}; {} old buildings kept, ${:.0} a month in grants", g.historic_kept(), g.historic_kept() as f64 * era_world::civic::HISTORIC_GRANT)
                 } else if self.free_service == Some(era_world::services::Service::Park) && g.service_at(p).is_none() {
                     let what = match g.plot_at(p).ok_or("Parks go on plots".to_string()).and_then(|k| g.plan_green(k).map(|c| (k, c))) {
                         Ok((k, cost)) => {

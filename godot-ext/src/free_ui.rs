@@ -664,7 +664,8 @@ impl EraCity {
         menu.clear();
         for (id, &s) in era_world::civic::LANDMARKS.iter().enumerate() {
             let price = (s.cost() * era_world::net::price_index(g.year())).round();
-            let text = format!("{}  ${price:.0}", s.name());
+            let each = if s == Service::HistoricDistrict { " a plot" } else { "" };
+            let text = format!("{}  ${price:.0}{each}", s.name());
             menu.add_icon_item(&tool_icon(service_icon(s)), &text);
             menu.set_item_id(id as i32, id as i32);
             menu.set_item_tooltip(id as i32, &era_world::civic::blurb(s));

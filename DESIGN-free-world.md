@@ -351,12 +351,18 @@ New design calls go back to Kyle as questions.
     staff grows with it (`COLLEGE_STAFF`, 40 to 120), so it adds jobs as
     the century goes on; `cover` divides by `staff_needed`, not the
     kind's base staff;
-  - 12. historic district ($500, 1 by 1, from the preservation law of
-    1966): a marker on a street corner. Buildings at least 50 years old
-    within 5 units are kept as built: they are not densified, restyled
-    or merged, and wear half as fast; in fair repair they show
-    restored (wear look 4). Land near it is worth 10% more, and the
-    town is 2% more appealing;
+  - 12. historic district (from the preservation law of 1966), painted
+    over plots (`Plot::historic`; Kyle: "an area you paint"; it was a
+    marker with a 5-unit reach at first, and old saves' markers become
+    the plots within that reach on loading). $10 a plot (1885 money),
+    free to take out; click, drag or shift-click a side, and a drag
+    begun on a painted plot takes plots out. On a painted plot a
+    building at least 50 years old is kept as built: it is not
+    densified, restyled or merged, and wears half as fast; in fair
+    repair it shows restored (wear look 4). Kept buildings' land is
+    worth 0.05 more and costs $0.25 a month each in grants, and the
+    town appeals up to 2% more, in full at 20 kept. The edge is a
+    dashed plum line (`freetown::historic_edges`);
   - malls park true-size cars in their own lot (`GROUNDS_MALL_LOT`), and
     parked cars' glass no longer lights up at night.
   - a county fairground, a stadium and a drive-in are graded when built
@@ -372,6 +378,11 @@ New design calls go back to Kyle as questions.
     thick wall's grassed top. The models stand flat on the pad. The ways
     mesh's key takes in services, so building one redraws the ground at
     once.
+  - moving vehicles (cars, trucks, wagons, streetcars, trains and their
+    cars) pitch with the road: `Instance::pitch`, from the drawn height
+    across a car's length (`freetraffic::HALF_CAR`). Roads are level
+    across, so no roll; walkers stay upright (Kyle: "cars don't change
+    based on the slope, so they look weird on a hill").
   BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
   little better; mean end 1965, 2 reach 2021. The default runs are
   unchanged.

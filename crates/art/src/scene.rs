@@ -16,6 +16,10 @@ pub struct Instance {
     /// building's foot; `freetown::LAY` for lawns and lots, which lie on
     /// it whole). Zero: drawn as placed.
     pub ground: [f32; 4],
+    /// Nose-up tilt about its own sideways axis, in radians: a vehicle on
+    /// a road that climbs (Kyle: "cars don't change based on the slope,
+    /// so they look weird on a hill"). Zero: level.
+    pub pitch: f32,
 }
 
 impl Instance {
@@ -27,6 +31,7 @@ impl Instance {
             scale: [1.0; 3],
             tint: [1.0; 4],
             ground: [0.0; 4],
+            pitch: 0.0,
         }
     }
 }

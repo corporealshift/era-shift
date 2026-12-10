@@ -51,6 +51,19 @@ impl Track {
         (a.0 + (b.0 - a.0) * f, a.2 + (b.2 - a.2) * f)
     }
 
+    /// How steeply the way climbs at distance s along it, counted in the
+    /// direction of travel: rise over run across a car's length.
+    fn climb(&self, fwd: bool, s: f32) -> f32 {
+        let l = self.len();
+        let s = if fwd { s } else { l - s };
+        let (a, b) = ((s - HALF_CAR).clamp(0.0, l), (s + HALF_CAR).clamp(0.0, l));
+        if b - a < 1e-3 {
+            return 0.0;
+        }
+        let rise = (self.at(b).1 - self.at(a).1) / (b - a);
+        if fwd { rise } else { -rise }
+    }
+
     /// Distance along the stretch at parameter t.
     fn s_at(&self, t: f32) -> f32 {
         let k = self.table.partition_point(|q| q.0 < t).min(self.table.len() - 1);
@@ -106,6 +119,10 @@ const TRAM_LANE: usize = usize::MAX;
 /// The sidewalks a walker keeps to: on the right of their way, or the left.
 const WALK_LANE: usize = usize::MAX - 1;
 const WALK_LANE_LEFT: usize = usize::MAX - 2;
+
+/// Half a car's length: how far ahead and behind the way's climb is read
+/// to tilt it.
+const HALF_CAR: f32 = 0.14;
 
 /// Walking pace, units a second (running looks go faster).
 const WALK_SPEED: f32 = 0.13;
@@ -517,12 +534,15 @@ impl FreeTraffic {
     pub fn instances(&self) -> Vec<Instance> {
         let mut out = Vec::new();
         for v in &self.vehicles {
-            let (p, d, y) = match &v.turning {
+            let (p, d, y, climb) = match &v.turning {
                 Some((c, len, s, y0, y1)) => {
                     let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
-                    (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t)
+                    (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t, (y1 - y0) / len.max(0.05))
                 }
-                None => self.tracks[v.seg].pose(v.fwd, v.lane, v.s),
+                None => {
+                    let (p, d, y) = self.tracks[v.seg].pose(v.fwd, v.lane, v.s);
+                    (p, d, y, self.tracks[v.seg].climb(v.fwd, v.s))
+                }
             };
             let model = match v.kind {
                 Kind::Walker(look) => {
@@ -540,7 +560,12 @@ impl FreeTraffic {
                 Kind::Walker(_) => 0.016,
                 _ => 0.006,
             };
-            out.push(Instance::new(model, [p[0], y + lift, p[1]], d[0].atan2(d[1])));
+            let mut inst = Instance::new(model, [p[0], y + lift, p[1]], d[0].atan2(d[1]));
+            // Vehicles tilt with the way; people stay upright.
+            if !matches!(v.kind, Kind::Walker(_)) {
+                inst.pitch = climb.atan();
+            }
+            out.push(inst);
             if v.kind == Kind::Train {
                 // Cars behind, back along the line.
                 for c in 1..=4 {
@@ -549,7 +574,9 @@ impl FreeTraffic {
                         break;
                     }
                     let (q, dq, yq) = self.tracks[v.seg].pose(v.fwd, 0, back);
-                    out.push(Instance::new(Model::Boxcar((c % 4) as u8), [q[0], yq + lift, q[1]], dq[0].atan2(dq[1])));
+                    let mut car = Instance::new(Model::Boxcar((c % 4) as u8), [q[0], yq + lift, q[1]], dq[0].atan2(dq[1]));
+                    car.pitch = self.tracks[v.seg].climb(v.fwd, back).atan();
+                    out.push(car);
                 }
             }
         }

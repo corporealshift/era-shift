@@ -106,16 +106,25 @@ pub const STADIUM_ROADS: f32 = 3.0;
 pub const STADIUM_LOT: f32 = 40.0;
 /// A lighthouse draws visitors to the shore.
 pub const LIGHTHOUSE_APPEAL: f32 = 0.02;
-/// Historic districts come with the preservation law of 1966. Within
-/// HISTORIC_REACH of one, a building at least HISTORIC_AGE months old is
-/// kept as it was built: never rebuilt denser, merged with its neighbour
-/// or put up again in a newer style, and (with grants for its upkeep) it
-/// wears half as fast. Land there is worth more, and visitors come.
+/// Historic districts come with the preservation law of 1966, painted
+/// over plots (Kyle: "an area you paint"; they were a marker with a
+/// reach once). On a painted plot a building at least HISTORIC_AGE months
+/// old is kept as it was built: never rebuilt denser, merged with its
+/// neighbour or put up again in a newer style, and (with grants for its
+/// upkeep, HISTORIC_GRANT a month each) it wears half as fast. Its land is
+/// worth HISTORIC_VALUE more, and visitors come: the town appeals up to
+/// HISTORIC_APPEAL more, in full once HISTORIC_FULL buildings are kept.
+/// Painting a plot in costs HISTORIC_COST (1885 dollars); taking it out
+/// is free.
 pub const HISTORIC_YEAR: i32 = 1966;
-pub const HISTORIC_REACH: f32 = 5.0;
 pub const HISTORIC_AGE: u32 = 50 * 12;
-pub const HISTORIC_VALUE: f32 = 0.10;
+pub const HISTORIC_VALUE: f32 = 0.05;
 pub const HISTORIC_APPEAL: f32 = 0.02;
+pub const HISTORIC_FULL: usize = 20;
+pub const HISTORIC_COST: f64 = 10.0;
+pub const HISTORIC_GRANT: f64 = 0.25;
+/// An old save's district marker becomes the plots this near it.
+const HISTORIC_REACH: f32 = 5.0;
 
 impl Service {
     /// Whether it's one of the landmarks above.
@@ -266,7 +275,6 @@ impl Game {
         for s in &self.services {
             let (r, lift) = match s.kind {
                 Service::Courthouse => (HALL_REACH, HALL_VALUE),
-                Service::HistoricDistrict => (HISTORIC_REACH, HISTORIC_VALUE),
                 Service::OperaHouse | Service::Museum => (5.0, 0.08 * self.draw_of(s.kind)),
                 _ => continue,
             };
@@ -378,9 +386,8 @@ impl Game {
         if has(Service::Lighthouse) {
             a += LIGHTHOUSE_APPEAL;
         }
-        if has(Service::HistoricDistrict) {
-            a += HISTORIC_APPEAL;
-        }
+        let kept = self.plots.iter().filter(|p| kept(p)).count();
+        a += HISTORIC_APPEAL * (kept as f32 / HISTORIC_FULL as f32).min(1.0);
         if self.fair_month() && has(Service::CountyFair) {
             a += FAIR_APPEAL * self.draw_of(Service::CountyFair);
         }
@@ -417,15 +424,6 @@ impl Game {
             Service::Lighthouse => "the keeper's light on the shore, and visitors to see it",
             _ => "",
         };
-        let kept;
-        let mood = if s.kind == Service::HistoricDistrict {
-            let ds = [s.centre()];
-            let n = (0..self.plots.len()).filter(|&k| kept_in(self, k, &ds)).count();
-            kept = format!("{n} old building(s) kept as they were built; land near it is worth more, and visitors come to see the old streets");
-            kept.as_str()
-        } else {
-            mood
-        };
         let staff = if s.kind.staff() > 0 { format!(", {}/{} staff", s.staff, s.kind.staff()) } else { String::new() };
         let upkeep = s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64;
         let take = self.takings_of(s);
@@ -448,11 +446,6 @@ impl Game {
             _ => format!(" (draw {:.0}%)", d * 100.0),
         };
         format!("{name}{staff}: {mood}{pull}{money}")
-    }
-
-    /// Where the historic districts are.
-    pub fn districts(&self) -> Vec<P> {
-        self.services.iter().filter(|s| s.kind == Service::HistoricDistrict).map(|s| s.centre()).collect()
     }
 
     /// Whether plot k's building is kept as it was built (`HISTORIC_AGE`).
@@ -593,7 +586,73 @@ impl Game {
     }
 
     pub fn kept_as_built(&self, k: usize) -> bool {
-        kept_in(self, k, &self.districts())
+        self.plots.get(k).is_some_and(kept)
+    }
+
+    /// Paint plot k into the historic district (with `on` false, take it
+    /// out): the cost, or why not.
+    pub fn plan_historic(&self, k: usize, on: bool) -> Result<f64, String> {
+        let p = self.plots.get(k).ok_or("Historic districts go on plots")?;
+        if p.historic == on {
+            return Err(if on { "Already in the historic district" } else { "Not in the historic district" }.into());
+        }
+        if !on {
+            return Ok(0.0);
+        }
+        if let Some(why) = self.landmark_locked(Service::HistoricDistrict) {
+            return Err(why);
+        }
+        if !self.owns(p.centre) {
+            return Err("The town doesn't own that land".into());
+        }
+        let cost = (HISTORIC_COST * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok(cost)
+    }
+
+    pub fn paint_historic(&mut self, k: usize, on: bool) -> Result<f64, String> {
+        let cost = self.plan_historic(k, on)?;
+        self.plots[k].historic = on;
+        self.money -= cost;
+        Ok(cost)
+    }
+
+    /// Paint every plot along the same side of the same street as plot k
+    /// in (or out): how many, and the cost.
+    pub fn historic_side(&mut self, k: usize, on: bool) -> (usize, f64) {
+        let Some(p) = self.plots.get(k) else { return (0, 0.0) };
+        let (st, l) = (p.street, p.left);
+        let (mut n, mut cost) = (0, 0.0);
+        for j in 0..self.plots.len() {
+            if self.plots[j].street == st && self.plots[j].left == l && let Ok(c) = self.paint_historic(j, on) {
+                n += 1;
+                cost += c;
+            }
+        }
+        (n, cost)
+    }
+
+    /// How many old buildings the historic districts keep.
+    pub fn historic_kept(&self) -> usize {
+        self.plots.iter().filter(|p| kept(p)).count()
+    }
+
+    /// An old save's district markers: the plots around each painted in,
+    /// and the markers taken up.
+    pub(crate) fn historic_from_markers(&mut self) {
+        let marks: Vec<P> = self.services.iter().filter(|s| s.kind == Service::HistoricDistrict).map(|s| s.centre()).collect();
+        if marks.is_empty() {
+            return;
+        }
+        self.services.retain(|s| s.kind != Service::HistoricDistrict);
+        self.refresh_plots();
+        for p in self.plots.iter_mut() {
+            if marks.iter().any(|&m| dist(m, p.centre) <= HISTORIC_REACH) {
+                p.historic = true;
+            }
+        }
     }
 
     /// The town's name, painted on its water tower: made up from the
@@ -603,11 +662,10 @@ impl Game {
     }
 }
 
-/// Whether plot k's building is old enough to keep and stands within
-/// reach of one of the districts at ds.
-pub fn kept_in(g: &Game, k: usize, ds: &[P]) -> bool {
-    let p = &g.plots[k];
-    p.building.is_some_and(|b| !b.ruin && b.age_months >= HISTORIC_AGE) && ds.iter().any(|&d| dist(d, p.centre) <= HISTORIC_REACH)
+/// Whether a plot is in a historic district and its building is old
+/// enough to keep.
+pub fn kept(p: &crate::plots::Plot) -> bool {
+    p.historic && p.building.is_some_and(|b| !b.ruin && b.age_months >= HISTORIC_AGE)
 }
 
 /// What the landmarks' menu says about one.
@@ -624,9 +682,13 @@ pub fn blurb(s: Service) -> String {
         Service::DriveIn => "From 1948 to 1980; takes a lot of land. Summer nights at the pictures pay its way until the videotape; it closes in 1988 and the land is free to build on",
         Service::Stadium => "From 1910. Big crowds on game days, and trade for the shops near it, but only as many as the roads and parking lots near it can bring in",
         Service::Lighthouse => "On the shore (put it on a street along the sea or a lake). Visitors come to see it: a little more appeal, and homes near it like the view",
-        Service::HistoricDistrict => "From 1966. Within five units of it, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Land there is worth more and visitors come, but the old streets get no denser",
         _ => "",
     };
+    if s == Service::HistoricDistrict {
+        return format!(
+            "Historic district (${HISTORIC_COST:.0} a plot in 1885 money, ${HISTORIC_GRANT:.2} a month for each old building it keeps): from 1966, paint it over the old streets. On its plots, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Their land is worth more and visitors come, but the old streets get no denser. Drag to paint, shift-click a whole side of a street; start on a painted plot to take plots out"
+        );
+    }
     format!("{} (${:.0} to build in 1885 money, ${:.0} a month): {what}", s.name(), s.cost(), s.upkeep())
 }
 
@@ -709,16 +771,19 @@ mod tests {
             b.condition = 0.4;
             g.plots[k].building = Some(b);
         }
-        g.year_set(1960);
-        assert!(g.landmark_locked(Service::HistoricDistrict).is_some(), "not before 1966");
-        g.year_set(1972);
         let (near, far) = (homes.iter().copied().min_by_key(|&k| (dist(g.plots[k].centre, [28.0, 20.0]) * 100.0) as i32).unwrap(), homes.iter().copied().max_by_key(|&k| (dist(g.plots[k].centre, [28.0, 20.0]) * 100.0) as i32).unwrap());
+        g.year_set(1960);
+        assert!(g.plan_historic(near, true).is_err(), "not before 1966");
+        g.year_set(1972);
         assert!(!g.kept_as_built(near));
-        let lv = g.civic_value(g.plots[near].centre);
-        let appeal = g.civic_appeal();
-        g.build_service(Service::HistoricDistrict, [28.0, 21.2]).unwrap();
-        // Old buildings near it are kept; those out of its reach, or young, aren't.
-        assert!(g.kept_as_built(near) && !g.kept_as_built(far), "{:?} {:?}", g.plots[near].centre, g.plots[far].centre);
+        g.land_value();
+        let (lv, appeal, money) = (g.plots[near].st.land_value, g.civic_appeal(), g.money);
+        // Painted on: a small price, once.
+        let cost = g.paint_historic(near, true).unwrap();
+        assert!(cost > 0.0 && (g.money - (money - cost)).abs() < 1e-6);
+        assert!(g.plan_historic(near, true).is_err(), "already painted");
+        // Old buildings on painted plots are kept; those off them, or young, aren't.
+        assert!(g.kept_as_built(near) && !g.kept_as_built(far));
         let kept = "kept as it was built: it's in a historic district";
         assert_eq!(g.renewal_blocker(near), Some(kept));
         assert_ne!(g.renewal_blocker(far), Some(kept));
@@ -727,13 +792,38 @@ mod tests {
         g.plots[near].building.as_mut().unwrap().age_months = 12;
         assert!(!g.kept_as_built(near), "a young building isn't historic");
         g.plots[near].building.as_mut().unwrap().age_months = 70 * 12;
-        // The land is worth more, the town appeals a little more, and its
-        // panel counts what it keeps.
-        assert!(g.civic_value(g.plots[near].centre) > lv + 0.05);
+        // Its land is worth more, and the town appeals a little more.
+        g.land_value();
+        // (Clamped at nothing in this bare test town, so only "more".)
+        assert!(g.plots[near].st.land_value > lv, "{} {lv}", g.plots[near].st.land_value);
         assert!(g.civic_appeal() > appeal);
-        let d = g.services.iter().position(|s| s.kind == Service::HistoricDistrict).unwrap();
-        let n = homes.iter().filter(|&&k| g.kept_as_built(k)).count();
-        assert!(g.landmark_info(d).contains(&format!("{n} old building(s) kept")), "{}", g.landmark_info(d));
+        assert_eq!(g.historic_kept(), 1);
+        // A whole side of the street at once.
+        let (n, _) = g.historic_side(far, true);
+        assert!(n >= 2 && g.kept_as_built(far));
+        let painted = g.plots.iter().filter(|p| p.historic).count();
+        // Painted plots stay painted when the plots are laid out again.
+        g.refresh_plots();
+        assert_eq!(g.plots.iter().filter(|p| p.historic).count(), painted);
+        // Taken out again for nothing.
+        let (k, m) = (g.plots.iter().position(|p| p.historic).unwrap(), g.money);
+        assert_eq!(g.paint_historic(k, false), Ok(0.0));
+        assert!(!g.plots[k].historic && g.money == m);
+    }
+
+    #[test]
+    fn an_old_saves_district_marker_becomes_painted_plots() {
+        let mut g = flat_town();
+        g.year_set(1972);
+        assert!(g.build_service(Service::HistoricDistrict, [28.0, 21.2]).is_err(), "painted now, not placed");
+        let (site, _) = crate::services::place(&g, Service::HistoricDistrict, [28.0, 21.2]).unwrap();
+        let c = site.centre();
+        g.put_site(site);
+        let g = Game::decode(&g.encode()).unwrap();
+        assert!(g.services.iter().all(|s| s.kind != Service::HistoricDistrict));
+        let near = g.plots.iter().filter(|p| dist(p.centre, c) < 4.5).collect::<Vec<_>>();
+        assert!(!near.is_empty() && near.iter().all(|p| p.historic));
+        assert!(g.plots.iter().filter(|p| dist(p.centre, c) > 5.5).all(|p| !p.historic));
     }
 
     #[test]

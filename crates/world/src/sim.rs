@@ -928,7 +928,7 @@ impl Game {
         }
     }
 
-    fn land_value(&mut self) {
+    pub(crate) fn land_value(&mut self) {
         let s = &self.town.stats;
         let pop = s.pop as f32;
         let town = 0.2 * (pop / 2500.0).min(1.0) + 0.15 * ((pop - 2500.0) / 10000.0).clamp(0.0, 1.0);
@@ -978,6 +978,9 @@ impl Game {
             v += (0.025 * homes).min(0.3);
             v -= (CROWD_LV * crowd).min(CROWD_LV_MAX);
             v += self.civic_value(p.centre);
+            if self.kept_as_built(k) {
+                v += crate::civic::HISTORIC_VALUE;
+            }
             self.plots[k].st.land_value = v.max(0.0);
         }
     }
@@ -1182,9 +1185,8 @@ impl Game {
     /// Age wears buildings, rents keep them up, empty ones rot.
     fn aging(&mut self) {
         let era2 = self.year() >= era::SHIFT_YEAR;
-        let districts = self.districts();
         for p in self.plots.iter_mut() {
-            let kept = !districts.is_empty() && p.building.is_some_and(|b| !b.ruin && b.age_months >= crate::civic::HISTORIC_AGE) && districts.iter().any(|&d| dist(d, p.centre) <= crate::civic::HISTORIC_REACH);
+            let kept = crate::civic::kept(p);
             let (desir, crime) = (p.st.desir, p.st.crime_level);
             let Some(b) = p.building.as_mut() else { continue };
             if b.abandoned {
@@ -1432,6 +1434,8 @@ impl Game {
             .map(|s| s.kind.upkeep() * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) })
             .sum::<f64>()
             * self.town.service_budget as f64;
+        // Grants for the historic districts' old buildings.
+        l.services += self.plots.iter().filter(|p| crate::civic::kept(p)).count() as f64 * crate::civic::HISTORIC_GRANT * self.town.service_budget as f64;
         let green: f32 = self.plots.iter().filter(|p| p.green).map(|p| p.area()).sum();
         l.services += green as f64 * crate::plots::GREEN_UPKEEP * crate::modern::TECH_UPKEEP[self.tech_for(Service::Park).min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64;
         let (income, out) = (l.income(), l.expenses());
@@ -1979,7 +1983,6 @@ impl Game {
     pub(crate) fn densify(&mut self, rand: &mut dyn FnMut() -> f32) {
         let mut done: Vec<(&'static str, BKind)> = Vec::new();
         let mut need = self.office_need();
-        let districts = self.districts();
         let mut offices = 0;
         for k in 0..self.plots.len() {
             if need < 0.5 || offices >= OFFICE_INFILL_MAX {
@@ -1987,7 +1990,7 @@ impl Game {
             }
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if !matches!(b.kind, BKind::Shop | BKind::Store) || b.wide < 2 || b.fire > 0 || b.ruin || p.st.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) || crate::civic::kept_in(self, k, &districts) {
+            if !matches!(b.kind, BKind::Shop | BKind::Store) || b.wide < 2 || b.fire > 0 || b.ruin || p.st.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) || self.kept_as_built(k) {
                 continue;
             }
             if rand() > INFILL_P {
@@ -2021,7 +2024,7 @@ impl Game {
             if b.kind.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.kind.big() {
                 continue;
             }
-            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || crate::civic::kept_in(self, k, &districts) {
+            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
                 continue;
             }
             let wide = b.wide > 1;
@@ -2192,7 +2195,6 @@ impl Game {
     /// look.
     pub(crate) fn renewal(&mut self, rand: &mut dyn FnMut() -> f32) {
         let now = self.style_now();
-        let districts = self.districts();
         let mut restyled = 0;
         if now >= 3 {
             for k in 0..self.plots.len() {
@@ -2202,7 +2204,7 @@ impl Game {
                     continue;
                 }
                 let tired = b.abandoned || b.condition < 0.45 || b.occupancy() < 0.5;
-                if b.style.max(1) + 2 > now || !tired || p.st.desir < 0.35 || crate::civic::kept_in(self, k, &districts) || rand() > 0.04 {
+                if b.style.max(1) + 2 > now || !tired || p.st.desir < 0.35 || self.kept_as_built(k) || rand() > 0.04 {
                     continue;
                 }
                 let mut nb = Building::new(b.kind, b.variant);

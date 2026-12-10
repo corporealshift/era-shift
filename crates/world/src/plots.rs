@@ -332,6 +332,9 @@ pub struct Plot {
     /// neighbouring ones are one park (`Game::green_parks`).
     #[serde(default)]
     pub green: bool,
+    /// In a historic district (painted on: `Game::paint_historic`).
+    #[serde(default)]
+    pub historic: bool,
     /// Which side a cross street runs along (`Game::corner_side`), worked
     /// out afresh when plots are laid out or loaded.
     #[serde(skip)]
@@ -346,9 +349,15 @@ impl Plot {
     pub fn area(&self) -> f32 {
         area(&self.poly).abs()
     }
-    /// Whether the plot is just laid out: nothing zoned or built.
+    /// Whether the plot is just laid out: nothing zoned, built or
+    /// painted on.
     pub fn bare(&self) -> bool {
-        self.zone.is_none() && self.building.is_none() && !self.parking && !self.green
+        !self.cleared() && !self.historic
+    }
+    /// Whether something's laid out on it (a zone, a building, a parking
+    /// lot or a park): the woods give way.
+    pub fn cleared(&self) -> bool {
+        self.zone.is_some() || self.building.is_some() || self.parking || self.green
     }
 }
 
@@ -745,7 +754,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                     taken.add(q, 1, id);
                 }
                 taken.add(centroid(&poly), 1, id);
-                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, corner: 0 });
+                out.push(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, corner: 0 });
             }
         }
     }

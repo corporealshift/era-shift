@@ -214,6 +214,15 @@ impl EraCity {
                     map.town.fire_unlocked = true;
                     map.town.college_unlocked = true;
                     let at = [n[0] + OX as f32, n[1] + OY as f32];
+                    // A historic district: the plots within 4.5 units painted in.
+                    if kind == era_world::services::Service::HistoricDistrict {
+                        map.year_set(map.year().max(era_world::civic::HISTORIC_YEAR));
+                        let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| era_world::geom::dist(map.plots[k].centre, at) <= 4.5).collect();
+                        let n = ks.into_iter().filter(|&k| map.paint_historic(k, true).is_ok()).count();
+                        (map.month, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
+                        godot_print!("[free] historic district at {at:?}: {n} plots");
+                        continue;
+                    }
                     let mut r = map.build_service(kind, at);
                     // A landmark of other years: built in one of its own.
                     for yr in [1920, 1950, 1960] {
@@ -259,6 +268,12 @@ impl EraCity {
                 later.retain(|&(y, kind, p)| {
                     if map.year() < y {
                         return true;
+                    }
+                    if kind == era_world::services::Service::HistoricDistrict {
+                        let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| era_world::geom::dist(map.plots[k].centre, p) <= 3.0).collect();
+                        let n = ks.into_iter().filter(|&k| map.paint_historic(k, true).is_ok()).count();
+                        godot_print!("[free] historic district in {}: {n} plots", map.year());
+                        return false;
                     }
                     let r = map.build_service(kind, p);
                     godot_print!("[free] {} in {}: {r:?}", kind.name(), map.year());

@@ -444,7 +444,6 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     rise.finished.clear();
     let mut seen = HashMap::with_capacity(rise.seen.len());
     let parks = park_layouts(g);
-    let districts = g.districts();
     for (k, p) in g.plots.iter().enumerate() {
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
             field(g, k, time, &mut out);
@@ -471,7 +470,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         // off the ground reach).
         let look = wear_look(p);
         // A historic district's old buildings are kept up: restored.
-        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept_in(g, k, &districts) { 4 } else { look };
+        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept(p) { 4 } else { look };
         inst.ground[3] += WEAR_STEP * look as f32;
         let y = inst.pos[1];
         let burn = p.st.burn;
@@ -842,6 +841,7 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
             _ => {}
         }
     }
+    historic_edges(&mut m, g);
     // The town line: posts and a rope along the edge of its land, and a
     // painted band just inside it, red-brown to read on grass and on snow.
     for [a, b] in g.town_line() {
@@ -875,6 +875,46 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
     m
 }
 
+/// A historic district's edge: a dashed plum line just inside its plots'
+/// sides and backs, where the next plot isn't in it (the street bounds it
+/// in front).
+fn historic_edges(m: &mut Mesh, g: &Game) {
+    let hist: Vec<&Plot> = g.plots.iter().filter(|p| p.historic).collect();
+    let painted = |q: P| hist.iter().any(|p| dist(p.centre, q) < 3.0 && era_world::plots::inside(&p.poly, q));
+    for p in &hist {
+        let c = centroid(&p.poly);
+        let n = p.poly.len();
+        for k in 0..n {
+            let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+            let front = |q: P| p.front.iter().any(|&f| dist(f, q) < 0.03);
+            if front(a) && front(b) {
+                continue;
+            }
+            let mid = lerp(a, b, 0.5);
+            let mut out = left(norm(sub(b, a)));
+            if dot(sub(c, mid), out) > 0.0 {
+                out = mul(out, -1.0);
+            }
+            if [0.06, 0.2].iter().any(|&d| painted(add(mid, mul(out, d)))) {
+                continue;
+            }
+            let (a, b) = (lerp(a, c, 0.03), lerp(b, c, 0.03));
+            let len = dist(a, b);
+            let dashes = (len / HISTORIC_DASH).round().max(1.0) as usize;
+            for d in 0..dashes {
+                let t0 = d as f32 / dashes as f32;
+                let t1 = t0 + 0.6 / dashes as f32;
+                edge(m, g, lerp(a, b, t0), lerp(a, b, t1), c, 0.05, HISTORIC_LINE);
+            }
+        }
+    }
+}
+
+/// The historic district's line: plum paint (apart from the zones' and
+/// the town line's colours), in dashes this long (with their gaps).
+pub const HISTORIC_LINE: Rgba = with([0.68, 0.22, 0.64, 1.0], mat::PAINT);
+const HISTORIC_DASH: f32 = 0.2;
+
 /// The posts, rope and band of the town line: a surveyor's red-brown,
 /// painted (snow doesn't settle on it, so it reads in winter too).
 const TOWN_LINE: Rgba = with([0.70, 0.27, 0.12, 1.0], mat::PAINT);
@@ -901,7 +941,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
     }
     for p in &g.plots {
         eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
-        eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0));
+        eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0) + 8 * p.historic as u64);
         eat(p.building.map(|b| b.kind as u64 * 16 + b.wide as u64).unwrap_or(99));
     }
     h
@@ -910,7 +950,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
 /// Where trees mayn't stand: on the ways and on zoned or built plots.
 pub fn clear_mask(g: &Game) -> era_world::ground::Field {
     let mut f = g.way_mask(0.12);
-    let polys = g.plots.iter().filter(|p| !p.bare()).map(|p| p.poly.as_slice()).chain(g.services.iter().map(|s| s.corners.as_slice()));
+    let polys = g.plots.iter().filter(|p| p.cleared()).map(|p| p.poly.as_slice()).chain(g.services.iter().map(|s| s.corners.as_slice()));
     for poly in polys {
         let (mut lo, mut hi) = (poly[0], poly[0]);
         for q in poly {

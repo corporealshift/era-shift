@@ -76,7 +76,7 @@ fn plot_key(p: &Plot) -> PlotKey {
 /// What the player made of a plot (its zone, building, parking), as
 /// opposed to its street number, which a fresh layout renumbers.
 fn plot_same(a: &Plot, b: &Plot) -> bool {
-    plot_key(a) == plot_key(b) && a.zone == b.zone && a.building == b.building && a.parking == b.parking && a.green == b.green && a.poly == b.poly
+    plot_key(a) == plot_key(b) && a.zone == b.zone && a.building == b.building && a.parking == b.parking && a.green == b.green && a.historic == b.historic && a.poly == b.poly
 }
 
 fn site_key(s: &Site) -> SiteKey {

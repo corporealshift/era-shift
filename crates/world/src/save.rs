@@ -51,6 +51,8 @@ impl Game {
         if g.town.power_from == 0.0 {
             g.town.power_from = g.year_f().max(crate::power::POWER_MATTERS);
         }
+        // Historic districts were markers once; now they're painted on.
+        g.historic_from_markers();
         g.redraw_ground();
         g.settle_looks();
         g.mark_corners();

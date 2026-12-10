@@ -162,6 +162,9 @@ pub struct Site {
     /// rates).
     #[serde(default)]
     pub private: bool,
+    /// The electric company's crew, kept on when the town bought it out.
+    #[serde(default)]
+    pub crew_kept: bool,
 }
 
 impl Service {
@@ -261,7 +264,7 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,

@@ -194,7 +194,8 @@ New design calls go back to Kyle as questions.
      town takes, so it always runs at full staff (Kyle, 10 Dec: "the
      company plant should bring its own staff if no locals take the
      jobs, or a warning should show to make it clear to the player why
-     the power isn't working"). A town plant below three quarters of its
+     the power isn't working"). If the town buys it out, the crew stays
+     on. A town plant below three quarters of its
      staff says so on its panel ("Short of staff ...: no one out of work
      lives within a commute of it") and in the news, once a year;
   7. wooden poles and wires along the streets that carry power, until

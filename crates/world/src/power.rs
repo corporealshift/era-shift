@@ -155,9 +155,9 @@ impl Site {
     /// Who works it: its staff from the town, and for the electric
     /// company's plant the crew it brings in for the jobs no one in the
     /// town takes (Kyle: "the company plant should bring its own staff if
-    /// no locals take the jobs").
+    /// no locals take the jobs"). The crew stays on if the town buys it.
     pub fn crew(&self) -> u16 {
-        if self.kind == Service::Power && self.private { self.staff.max(self.staff_needed()) } else { self.staff }
+        if self.kind == Service::Power && (self.private || self.crew_kept) { self.staff.max(self.staff_needed()) } else { self.staff }
     }
     /// How fully it's worked (0..1).
     pub fn staffing(&self) -> f32 {
@@ -223,6 +223,7 @@ impl Game {
         let cost = self.plan_buyout(k)?;
         self.money -= cost;
         self.services[k].private = false;
+        self.services[k].crew_kept = true;
         Ok(cost)
     }
 
@@ -411,8 +412,9 @@ impl Game {
         let s = &self.services[k];
         let kind = PLANTS[s.tech.min(WIND) as usize];
         let out = self.power.out.get(k).copied().unwrap_or(0.0);
-        let mut t = if s.private && s.staff < s.staff_needed() {
-            format!("{}: {} of its {} staff from the town and the rest brought in by the company, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
+        let mut t = if (s.private || s.crew_kept) && s.staff < s.staff_needed() {
+            let by = if s.private { "brought in by the company" } else { "the company's crew, kept on" };
+            format!("{}: {} of its {} staff from the town and the rest {by}, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
         } else {
             format!("{}: {}/{} staff, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
         };
@@ -689,9 +691,12 @@ mod tests {
         let own = both.services.len() - 1;
         assert!(both.power.load < PLANTS[0].capacity);
         assert!((both.power.out[own] - both.power.load).abs() < 1.0 && both.power.out[k] == 0.0, "{:?}", both.power.out);
+        // Bought out, it keeps the company's crew: the town needn't staff it.
+        g.services[k].staff = 0;
         g.buy_out(k).unwrap();
         assert!(g.plan_buyout(k).is_err());
         tick(&mut g);
         assert!(g.power.sales > 0.0 && g.power.costs > 0.0);
+        assert!(g.power.out[k] > 0.0 && g.plant_info(k).contains("kept on"), "{}", g.plant_info(k));
     }
 }

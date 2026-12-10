@@ -359,10 +359,19 @@ New design calls go back to Kyle as questions.
     town is 2% more appealing;
   - malls park true-size cars in their own lot (`GROUNDS_MALL_LOT`), and
     parked cars' glass no longer lights up at night.
-  - a county fairground, a stadium and a drive-in are levelled at their
-    street's height when built (`lay_field`, as airports; Kyle: "the
-    fair grounds need to level the terrain when they get placed so that
-    they make sense").
+  - a county fairground, a stadium and a drive-in are graded when built
+    (`Game::lay_pad`; Kyle: "the fair grounds need to level the terrain
+    when they get placed so that they make sense"). Each is level at its
+    street's height at the middle of its front, flat 0.3 past its sides
+    and back, with a bank no steeper than 0.3. Where the street climbs
+    past, a stone retaining wall runs along the front (Kyle's pick over
+    following the street's slope or refusing steep streets). The drawn
+    ground steps under it (`Game::grade_look`): where the pad is lower,
+    it is flat up to the street and the step drops away under the road;
+    where it is higher, the ground is held at the street's height under a
+    thick wall's grassed top. The models stand flat on the pad. The ways
+    mesh's key takes in services, so building one redraws the ground at
+    once.
   BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
   little better; mean end 1965, 2 reach 2021. The default runs are
   unchanged.

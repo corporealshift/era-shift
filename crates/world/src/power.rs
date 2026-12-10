@@ -211,8 +211,11 @@ impl Game {
         // stadium's pitch, a drive-in's rows (Kyle: "the fair grounds need
         // to level the terrain when they get placed so that they make
         // sense").
-        if matches!(site.kind, Service::Airport | Service::Airfield | Service::CountyFair | Service::Stadium | Service::DriveIn) {
+        if matches!(site.kind, Service::Airport | Service::Airfield) {
             self.lay_field(&site);
+        }
+        if crate::civic::graded(site.kind) {
+            self.lay_pad(&site);
         }
         if site.kind == Service::Airport {
             self.town.air_grant = false;

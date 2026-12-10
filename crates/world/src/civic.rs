@@ -34,6 +34,40 @@ pub const LANDMARKS: [Service; 12] = [
     Service::HistoricDistrict,
 ];
 
+/// Grading a landmark's open site (`Game::lay_pad`): flat this far past
+/// its sides and back, then a bank no steeper than PAD_SLOPE, between
+/// PAD_BANK's widths.
+const PAD_MARGIN: f32 = 0.3;
+const PAD_SLOPE: f32 = 0.3;
+const PAD_BANK: (f32, f32) = (0.8, 3.0);
+/// Its front (`Game::grade_look`): the street's height sampled this
+/// often along it; the ground drawn down to the pad this far under the
+/// road, or held at the street's height this far into the site (each a
+/// lattice cell's diagonal and a little: as far as one of the ground's
+/// triangles reaches); differences under PAD_EPS left alone.
+const PAD_SAMPLE: f32 = 0.125;
+const PAD_DIP: f32 = 0.36;
+pub const PAD_HOLD: f32 = 0.36;
+const PAD_EPS: f32 = 0.004;
+
+/// Landmarks laid on a graded pad, with a retaining wall along their
+/// front where the street climbs past them (`Game::lay_pad`).
+pub fn graded(kind: Service) -> bool {
+    matches!(kind, Service::CountyFair | Service::Stadium | Service::DriveIn)
+}
+
+/// A graded site's front (`Game::pad_front`).
+pub struct PadFront {
+    /// The pad's height.
+    pub pad: f32,
+    /// The way into the site from its front, and how deep it is.
+    pub inward: P,
+    pub depth: f32,
+    /// Points along the front edge (on the street's edge), each with the
+    /// street's height there.
+    pub pts: Vec<(P, f32)>,
+}
+
 /// The first year movie palaces are built.
 pub const MOVIE_YEAR: i32 = 1915;
 /// Newcomers a month-step a grand station brings while the railway is the
@@ -422,6 +456,142 @@ impl Game {
     }
 
     /// Whether plot k's building is kept as it was built (`HISTORIC_AGE`).
+    /// Grade a landmark's open site (a fairground, a stadium, a drive-in;
+    /// see `graded`): level at its street's height at the middle of its
+    /// front, flat a little past its sides and back, then eased back into
+    /// the ground over a bank as wide as the height it makes up needs.
+    /// Where the street climbs past it, a retaining wall along its front
+    /// takes up the difference (`pad_front`, `grade_look`). (Kyle: "the
+    /// fair grounds need to level the terrain when they get placed so
+    /// that they make sense"; retaining walls, his pick.)
+    pub(crate) fn lay_pad(&mut self, site: &crate::services::Site) {
+        let c = site.corners;
+        let along = sub(c[1], c[0]);
+        let wide = len(along).max(1e-3);
+        let e = mul(along, 1.0 / wide);
+        let y0 = self.map.height(lerp(c[0], c[1], 0.5));
+        let target = |_: P| y0;
+        // The poly pushed out at the sides and back (not into the street).
+        let back = mul(site.face, -PAD_MARGIN);
+        let (l, r) = (mul(e, -PAD_MARGIN), mul(e, PAD_MARGIN));
+        let poly = [add(c[0], l), add(c[1], r), add(add(c[2], r), back), add(add(c[3], l), back)];
+        let f = &self.map.ground.height;
+        let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+        // The bank: no steeper than PAD_SLOPE for the most it makes up.
+        let cell = |x: f32, n: usize| ((x / f.step).floor().max(0.0) as usize).min(n - 1);
+        let mut most = 0.0f32;
+        for j in cell(lo[1], f.ny)..=cell(hi[1] + f.step, f.ny) {
+            for i in cell(lo[0], f.nx)..=cell(hi[0] + f.step, f.nx) {
+                let p = f.pos(i, j);
+                if crate::ground::poly_distance(&poly, p) <= 0.0 {
+                    most = most.max((f.at(i, j) - target(p)).abs());
+                }
+            }
+        }
+        let bank = (most / PAD_SLOPE).clamp(PAD_BANK.0, PAD_BANK.1);
+        let i0 = ((lo[0] - bank) / f.step).floor().max(0.0) as usize;
+        let j0 = ((lo[1] - bank) / f.step).floor().max(0.0) as usize;
+        let i1 = (((hi[0] + bank) / f.step).ceil() as usize).min(f.nx - 1);
+        let j1 = (((hi[1] + bank) / f.step).ceil() as usize).min(f.ny - 1);
+        let mut set = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let p = f.pos(i, j);
+                let d = crate::ground::poly_distance(&poly, p);
+                if d >= bank || f.at(i, j) < crate::water::WATER_LEVEL || self.on_way(p, crate::game::VERGE) {
+                    continue;
+                }
+                let t = if d <= 0.0 { 1.0 } else { 1.0 - d / bank };
+                set.push((j * f.nx + i, target(p), t * t * (3.0 - 2.0 * t)));
+            }
+        }
+        let f = &mut self.map.ground.height;
+        for (k, y, t) in set {
+            f.v[k] = (f.v[k] + (y - f.v[k]) * t).max(crate::water::WATER_LEVEL + 0.01);
+        }
+    }
+
+    /// A graded site's front (see `lay_pad`): its pad's height, the way
+    /// into it, and points along its front edge with the street's height
+    /// at each. None for other services.
+    pub fn pad_front(&self, k: usize) -> Option<PadFront> {
+        let s = self.services.get(k)?;
+        if !graded(s.kind) {
+            return None;
+        }
+        let c = s.corners;
+        let pad = self.map.height(lerp(lerp(c[0], c[1], 0.5), lerp(c[3], c[2], 0.5), 0.5));
+        let n = ((dist(c[0], c[1]) / PAD_SAMPLE).ceil() as usize).max(1);
+        let pts = (0..=n)
+            .map(|i| {
+                let p = lerp(c[0], c[1], i as f32 / n as f32);
+                (p, self.street_y(p).unwrap_or(pad))
+            })
+            .collect();
+        Some(PadFront { pad, inward: mul(s.face, -1.0), depth: s.kind.depth(), pts })
+    }
+
+    /// The height of the road nearest p (within a unit), as it is drawn.
+    pub fn street_y(&self, p: P) -> Option<f32> {
+        let (s, _, q, _) = self.net.nearest_on(p, 1.0, |sg| sg.way.is_road())?;
+        let pr = self.net.profile(&self.map, s);
+        let mut best = (f32::MAX, None);
+        for w in pr.windows(2) {
+            let ab = sub(w[1].p, w[0].p);
+            let t = (dot(sub(q, w[0].p), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+            let d = dist(q, lerp(w[0].p, w[1].p, t));
+            if d < best.0 {
+                best = (d, Some(w[0].y + (w[1].y - w[0].y) * t));
+            }
+        }
+        best.1
+    }
+
+    /// The ground as drawn at graded sites' fronts, so it steps where
+    /// their retaining walls stand (the lattice can't step any sharper
+    /// than a cell, so the wall is drawn over the step): where the pad is
+    /// below the street, flat right up to the street, the step dropping
+    /// away under the road; where it is above, held at the street's height
+    /// for `PAD_HOLD` into the site, under the wall's top.
+    pub(crate) fn grade_look(&self, look: &mut crate::ground::Field) {
+        for k in 0..self.services.len() {
+            let Some(pf) = self.pad_front(k) else { continue };
+            let (a, b) = (pf.pts[0].0, pf.pts[pf.pts.len() - 1].0);
+            let wide = dist(a, b).max(1e-3);
+            let e = mul(sub(b, a), 1.0 / wide);
+            let street = |u: f32| {
+                let x = u.clamp(0.0, 1.0) * (pf.pts.len() - 1) as f32;
+                let i = (x.floor() as usize).min(pf.pts.len() - 2);
+                pf.pts[i].1 + (pf.pts[i + 1].1 - pf.pts[i].1) * (x - i as f32)
+            };
+            let out = mul(pf.inward, -PAD_DIP);
+            let back = mul(pf.inward, pf.depth);
+            let box_ = [add(a, out), add(b, out), add(b, back), add(a, back)];
+            let (lo, hi) = box_.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+            let (step, nx, ny) = (look.step, look.nx, look.ny);
+            let cell = |x: f32, n: usize| ((x / step).floor().max(0.0) as usize).min(n - 1);
+            for j in cell(lo[1], ny)..=cell(hi[1] + step, ny) {
+                for i in cell(lo[0], nx)..=cell(hi[0] + step, nx) {
+                    let p = look.pos(i, j);
+                    let u = dot(sub(p, a), e) / wide;
+                    let into = dot(sub(p, a), pf.inward);
+                    if !(0.0..=1.0).contains(&u) || into < -PAD_DIP || into > pf.depth {
+                        continue;
+                    }
+                    let hs = street(u);
+                    let y = if into >= 0.0 {
+                        if pf.pad > hs + PAD_EPS && into <= PAD_HOLD { hs } else { pf.pad }
+                    } else if pf.pad < hs - PAD_EPS {
+                        pf.pad.min(look.at(i, j))
+                    } else {
+                        continue;
+                    };
+                    look.set(i, j, y);
+                }
+            }
+        }
+    }
+
     pub fn kept_as_built(&self, k: usize) -> bool {
         kept_in(self, k, &self.districts())
     }
@@ -595,6 +765,63 @@ mod tests {
             assert!((g.map.height(mid) - g.map.height(front)).abs() < 0.02, "{kind:?}");
             assert!((g.map.ground.drawn().sample(mid) - g.map.height(mid)).abs() < 0.02, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_fairground_by_a_climbing_street_steps_at_its_retaining_wall() {
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        // The street climbs along x.
+        let f = &mut g.map.ground.height;
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                let x = f.pos(i, j)[0];
+                f.set(i, j, crate::water::SHORE + 0.08 * (x - 20.0).max(0.0));
+            }
+        }
+        g.net = Default::default();
+        g.plots.clear();
+        g.money = 1e6;
+        g.build_way(&straight([20.0, 20.0], [36.0, 20.0]), crate::net::Way::Street, false);
+        g.year_set(1900);
+        let k = g.services.len();
+        g.build_service(Service::CountyFair, [28.0, 21.5]).unwrap();
+        let pf = g.pad_front(k).unwrap();
+        let (first, last) = (pf.pts[0].1, pf.pts[pf.pts.len() - 1].1);
+        // The street is below the pad at one end and above it at the other.
+        assert!(first.min(last) < pf.pad - 0.08 && first.max(last) > pf.pad + 0.08, "{first} {} {last}", pf.pad);
+        let look = g.map.ground.drawn();
+        let (a, b) = (pf.pts[0].0, pf.pts[pf.pts.len() - 1].0);
+        let e = norm(sub(b, a));
+        let wide = dist(a, b);
+        let (mut back, mut by_high, mut by_low) = (Vec::new(), Vec::new(), Vec::new());
+        for j in 0..look.ny {
+            for i in 0..look.nx {
+                let p = look.pos(i, j);
+                let (u, into) = (dot(sub(p, a), e) / wide, dot(sub(p, a), pf.inward));
+                if !(0.1..=0.9).contains(&u) || !(0.0..=pf.depth).contains(&into) {
+                    continue;
+                }
+                let h = look.at(i, j);
+                let street = first + (last - first) * u;
+                if into >= 0.8 {
+                    back.push(h);
+                } else if into <= 0.3 && street > pf.pad + 0.04 {
+                    by_high.push(h);
+                } else if into <= 0.3 && street < pf.pad - 0.04 {
+                    by_low.push((h, street));
+                }
+            }
+        }
+        assert!(!back.is_empty() && !by_high.is_empty() && !by_low.is_empty());
+        // Past its wall the site is drawn flat at the pad; where the street
+        // is the higher, flat right up to it (no ramp down from the
+        // street); where the pad is, held at the street's height under the
+        // wall's top.
+        assert!(back.iter().all(|h| (h - pf.pad).abs() < 0.005), "{back:?}");
+        assert!(by_high.iter().all(|h| (h - pf.pad).abs() < 0.005), "{by_high:?}");
+        assert!(by_low.iter().all(|(h, s)| (h - s).abs() < 0.02), "{by_low:?}");
     }
 
     #[test]

@@ -478,6 +478,7 @@ impl Game {
                 look.v[k] += (y - look.v[k]) * bank_pull(e);
             }
         }
+        self.grade_look(&mut look);
         self.map.ground.look = crate::ground::Look(Some(look));
     }
 

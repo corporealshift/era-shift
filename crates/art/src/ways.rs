@@ -200,6 +200,11 @@ pub fn ways(g: &Game) -> Mesh {
     for l in &g.utilities.levees {
         levee(&mut m, g, l[0], l[1]);
     }
+    for k in 0..g.services.len() {
+        if let Some(pf) = g.pad_front(k) {
+            retaining_wall(&mut m, &pf);
+        }
+    }
     for j in &js {
         let y = draw_y(net.node_y(&g.map, j.node));
         match j.mouths.len() {
@@ -236,6 +241,67 @@ fn levee(m: &mut Mesh, g: &Game, a: P, b: P) {
         m.quad_out(q[0], q[1], q[2], q[3], LEVEE, at(s0.p, s0.y - 1.0));
         let q = side(-0.32, -0.08, -0.02, 0.14);
         m.quad_out(q[0], q[1], q[2], q[3], LEVEE, at(s0.p, s0.y - 1.0));
+    }
+}
+
+/// A graded landmark's retaining wall along its front (see
+/// `Game::pad_front`, `Game::grade_look`). Where its pad is below the
+/// street, a thin wall from the pad up to the street, with a coping;
+/// where above, a thicker one from the street up to the pad, grassed on
+/// top over the ground held under it. Where they meet, only the coping.
+fn retaining_wall(m: &mut Mesh, pf: &era_world::civic::PadFront) {
+    const THIN: f32 = 0.05;
+    const THICK: f32 = era_world::civic::PAD_HOLD + 0.38;
+    const FOOT: f32 = 0.04;
+    const COPE: f32 = 0.018;
+    const LIP: f32 = 0.06;
+    let face = with([0.58, 0.56, 0.51, 1.0], mat::STONE);
+    let coping = with([0.70, 0.68, 0.63, 1.0], mat::STONE);
+    // Each point: where it stands, its top, its foot, how thick it is,
+    // and whether the pad is the higher side.
+    let secs: Vec<(P, f32, f32, f32, bool)> = pf
+        .pts
+        .iter()
+        .map(|&(p, hs)| {
+            let up = pf.pad > hs;
+            let (top, low) = if up { (pf.pad, hs) } else { (hs, pf.pad) };
+            (p, draw_y(top), draw_y(low) - FOOT, if up { THICK } else { THIN }, up)
+        })
+        .collect();
+    let i = pf.inward;
+    let inn = |p: P, d: f32| add(p, mul(i, d));
+    for w in secs.windows(2) {
+        let ((p0, t0, f0, k0, u0), (p1, t1, f1, k1, u1)) = (w[0], w[1]);
+        let mid = at(inn(lerp(p0, p1, 0.5), 0.5 * (k0 + k1) * 0.5), 0.25 * (t0 + t1 + f0 + f1));
+        let (q0, q1) = (inn(p0, k0), inn(p1, k1));
+        // The face to the street, and the one to the site (where the pad
+        // and the street cross, there is next to nothing to hold: only
+        // the coping, below).
+        if u0 == u1 {
+            m.quad_out(at(p0, f0), at(p1, f1), at(p1, t1), at(p0, t0), face, mid);
+            m.quad_out(at(q0, f0), at(q1, f1), at(q1, t1), at(q0, t0), face, mid);
+        }
+        // A coping along the drop: at the street's edge where the pad is
+        // the higher side, at the site's where the street is.
+        let (c0, c1) = (if u0 { 0.0 } else { k0 - LIP }, if u1 { 0.0 } else { k1 - LIP });
+        let (a0, a1, b0, b1) = (inn(p0, c0), inn(p1, c1), inn(p0, c0 + LIP), inn(p1, c1 + LIP));
+        let (y0, y1) = (t0 + COPE, t1 + COPE);
+        m.quad_out(at(a0, y0), at(a1, y1), at(b1, y1), at(b0, y0), coping, at(lerp(a0, b1, 0.5), y0 - 1.0));
+        for (e0, e1) in [(a0, a1), (b0, b1)] {
+            m.quad_out(at(e0, t0), at(e1, t1), at(e1, y1), at(e0, y0), coping, at(lerp(a0, b1, 0.5), 0.5 * (t0 + t1)));
+        }
+        // The rest of a thick wall's top, grassed over the pad's edge.
+        if u0 && u1 {
+            let (r0, r1) = (inn(p0, LIP), inn(p1, LIP));
+            let grass = with([0.40, 0.55, 0.28, 1.0], mat::GRASS);
+            m.quad_out(at(r0, t0 + 0.003), at(r1, t1 + 0.003), at(q1, t1 + 0.003), at(q0, t0 + 0.003), grass, at(lerp(r0, q1, 0.5), t0 - 1.0));
+        }
+    }
+    // Its ends.
+    for &(p, t, f, k, _) in [secs[0], secs[secs.len() - 1]].iter() {
+        let q = inn(p, k);
+        let side = if dist(p, secs[0].0) < 1e-4 { sub(secs[0].0, secs[1].0) } else { sub(secs[secs.len() - 1].0, secs[secs.len() - 2].0) };
+        m.quad_out(at(p, f), at(q, f), at(q, t + COPE), at(p, t + COPE), face, at(sub(lerp(p, q, 0.5), side), 0.5 * (t + f)));
     }
 }
 
@@ -736,6 +802,13 @@ pub fn key(g: &Game) -> u64 {
     for s in &g.net.segs {
         mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50));
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
+    }
+    // Services: building one can grade the ground (an airport's field, a
+    // fairground's pad and its retaining wall), so the ground and ways
+    // are looked at again.
+    mixk(g.services.len() as u64);
+    for s in &g.services {
+        mixk(s.kind as u64 ^ ((s.corners[0][0].to_bits() as u64) << 16) ^ ((s.corners[0][1].to_bits() as u64) << 40));
     }
     h
 }

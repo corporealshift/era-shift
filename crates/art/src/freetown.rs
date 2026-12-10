@@ -71,6 +71,20 @@ pub fn stand(inst: &mut Instance, g: &Game, foot: &[P]) {
     inst.ground = [gx, gz, h0, HUG];
 }
 
+/// Stand a service's model: a graded landmark flat on its pad (the
+/// ground at its front is drawn stepped, under its retaining wall: see
+/// `Game::grade_look`), anything else on the ground under `foot`.
+fn stand_service(inst: &mut Instance, g: &Game, s: &era_world::services::Site, foot: &[P]) {
+    if era_world::civic::graded(s.kind) {
+        let c = s.centre();
+        let h = ground_y(&g.map, c[0], c[1]);
+        inst.pos[1] = h;
+        inst.ground = [0.0, 0.0, h, HUG];
+    } else {
+        stand(inst, g, foot);
+    }
+}
+
 /// Lay a lawn, lot or yard (and what stands on it) on the ground under
 /// its outline.
 pub fn lay(inst: &mut Instance, g: &Game, foot: &[P]) {
@@ -700,7 +714,7 @@ fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
     use era_world::services::Service;
     let c = s.centre();
     let mut inst = Instance::new(Model::WaterTower, [c[0], 0.0, c[1]], s.yaw());
-    stand(&mut inst, g, &s.corners);
+    stand_service(&mut inst, g, s, &s.corners);
     let yaw = s.yaw();
     let at = |p: [f32; 3]| add3(inst.pos, rot_y(p, yaw));
     let paint = [0.16, 0.20, 0.34, 1.0];
@@ -992,7 +1006,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
             // back is out over the bank, as a port's is).
             let [f0, f1, b1, b0] = s.corners;
             let foot = if s.kind == Service::Lighthouse { vec![f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)] } else { s.corners.to_vec() };
-            stand(&mut mi, g, &foot);
+            stand_service(&mut mi, g, s, &foot);
             if m == Model::Fairground && g.offers.fair_until.is_none() {
                 mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
             }

@@ -63,8 +63,10 @@ plays the tutorial through and checks each step comes up (with
 
 `-- --play-video` plays a game from scratch as a careful player would (the
 menu, streets drawn one at a time, a depot, zoning by what the town wants,
-services as it grows, fourteen years at speed) and quits; record it with
-`godot --path godot --write-movie out.avi --fixed-fps 30 -- --play-video`.
+services as it grows, a power plant and a park, thirty-five years at
+speed) and quits; record it with
+`godot --path godot --resolution 1280x768 --write-movie out.avi --fixed-fps 30 -- --play-video`
+(at 960x576 its clicks miss the streets: scale the video down afterwards).
 
 Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--overlay N`, `--reports N`, `--hour H` or `--night`, `--month M`,

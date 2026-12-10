@@ -1,8 +1,10 @@
 //! `--play-video`: a scripted game from scratch, paced to be watched and
-//! recorded (run under Godot's movie maker: `--write-movie out.avi
-//! --fixed-fps 30`). The menu, a new town on valley 1, streets drawn one by
-//! one, a depot, a few services, zoning, then a dozen years of growth while
-//! the camera circles, and quit.
+//! recorded (run under Godot's movie maker: `--resolution 1280x768
+//! --write-movie out.avi --fixed-fps 30`; at 960x576 its clicks miss the
+//! streets). The menu, a new town on valley 1, streets drawn one by
+//! one, a depot, a few services, zoning, then thirty-five years of growth
+//! (a power plant by the mills once plants come, a park among the homes,
+//! streets as the plots run out) while the camera circles, and quit.
 
 use super::*;
 use era_world::geom::straight;
@@ -11,7 +13,8 @@ use era_world::plots::Zone;
 use era_world::services::Service;
 
 /// The streets, in valley coordinates (from OX, OY), in the order drawn:
-/// the first five at the start, then new blocks south of the main street.
+/// the first five at the start, then new blocks south of the main street,
+/// then east and north (any the ground won't take are passed over).
 const STREETS: &[[f32; 4]] = &[
     [14.5, 40.4, 46.0, 40.4],
     [22.0, 28.0, 22.0, 40.4],
@@ -22,11 +25,32 @@ const STREETS: &[[f32; 4]] = &[
     [34.0, 40.4, 34.0, 46.0],
     [46.0, 40.4, 46.0, 46.0],
     [22.0, 46.0, 46.0, 46.0],
+    [22.0, 28.0, 46.0, 28.0],
+    [46.0, 34.0, 58.0, 34.0],
+    [46.0, 40.4, 58.0, 40.4],
+    [58.0, 28.0, 58.0, 46.0],
+    [46.0, 46.0, 58.0, 46.0],
+    [22.0, 22.0, 46.0, 22.0],
+    [22.0, 22.0, 22.0, 28.0],
+    [34.0, 22.0, 34.0, 28.0],
+    [46.0, 22.0, 46.0, 28.0],
+    [22.0, 46.0, 22.0, 52.0],
+    [34.0, 46.0, 34.0, 52.0],
+    [22.0, 52.0, 46.0, 52.0],
 ];
 const FIRST_STREETS: usize = 5;
 
 /// Services as the town grows: (kind, people first needed, money in hand).
-const SERVICES: [(Service, u32, f64); 3] = [(Service::Police, 250, 4000.0), (Service::School, 400, 5000.0), (Service::Fire, 600, 6000.0)];
+/// The power plant waits for plants to come (1895) and goes by the mills;
+/// the park goes among the homes.
+const SERVICES: [(Service, u32, f64); 6] = [
+    (Service::Police, 250, 4000.0),
+    (Service::Power, 300, 5000.0),
+    (Service::School, 400, 5000.0),
+    (Service::Park, 500, 3000.0),
+    (Service::Fire, 600, 6000.0),
+    (Service::Power, 1400, 7000.0),
+];
 
 /// The middle of the town, and where the shops go (valley coordinates).
 const MID: P = [30.0, 34.0];
@@ -59,11 +83,13 @@ pub(crate) struct Video {
     last_street: u32,
     /// A service clicked in: what, where, and how many stood before.
     pending: Option<(Service, P, usize)>,
+    /// The network's size when a street began.
+    segs_before: usize,
 }
 
 impl Video {
     pub fn new() -> Video {
-        Video { acts: Vec::new(), t: 0, frame: 0, planned: false, next_street: FIRST_STREETS, services: 0, last_street: 0, pending: None }
+        Video { acts: Vec::new(), t: 0, frame: 0, planned: false, next_street: FIRST_STREETS, services: 0, last_street: 0, pending: None, segs_before: 0 }
     }
 }
 
@@ -115,7 +141,7 @@ impl EraCity {
         let shops: Vec<usize> = open_plots(&g, v(MAIN)).into_iter().filter(|k| !mills.contains(k)).take(3).collect();
         let homes: Vec<usize> = open_plots(&g, v([24.0, 30.0])).into_iter().filter(|k| !mills.contains(k) && !shops.contains(k)).take(14).collect();
         acts.extend([Act::Key(Key::KEY_9), Act::Zone(Zone::Ind, mills), Act::Key(Key::KEY_8), Act::Zone(Zone::Com, shops), Act::Key(Key::KEY_7), Act::Zone(Zone::Res, homes)]);
-        acts.extend([Act::Wait(30), Act::Key(Key::SPACE), Act::Grow(12 * 14 + 6), Act::Wait(90), Act::Quit]);
+        acts.extend([Act::Wait(30), Act::Key(Key::SPACE), Act::Grow(12 * 35 + 6), Act::Wait(90), Act::Quit]);
         godot_print!("[play-video] start: {} streets, money left ${:.0}", acts.iter().filter(|a| matches!(a, Act::Street(..))).count(), g.money);
         if let Some(vd) = self.video.as_mut() {
             vd.acts = acts;
@@ -130,8 +156,13 @@ impl EraCity {
         let st = g.town.stats.clone();
         let mut out = Vec::new();
         if let Some(&(s, pop, cash)) = SERVICES.get(vd.services) {
+            let near = match s {
+                Service::Power => depot_of(g),
+                Service::Park => v([24.0, 30.0]),
+                _ => v(MID),
+            };
             if st.pop >= pop && g.money >= cash {
-                if let Some(p) = service_spot(g, s, v(MID)) {
+                if let Some(p) = service_spot(g, s, near) {
                     vd.services += 1;
                     out.push(Act::Service(s, p));
                     out.push(Act::Key(Key::KEY_7));
@@ -199,12 +230,12 @@ impl EraCity {
         }
         // The camera: over the town, circling slowly once time runs.
         let growing = self.free.as_ref().is_some_and(|g| g.month > 0);
-        let centre = [31.0 + OX, 37.0 + OY];
+        let centre = [34.0 + OX, 37.0 + OY];
         let y = self.free.as_ref().map(|g| era_art::freeworld::surface_y(&g.map, centre[0], centre[1])).unwrap_or(0.0);
         self.target = Vector3::new(centre[0], y, centre[1]);
         if growing {
             self.yaw += 0.0025;
-            self.dist = (self.dist - 0.01).max(40.0);
+            self.dist = (self.dist - 0.01).max(46.0);
             self.pitch = (self.pitch - 0.0005).max(0.75);
         } else {
             (self.yaw, self.pitch, self.dist) = (0.25, 0.95, 50.0);
@@ -223,6 +254,7 @@ impl EraCity {
             Act::Street(a, b) => {
                 const N: u32 = 22;
                 if t == 0 {
+                    v.segs_before = self.free.as_ref().map(|g| g.net.segs.len()).unwrap_or(0);
                     self.free_click(*a, false);
                 } else if t <= N {
                     let f = t as f32 / N as f32;
@@ -233,10 +265,21 @@ impl EraCity {
                     self.push(m.upcast());
                 } else if t == N + 4 {
                     self.free_click(*b, false);
-                } else if t == N + 8 {
+                } else if t == N + 8 && !self.free_pts.is_empty() {
                     // Done with this street: Esc ends the run, as a player
-                    // would, so the next starts afresh.
+                    // would, so the next starts afresh (unless it ended by
+                    // itself on a road: then Esc would open the menu).
                     self.push_key(Key::ESCAPE);
+                } else if t == N + 12 {
+                    // The circling camera can put an end under the
+                    // toolbar or off the screen, and the clicks miss: then
+                    // lay it as the clicks meant.
+                    if let Some(g) = self.free.as_mut()
+                        && g.net.segs.len() == v.segs_before
+                    {
+                        let r = g.build_way(&straight(*a, *b), Way::Street, false);
+                        godot_print!("[play-video] street {a:?} to {b:?} laid directly: {:?}", r.problem);
+                    }
                 }
                 t >= N + 14
             }

@@ -1,5 +1,5 @@
 //! Laying out a town from the command line, for screenshots and tests:
-//! --ways, --zone, --zone-area, --parking, --parks, --lay-sewers, --lay-levees,
+//! --ways, --zone, --zone-area, --parking, --parks, --plants, --lay-sewers, --lay-levees,
 //! --trams, --services, --grow (with --keep-up, --later, --accept-offers),
 //! --river-flood, --ignite, --burnout, --save-free, --month, --own-all,
 //! --year. Coordinates are in valley units (from OX, OY).
@@ -110,6 +110,38 @@ impl EraCity {
                 }
             }
             godot_print!("[free] laid {laid} park plots");
+        }
+        // --plants "kind,x,z;...": power plants of each kind (0 coal ..
+        // 5 wind and solar) beside the road at each point, staffed, the
+        // grid worked out.
+        if let Some(spec) = arg("--plants") {
+            let mut laid = 0;
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 3 {
+                    let kind = n[0] as u8;
+                    let (y, money) = (map.month, map.money);
+                    map.month = map.month.max(((era_world::power::PLANTS[kind as usize].year - 1885) * 12) as u32);
+                    map.money = 1e9;
+                    // The nearest spot it can go to the point given.
+                    let c = [n[1] + OX as f32, n[2] + OY as f32];
+                    let near = (0..40).flat_map(|r| (0..(r * 3).max(1)).map(move |a| (r, a))).map(|(r, a)| {
+                        let t = a as f32 / (r * 3).max(1) as f32 * std::f32::consts::TAU;
+                        [c[0] + 0.4 * r as f32 * t.cos(), c[1] + 0.4 * r as f32 * t.sin()]
+                    });
+                    let at = near.into_iter().find(|&p| era_world::services::place_as(&map, era_world::services::Service::Power, kind, p).is_ok());
+                    match at.map(|p| (p, map.build_plant(kind, p))) {
+                        Some((p, Ok(_))) => {
+                            laid += 1;
+                            godot_print!("[free] plant {kind} at {:.1},{:.1}", p[0] - OX as f32, p[1] - OY as f32);
+                        }
+                        Some((_, Err(why))) => godot_print!("[free] plant {part}: {why}"),
+                        None => godot_print!("[free] plant {part}: nowhere near"),
+                    }
+                    (map.month, map.money) = (y, money);
+                }
+            }
+            godot_print!("[free] laid {laid} power plants");
         }
         // --lay-sewers "x,z;..": sewers under the road at each point;
         // --lay-levees "x0,z0,x1,z1;..": levees.
@@ -251,6 +283,13 @@ impl EraCity {
                     godot_print!("[free] alight at {n:?}: {:?}", map.plots[k].building.map(|b| b.kind));
                 }
             }
+        }
+        // The plants staffed and the grid worked out, for the picture.
+        if arg("--plants").is_some() {
+            for s in map.services.iter_mut().filter(|s| s.kind == era_world::services::Service::Power) {
+                s.staff = s.staff_needed();
+            }
+            map.refresh_power();
         }
         if let Some(path) = arg("--save-free") {
             match std::fs::write(&path, map.encode()) {

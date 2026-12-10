@@ -52,6 +52,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::SewageWorks => "Sewage",
                 Service::GrainElevator => "Elevator",
                 Service::Mall => "Mall",
+                Service::Power => "Power",
                 s => s.name().trim_end_matches(" station"),
             };
             let key = service_key(s).map(|k| k.1).unwrap_or("");
@@ -59,6 +60,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
                 Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
                 Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
+                Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
                 _ => "click beside a road",
             };
             (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}. On one of its own kind, bring it up to date", s.name()))
@@ -104,6 +106,7 @@ pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
         Service::SewageWorks => (Key::APOSTROPHE, "'"),
         Service::GrainElevator => (Key::SLASH, "/"),
         Service::Mall => (Key::S, "S"),
+        Service::Power => (Key::E, "E"),
         _ => return None,
     })
 }
@@ -145,6 +148,7 @@ fn icon_of(act: FreeAct) -> usize {
             Service::SewageWorks => SEWAGE_WORKS,
             Service::GrainElevator => GRAIN_ELEVATOR,
             Service::Mall | Service::TownCentre => MALL,
+            Service::Power => POWER,
             // Landmarks come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },
@@ -444,6 +448,7 @@ impl EraCity {
             self.free_parking = act == FreeAct::Parking;
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };
+            self.free_plant = None;
             if let FreeAct::Way(w) = act {
                 self.free_way = w;
             }
@@ -527,6 +532,15 @@ impl EraCity {
 
     /// The money and file keys; the rest go on to `key`.
     /// Say which overlay is showing.
+    /// The kind of plant the Power tool builds now.
+    pub(crate) fn plant_kind(&self) -> u8 {
+        let Some(g) = self.free.as_ref() else { return 0 };
+        match self.free_plant {
+            Some(k) if g.plant_kinds().contains(&k) => k,
+            _ => g.plant_now(),
+        }
+    }
+
     pub(crate) fn say_overlay(&mut self) {
         let msg = match Overlay::LIST.iter().find(|o| o.0 == self.free_overlay) {
             Some(o) if o.1 != ' ' => format!("Overlay: {} (Alt+{}): {}", o.2, o.1, self.free_overlay.legend()),

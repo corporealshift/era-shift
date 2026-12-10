@@ -55,7 +55,7 @@ impl Game {
     /// Jobs at service k this year (a mall sheds them as it fades).
     pub fn site_jobs(&self, k: usize) -> u16 {
         let s = self.services[k].kind;
-        if s == Service::Mall { (s.staff() as f32 * self.mall_pull()).round() as u16 } else { s.staff() }
+        if s == Service::Mall { (s.staff() as f32 * self.mall_pull()).round() as u16 } else { self.services[k].staff_needed() }
     }
 
     /// What the malls and town centres lease for a month.

@@ -9,6 +9,7 @@ pub mod hazards;
 pub mod mapgen;
 pub mod net;
 pub mod plots;
+pub mod power;
 pub mod farms;
 pub mod finance;
 pub mod records;

@@ -29,6 +29,7 @@ pub fn plot_value(g: &Game, k: usize, o: Overlay) -> Option<f32> {
         Overlay::Health => z(t.health),
         Overlay::Parks => z(t.park.min(1.0)),
         Overlay::Sewage => b.map(|_| if t.sewered { 1.0 } else { 0.0 }),
+        Overlay::Power => z(t.power.min(1.0)),
         Overlay::LandValue => z(t.land_value.clamp(0.0, 1.0)),
         Overlay::Water => z(0.2 + 0.8 * t.water.min(1.0) * t.water_q - if t.fouled > 0 { 0.2 } else { 0.0 }),
         Overlay::FireDanger => b.map(|_| 1.0 - (g.fire_risk(k) * (1.0 - 0.9 * t.fire) * 25.0).min(1.0)),

@@ -35,6 +35,8 @@ struct Player {
     last: Option<(P, P)>,
     lots: u32,
     widened: u32,
+    /// The year the last power plant went up.
+    plant_year: i32,
 }
 
 fn corner(pl: &Player, i: i32, j: i32) -> P {
@@ -88,6 +90,31 @@ fn green(g: &mut Game, p: P) -> Option<f64> {
         .collect();
     ks.sort_by(|&a, &b| d2(g.plots[a].centre, p).total_cmp(&d2(g.plots[b].centre, p)));
     ks.into_iter().take(80).find_map(|k| g.make_green(k).ok())
+}
+
+/// A power plant of this kind on the free plot nearest p that takes it,
+/// away from homes where it can be (for the smoke), keeping `reserve`.
+fn plant(g: &mut Game, kind: u8, p: P, reserve: f64) -> Option<f64> {
+    let homes = |g: &Game, c: P| g.plots.iter().filter(|q| q.building.is_some_and(|b| b.kind.zone() == Zone::Res) && d2(q.centre, c) < 25.0).count();
+    // Out of the middle (4 to 16 units) where fewest live, else anywhere.
+    let mut ks: Vec<(bool, usize, f32, usize)> = (0..g.plots.len())
+        .filter(|&k| g.plots[k].building.is_none() && g.owns(g.plots[k].centre))
+        .map(|k| {
+            let d = d2(g.plots[k].centre, p);
+            (!(16.0..256.0).contains(&d), homes(g, g.plots[k].centre), d, k)
+        })
+        .collect();
+    ks.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
+    for (_, _, _, k) in ks.into_iter().take(250) {
+        let c = g.plots[k].centre;
+        if let Ok((_, cost)) = services::place_as(g, Service::Power, kind, c) {
+            if cost + reserve > g.money {
+                return None;
+            }
+            return g.build_plant(kind, c).ok();
+        }
+    }
+    None
 }
 
 impl Player {
@@ -203,6 +230,10 @@ struct Year {
     desir: f32,
     low: f32,
     moves: (u32, u32),
+    power: f32,
+    /// Power's money over the year: sales less the plants' costs, and
+    /// what was spent building plants.
+    pnet: f64,
     events: String,
 }
 
@@ -212,9 +243,10 @@ fn balance_1885_to_2020() {
     let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut g = Game::new(seed);
     let origin = *g.map.road.last().unwrap();
-    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0 };
+    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0 };
     let mut years: Vec<Year> = Vec::new();
     let mut nets: Vec<f64> = Vec::new();
+    let mut pnet = 0.0f64;
     let t0 = std::time::Instant::now();
     let trace = std::env::var("BALANCE_TRACE").is_ok();
     // The first streets before the clock starts.
@@ -271,6 +303,51 @@ fn balance_1885_to_2020() {
                     if let Some(c) = if s == Service::Park { green(&mut g, mid) } else { place(&mut g, s, mid) } {
                         pl.events.push(format!("{} ${c:.0}", s.name()));
                     }
+                }
+            }
+            // Power: a plant before going without it matters, another when
+            // the grid runs short or buildings are left dark.
+            if year >= 1897 && g.service_locked(Service::Power).is_none() {
+                let plants = g.services.iter().filter(|x| x.kind == Service::Power).count();
+                let short = g.power.capacity > 0.0 && g.power.load > 0.9 * g.power.capacity;
+                let dark: Vec<P> = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.occ > 0) && p.st.power < 0.5).map(|p| p.centre).collect();
+                let lit = plants > 0 && g.power_share() >= 0.6;
+                // Wait for the last plant to be working, one a year at most.
+                let working = g.services.iter().filter(|x| x.kind == Service::Power).all(|x| 2 * x.staff >= x.staff_needed());
+                if (plants == 0 || short || !lit) && working && year > pl.plant_year {
+                    // The biggest knot of dark buildings.
+                    let at = if !short && !dark.is_empty() && plants > 0 {
+                        *dark.iter().max_by_key(|&&p| dark.iter().filter(|&&q| d2(p, q) < 36.0).count()).unwrap()
+                    } else {
+                        mid
+                    };
+                    let kind = g.plant_now();
+                    if let Some(c) = plant(&mut g, kind, at, 1000.0 + RESERVE) {
+                        pl.plant_year = year;
+                        pl.events.push(format!("{} plant ${c:.0}", era_world::power::PLANTS[kind as usize].short));
+                    }
+                }
+            }
+            // The electric company bought out once the town can well afford it.
+            if year >= 1905 {
+                if let Some(k) = (0..g.services.len()).find(|&k| g.services[k].private) {
+                    if g.plan_buyout(k).is_ok_and(|c| c + 5000.0 + RESERVE < g.money) {
+                        if let Ok(c) = g.buy_out(k) {
+                            pl.events.push(format!("bought out the electric company ${c:.0}"));
+                        }
+                    }
+                }
+            }
+            // A plant left idle by bigger ones comes down (once the lines
+            // carry across the town).
+            if year >= 1925 && year > pl.plant_year {
+                let ps: Vec<usize> = (0..g.services.len()).filter(|&k| g.services[k].kind == Service::Power && !g.services[k].private).collect();
+                let cap = |k: usize| era_world::power::PLANTS[g.services[k].tech as usize].capacity;
+                if let Some(&k) = ps.iter().filter(|&&k| g.power.capacity - cap(k) >= 1.3 * g.power.load && g.power.out.get(k).copied().unwrap_or(0.0) < 0.5 * cap(k)).min_by(|&&a, &&b| cap(a).total_cmp(&cap(b))) {
+                    let c = g.services[k].centre();
+                    g.bulldoze_at(c);
+                    pl.plant_year = year;
+                    pl.events.push("plant pulled down".into());
                 }
             }
             // Sewers under the streets once there's piped water.
@@ -478,6 +555,8 @@ fn balance_1885_to_2020() {
                     occ(true) / occ(false).max(1.0)
                 },
                 moves: (st.arrivals, st.departures),
+                power: g.power_share(),
+                pnet: std::mem::take(&mut pnet),
                 events: std::mem::take(&mut pl.events).join("; "),
             };
             years.push(y);
@@ -488,17 +567,18 @@ fn balance_1885_to_2020() {
         let before = g.money;
         let (logn, nb) = (g.log.len(), g.plots.iter().filter(|p| p.building.is_some()).count());
         let st = g.month_tick();
+        pnet += g.power_net();
         nets.push(g.money - before);
         let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
         if trace {
             println!("  {} m{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.month % 12, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet");
     for y in &years {
         println!(
-            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3}  {}",
-            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.events
+            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0}  {}",
+            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.events
         );
     }
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.month, t0.elapsed().as_secs_f32(), g.credit.collapsed);

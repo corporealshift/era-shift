@@ -19,6 +19,8 @@ pub enum OfferKind {
     Asylum,
     Highway,
     PublicWorks,
+    /// An electric company builds and runs a coal plant, keeping the rates.
+    PowerFranchise,
 }
 
 /// An offer on the table: what, where (a landmark's site, or the
@@ -57,7 +59,7 @@ pub const RELIEF_STAKE: f64 = 1500.0;
 pub const FRANCHISE_TRACK: f32 = 40.0;
 
 impl OfferKind {
-    pub const ALL: [OfferKind; 7] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks];
+    pub const ALL: [OfferKind; 8] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks, OfferKind::PowerFranchise];
 
     pub fn landmark(self) -> Option<Service> {
         match self {
@@ -78,6 +80,7 @@ impl OfferKind {
             OfferKind::Asylum => "The state is looking for an asylum site",
             OfferKind::Highway => "The state will build a highway through town",
             OfferKind::PublicWorks => "Washington offers public-works relief",
+            OfferKind::PowerFranchise => "An electric company seeks a franchise",
         }
     }
 
@@ -108,6 +111,10 @@ impl OfferKind {
             OfferKind::PublicWorks => (
                 "For three years federal money employs up to 150 of the town's jobless and pays the town $150 a month.",
                 "The town must put up $1,500 now, and when the programme ends the jobs go with it.",
+            ),
+            OfferKind::PowerFranchise => (
+                "The company builds a coal-fired power station and runs it: electric light for every building its lines reach, at no cost to the town.",
+                "It keeps the rates and builds nothing more as the town grows; more power is up to the town. Buying it out costs 60% of a new plant.",
             ),
         }
     }
@@ -184,6 +191,14 @@ impl Game {
             OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => site(nearest(self.landmark_sites(Service::Fairground).into_iter().filter(|s| self.homes_near(s.centre(), 4.5) >= 2).collect(), false)),
             OfferKind::Highway if y >= 1922 && era::car_share(self.year_f()) >= 0.35 => self.highway_line(centre).map(|l| (None, Some(l))),
             OfferKind::PublicWorks if y >= 1933 && pop > 0 && self.jobless_share() >= 0.12 => Some((None, None)),
+            OfferKind::PowerFranchise if (crate::power::POWER_YEAR..1915).contains(&y) && pop >= 400 && !self.services.iter().any(|s| s.kind == Service::Power) => {
+                // The company pays for it: any site the town could build on.
+                let mut rich = self.clone();
+                rich.money = 1e12;
+                // Out of town, where its smoke troubles few.
+                let sites = rich.landmark_sites(Service::Power).into_iter().filter(|s| self.homes_near(s.centre(), 4.0) <= 2).collect();
+                site(nearest(sites, false))
+            }
             _ => None,
         }
     }
@@ -301,6 +316,13 @@ impl Game {
                 self.town.housing_demand += Service::RailYard.staff() as f32;
             }
             OfferKind::Asylum => place(self, o.site),
+            OfferKind::PowerFranchise => {
+                let site = o.site.map(|mut s| {
+                    (s.private, s.tech) = (true, crate::power::COAL);
+                    s
+                });
+                place(self, site);
+            }
             OfferKind::WorldsFair => {
                 place(self, o.site);
                 self.offers.fair_until = Some(self.month + FAIR_MONTHS);

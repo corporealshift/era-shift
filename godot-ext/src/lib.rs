@@ -592,6 +592,9 @@ pub struct EraCity {
     free_painting: bool,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
+    /// The kind of power plant the Power tool builds (None: the era's
+    /// usual, `Game::plant_now`); E again goes to the next.
+    free_plant: Option<u8>,
     free_bar: Option<Gd<PanelContainer>>,
     free_buttons: Vec<(Gd<Button>, free_ui::FreeAct)>,
     free_button_last: Option<usize>,
@@ -615,6 +618,10 @@ pub struct EraCity {
     /// The floodwater drawn, as of this key (and the ground's).
     free_flood_key: Option<(u64, Option<u64>)>,
     free_trees_zoned: usize,
+    /// The power poles and wires, and what they were drawn for (the
+    /// town's key, the year, the ways).
+    free_poles: Vec<era_art::Instance>,
+    free_poles_key: Option<(u64, u32, usize)>,
 }
 
 #[godot_api]
@@ -741,6 +748,7 @@ impl INode3D for EraCity {
             free_zone: None,
             free_painting: false,
             free_service: None,
+            free_plant: None,
             free_bar: None,
             free_buttons: Vec::new(),
             free_button_last: None,
@@ -758,6 +766,8 @@ impl INode3D for EraCity {
             free_wear_key: None,
             free_flood_key: None,
             free_trees_zoned: 0,
+            free_poles: Vec::new(),
+            free_poles_key: None,
         }
     }
 
@@ -816,7 +826,7 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--dozer") {
             self.free_dozer = true;
         }
-        // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B).
+        // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B, E).
         // `--speed N`: start the clock (screenshots of a town at work).
         if let Some(n) = arg("--speed").and_then(|s| s.parse::<u32>().ok()) {
             self.set_speed(n);
@@ -831,6 +841,7 @@ impl INode3D for EraCity {
                 "T" => Some(Key::T),
                 "P" => Some(Key::P),
                 "B" => Some(Key::B),
+                "E" => Some(Key::E),
                 _ => None,
             };
             if let Some(key) = key {
@@ -2455,6 +2466,13 @@ impl EraCity {
             }
         }
         town.extend(era_art::freetown::services(game));
+        town.extend(era_art::freetown::plant_motion(game, self.clock));
+        let pk = (era_art::freetown::key(game, false), game.year() as u32, game.net.segs.len());
+        if self.free_poles_key != Some(pk) {
+            self.free_poles = era_art::freetown::poles(game);
+            self.free_poles_key = Some(pk);
+        }
+        town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
         for inst in self.free_trees.iter().chain(moving.iter()).chain(town.iter()) {
@@ -2520,7 +2538,7 @@ impl EraCity {
             }
         } else if let (Some(kind), Some(p)) = (self.free_service, self.free_hover) {
             let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
-            let (site, col) = match era_world::services::place(game, kind, p) {
+            let (site, col) = match era_world::services::place_as(game, kind, if kind == era_world::services::Service::Power { self.plant_kind() } else { game.tech_for(kind) }, p) {
                 Ok((site, _)) => (Some(site), [0.3, 0.9, 0.4, 0.45]),
                 // Show where it would go anyway, in red.
                 Err(_) => (era_world::services::site_at(&game.net, kind, p).ok().map(|x| x.0), [0.95, 0.3, 0.2, 0.45]),
@@ -2692,6 +2710,34 @@ impl EraCity {
                         self.show_toast(&why);
                         return true;
                     }
+                    // The Power tool's key again: the next kind of plant,
+                    // round to the era's usual and then put down.
+                    if s == era_world::services::Service::Power {
+                        let g = self.free.as_ref().unwrap();
+                        let kinds = g.plant_kinds();
+                        let next = if self.free_service == Some(s) {
+                            let now = self.plant_kind();
+                            let i = kinds.iter().position(|&k| k == now).unwrap_or(0);
+                            Some(kinds[(i + 1) % kinds.len()]).filter(|&k| k != g.plant_now())
+                        } else {
+                            Some(g.plant_now())
+                        };
+                        if let Some(k) = next {
+                            self.free_plant = Some(k);
+                            let p = era_world::power::PLANTS[k as usize];
+                            let more = if kinds.len() > 1 { " (E again for another kind)" } else { "" };
+                            self.show_toast(&format!("{}: makes {:.0} units of power{more}", p.name, p.capacity));
+                            self.free_service = Some(s);
+                            self.free_zone = None;
+                            self.free_dozer = false;
+                            self.free_tram = false;
+                            self.free_line = None;
+                            self.free_parking = false;
+                            self.free_pts.clear();
+                            return true;
+                        }
+                    }
+                    self.free_plant = None;
                     self.free_service = if self.free_service == Some(s) { None } else { Some(s) };
                     self.free_zone = None;
                     self.free_dozer = false;
@@ -2708,6 +2754,7 @@ impl EraCity {
                     let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
                     let next = (0..all.len()).map(|k| all[(from + k) % all.len()]).find(|&s| open(s)).unwrap_or(all[0]);
                     self.free_service = Some(next);
+                    self.free_plant = None;
                     self.free_zone = None;
                     self.free_dozer = false;
                 self.free_tram = false;
@@ -2804,6 +2851,28 @@ impl EraCity {
                     None => {
                         self.synth.play(sound::Sfx::Denied);
                         self.show_toast("Parks go on plots");
+                    }
+                }
+                return true;
+            }
+            if self.free_service == Some(era_world::services::Service::Power) {
+                let kind = self.plant_kind();
+                let g = self.free.as_mut().unwrap();
+                // On the electric company's plant: buy it out. On one of the
+                // town's: what it's doing. Elsewhere: build.
+                let r = match g.service_at(p).filter(|&k| g.services[k].kind == era_world::services::Service::Power) {
+                    Some(k) if g.services[k].private => g.buy_out(k).map(|c| (c, "Bought out the electric company".to_string())),
+                    Some(k) => Err(g.plant_info(k)),
+                    None => g.build_plant(kind, p).map(|c| (c, era_world::power::PLANTS[kind as usize].name.to_string())),
+                };
+                match r {
+                    Ok((cost, what)) => {
+                        self.synth.play(sound::Sfx::Build);
+                        self.show_toast(&format!("{what}, ${cost:.0}"));
+                    }
+                    Err(why) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
                     }
                 }
                 return true;
@@ -3162,6 +3231,26 @@ impl EraCity {
                         Err(why) => why,
                     };
                     format!("Park (N): {what}")
+                } else if self.free_service == Some(era_world::services::Service::Power) {
+                    let kind = self.plant_kind();
+                    let pk = era_world::power::PLANTS[kind as usize];
+                    let on = g.service_at(p).filter(|&k| g.services[k].kind == era_world::services::Service::Power);
+                    let what = match on {
+                        Some(k) if g.services[k].private => match g.plan_buyout(k) {
+                            Ok(c) => format!("click to buy out the electric company, ${c:.0}"),
+                            Err(why) => why,
+                        },
+                        Some(_) => "the town's own plant".to_string(),
+                        None => match era_world::services::place_as(g, era_world::services::Service::Power, kind, p) {
+                            Ok((_, cost)) => {
+                                let smoke = if pk.smoke > 0.3 { "; smoky" } else if pk.smoke > 0.0 { "; a little smoke" } else { "" };
+                                format!("${cost:.0}; makes {:.0} units (the town draws {:.0} now); ${:.0} a month and fuel, paid back in power sold{smoke}", pk.capacity, g.power.load, pk.fixed)
+                            }
+                            Err(why) => why,
+                        },
+                    };
+                    let more = if g.plant_kinds().len() > 1 { "; E again for another kind" } else { "" };
+                    format!("{} (E{more}): {what}", pk.name)
                 } else if let Some(kind) = self.free_service {
                     let what = match era_world::services::place(g, kind, p) {
                         Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),
@@ -3197,7 +3286,9 @@ impl EraCity {
                 // What stands here, if anything.
                 let here = if let Some(k) = g.service_at(p) {
                     let s = &g.services[k];
-                    if s.kind == era_world::services::Service::Depot {
+                    if s.kind == era_world::services::Service::Power {
+                        g.plant_info(k)
+                    } else if s.kind == era_world::services::Service::Depot {
                         let rail = era_world::rail::Rail::new(g);
                         let live = rail.depots(g).iter().any(|d| d.0 == k);
                         format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })

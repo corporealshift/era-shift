@@ -602,11 +602,12 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::Fairground => Model::Fairground,
             Service::College => Model::College,
             Service::Port => Model::Port,
+            Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
         };
         let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
         // A mall or town centre spreads over its whole site, its car park
         // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College) {
+        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) {
             let c = s.centre();
             let (w, d) = (s.kind.width(), s.kind.depth());
             let grounds = match m {
@@ -616,6 +617,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
                 Model::Fairground => Some(crate::models::GROUNDS_FAIR),
                 Model::Asylum | Model::College => Some(GROUNDS_GREEN),
+                Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
                 _ => None,
             };
             if let Some(gk) = grounds {
@@ -711,6 +713,126 @@ pub fn services(g: &Game) -> Vec<Instance> {
             let mut gi = Instance::new(Model::Grounds(k), at(q), s.yaw());
             lay(&mut gi, g, &square_of(s, 1, sq.len()));
             out.push(gi);
+        }
+    }
+    out
+}
+
+/// A power plant as `services` stands it: where its unit square's points
+/// fall in the world.
+fn plant_frame(g: &Game, s: &era_world::services::Site) -> impl Fn(f32, f32, f32) -> [f32; 3] {
+    let c = s.centre();
+    let mut mi = Instance::new(Model::Plant(0), [c[0], ground_y(&g.map, c[0], c[1]), c[1]], s.yaw());
+    stand(&mut mi, g, &s.corners);
+    let (y0, (sn, cs)) = (mi.pos[1], s.yaw().sin_cos());
+    let (w, d) = (s.kind.width(), s.kind.depth());
+    let h = 1.0 + 0.35 * (w.min(d) - 1.0);
+    move |lx: f32, ly: f32, lz: f32| [c[0] + cs * w * lx + sn * d * lz, y0 + h * ly, c[1] - sn * w * lx + cs * d * lz]
+}
+
+/// What moves at the power plants: smoke from the stacks of those
+/// burning fuel, steam over a cooling tower, the wind farm's rotors.
+pub fn plant_motion(g: &Game, time: f32) -> Vec<Instance> {
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    for (k, s) in g.services.iter().enumerate().filter(|(_, s)| s.kind == Service::Power) {
+        let at = plant_frame(g, s);
+        let kind = s.tech.min(crate::models::PLANT_KINDS - 1);
+        if kind == crate::models::PLANT_KINDS - 1 {
+            // The rotors turn (faster when the plant is staffed and running).
+            let speed = if s.staff > 0 { 1.6 } else { 0.25 };
+            for (q, &(x, z)) in crate::models::TURBINES.iter().enumerate() {
+                let step = ((time * speed + q as f32 * 0.37) * crate::models::ROTOR_STEPS as f32).floor() as i64;
+                let p = at(x, crate::models::TURBINE_HUB, z + 0.04);
+                let mut r = Instance::new(Model::Rotor(step.rem_euclid(crate::models::ROTOR_STEPS as i64) as u8), p, s.yaw());
+                r.scale = [1.35; 3];
+                out.push(r);
+            }
+            continue;
+        }
+        if s.staff == 0 {
+            continue;
+        }
+        let (tops, steam) = crate::models::stacks(kind);
+        for (j, &[x, y, z]) in tops.iter().enumerate() {
+            let p = at(x, y, z);
+            let n = if steam { 7 } else { 5 };
+            for q in 0..n {
+                let ph = (time * if steam { 0.12 } else { 0.22 } + q as f32 / n as f32 + (k * 3 + j) as f32 * 0.17).fract();
+                // The smoke drifts east on the wind as it rises.
+                let mut i = Instance::new(Model::Smoke, [p[0] + ph * 0.9, p[1] + 0.05 + ph * 1.1, p[2] + ph * 0.25], 0.0);
+                let sz = if steam { 1.8 + ph * 4.5 } else { 0.7 + ph * 2.6 };
+                i.scale = [sz; 3];
+                let (gr, a) = if steam { (0.94, 0.75) } else if kind == 0 { (0.22 + 0.25 * ph, 0.8) } else { (0.55 + 0.2 * ph, 0.55) };
+                i.tint = [gr, gr, gr, a * (1.0 - ph)];
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
+/// The power poles along the streets that carry power (those with a
+/// powered plot on them), one side, a span apart, with wires between,
+/// until the lines go underground (`era_world::power::LINES_BURIED`).
+pub fn poles(g: &Game) -> Vec<Instance> {
+    use era_world::net::Way;
+    let mut out = Vec::new();
+    if g.year() >= era_world::power::LINES_BURIED {
+        return out;
+    }
+    let mut wired = vec![false; g.net.segs.len()];
+    for p in g.plots.iter().filter(|p| p.st.power > 0.0 && p.building.is_some()) {
+        let front = lerp(p.front[0], p.front[1], 0.5);
+        if let Some((s, ..)) = g.net.nearest_on(front, 1.6, |sg| sg.way.is_road()) {
+            wired[s] = true;
+        }
+    }
+    const SPAN: f32 = 0.9;
+    for (s, sg) in g.net.segs.iter().enumerate() {
+        if !wired[s] || matches!(sg.way, Way::Expressway | Way::Rail) || g.net.raised(s) {
+            continue;
+        }
+        let bz = g.net.bez(s);
+        // Points an even length apart along it.
+        const N: usize = 48;
+        let pts: Vec<P> = (0..=N).map(|i| eval(&bz, i as f32 / N as f32)).collect();
+        let mut run = vec![0.0f32];
+        for w in pts.windows(2) {
+            run.push(run.last().unwrap() + dist(w[0], w[1]));
+        }
+        let len = *run.last().unwrap();
+        let n = (len / SPAN).round().max(1.0) as usize;
+        let side = sg.way.half() + 0.1;
+        let mut prev: Option<[f32; 3]> = None;
+        for i in 0..n {
+            let want = (i as f32 + 0.5) * len / n as f32;
+            let j = run.iter().position(|&r| r >= want).unwrap_or(N).clamp(1, N);
+            let t = (j - 1) as f32 / N as f32 + (want - run[j - 1]) / (run[j] - run[j - 1]).max(1e-5) / N as f32;
+            let q = eval(&bz, t);
+            let dir = norm(tangent(&bz, t));
+            let at = add(q, mul(left(dir), side));
+            if era_world::water::wet(&g.map.ground, at) {
+                prev = None;
+                continue;
+            }
+            let yaw = dir[0].atan2(dir[1]);
+            let p = [at[0], ground_y(&g.map, at[0], at[1]), at[1]];
+            out.push(Instance::new(Model::Pole, p, yaw));
+            if let Some(a) = prev {
+                let (dx, dz, dy) = (p[0] - a[0], p[2] - a[2], p[1] - a[1]);
+                let l = (dx * dx + dz * dz).sqrt();
+                if l > 0.05 {
+                    let mid = [(a[0] + p[0]) / 2.0, (a[1] + p[1]) / 2.0, (a[2] + p[2]) / 2.0];
+                    let mut w = Instance::new(Model::Wires, mid, dx.atan2(dz));
+                    w.scale = [1.0, 1.0, l];
+                    // Sheared to run from one pole's top to the other's.
+                    let rise = dy / l;
+                    w.ground = [dx / l * rise, dz / l * rise, mid[1], LAY];
+                    out.push(w);
+                }
+            }
+            prev = Some(p);
         }
     }
     out

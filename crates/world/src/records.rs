@@ -24,14 +24,19 @@ pub struct Ledger {
     pub municipal: f64,
     pub bonds: f64,
     pub overdraft: f64,
+    /// Power sold, and the plants' upkeep and fuel.
+    #[serde(default)]
+    pub power: f64,
+    #[serde(default)]
+    pub plants: f64,
 }
 
 impl Ledger {
     pub fn income(&self) -> f64 {
-        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants
+        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants + self.power
     }
     pub fn expenses(&self) -> f64 {
-        self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft
+        self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft + self.plants
     }
     /// The lines with a name each, income positive and spending negative,
     /// leaving out the empty ones.
@@ -43,10 +48,12 @@ impl Ledger {
             ("Fares", self.fares),
             ("Enterprises", self.enterprise),
             ("Grants", self.grants),
+            ("Power sales", self.power),
             ("Streets", -self.streets),
             ("Railway", -self.railway),
             ("Tramways", -self.tramways),
             ("Services", -self.services),
+            ("Power plants", -self.plants),
             ("Repairs", -self.repairs),
             ("Town hall", -self.municipal),
             ("Bond payments", -self.bonds),
@@ -72,6 +79,8 @@ impl Ledger {
         self.municipal += o.municipal;
         self.bonds += o.bonds;
         self.overdraft += o.overdraft;
+        self.power += o.power;
+        self.plants += o.plants;
     }
 }
 

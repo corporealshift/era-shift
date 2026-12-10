@@ -60,6 +60,7 @@ pub fn tech_name(s: Service, tech: u8) -> &'static str {
         Service::College => ["college hall", "college hall", "college quadrangle", "state college with dormitories", "concrete campus and research labs", "computer centre and business school", "online courses and a tech incubator"][t],
         Service::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes", "intermodal rail terminal", "automated container terminal"][t],
         Service::Waterworks => crate::utilities::WATER_TECH_NAMES[t.min(2)],
+        Service::Power => crate::power::PLANTS[(tech as usize).min(crate::power::PLANTS.len() - 1)].name,
         _ => "",
     }
 }
@@ -102,7 +103,11 @@ impl Game {
 
     /// The best a service can have this year.
     pub fn tech_for(&self, s: Service) -> u8 {
-        if s == Service::Waterworks { self.water_tech() } else { self.tech_now() }
+        match s {
+            Service::Waterworks => self.water_tech(),
+            Service::Power => self.plant_now(),
+            _ => self.tech_now(),
+        }
     }
 
     /// Eras service k is behind (0 when up to date, or not one that

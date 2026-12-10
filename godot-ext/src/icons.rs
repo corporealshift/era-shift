@@ -172,8 +172,9 @@ pub const BOULEVARD: usize = 29;
 pub const RAISED: usize = 30;
 pub const PAVE: usize = 31;
 pub const UNZONE: usize = 32;
+pub const POWER: usize = 33;
 #[cfg(test)]
-pub const COUNT: usize = 33;
+pub const COUNT: usize = 34;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -501,6 +502,15 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             }
             c.line((0.28, 0.28), (0.72, 0.72), 0.1, accent);
             c.line((0.72, 0.28), (0.28, 0.72), 0.1, accent);
+        }
+        POWER => {
+            // A power pole and its crossarm, and a lightning bolt.
+            c.rect(0.26, 0.14, 0.33, 0.92, ink);
+            c.rect(0.1, 0.2, 0.5, 0.26, ink);
+            for x in [0.12, 0.27, 0.42] {
+                c.rect(x, 0.12, x + 0.05, 0.2, ink);
+            }
+            c.poly(&[(0.72, 0.08), (0.52, 0.5), (0.66, 0.5), (0.56, 0.92), (0.88, 0.4), (0.72, 0.4), (0.84, 0.08)], accent);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

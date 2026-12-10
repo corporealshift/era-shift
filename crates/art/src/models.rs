@@ -5,6 +5,8 @@ use crate::mesh::*;
 
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
+mod power;
+pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Model {
@@ -69,6 +71,12 @@ pub enum Model {
     Ship,
     /// A park: its era's look and its layout (`parks`).
     Park(u8, u8),
+    /// A power plant of its kind (`power`), a wind turbine's rotor at one
+    /// of its angles, a power pole and the wires to the next.
+    Plant(u8),
+    Rotor(u8),
+    Pole,
+    Wires,
     Hospital,
     SteelWorks,
     RailYard,
@@ -155,6 +163,7 @@ impl Model {
                 | Model::Port
                 | Model::Ruin(_)
                 | Model::Park(..)
+                | Model::Plant(_)
                 | Model::Hospital
                 | Model::SteelWorks
                 | Model::RailYard
@@ -170,6 +179,9 @@ impl Model {
 
     pub fn all() -> Vec<Model> {
         let mut parks: Vec<Model> = (0..PARK_LOOKS).flat_map(|l| (0..PARK_VARIANTS).map(move |v| Model::Park(l, v))).collect();
+        parks.extend((0..PLANT_KINDS).map(Model::Plant));
+        parks.extend((0..ROTOR_STEPS).map(Model::Rotor));
+        parks.extend([Model::Pole, Model::Wires]);
         let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
         v.extend((0..crate::shops::EMBLEMS).map(Model::Emblem));
         v.extend([
@@ -359,6 +371,10 @@ impl Model {
             Model::Port => port(&mut m),
             Model::Jetty => jetty(&mut m),
             Model::Park(look, var) => parks::park(&mut m, look, var),
+            Model::Plant(k) => power::plant(&mut m, k),
+            Model::Rotor(k) => power::rotor(&mut m, k),
+            Model::Pole => power::pole(&mut m),
+            Model::Wires => power::wires(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
@@ -4512,7 +4528,9 @@ pub const GROUNDS_FLOOD: u8 = 8;
 /// A port's quay: stone setts out to a wall dropping into the water at
 /// its far (+Z) edge, with bollards, a bit of cargo and a crane rail.
 pub const GROUNDS_QUAY: u8 = 9;
-pub const GROUNDS: u8 = 10;
+/// A works' plain gravel yard, fenced at the sides and back.
+pub const GROUNDS_WORKS: u8 = 10;
+pub const GROUNDS: u8 = 11;
 
 fn grounds(m: &mut Mesh, k: u8) {
     let gravel = with(rgb(0.50, 0.47, 0.42), mat::BALLAST);
@@ -4590,6 +4608,22 @@ fn grounds(m: &mut Mesh, k: u8) {
             }
             m.block(v(-0.40, 0.28, 0.27), v(0.40, 0.32, 0.46), IRON);
             m.block(v(-0.49, 0.006, 0.35), v(0.49, 0.012, 0.38), IRON);
+        }
+        GROUNDS_WORKS => {
+            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), gravel);
+            let post = with(rgb(0.42, 0.44, 0.45), mat::METAL);
+            let (e, top) = (0.475f32, 0.07f32);
+            let runs = [(v(-e, 0.0, 0.1), v(-e, 0.0, -e)), (v(-e, 0.0, -e), v(e, 0.0, -e)), (v(e, 0.0, -e), v(e, 0.0, 0.1))];
+            for (a, b) in runs {
+                let n = (((b[0] - a[0]).abs() + (b[2] - a[2]).abs()) / 0.08).round().max(1.0) as usize;
+                for i in 0..=n {
+                    let p = add(a, scale(sub(b, a), i as f32 / n as f32));
+                    m.block(v(p[0] - 0.003, 0.0, p[2] - 0.003), v(p[0] + 0.003, top, p[2] + 0.003), post);
+                }
+                for y in [0.03f32, top - 0.004] {
+                    m.beam(v(a[0], y, a[2]), v(b[0], y, b[2]), 0.002, post);
+                }
+            }
         }
         GROUNDS_QUAY => {
             let setts = with(rgb(0.56, 0.54, 0.50), mat::SETTS);

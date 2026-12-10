@@ -160,6 +160,42 @@ New design calls go back to Kyle as questions.
   rest go broke in the Depression after paying for the motor age's
   paving and refits); within the autoplayer's noise, where $10 on a
   park's price flips maps either way.
+- **Power** (the scope's picks: "Go with its picks"):
+  1. the town builds power plants (the Power tool, E; E again chooses
+     another kind), 2 by 2 beside a road: coal from 1895 ($1,800,
+     makes 1,500), hydro from 1910 on a street along a river ($3,000,
+     2,500, no smoke), oil from 1950 ($3,500, 5,000), nuclear from 1970
+     ($9,000, 15,000, $110 a month), gas from 1985 ($3,500, 5,000, a
+     little smoke), wind and solar from 2000 ($4,000, 2,500, no fuel).
+     Each needs staff; old and worn plants make less;
+  2. a plant's lines reach along the roads (24 units in 1895, 60 by
+     1945, twice that for hydro); plants whose lines meet are one grid.
+     Buildings draw power (homes 1, shops 0.8, mills 1.5 a resident or
+     job, times the era's use: a quarter in 1895, 2.5 by 2020); when a
+     grid draws more than its plants make, every building on it browns
+     out alike;
+  3. the town sells power at 5¢ a unit (the ledger's "Power sales")
+     and pays each plant's upkeep and fuel ("Power plants"): a
+     well-loaded coal plant earns about $40 a month;
+  4. from 1900 a building without power loses appeal, slowly, up to a
+     tenth (homes and shops by 1920; mills ten years later, up to 0.12);
+     before 1900 power is a bonus. A loaded save starts the clock in the
+     year it's loaded;
+  5. coal, oil and gas smoke counts in pollution within 5 units, as a
+     mill's does;
+  6. 1895–1915, once the town has 400 people and no plant, an electric
+     company offers to build a coal plant at no cost, out of town. It
+     keeps the rates (the town's own plants serve first), builds nothing
+     more, can't be bulldozed; the Power tool on it buys it out for 60%
+     of a new plant;
+  7. wooden poles and wires along the streets that carry power, until
+     the lines go underground in 1970; the Power overlay.
+  Balance, maps 1 to 24, 1885–2020: 8 reach 2021, the mean year a run
+  ends 1977. Without power on the same code: 10 reach 2021, mean 1984;
+  reruns of that with tiny changes ($90 more reserve, an inert plant)
+  give 9–11 and 1980–1984, so power is within the autoplayer's noise.
+  Taking out the plant smoke, or the appeal loss, didn't lengthen the
+  runs (means 1975 and 1974): also within the noise.
 - **The four rule changes flagged in milestone F:** "Yes to all four".
   They stay:
   1. the county lane can be widened where the town owns the land, and the

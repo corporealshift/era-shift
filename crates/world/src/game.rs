@@ -52,6 +52,9 @@ pub struct Game {
     /// what's new when they load: ports' quays).
     #[serde(default)]
     pub ground_laid: u8,
+    /// Last month's grid: load, capacity, each plant's output, the money.
+    #[serde(default)]
+    pub power: crate::power::PowerBook,
 }
 
 /// See `Game::ground_laid`: 1 since ports have quays.
@@ -100,7 +103,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -278,8 +281,12 @@ impl Game {
         let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
         if !on_way {
             if let Some(k) = self.service_at(p) {
+                // The electric company's plant isn't the town's to pull down.
+                if self.services[k].private {
+                    return None;
+                }
                 let site = self.services.remove(k);
-                self.money += 0.25 * site.kind.cost();
+                self.money += 0.25 * site.cost();
                 self.refresh_plots();
                 return None;
             }

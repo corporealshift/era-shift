@@ -284,6 +284,8 @@ pub struct PlotState {
     /// Piped water (0..1) and how safe it is; on a working sewer.
     pub water: f32,
     pub water_q: f32,
+    /// Electric power (0..1: less in a brownout).
+    pub power: f32,
     pub sewered: bool,
     /// Months the well stays foul, sickness lingers, floodwater lies.
     pub fouled: u8,

@@ -48,6 +48,9 @@ impl Game {
         if g.ground_laid < crate::game::GROUND_LAID {
             g.lay_ground_again();
         }
+        if g.town.power_from == 0.0 {
+            g.town.power_from = g.year_f().max(crate::power::POWER_MATTERS);
+        }
         g.redraw_ground();
         Ok(g)
     }

@@ -55,10 +55,11 @@ impl Game {
             cost += fixed as f64 * ROAD_REPAIR_COST[surf] * length(&bz) as f64 * lanes * pi;
             self.net.segs[s].wear = (g.wear + dw - fixed).clamp(0.0, 1.0);
         }
-        for site in self.services.iter_mut() {
+        // (The electric company keeps up its own plant.)
+        for site in self.services.iter_mut().filter(|s| !s.private) {
             let dw = 1.0 / SERVICE_LIFE_MONTHS;
             let fixed = (site.wear + dw).min(dw * pace);
-            cost += fixed as f64 * site.kind.cost() * SERVICE_REPAIR_SHARE * pi;
+            cost += fixed as f64 * site.cost() * SERVICE_REPAIR_SHARE * pi;
             site.wear = (site.wear + dw - fixed).clamp(0.0, 1.0);
         }
         let after = self.worn_share();

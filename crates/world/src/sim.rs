@@ -92,11 +92,15 @@ pub struct Town {
     pub college_unlocked: bool,
     #[serde(default)]
     pub college_streak: u32,
+    /// From when going without power counts (1900; a save from before
+    /// power came gets it from the year it loads in).
+    #[serde(default)]
+    pub power_from: f32,
 }
 
 impl Default for Town {
     fn default() -> Self {
-        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0, college_unlocked: false, college_streak: 0 }
+        Town { tax_pct: BASE_TAX_PCT, tax_felt: BASE_TAX_PCT, housing_demand: 0.0, service_budget: 1.0, stats: Stats::default(), fire_unlocked: false, fires_total: 0, burned_total: 0, repairs: 0.0, college_unlocked: false, college_streak: 0, power_from: crate::power::POWER_MATTERS }
     }
 }
 
@@ -290,6 +294,7 @@ impl Game {
         self.cover(&site_spots);
         self.compute_sewers(&spots, &site_spots);
         self.compute_water(&spots, &site_spots);
+        self.compute_power(&spots, &site_spots);
         self.desirability(&spots);
         self.land_value();
         self.migration(&mut st, &mut rng);
@@ -308,6 +313,7 @@ impl Game {
         st.floods = self.utilities.floods_total - floods;
         self.bridges_age(&mut || rng.next());
         self.water_month();
+        self.power_month();
         self.modern_month();
         self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {
@@ -774,6 +780,8 @@ impl Game {
         // A steel works' smoke reaches further (its furnaces run regardless).
         let steel: Vec<(P, f32)> =
             self.services.iter().filter(|s| s.kind == Service::SteelWorks && s.staff > 0).map(|s| (s.centre(), 1.1 * (0.4 + 0.6 * s.staff as f32 / Service::SteelWorks.staff() as f32))).collect();
+        let plants = self.plant_smoke();
+        let power_matters = [Zone::Res, Zone::Com, Zone::Ind, Zone::Farm].map(|z| self.power_matters(z));
         let school_matters = ((yf - SCHOOL_YEAR) / 15.0).clamp(0.0, 1.0) * (1.0 + 0.6 * ((yf - era::POSTWAR_YEAR as f32) / 40.0).clamp(0.0, 1.0));
         let tax = self.town.tax_felt;
         let backward = self.backwardness();
@@ -788,6 +796,11 @@ impl Game {
             poll += steel.iter().map(|&(c, s)| {
                 let d = dist(c, p.centre);
                 if d <= 7.0 { s * (1.0 - d / 8.0) } else { 0.0 }
+            }).sum::<f32>();
+            let r = crate::power::SMOKE_REACH;
+            poll += plants.iter().map(|&(c, s)| {
+                let d = dist(c, p.centre);
+                if d <= r { s * (1.0 - d / (r + 1.0)) } else { 0.0 }
             }).sum::<f32>();
             let (access, congestion) = match spots[k] {
                 Some(sp) => {
@@ -884,6 +897,12 @@ impl Game {
             d += 0.05 * pst.water;
             if era2 && zone == Zone::Res {
                 d -= 0.05 * (1.0 - pst.water);
+            }
+            // From 1900 a building wants electric power (mills later).
+            let want = power_matters[match zone { Zone::Res => 0, Zone::Com => 1, Zone::Ind => 2, Zone::Farm => 3 }];
+            if want > 0.0 {
+                let cost = if zone == Zone::Ind { crate::power::UNPOWERED_DESIR_MILL } else { crate::power::UNPOWERED_DESIR };
+                d -= want * cost * (1.0 - pst.power.min(1.0));
             }
             if pst.sick > 0 {
                 d -= 0.15;
@@ -1382,6 +1401,7 @@ impl Game {
         }
         l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         l.services = self.utilities_upkeep();
+        (l.power, l.plants) = (self.power.sales, self.power.costs);
         l.repairs = self.town.repairs;
         (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
         // Streetcar track, wherever it runs.

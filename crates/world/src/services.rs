@@ -37,10 +37,12 @@ pub enum Service {
     /// On the waterfront: ships carry the mills' goods, and it is a way
     /// into town.
     Port,
+    /// A power plant (1895), its kind in `Site::tech` (`power::PLANTS`).
+    Power,
 }
 
 impl Service {
-    pub const ALL: [Service; 12] = [
+    pub const ALL: [Service; 13] = [
         Service::Police,
         Service::Fire,
         Service::School,
@@ -51,6 +53,7 @@ impl Service {
         Service::Port,
         Service::Waterworks,
         Service::SewageWorks,
+        Service::Power,
         Service::GrainElevator,
         Service::Mall,
     ];
@@ -73,6 +76,7 @@ impl Service {
             Service::Fairground => "Fairground",
             Service::College => "College",
             Service::Port => "Port",
+            Service::Power => "Power plant",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -91,6 +95,7 @@ impl Service {
             Service::TownCentre => crate::malls::REDEVELOP_COST,
             Service::College => 3500.0,
             Service::Port => 1500.0,
+            Service::Power => crate::power::PLANTS[0].cost,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -109,13 +114,15 @@ impl Service {
             Service::TownCentre => 20.0,
             Service::College => 50.0,
             Service::Port => 15.0,
+            // A plant's upkeep and fuel go by its kind and output (`power`).
+            Service::Power => 0.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
     /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
-            Service::School | Service::Hospital | Service::College | Service::Port => 2.0,
+            Service::School | Service::Hospital | Service::College | Service::Port | Service::Power => 2.0,
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground => 3.0,
             Service::Asylum => 2.0,
             _ => 1.0,
@@ -125,7 +132,7 @@ impl Service {
     pub fn depth(self) -> f32 {
         match self {
             // A port reaches back from its street over the bank.
-            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port => 2.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power => 2.0,
             _ => 1.0,
         }
     }
@@ -151,6 +158,10 @@ pub struct Site {
     /// Wear, 0 (sound) to 1.
     #[serde(default)]
     pub wear: f32,
+    /// A power plant the electric company built and runs (it keeps the
+    /// rates).
+    #[serde(default)]
+    pub private: bool,
 }
 
 impl Service {
@@ -175,6 +186,7 @@ impl Service {
             Service::Asylum => 50,
             Service::College => 40,
             Service::Port => 20,
+            Service::Power => crate::power::PLANTS[0].staff,
         }
     }
     /// Minutes its crews or pupils travel (0: it serves by distance).
@@ -249,16 +261,27 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0 }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
 /// cost) or why not.
 pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
+    place_as(g, kind, g.tech_for(kind), p)
+}
+
+/// As `place`, with the technology it gets (a power plant's kind).
+pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), String> {
     if let Some(why) = g.service_locked(kind) {
         return Err(why);
     }
-    let (site, _) = site_at(&g.net, kind, p)?;
+    if kind == Service::Power && !g.plant_kinds().contains(&tech) {
+        let k = crate::power::PLANTS[(tech as usize).min(crate::power::PLANTS.len() - 1)];
+        return Err(format!("{} can be built from {}", k.name, k.year));
+    }
+    let hydro = kind == Service::Power && tech == crate::power::HYDRO;
+    let (mut site, _) = site_at(&g.net, kind, p)?;
+    site.tech = tech;
     let (corners, w) = (site.corners, kind.width());
     let c = site.centre();
     // Points over the footprint, a little in from its edges; the half
@@ -279,7 +302,7 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     }
     // A port's quay and pier may stand over the bank and the water; its
     // warehouses stand on dry, level ground by the street.
-    let (dry, level_at) = if kind == Service::Port { (&street_half, centroid(&street_half)) } else { (&pts, c) };
+    let (dry, level_at) = if kind == Service::Port || hydro { (&street_half, centroid(&street_half)) } else { (&pts, c) };
     if dry.iter().any(|&x| wet(&g.map.ground, x)) {
         return Err("Not in the water".into());
     }
@@ -305,13 +328,16 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
     if kind == Service::Port && !backs_on_water(g, &site) {
         return Err("A port backs onto the water: put it on a street along the shore".into());
     }
+    if hydro && !(backs_on_water(g, &site) && matches!(crate::utilities::body_near(g, c, 3.0), Some((crate::utilities::Body::River(_), _)))) {
+        return Err("A hydro plant backs onto a river: put it on a street along the bank".into());
+    }
     if g.services.iter().any(|o| shared(&o.corners, &corners) > 0.02) {
         return Err("Another service stands there".into());
     }
     if g.plots.iter().any(|pl| pl.building.is_some() && shared(&pl.poly, &corners) > 0.05) {
         return Err("A building stands there (bulldoze it first)".into());
     }
-    let cost = (kind.cost() * price_index(g.year())).round();
+    let cost = (site.cost() * price_index(g.year())).round();
     if cost > g.money {
         return Err(format!("Not enough money (${cost:.0} needed)"));
     }
@@ -367,15 +393,9 @@ impl Game {
     /// Build a service fronting the road nearest p; empty plots under it
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
-        let (mut site, cost) = place(self, kind, p)?;
-        site.tech = self.tech_for(kind);
+        let (site, cost) = place(self, kind, p)?;
         self.money -= cost;
-        self.plots.retain(|pl| pl.building.is_some() || shared(&pl.poly, &site.corners) <= 0.05);
-        if kind == Service::Port {
-            self.lay_quay(&site);
-        }
-        self.services.push(site);
-        self.refresh_plots();
+        self.put_site(site);
         Ok(cost)
     }
 

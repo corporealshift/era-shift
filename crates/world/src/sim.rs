@@ -561,6 +561,7 @@ impl Game {
         let era2 = self.year() >= era::SHIFT_YEAR;
         let g = Graph::new(&self.net, route::CAR_MIN, true);
         let mut new_vol = vec![0.0f32; self.net.segs.len()];
+        let mut new_trucks = vec![0.0f32; self.net.segs.len()];
         let mut riders = vec![0.0f32; self.net.segs.len()];
         let mut homes: Vec<usize> = (0..self.plots.len())
             .filter(|&k| spots[k].is_some() && self.plots[k].building.is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0 && !b.abandoned))
@@ -763,16 +764,21 @@ impl Game {
                 let (t, at_a) = s.to_spot(&g, wk.spot, CAR);
                 if t.is_finite() && trucks > 0.0 {
                     let (a, bn) = g.ends[wk.spot.seg];
-                    new_vol[wk.spot.seg] += trucks * 1.5 * if at_a { wk.spot.f } else { 1.0 - wk.spot.f };
-                    let (from, _) = s.trace(&g, if at_a { a } else { bn }, CAR, |x, _| new_vol[x] += trucks * 1.5);
+                    let mut load = |x: usize, f: f32| {
+                        new_vol[x] += trucks * 1.5 * f;
+                        new_trucks[x] += trucks * 1.5 * f;
+                    };
+                    load(wk.spot.seg, if at_a { wk.spot.f } else { 1.0 - wk.spot.f });
+                    let (from, _) = s.trace(&g, if at_a { a } else { bn }, CAR, |x, _| load(x, 1.0));
                     let e = sp0.seg;
-                    new_vol[e] += trucks * 1.5 * if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f };
+                    load(e, if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f });
                 }
             }
         }
-        for (sg, v) in self.net.segs.iter_mut().zip(new_vol) {
+        for ((sg, v), t) in self.net.segs.iter_mut().zip(new_vol).zip(new_trucks) {
             if sg.way.is_road() {
                 sg.vol = 0.5 * sg.vol + 0.5 * v;
+                sg.trucks = 0.5 * sg.trucks + 0.5 * t;
             }
         }
         for (sg, r) in self.net.segs.iter_mut().zip(riders) {

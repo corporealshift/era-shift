@@ -115,7 +115,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             vec![one(
                 "- Info",
                 FreeAct::Info,
-                "Info (-): click a building, a service or a plot to see how it's doing and what's wrong with it: its staff and why it's short of them, its jobs or residents, power, upkeep",
+                "Info (-): click a building, a service or a plot to see how it's doing and what's wrong with it: its staff and why it's short of them, its jobs or residents, power, upkeep. Click a road for its traffic, speed and what's queuing on it",
             )],
         ),
     ]

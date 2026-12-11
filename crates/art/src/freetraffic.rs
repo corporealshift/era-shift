@@ -358,6 +358,21 @@ struct Puff {
 /// mix), thickness, size from and to, life and rise.
 type PuffKind = (f32, f32, f32, (f32, f32), f32, f32);
 
+/// What's on one way now, as drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OnWay {
+    /// Cars; lorries; horse carts; streetcars; people on foot or awheel.
+    pub cars: u32,
+    pub lorries: u32,
+    pub carts: u32,
+    pub trams: u32,
+    pub afoot: u32,
+    /// Vehicles stopped or crawling, by the end they're heading for (its
+    /// start, its end), and the longest any has waited at a junction.
+    pub queued: [u32; 2],
+    pub longest: f32,
+}
+
 /// At most this many puffs about at once.
 const MAX_PUFFS: usize = 600;
 
@@ -1100,6 +1115,26 @@ impl FreeTraffic {
         }
     }
 
+    /// What's on segment `seg` now, as drawn (the Info tool's road card).
+    pub fn on_way(&self, seg: usize) -> OnWay {
+        let mut o = OnWay::default();
+        for v in self.vehicles.iter().filter(|v| v.seg == seg && v.turning.is_none()) {
+            match v.kind {
+                Kind::Car(_) => o.cars += 1,
+                Kind::Truck(_) => o.lorries += 1,
+                Kind::Wagon => o.carts += 1,
+                Kind::Tram => o.trams += 1,
+                Kind::Walker(_) | Kind::Cyclist(_) => o.afoot += 1,
+                Kind::Train(_) => continue,
+            }
+            if (v.eases() || v.kind == Kind::Tram) && (v.vel < 0.3 || v.wait > 0.0) {
+                o.queued[v.fwd as usize] += 1;
+                o.longest = o.longest.max(v.wait);
+            }
+        }
+        o
+    }
+
     /// Where the first train's engine is, if one is running (to follow it
     /// with the camera).
     pub fn train_at(&self) -> Option<[f32; 3]> {
@@ -1373,5 +1408,12 @@ mod tests {
         }
         assert!(seen > 0);
         assert_eq!(bumps, 0, "{bumps} times two vehicles overlapped");
+        // The Info card's count of what's on each street and queuing: every
+        // car and lorry not in a junction, once; some of them queuing.
+        let on: Vec<OnWay> = (0..t.tracks.len()).map(|s| t.on_way(s)).collect();
+        let along = t.vehicles.iter().filter(|v| v.turning.is_none()).count() as u32;
+        assert_eq!(on.iter().map(|o| o.cars + o.lorries).sum::<u32>(), along);
+        assert!(on.iter().all(|o| o.queued[0] + o.queued[1] <= o.cars + o.lorries));
+        assert!(on.iter().any(|o| o.queued[0] + o.queued[1] > 0), "no queue on four short streets");
     }
 }

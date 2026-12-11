@@ -4,6 +4,7 @@
 
 use crate::game::Game;
 use crate::geom::*;
+use crate::net::Way;
 use crate::plots::Zone;
 use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
 use crate::services::Service;
@@ -18,6 +19,11 @@ pub struct Inspect {
     pub lines: Vec<String>,
     /// Its outline on the map.
     pub outline: Vec<P>,
+    /// A road's card: its segment, and its edges along it (left and right
+    /// points, in pairs), to outline it by (a curved road's outline isn't
+    /// convex).
+    pub road: Option<usize>,
+    pub strip: Vec<[P; 2]>,
 }
 
 /// Who lives within a commute of a workplace, as the month's commute
@@ -61,7 +67,106 @@ impl Game {
         if let Some(k) = self.service_at(p) {
             return Some(self.inspect_site(k));
         }
-        self.plot_at(p).map(|k| self.inspect_plot(k))
+        if let Some(k) = self.plot_at(p) {
+            return Some(self.inspect_plot(k));
+        }
+        self.road_at(p).map(|s| self.inspect_road(s))
+    }
+
+    /// The road segment at p (over it, or its sidewalk).
+    pub fn road_at(&self, p: P) -> Option<usize> {
+        self.net.nearest_on(p, 1.5, |s| s.way.is_road()).filter(|&(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.05).map(|(s, ..)| s)
+    }
+
+    /// The card for road segment s: its traffic, how fast it goes, what
+    /// slows it, and its upkeep. (Kyle picked "Info on roads": a street's
+    /// traffic, speed and what's queuing on it.)
+    pub fn inspect_road(&self, s: usize) -> Inspect {
+        let net = &self.net;
+        let g = net.segs[s];
+        let bez = net.bez(s);
+        let h = g.way.half();
+        let n = 12;
+        let strip: Vec<[P; 2]> = (0..=n)
+            .map(|k| {
+                let t = k as f32 / n as f32;
+                let (p, d) = (eval(&bez, t), norm(tangent(&bez, t)));
+                [add(p, mul(left(d), h)), add(p, mul(right(d), h))]
+            })
+            .collect();
+        let outline: Vec<P> = strip.iter().map(|e| e[0]).chain(strip.iter().rev().map(|e| e[1])).collect();
+        let mut out = Inspect { outline, road: Some(s), strip, ..Default::default() };
+        let raised = net.raised(s);
+        out.title = if g.county {
+            format!("{} (the county's)", g.way.name())
+        } else if raised {
+            format!("{} (raised)", g.way.name())
+        } else {
+            g.way.name().to_string()
+        };
+        // How the month's commute and trucks found it.
+        let motor = self.year() >= crate::era::SHIFT_YEAR;
+        let surf = g.surface() as usize;
+        let (cap_f, rough) = if motor { (crate::modern::SURFACE_CAPACITY[surf], crate::modern::SURFACE_CAR_COST[surf]) } else { (1.0, 1.0) };
+        let cap = crate::route::capacity(g.way) * cap_f * (1.0 - crate::wear::WORN_CAPACITY * g.wear);
+        let jam = crate::route::congestion_factor(g.vol, cap);
+        let worn = 1.0 + crate::wear::WORN_CAR_COST * g.wear;
+        let slow = jam * rough * worn;
+        if !motor {
+            out.lines.push(format!("No motor traffic yet (cars and lorries come from {}): people walk to work or ride the streetcar, and goods go by rail", crate::era::SHIFT_YEAR));
+        } else if g.vol < 0.5 {
+            out.lines.push(format!("Hardly any traffic: no one drives to work this way and no lorry comes through (it carries {cap:.0} car trips a month before it slows)"));
+        } else {
+            let mut l = format!("{:.0} car trips a month", g.vol);
+            if g.trucks >= 0.5 {
+                l += &format!(" ({:.0} of them lorries)", g.trucks);
+            }
+            l += &format!("; it carries {cap:.0} before it slows");
+            out.lines.push(l);
+        }
+        if jam >= 1.5 {
+            let mut p = format!(
+                "Jammed: {:.1} times the traffic it carries, so it queues and takes {jam:.1} times as long along it. Commutes through it run long, and jobs past it fall out of reach",
+                g.vol / cap
+            );
+            if !g.county {
+                p += ". A wider road, another way round or a streetcar line would take the load";
+            }
+            out.problems.push(p);
+        } else if jam >= 1.05 {
+            out.lines.push(format!("Busy: traffic slows ({jam:.1} times as long along it)"));
+        }
+        let speed = 100.0 / slow;
+        if slow < 1.02 {
+            out.lines.push("Speed: traffic goes at its full speed".into());
+        } else {
+            let mut why = Vec::new();
+            if jam >= 1.02 {
+                why.push("the traffic");
+            }
+            if rough > 1.0 {
+                why.push(if surf == crate::modern::DIRT as usize { "the dirt surface" } else { "the setts" });
+            }
+            if worn > 1.02 {
+                why.push("the wear");
+            }
+            out.lines.push(format!("Speed: {speed:.0}% of its full speed, for {}", join_and(&why)));
+        }
+        if g.tram {
+            out.lines.push(format!("A streetcar line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+        }
+        if g.way != Way::Expressway && !raised {
+            out.lines.push(sentence(&format!("{} surface{}", crate::modern::SURFACE_NAMES[surf], if g.sewer { ", a sewer under it" } else { "" })));
+        }
+        if g.wear >= 0.35 {
+            out.problems.push(format!("Worn: {:.0}% (potholes and ruts slow it and it carries less). Repairs in the budget keep the streets up", g.wear * 100.0));
+        } else if g.wear > 0.1 {
+            out.lines.push(format!("Wear {:.0}% (repairs in the budget keep it up)", g.wear * 100.0));
+        }
+        if !g.county {
+            out.lines.push(format!("${:.1} a month to keep up this stretch", self.seg_upkeep(net, s)));
+        }
+        out
     }
 
     /// A service's line in the side panel (and the start of its card):
@@ -434,6 +539,15 @@ impl Game {
 }
 
 /// With a capital first letter.
+/// "a", "a and b", "a, b and c".
+fn join_and(v: &[&str]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn sentence(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -450,6 +564,57 @@ mod tests {
     #[test]
     fn lines_part_on_semicolons_and_start_with_capitals() {
         assert_eq!(lines_of("a: b; c d\ne; $-14 a month\nShort of staff: x; y"), vec!["A: b", "C d", "E", "Loses $14 a month"]);
+    }
+
+    #[test]
+    fn a_roads_card_tells_its_traffic_its_speed_and_why_it_jams() {
+        // Kyle picked "Info on roads": a street's traffic, speed and
+        // what's queuing on it (the last, live, is the game's to add).
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
+        g.year_set(1935);
+        // (As the sim's commuting test: power and paving aside.)
+        g.town.power_from = 3000.0;
+        for sg in g.net.segs.iter_mut() {
+            sg.paved = crate::modern::ASPHALT;
+        }
+        let a = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
+        g.zone_side(a, Some(Zone::Res));
+        let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();
+        g.zone_side(b, Some(Zone::Ind));
+        for _ in 0..60 {
+            g.month_tick();
+        }
+        // Clicked on the street: its card, outlined along it.
+        let mid = [x + 15.0, y];
+        let card = g.inspect(mid).unwrap();
+        println!("{card:#?}");
+        let s = card.road.expect("a road's card");
+        assert_eq!(card.title, "Street");
+        assert_eq!(card.strip.len(), 13);
+        assert_eq!(card.outline.len(), 26);
+        let sg = g.net.segs[s];
+        assert!(sg.vol > 1.0, "{}", sg.vol);
+        assert!(card.lines[0].starts_with(&format!("{:.0} car trips a month", sg.vol)), "{card:?}");
+        assert!(card.lines.iter().any(|l| l.starts_with("Speed: ")), "{card:?}");
+        assert!(card.lines.iter().any(|l| l.contains("a month to keep up")), "{card:?}");
+        // Lorries are counted apart: some of the traffic, never more.
+        assert!(g.net.segs.iter().all(|x| x.trucks <= x.vol + 1e-3));
+        assert!(g.net.segs.iter().any(|x| x.trucks > 0.1), "no lorries");
+        // Jammed: it says so first, and why it's slow.
+        g.net.segs[s].vol = 4.0 * crate::route::capacity(Way::Street);
+        let card = g.inspect_road(s);
+        println!("{card:#?}");
+        assert!(card.problems[0].starts_with("Jammed: 4.0 times the traffic it carries"), "{card:?}");
+        assert!(card.lines.iter().any(|l| l.starts_with("Speed: ") && l.contains("for the traffic")), "{card:?}");
+        // Off the road and any plot: nothing.
+        assert!(g.inspect([x + 15.0, y + 8.0]).is_none_or(|c| c.road.is_none()));
+        // Before the motor age: no motor traffic, and why.
+        g.year_set(1900);
+        let card = g.inspect_road(s);
+        assert!(card.lines[0].starts_with("No motor traffic yet"), "{card:?}");
     }
 
     #[test]

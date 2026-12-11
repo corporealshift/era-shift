@@ -195,6 +195,10 @@ pub struct Seg {
     /// Car trips along it a month (commuters and trucks), smoothed.
     #[serde(default)]
     pub vol: f32,
+    /// Of those, the trucks (goods carts before the motor age), smoothed
+    /// alike.
+    #[serde(default)]
+    pub trucks: f32,
     /// Laid with the map (the railway, the way in): kept up by the county
     /// and the railway company, not the town.
     #[serde(default)]
@@ -477,7 +481,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false });
         Some(self.segs.len() - 1)
     }
 
@@ -695,7 +699,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep });
                 merged = true;
                 break;
             }

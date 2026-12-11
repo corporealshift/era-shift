@@ -2,7 +2,8 @@
 //! is, how it's doing and what's wrong with it (Kyle: "it was hard for me
 //! to see at first why my power plant had no workers"). It's worked out
 //! again each month while it's open, and its building is outlined on the
-//! map.
+//! map. Click a road for its traffic, speed and what's queuing on it, the
+//! last as it goes by on the screen.
 
 use super::*;
 use era_world::inspect::Inspect;
@@ -12,8 +13,10 @@ pub(crate) struct InspectCard {
     /// The point clicked (valley units): the card is of what stands
     /// there, whatever that is by then.
     pub at: [f32; 2],
-    /// The month it was worked out in (`u32::MAX`: not yet).
+    /// The month it was worked out in (`u32::MAX`: not yet), and the
+    /// network then (a road's segment numbers change with it).
     pub month: u32,
+    pub net: u64,
     pub card: Inspect,
 }
 
@@ -59,7 +62,7 @@ impl EraCity {
         let Some(g) = self.free.as_ref() else { return };
         match g.inspect(p) {
             Some(card) => {
-                self.free_inspect = Some(InspectCard { at: p, month: g.month, card });
+                self.free_inspect = Some(InspectCard { at: p, month: g.month, net: era_art::ways::key(g), card });
                 self.synth.play(sound::Sfx::Click);
             }
             None => {
@@ -74,10 +77,10 @@ impl EraCity {
     pub(crate) fn update_inspect(&mut self) {
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
         if let (Some(c), Some(g)) = (self.free_inspect.as_mut(), self.free.as_ref())
-            && c.month != g.month
+            && (c.month != g.month || c.card.road.is_some() && c.net != era_art::ways::key(g))
         {
             match g.inspect(c.at) {
-                Some(card) => (c.card, c.month) = (card, g.month),
+                Some(card) => (c.card, c.month, c.net) = (card, g.month, era_art::ways::key(g)),
                 // Bulldozed, or burned and cleared: nothing to show.
                 None => self.free_inspect = None,
             }
@@ -90,7 +93,10 @@ impl EraCity {
         let pal = palette(self.ui_era.min(5));
         let card = &c.card;
         let problems = card.problems.iter().map(|l| format!("• {l}")).collect::<Vec<_>>().join("\n");
-        let lines = card.lines.join("\n");
+        let mut lines = card.lines.join("\n");
+        if let (Some(seg), Some(g)) = (card.road, self.free.as_ref()) {
+            lines = format!("{}\n{lines}", on_road_now(g, seg, self.free_traffic.on_way(seg)));
+        }
         let texts = [card.title.clone(), problems, if lines.is_empty() { "Nothing more to say".into() } else { lines }];
         for (k, (l, t)) in self.inspect_labels.iter_mut().zip(texts).enumerate() {
             l.set_visible(!t.is_empty());
@@ -127,12 +133,102 @@ impl EraCity {
         panel.set_position(Vector2::new(x, y));
     }
 
-    /// The building the card is of, outlined on the map.
+    /// The building (or road) the card is of, outlined on the map.
     pub(crate) fn inspect_outline(&self, hm: &mut ArtMesh, map: &era_world::Map) {
         let Some(c) = self.free_inspect.as_ref() else { return };
-        if c.card.outline.len() >= 3 {
-            shade(hm, map, &c.card.outline, [0.2, 0.55, 1.0, 0.14], [0.05, 0.35, 1.0, 0.95]);
+        let (fill, line) = ([0.2, 0.55, 1.0, 0.14], [0.05, 0.35, 1.0, 0.95]);
+        if c.card.strip.len() >= 2 {
+            shade_strip(hm, map, &c.card.strip, fill, line);
+        } else if c.card.outline.len() >= 3 {
+            shade(hm, map, &c.card.outline, fill, line);
         }
+    }
+}
+
+/// A road outlined along its edges (`strip`: left and right points in
+/// pairs): tinted between them, a line down each side and across each end.
+fn shade_strip(hm: &mut ArtMesh, map: &era_world::Map, strip: &[[[f32; 2]; 2]], fill: [f32; 4], line: [f32; 4]) {
+    use era_world::geom::{add, mul, norm, sub};
+    let y = |p: [f32; 2]| era_art::freeworld::surface_y(map, p[0], p[1]) + 0.04;
+    let v = |p: [f32; 2]| [p[0], y(p), p[1]];
+    let down = |p: [f32; 2]| [p[0], y(p) - 1.0, p[1]];
+    // A thin band from a to b, drawn toward `inside`.
+    let band = |hm: &mut ArtMesh, a: [f32; 2], b: [f32; 2], ia: [f32; 2], ib: [f32; 2]| {
+        let (a2, b2) = (add(a, mul(norm(sub(ia, a)), 0.035)), add(b, mul(norm(sub(ib, b)), 0.035)));
+        hm.quad_out(v(a), v(b), v(b2), v(a2), line, down(a));
+    };
+    for w in strip.windows(2) {
+        let ([l0, r0], [l1, r1]) = (w[0], w[1]);
+        hm.quad_out(v(l0), v(l1), v(r1), v(r0), fill, down(l0));
+        band(hm, l0, l1, r0, r1);
+        band(hm, r0, r1, l0, l1);
+    }
+    let n = strip.len();
+    for (e, f) in [(strip[0], strip[1]), (strip[n - 1], strip[n - 2])] {
+        band(hm, e[0], e[1], f[0], f[1]);
+    }
+}
+
+/// What's on a road now as drawn: "On it now: 3 cars and a lorry; 2
+/// queuing for the junction with an avenue (waited up to 4 s)".
+fn on_road_now(g: &era_world::game::Game, seg: usize, o: era_art::freetraffic::OnWay) -> String {
+    let count = |n: u32, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("a {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    let what: Vec<String> = [count(o.cars, "car", "cars"), count(o.lorries, "lorry", "lorries"), count(o.carts, "cart", "carts"), count(o.trams, "streetcar", "streetcars"), count(o.afoot, "person on foot", "people on foot or bicycles")].into_iter().flatten().collect();
+    let mut s = if what.is_empty() { "Nothing on it just now".to_string() } else { format!("On it now: {}", and_list(&what)) };
+    let net = &g.net;
+    let end = |k: usize| {
+        let sg = net.segs[seg];
+        let node = if k == 1 { sg.b } else { sg.a };
+        let mut others: Vec<&str> = Vec::new();
+        for e in net.ends(node) {
+            if e.seg == seg || net.raised(e.seg) {
+                continue;
+            }
+            let w = net.segs[e.seg].way;
+            let name = match w {
+                era_world::net::Way::Rail => "the railway",
+                era_world::net::Way::Lane => "a lane",
+                era_world::net::Way::Street => "a street",
+                era_world::net::Way::Avenue => "an avenue",
+                era_world::net::Way::Boulevard => "a boulevard",
+                era_world::net::Way::Expressway => "the expressway",
+            };
+            if !others.contains(&name) {
+                others.push(name);
+            }
+        }
+        match others.as_slice() {
+            [] => "its dead end".to_string(),
+            ["the railway"] => "the level crossing".to_string(),
+            [_] if net.ends(node).len() == 2 => "the bend".to_string(),
+            _ => format!("the junction with {}", and_list(&others.iter().map(|x| x.to_string()).collect::<Vec<_>>())),
+        }
+    };
+    let mut q = Vec::new();
+    for k in [1, 0] {
+        if o.queued[k] > 0 {
+            q.push(format!("{} queuing for {}", o.queued[k], end(k)));
+        }
+    }
+    if !q.is_empty() {
+        s += &format!("; {}", q.join(", "));
+        if o.longest >= 1.0 {
+            s += &format!(" (waited up to {:.0} s)", o.longest);
+        }
+    }
+    s
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(v: &[String]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

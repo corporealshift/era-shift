@@ -160,6 +160,7 @@ impl Game {
                     && let Some(c) = now.get(&k)
                 {
                     s.vol = c.vol;
+                    s.trucks = c.trucks;
                     s.riders = c.riders;
                     s.wear = c.wear;
                 }

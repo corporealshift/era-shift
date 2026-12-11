@@ -945,7 +945,7 @@ impl INode3D for EraCity {
         }
         // --inspect x,z: the Info tool's card open on what stands there.
         if let Some(at) = point("--inspect") {
-            self.free_inspect = Some(inspect_ui::InspectCard { at, month: u32::MAX, card: Default::default() });
+            self.free_inspect = Some(inspect_ui::InspectCard { at, month: u32::MAX, net: 0, card: Default::default() });
         }
         // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B, E).
         // `--speed N`: start the clock (screenshots of a town at work).
@@ -3789,9 +3789,10 @@ impl EraCity {
                     }
                 } else if self.free_line == Some(free_ui::FreeAct::Info) {
                     let what = g.service_at(p).map(|k| g.services[k].kind.name()).or_else(|| g.plot_at(p).map(|k| g.plots[k].building.map_or("a plot", |b| b.name())));
-                    match what {
-                        Some(what) => format!("Info (-): {what}, click for how it's doing"),
-                        None => "Info (-): click a building, a service or a plot".into(),
+                    match (what, g.road_at(p)) {
+                        (Some(what), _) => format!("Info (-): {what}, click for how it's doing"),
+                        (None, Some(s)) => format!("Info (-): {}, click for its traffic and what's queuing on it", g.net.segs[s].way.name().to_lowercase()),
+                        (None, None) => "Info (-): click a building, a service, a plot or a road".into(),
                     }
                 } else if self.free_line == Some(free_ui::FreeAct::Level) {
                     let y = self.free_level.as_ref().map_or(m.height(p), |d| d.y);

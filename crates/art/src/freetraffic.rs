@@ -129,7 +129,7 @@ impl Kind {
         let m = match self {
             Kind::Car(c) => Model::Car(c),
             Kind::Truck(e) => Model::Truck(e),
-            Kind::Wagon => Model::Wagon,
+            Kind::Wagon => Model::Wagon(crate::models::HORSE_FRAMES),
             Kind::Train(e) => Model::Locomotive(e),
             Kind::Tram => Model::Streetcar,
             Kind::Walker(_) | Kind::Cyclist(_) => return (0.05, 0.05),
@@ -950,6 +950,7 @@ impl FreeTraffic {
         match v.kind {
             Kind::Walker(look) => v.phase += go / crate::models::ped_cycle(look),
             Kind::Cyclist(_) => v.phase += go / crate::models::CYCLE_STEP,
+            Kind::Wagon => v.phase += go / crate::models::HORSE_STEP,
             _ => {}
         }
         if let Some(turn) = v.turning.as_mut() {
@@ -1046,7 +1047,9 @@ impl FreeTraffic {
                 }
                 Kind::Car(c) => Model::Car(c),
                 Kind::Truck(e) => Model::Truck(e),
-                Kind::Wagon => Model::Wagon,
+                // The horse's legs keep pace with the cart; it stands
+                // square when stopped.
+                Kind::Wagon => Model::Wagon(crate::models::horse_frame(v.phase, v.moving)),
                 Kind::Train(e) => Model::Locomotive(e),
                 Kind::Tram => Model::Streetcar,
             };

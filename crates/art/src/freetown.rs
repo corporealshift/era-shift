@@ -1571,7 +1571,13 @@ fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
         let ph = h(590) * 6.28;
         let s = (time * 0.12 + ph).sin();
         let heading = (time * 0.12 + ph).cos() >= 0.0;
-        let team = (g.year() >= 1915) as u8;
+        // A team's legs keep pace with it up and down the field: how far it
+        // has walked, 0.4 of the field's depth times the integral of |cos|
+        // (the sine's swing so far, whichever way).
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let u = time * 0.12 + ph + FRAC_PI_2;
+        let walked = 0.4 * d * (2.0 * (u / PI).floor() + 1.0 - u.rem_euclid(PI).cos());
+        let team = if g.year() >= 1915 { crate::models::TRACTOR } else { crate::models::horse_frame(walked / crate::models::HORSE_STEP, true) };
         out.push(Instance::new(Model::FarmTeam(team), at(-0.3 + 0.6 * h(591), s * 0.4), yaw + if heading { 0.0 } else { std::f32::consts::PI }));
     }
 }

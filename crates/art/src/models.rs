@@ -161,7 +161,8 @@ pub enum Model {
     /// 0 Holstein, 1 Jersey.
     Cow(u8),
     FruitTree,
-    /// Field work: 0 a horse team with a plough, 1 a tractor.
+    /// Field work: a horse team with a plough at a frame of its walk
+    /// (0..HORSE_FRAMES; HORSE_FRAMES standing), or `TRACTOR` a tractor.
     FarmTeam(u8),
     Tree(u8),
     /// Street and country props: see `PROPS`.
@@ -172,7 +173,9 @@ pub enum Model {
     Car(u8),
     /// A lorry of its era (`motor::truck_era`).
     Truck(u8),
-    Wagon,
+    /// A horse and cart at a frame of the horse's walk (0..HORSE_FRAMES;
+    /// HORSE_FRAMES standing).
+    Wagon(u8),
     /// Someone walking: look (0..PED_LOOKS, four an era) * PED_FRAMES +
     /// the frame of the walk cycle.
     Pedestrian(u8),
@@ -326,9 +329,7 @@ impl Model {
             Model::Cow(0),
             Model::Cow(1),
             Model::FruitTree,
-            Model::FarmTeam(0),
-            Model::FarmTeam(1),
-            Model::Wagon,
+            Model::FarmTeam(TRACTOR),
             Model::Streetcar,
             Model::Flame,
             Model::Smoke,
@@ -382,6 +383,7 @@ impl Model {
             }
         }
         v.push(Model::Plinth);
+        v.extend((0..=HORSE_FRAMES).flat_map(|f| [Model::Wagon(f), Model::FarmTeam(f)]));
         v.extend((0..PED_LOOKS * PED_FRAMES).map(Model::Pedestrian));
         v.extend((0..CYCLE_LOOKS * CYCLE_FRAMES).map(Model::Cyclist));
         for k in 0..PROPS {
@@ -552,7 +554,7 @@ impl Model {
             Model::Car(v) => motor::car(&mut m, v),
             Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck(e) => motor::truck(&mut m, e),
-            Model::Wagon => wagon(&mut m),
+            Model::Wagon(f) => wagon(&mut m, f),
             Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
             Model::Cyclist(k) => cycle::cyclist(&mut m, k / CYCLE_FRAMES, k % CYCLE_FRAMES),
             Model::Streetcar => streetcar(&mut m),
@@ -2974,22 +2976,72 @@ fn spoked_wheel(m: &mut Mesh, x: f32, z: f32, r: f32, spokes: usize, wood: Rgba)
     m.cylinder_x(x - 0.008, x + 0.008, r, z, r * 0.16, 8, darken(wood, 0.8), IRON);
 }
 
-/// A horse facing +Z, standing at (x, z) (centre of its body).
-fn horse(m: &mut Mesh, x: f32, z: f32, coat: Rgba, stride: f32) {
+/// Frames of a horse's walk (and one more standing square), and how far
+/// it goes in one stride (all four hooves once), so its legs keep pace
+/// with the cart or plough (Kyle: "horses should have a walking
+/// animation too").
+pub const HORSE_FRAMES: u8 = 8;
+pub const HORSE_STEP: f32 = 0.12;
+/// The share of a stride each hoof is on the ground.
+const STANCE: f32 = 0.65;
+/// `Model::FarmTeam`: a tractor rather than a horse team.
+pub const TRACTOR: u8 = HORSE_FRAMES + 1;
+
+/// The frame of the walk a horse is at, `walked` strides along (standing
+/// square when it isn't going).
+pub fn horse_frame(walked: f32, going: bool) -> u8 {
+    if going { (walked.rem_euclid(1.0) * HORSE_FRAMES as f32) as u8 % HORSE_FRAMES } else { HORSE_FRAMES }
+}
+
+/// Where a horse is in its stride at a frame (0..1), or none standing.
+fn gait(frame: u8) -> Option<f32> {
+    (frame < HORSE_FRAMES).then(|| frame as f32 / HORSE_FRAMES as f32)
+}
+
+/// Where a hoof is `p` through the stride whose step begins `at` through
+/// it: forward of under its shoulder or hip, and lifted. A four-beat walk:
+/// on the ground for STANCE of the stride, sweeping back as the horse goes
+/// on over it, then lifted and swung forward.
+fn hoof(p: f32, at: f32) -> (f32, f32) {
+    use std::f32::consts::PI;
+    // Each hoof sweeps back under the body as far as the horse goes
+    // while it's down, so it doesn't slide.
+    const REACH: f32 = HORSE_STEP * STANCE / 2.0;
+    let q = (p - at).rem_euclid(1.0);
+    if q < STANCE {
+        (REACH * (1.0 - 2.0 * q / STANCE), 0.0)
+    } else {
+        let f = (q - STANCE) / (1.0 - STANCE);
+        (REACH * (2.0 * f - 1.0), 0.018 * (f * PI).sin())
+    }
+}
+
+/// The hooves in the order they step, a quarter of a stride apart: near
+/// hind, near fore, off hind, off fore (x across, z along, step, fore).
+const LEGS: [(f32, f32, f32, bool); 4] = [(-0.012, -0.045, 0.0, false), (-0.012, 0.042, 0.25, true), (0.012, -0.045, 0.5, false), (0.012, 0.042, 0.75, true)];
+
+/// A horse facing +Z at (x, z) (centre of its body), `gait` through its
+/// walk (0..1), or standing square: each hoof in turn (`hoof`), knee or
+/// hock bent as it lifts, the head nodding twice a stride.
+fn horse(m: &mut Mesh, x: f32, z: f32, coat: Rgba, gait: Option<f32>) {
+    use std::f32::consts::TAU;
     let dark = darken(coat, 0.55);
+    let nod = gait.map_or(0.0, |p| 0.005 * (p * 2.0 * TAU).cos());
     m.blob(v(x, 0.088, z), [0.024, 0.027, 0.062], coat);
     m.blob(v(x, 0.095, z + 0.045), [0.022, 0.026, 0.03], coat); // chest
-    m.beam(v(x, 0.1, z + 0.055), v(x, 0.15, z + 0.085), 0.012, coat); // neck
-    m.beam(v(x, 0.155, z + 0.08), v(x, 0.128, z + 0.118), 0.0105, coat); // head
-    m.beam(v(x, 0.158, z + 0.075), v(x, 0.108, z + 0.05), 0.005, dark); // mane
+    m.beam(v(x, 0.1, z + 0.055), v(x, 0.15 - nod * 0.6, z + 0.085), 0.012, coat); // neck
+    m.beam(v(x, 0.155 - nod * 0.6, z + 0.08), v(x, 0.128 - nod, z + 0.118), 0.0105, coat); // head
+    m.beam(v(x, 0.158 - nod * 0.6, z + 0.075), v(x, 0.108, z + 0.05), 0.005, dark); // mane
     for (ex, ez) in [(-0.004, 0.083), (0.004, 0.083)] {
-        m.beam(v(x + ex, 0.158, z + ez), v(x + ex, 0.172, z + ez - 0.004), 0.003, coat); // ears
+        m.beam(v(x + ex, 0.158 - nod * 0.6, z + ez), v(x + ex, 0.172 - nod * 0.6, z + ez - 0.004), 0.003, coat); // ears
     }
     m.beam(v(x, 0.1, z - 0.06), v(x, 0.05, z - 0.075), 0.006, dark); // tail
-    for (lx, lz, ph) in [(-0.012, 0.042, 0.0), (0.012, 0.042, 1.0), (-0.012, -0.045, 1.0), (0.012, -0.045, 0.0)] {
-        let s = stride * if ph > 0.5 { 1.0 } else { -1.0 };
-        m.beam(v(x + lx, 0.075, z + lz), v(x + lx, 0.03, z + lz + s * 0.5), 0.0065, coat);
-        m.beam(v(x + lx, 0.03, z + lz + s * 0.5), v(x + lx, 0.0, z + lz + s), 0.005, dark);
+    for (lx, lz, at, fore) in LEGS {
+        let (dz, lift) = gait.map_or((0.0, 0.0), |p| hoof(p, at));
+        let bend = if fore { 0.004 + lift * 0.8 } else { -0.004 - lift * 0.5 };
+        let knee = v(x + lx, 0.032 + lift * 0.7, z + lz + dz * 0.5 + bend);
+        m.beam(v(x + lx, 0.075, z + lz), knee, 0.0065, coat);
+        m.beam(knee, v(x + lx, lift, z + lz + dz), 0.005, dark);
     }
     // Collar and harness.
     m.beam(v(x - 0.022, 0.115, z + 0.055), v(x + 0.022, 0.115, z + 0.055), 0.007, rgb(0.25, 0.16, 0.10));
@@ -3131,9 +3183,9 @@ fn truck(m: &mut Mesh) {
     }
 }
 
-fn wagon(m: &mut Mesh) {
+fn wagon(m: &mut Mesh, frame: u8) {
     // Horse and delivery cart with a driver, sacks and a barrel.
-    horse(m, 0.0, 0.15, rgb(0.38, 0.25, 0.15), 0.012);
+    horse(m, 0.0, 0.15, rgb(0.38, 0.25, 0.15), gait(frame));
     m.beam(v(-0.03, 0.085, 0.03), v(-0.026, 0.09, 0.12), 0.004, DARK_WOOD); // shafts
     m.beam(v(0.03, 0.085, 0.03), v(0.026, 0.09, 0.12), 0.004, DARK_WOOD);
     let wood = with(rgb(0.55, 0.42, 0.28), mat::PLANKS);
@@ -3514,7 +3566,7 @@ fn fire_wagon(m: &mut Mesh) {
     let brass = with(rgb(0.85, 0.68, 0.30), mat::METAL);
     let grey = rgb(0.78, 0.76, 0.72);
     for x in [-0.032f32, 0.032] {
-        horse(m, x, 0.17, grey, 0.018);
+        horse(m, x, 0.17, grey, None);
     }
     m.beam(v(0.0, 0.08, 0.02), v(0.0, 0.1, 0.13), 0.005, DARK_WOOD); // pole
     m.cuboid(v(-0.055, 0.06, -0.18), v(0.055, 0.085, 0.04), red, red); // chassis
@@ -4016,9 +4068,11 @@ fn cow(m: &mut Mesh, k: u8) {
 /// A plough team: two horses and a ploughman, or a tractor; heading +Z.
 fn farm_team(m: &mut Mesh, k: u8) {
     let iron = with(rgb(0.25, 0.25, 0.26), mat::METAL);
-    if k == 0 {
-        horse(m, -0.03, 0.1, rgb(0.40, 0.26, 0.16), 0.3);
-        horse(m, 0.03, 0.1, rgb(0.28, 0.2, 0.14), -0.3);
+    if k != TRACTOR {
+        // The pair half a stride apart.
+        let g = gait(k);
+        horse(m, -0.03, 0.1, rgb(0.40, 0.26, 0.16), g);
+        horse(m, 0.03, 0.1, rgb(0.28, 0.2, 0.14), g.map(|p| (p + 0.5).fract()));
         m.beam(v(0.0, 0.07, 0.02), v(0.0, 0.03, -0.1), 0.004, WOOD);
         m.beam(v(0.0, 0.03, -0.1), v(0.0, 0.0, -0.13), 0.006, iron); // share
         m.beam(v(-0.015, 0.06, -0.15), v(0.0, 0.03, -0.1), 0.003, WOOD); // handles
@@ -4153,6 +4207,35 @@ mod tests {
             );
             assert!(dot(w, n) > 0.0);
         }
+    }
+
+    #[test]
+    fn a_walking_horse_keeps_two_hooves_down_and_none_slides() {
+        let n = 400;
+        for k in 0..n {
+            let p = k as f32 / n as f32;
+            let down = LEGS.iter().filter(|l| hoof(p, l.2).1 == 0.0).count();
+            assert!((2..=3).contains(&down), "{down} hooves down at {p}");
+            // A hoof that stays down goes back as far as the horse goes on.
+            let p2 = p + 1.0 / n as f32;
+            for l in LEGS {
+                let ((z1, y1), (z2, y2)) = (hoof(p, l.2), hoof(p2, l.2));
+                if y1 == 0.0 && y2 == 0.0 {
+                    let slide = (z2 - z1) + HORSE_STEP / n as f32;
+                    assert!(slide.abs() < 1e-5, "the hoof stepping at {} slides {slide} at {p}", l.2);
+                }
+            }
+        }
+        // Frames of the walk differ from each other and from standing.
+        let feet = |m: Model| m.build().positions.iter().filter(|q| q[1] < 0.02).map(|q| [(q[0] * 1e4) as i32, (q[1] * 1e4) as i32, (q[2] * 1e4) as i32]).collect::<Vec<_>>();
+        let all: Vec<Vec<[i32; 3]>> = (0..=HORSE_FRAMES).map(|f| feet(Model::Wagon(f))).collect();
+        for a in 0..all.len() {
+            for b in a + 1..all.len() {
+                assert_ne!(all[a], all[b], "frames {a} and {b} have the same feet");
+            }
+        }
+        assert_eq!(horse_frame(3.2, false), HORSE_FRAMES);
+        assert_eq!(horse_frame(3.25, true), 2);
     }
 
     #[test]

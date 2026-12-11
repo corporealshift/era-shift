@@ -170,6 +170,11 @@ const MIN_SEG: f32 = 0.2;
 pub const PROFILE_STEP: f32 = 0.25;
 /// Rounded kerb radius at junctions.
 pub const CORNER_R: f32 = 0.18;
+/// How many pieces of a street a junction may reach through (`Net::reach`).
+const REACH: u8 = 4;
+/// How far short of a join a junction stops on the piece before it
+/// rather than reaching through (clear of the join's own bend).
+const ONWARD_CLEAR: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
@@ -227,12 +232,20 @@ pub struct End {
 /// Where a way leaves a junction.
 #[derive(Clone, Copy, Debug)]
 pub struct Mouth {
+    /// The end of the piece it leaves the node by.
+    pub from: End,
+    /// The end of the piece it lies on: `from`'s, or one further along
+    /// the street where the junction reaches through short pieces (see
+    /// `Net::reach`), `pieces` of them.
     pub end: End,
+    pub pieces: u8,
     pub way: Way,
     /// Direction it leaves the node in (unit).
     pub dir: P,
-    /// How far along it the junction reaches, and the parameter there.
+    /// How far along the street the junction reaches, how far of that
+    /// along the piece it lies on, and the parameter there.
     pub trim: f32,
+    pub trim_here: f32,
     pub t: f32,
     /// The centre of the way there, and its direction away from the node.
     pub at: P,
@@ -693,6 +706,14 @@ impl Net {
     /// that meet there and how far each is cut back for the junction's
     /// rounded kerbs.
     pub fn junction(&self, n: usize, rail: bool) -> Junction {
+        if !rail && self.within(n).is_some() {
+            return Junction { node: n, p: self.nodes[n].p, mouths: Vec::new() };
+        }
+        self.junction_here(n, rail)
+    }
+
+    /// The junction at n as if no other reached through it.
+    fn junction_here(&self, n: usize, rail: bool) -> Junction {
         let p = self.nodes[n].p;
         let mut ends: Vec<(f32, End, P)> = self
             .ends(n)
@@ -723,15 +744,105 @@ impl Net {
             .iter()
             .zip(trim)
             .map(|(&(_, e, d), tr)| {
-                let b = self.bez(e.seg);
-                let l = length(&b);
-                let tr = tr.min(l * 0.45);
-                let t = param_at(&b, tr, !e.at_a);
+                let (end, here, pieces, before) = if rail { (e, 0.0, 0, 0.0) } else { self.reach(e, tr) };
+                let b = self.bez(end.seg);
+                let t = param_at(&b, here, !end.at_a);
                 let tan = tangent(&b, t);
-                Mouth { end: e, way: self.segs[e.seg].way, dir: d, trim: tr, t, at: eval(&b, t), along: if e.at_a { tan } else { mul(tan, -1.0) } }
+                Mouth { from: e, end, pieces, way: self.segs[end.seg].way, dir: d, trim: before + here, trim_here: here, t, at: eval(&b, t), along: if end.at_a { tan } else { mul(tan, -1.0) } }
             })
             .collect();
         Junction { node: n, p, mouths }
+    }
+
+    /// The next piece of the street on from `seg` at node n, if n does
+    /// nothing but join the two (running on smoothly, on the ground).
+    fn onward(&self, n: usize, seg: usize) -> Option<End> {
+        if !self.smooth(n) || self.segs[seg].way == Way::Rail {
+            return None;
+        }
+        let next = self.ends(n).into_iter().find(|x| x.seg != seg)?;
+        (!self.raised(seg) && !self.raised(next.seg)).then_some(next)
+    }
+
+    /// Where a junction's mouth lies, `d` along the street leaving it by
+    /// end e: on that piece, no more than 45% along it (the rest is for
+    /// the junction at its other end); but where the piece only runs on
+    /// into the next of the same street (it was drawn in two strokes, or
+    /// a crossing street has gone), the junction reaches on into that
+    /// one, so a short piece beside a narrow corner doesn't cut the
+    /// corner short, leaving its kerb to double back across the
+    /// junction. (The end of the piece it lies on, how far along that,
+    /// the pieces passed, and their length.)
+    fn reach(&self, e: End, d: f32) -> (End, f32, u8, f32) {
+        let (mut e, mut d, mut before) = (e, d, 0.0);
+        for k in 0..REACH {
+            let l = length(&self.bez(e.seg));
+            if d <= l * 0.45 {
+                return (e, d, k, before);
+            }
+            let Some(next) = self.onward(self.other(e), e.seg) else {
+                return (e, l * 0.45, k, before);
+            };
+            // Short of the node, clear of its own bend: on this piece.
+            if d <= l - ONWARD_CLEAR {
+                return (e, d, k, before);
+            }
+            before += l;
+            d = (d - l).max(EPS);
+            e = next;
+        }
+        let l = length(&self.bez(e.seg));
+        (e, d.min(l * 0.45), REACH, before)
+    }
+
+    /// The junction reaching through node n (one only joining two pieces
+    /// of a street), if one does: its node and the mouth that does.
+    pub fn within(&self, n: usize) -> Option<(usize, Mouth)> {
+        if !self.smooth(n) {
+            return None;
+        }
+        for start in self.ends(n) {
+            // Back along the street from n to the first node that isn't
+            // just a join: a junction that may reach this far.
+            let mut e = start;
+            for passed in 1..=REACH {
+                let m = self.other(e);
+                let arrive = End { seg: e.seg, at_a: !e.at_a };
+                match self.onward(m, e.seg) {
+                    Some(next) if passed < REACH => e = next,
+                    _ => {
+                        let j = self.junction_here(m, false);
+                        if let Some(mo) = j.mouths.iter().find(|mo| mo.from == arrive)
+                            && mo.pieces >= passed
+                        {
+                            return Some((m, *mo));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// How far the junction at a segment's end reaches along it (all of
+    /// it, where it lies wholly within one), and the node whose height it
+    /// is drawn level at: the end's own, or that of a junction reaching
+    /// through it from further along the street.
+    pub fn cover(&self, s: usize, at_a: bool) -> (f32, usize) {
+        let n = if at_a { self.segs[s].a } else { self.segs[s].b };
+        if self.segs[s].way == Way::Rail {
+            return (0.0, n);
+        }
+        let here = End { seg: s, at_a };
+        if let Some((m, mo)) = self.within(n) {
+            return (if mo.end == here { mo.trim_here } else { f32::INFINITY }, m);
+        }
+        match self.junction_here(n, false).mouths.iter().find(|mo| mo.from == here) {
+            Some(mo) if mo.end == here => (mo.trim_here, n),
+            Some(_) => (f32::INFINITY, n),
+            None => (0.0, n),
+        }
     }
 
     /// Every road junction, and every segment's span between the junctions
@@ -745,6 +856,18 @@ impl Net {
                     sp[m.end.seg].0 = m.t;
                 } else {
                     sp[m.end.seg].1 = m.t;
+                }
+                // Pieces it reaches through lie wholly within it: none of
+                // them left (just their far end, for traffic to pass
+                // through on its way).
+                let mut e = m.from;
+                for _ in 0..m.pieces {
+                    let far = if e.at_a { 1.0 } else { 0.0 };
+                    sp[e.seg] = (far, far);
+                    match self.onward(self.other(e), e.seg) {
+                        Some(next) => e = next,
+                        None => break,
+                    }
                 }
             }
         }
@@ -860,12 +983,18 @@ impl Net {
             if pin {
                 let l = out[n].s.max(1e-4);
                 let road = g.way != Way::Rail;
-                let trim = |node: usize, at_a: bool| -> f32 {
+                // How far the junction at each end reaches along it, and
+                // the height it's drawn at (its node's: this end's own,
+                // or one further along the street that reaches through
+                // it).
+                let cover = |at_a: bool| -> (f32, f32) {
                     if !road {
-                        return 0.0;
+                        return (0.0, if at_a { ya } else { yb });
                     }
-                    self.junction(node, false).mouths.iter().find(|m| m.end.seg == s && m.end.at_a == at_a).map_or(0.0, |m| m.trim.max(0.0))
+                    let (tr, node) = self.cover(s, at_a);
+                    (tr.max(0.0), self.node_y(map, node))
                 };
+                let ((tra, ya), (trb, yb)) = (cover(true), cover(false));
                 // Out to the first sample past the junction's edge, so the
                 // street meets it exactly level there.
                 let past = |tr: f32, at_a: bool| -> f32 {
@@ -874,7 +1003,7 @@ impl Net {
                     }
                     out.iter().map(|q| if at_a { q.s } else { l - q.s }).filter(|&d| d >= tr - 1e-4).fold(l, f32::min)
                 };
-                let (ta, tb) = (past(trim(g.a, true), true), past(trim(g.b, false), false));
+                let (ta, tb) = (past(tra, true), past(trb, false));
                 let y_at = |out: &[Sample], d: f32| -> f32 {
                     let k = out.partition_point(|q| q.s < d).clamp(1, n);
                     let (a, b) = (out[k - 1], out[k]);
@@ -1094,6 +1223,63 @@ mod tests {
         let j = n.junction(x, false);
         assert_eq!(j.mouths.len(), 4);
         assert!(j.mouths.iter().all(|m| m.trim > 0.4 && m.trim < 1.0), "{:?}", j.mouths.iter().map(|m| m.trim).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_narrow_corner_reaches_through_a_short_piece_beside_it() {
+        // Streets meeting at 29 degrees part about 2.1 from the node; a
+        // piece of either shorter than that beside the junction (the
+        // street drawn in two strokes) used to stop the corner short, its
+        // kerb doubling back over the junction.
+        let a = 29f32.to_radians();
+        let dir = [a.cos(), a.sin()];
+        let j = [20.0, 20.0];
+        let up = |d: f32| add(j, mul(dir, d));
+        for short_branch in [true, false] {
+            let mut n = Net::default();
+            if short_branch {
+                n.add_way(straight([10.0, 20.0], [30.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+                n.add_way(straight(j, up(1.55)), Way::Street, (0.0, 0.0), 1885);
+                n.add_way(straight(up(1.55), up(8.0)), Way::Street, (0.0, 0.0), 1885);
+            } else {
+                n.add_way(straight([10.0, 20.0], [21.2, 20.0]), Way::Street, (0.0, 0.0), 1885);
+                n.add_way(straight([21.2, 20.0], [30.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+                n.add_way(straight(j, up(8.0)), Way::Street, (0.0, 0.0), 1885);
+            }
+            assert_eq!(n.segs.len(), 4);
+            let x = n.nearest_node(j, 0.01, |_| true).unwrap();
+            let jn = n.junction(x, false);
+            assert_eq!(jn.mouths.len(), 3);
+            assert_eq!(jn.mouths.iter().filter(|m| m.pieces == 1).count(), 1, "{jn:?}");
+            assert!(jn.mouths.iter().all(|m| m.trim < 2.5), "{jn:?}");
+            // The join it reaches through is no junction of its own.
+            let join = (0..n.nodes.len()).find(|&k| k != x && n.ends(k).len() == 2).unwrap();
+            assert!(n.junction(join, false).mouths.is_empty());
+            assert_eq!(n.within(join).map(|w| w.0), Some(x));
+            // Each street, as drawn outside the junction, keeps off the
+            // other's roadway, the part within the junction included.
+            let (_, spans) = n.spans();
+            let main = |s: usize| (n.nodes[n.segs[s].a].p[1] - 20.0).abs() < 1e-3 && (n.nodes[n.segs[s].b].p[1] - 20.0).abs() < 1e-3;
+            let line = |s: usize| -> Vec<P> { (0..=40).map(|k| eval(&n.bez(s), k as f32 / 40.0)).collect() };
+            for s in 0..n.segs.len() {
+                let (t0, t1) = spans[s];
+                if t1 - t0 < 1e-4 {
+                    continue;
+                }
+                let b = n.bez(s);
+                for k in 0..=20 {
+                    let t = t0 + (t1 - t0) * k as f32 / 20.0;
+                    let (p, d) = (eval(&b, t), tangent(&b, t));
+                    for side in [left(d), right(d)] {
+                        let e = add(p, mul(side, 0.5));
+                        for o in (0..n.segs.len()).filter(|&o| main(o) != main(s)) {
+                            let near = line(o).windows(2).map(|w| dist(e, closest_on(w[0], w[1], e).0)).fold(f32::MAX, f32::min);
+                            assert!(near > 0.49, "short branch {short_branch}: seg {s} at t {t:.2} lies {near:.2} from seg {o}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

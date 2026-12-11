@@ -328,6 +328,10 @@ fn sections(net: &Net, s: usize, t0: f32, t1: f32, pr: &[Sample], step: f32) -> 
 fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], ends: (Option<f32>, Option<f32>)) {
     let g = net.segs[s];
     let way = g.way;
+    // (None of it left outside the junctions: one reaches right through.)
+    if t1 - t0 < 1e-4 {
+        return;
+    }
     let secs = sections(net, s, t0, t1, pr, 0.125);
     if secs.len() < 2 {
         return;
@@ -885,7 +889,7 @@ pub fn wear(g: &Game) -> Mesh {
         let pr = net.profile(&g.map, s);
         let (t0, t1) = spans[s];
         let secs = sections(net, s, t0, t1, &pr, 0.125);
-        if secs.len() < 2 {
+        if secs.len() < 2 || t1 - t0 < 1e-4 {
             continue;
         }
         let way = g0.way;

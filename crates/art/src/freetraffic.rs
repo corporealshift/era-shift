@@ -150,6 +150,42 @@ const CLEAR: f32 = 0.1;
 const FOLLOW: f32 = 0.5;
 /// How far behind its engine a train's last car's middle is.
 const TRAIN_CARS: f32 = 2.2;
+/// How much of where a train's engine has been it keeps (a little more
+/// than its cars), and how far apart the points are.
+const TRAIL: f32 = 2.8;
+const TRAIL_STEP: f32 = 0.05;
+
+/// A train's trail laid back along the stretch it is on from `s` (as it
+/// comes on: it has been nowhere else yet).
+fn laid_trail(tr: &Track, fwd: bool, s: f32) -> Vec<[f32; 3]> {
+    let n = (TRAIL / TRAIL_STEP) as usize;
+    (1..=n)
+        .rev()
+        .map(|i| s - i as f32 * TRAIL_STEP)
+        .filter(|&b| b >= 0.0)
+        .map(|b| {
+            let (q, _, y) = tr.pose(fwd, 0, b);
+            [q[0], y, q[1]]
+        })
+        .collect()
+}
+
+/// The point `d` back along a train's trail from its engine at `head`
+/// (None past its end).
+fn trail_at(trail: &[[f32; 3]], head: [f32; 3], d: f32) -> Option<[f32; 3]> {
+    let mut prev = head;
+    let mut left = d;
+    for &q in trail.iter().rev() {
+        let l = ((q[0] - prev[0]).powi(2) + (q[2] - prev[2]).powi(2)).sqrt();
+        if l >= left && l > 1e-6 {
+            let f = left / l;
+            return Some([prev[0] + (q[0] - prev[0]) * f, prev[1] + (q[1] - prev[1]) * f, prev[2] + (q[2] - prev[2]) * f]);
+        }
+        left -= l;
+        prev = q;
+    }
+    (left <= 1e-4).then_some(prev)
+}
 /// How long one stays waiting at a junction for room on the way it is
 /// taking before it gives up and goes off the road (so a jam that locks
 /// up round a block clears in the end).
@@ -279,11 +315,14 @@ struct Vehicle {
     /// frame.
     puff: f32,
     moving: bool,
+    /// A train: where its engine has been lately (x, drawn height, z),
+    /// oldest first, for its cars to follow (see `TRAIL`).
+    trail: Vec<[f32; 3]>,
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new() }
     }
 
     /// Cars, lorries and carts: they ease in and out of their speed.
@@ -429,6 +468,9 @@ impl FreeTraffic {
                 });
                 if free {
                     let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
+                    if train {
+                        v.trail = laid_trail(&self.tracks[seg], fwd, s);
+                    }
                     v.paint = self.paint_for(kind);
                     v.blink = (self.rand() * 16.0) as u8 % 16;
                     v.puff = self.rand();
@@ -493,6 +535,9 @@ impl FreeTraffic {
                 v.brake = v.vel < was - 1e-5 || v.vel < 0.02;
             }
             self.step(g, k, dt, room[k]);
+            if matches!(self.vehicles[k].kind, Kind::Train(_)) {
+                self.mark_trail(k);
+            }
         }
         for k in gone.into_iter().rev() {
             self.vehicles.swap_remove(k);
@@ -798,6 +843,27 @@ impl FreeTraffic {
 
     /// Where a vehicle is drawn: point, heading, height, and how steeply
     /// it climbs.
+    /// Add where train k's engine is now to its trail (every
+    /// `TRAIL_STEP`), and let go of what's further back than `TRAIL`.
+    fn mark_trail(&mut self, k: usize) {
+        let (p, _, y, _) = self.place(&self.vehicles[k]);
+        let at = [p[0], y, p[1]];
+        let v = &mut self.vehicles[k];
+        if v.trail.last().is_some_and(|q| (q[0] - at[0]).powi(2) + (q[2] - at[2]).powi(2) < TRAIL_STEP * TRAIL_STEP) {
+            return;
+        }
+        v.trail.push(at);
+        let mut total = 0.0;
+        for i in (1..v.trail.len()).rev() {
+            let (a, b) = (v.trail[i - 1], v.trail[i]);
+            total += ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            if total > TRAIL {
+                v.trail.drain(..i - 1);
+                break;
+            }
+        }
+    }
+
     fn place(&self, v: &Vehicle) -> (P, P, f32, f32) {
         match &v.turning {
             Some((c, len, s, y0, y1)) => {
@@ -903,6 +969,11 @@ impl FreeTraffic {
                 v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
             }
             v.s = v.s.min(self.tracks[v.seg].len());
+            // (A train keeps where it has been: the line it came along is
+            // still there.)
+            if matches!(v.kind, Kind::Train(_)) && v.trail.is_empty() {
+                v.trail = laid_trail(&self.tracks[v.seg], v.fwd, v.s);
+            }
         }
     }
 
@@ -1021,6 +1092,12 @@ impl FreeTraffic {
         v.lane = lane;
         v.s = 0.0;
         v.turning = Some((curve, len, 0.0, y0, y1));
+        // A train going back the way it came at the end of the line: its
+        // cars come on behind it again as it goes (they'd fold back over
+        // it along where it has been).
+        if pick.turn == Turn::Back {
+            v.trail.clear();
+        }
     }
 
     /// Where the first train's engine is, if one is running (to follow it
@@ -1081,15 +1158,22 @@ impl FreeTraffic {
             }
             out.push(inst);
             if matches!(v.kind, Kind::Train(_)) {
-                // Cars behind, back along the line.
+                // Cars behind, back along the way the engine came: over
+                // the nodes it has passed (where a road crosses the line,
+                // the railway is in pieces) as along the piece it's on.
+                let head = [p[0], y, p[1]];
                 for c in 1..=4 {
-                    let back = v.s - 0.5 * c as f32 - 0.2;
-                    if back < 0.0 || v.turning.is_some() {
+                    let back = 0.5 * c as f32 + 0.2;
+                    let Some(q) = trail_at(&v.trail, head, back) else { break };
+                    let ahead = trail_at(&v.trail, head, back - 0.12).unwrap_or(q);
+                    let behind = trail_at(&v.trail, head, back + 0.12).unwrap_or(q);
+                    let (dx, dz) = (ahead[0] - behind[0], ahead[2] - behind[2]);
+                    let run = (dx * dx + dz * dz).sqrt();
+                    if run < 1e-4 {
                         break;
                     }
-                    let (q, dq, yq) = self.tracks[v.seg].pose(v.fwd, 0, back);
-                    let mut car = Instance::new(Model::Boxcar((c % 4) as u8), [q[0], yq + lift, q[1]], dq[0].atan2(dq[1]));
-                    car.pitch = self.tracks[v.seg].climb(v.fwd, back).atan();
+                    let mut car = Instance::new(Model::Boxcar((c % 4) as u8), [q[0], q[1] + lift, q[2]], dx.atan2(dz));
+                    car.pitch = ((ahead[1] - behind[1]) / run).atan();
                     out.push(car);
                 }
             }
@@ -1128,6 +1212,45 @@ mod tests {
         g.build_way(&straight([x, z + 5.0], [x + 10.0, z + 5.0]), Way::Street, false);
         g.build_way(&straight([x + 5.0, z], [x + 5.0, z + 10.0]), Way::Street, false);
         g
+    }
+
+    #[test]
+    fn a_train_keeps_its_cars_over_a_level_crossing() {
+        // Kyle: "train cars disappear when they go over road junctions":
+        // a road across the line splits it in two, and the cars were only
+        // drawn along the piece the engine was on.
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([x, z], [x + 20.0, z]), Way::Rail, false);
+        g.build_way(&straight([x + 8.0, z - 4.0], [x + 8.0, z + 4.0]), Way::Lane, false);
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        let first = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail && g.net.nodes[g.net.segs[s].a].p[0] < x + 1.0).unwrap();
+        let mut v = Vehicle::new(Kind::Train(0), first, true, 0, 3.0, 1.0);
+        v.trail = laid_trail(&t.tracks[first], true, 3.0);
+        t.vehicles.push(v);
+        let mut over = false;
+        for _ in 0..1200 {
+            t.advance(&g, 1.0 / 60.0);
+            let out = t.instances();
+            let cars: Vec<&Instance> = out.iter().filter(|i| matches!(i.model, Model::Boxcar(_))).collect();
+            assert_eq!(cars.len(), 4, "engine on seg {} at {:.2}, turning {}", t.vehicles[0].seg, t.vehicles[0].s, t.vehicles[0].turning.is_some());
+            for w in cars.windows(2) {
+                let gap = ((w[0].pos[0] - w[1].pos[0]).powi(2) + (w[0].pos[2] - w[1].pos[2]).powi(2)).sqrt();
+                assert!((gap - 0.5).abs() < 0.02, "cars {gap:.3} apart");
+            }
+            // All on the line.
+            assert!(cars.iter().all(|c| (c.pos[2] - z).abs() < 0.01));
+            // Until the last car is over the road.
+            if t.vehicles[0].seg != first && t.vehicles[0].s > 3.0 {
+                over = true;
+                break;
+            }
+        }
+        assert!(over, "the engine crossed the road");
     }
 
     #[test]

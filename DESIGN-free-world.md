@@ -400,6 +400,15 @@ New design calls go back to Kyle as questions.
     nearest the camera, each with its own colour. Tail lamps are
     `mat::TAIL` (34), and cars', trucks' and fire engines' glass is
     `CAR_GLASS`, so it isn't lit at night like a window.
+  - four quick fixes (Kyle: "Do all four"): window spill warmer
+    (window tint squared) and stronger, homes give some when not full;
+    the top bar breaks onto more lines between its figures in a narrow
+    window (`fit_lines`), the side panel and toasts below it; the fire
+    sound was already fixed (1e73a92); and `Net::merge_through` no
+    longer joins the halves of a way left by a crossing taken up where
+    they differ in tram track, sewer, paving or county, since one
+    half's was lost or given to the other (Kyle: removing track lifted
+    the streetcar line). Default balance identical 24/24.
   BALANCE_LANDMARKS=1: 2 maps of 24 build a district (1967), both do a
   little better; mean end 1965, 2 reach 2021. The default runs are
   unchanged.

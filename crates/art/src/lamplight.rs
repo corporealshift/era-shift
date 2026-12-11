@@ -101,7 +101,7 @@ fn spill(g: &Game, p: &era_world::plots::Plot) -> f32 {
     let occ = b.occupancy();
     let k = match b.kind.zone() {
         Zone::Com => 0.35 + 0.65 * occ,
-        Zone::Res => 0.5 * occ,
+        Zone::Res => 0.2 + 0.5 * occ,
         Zone::Ind => 0.25 * occ,
         Zone::Farm => 0.2 * occ,
     };
@@ -149,7 +149,7 @@ pub fn glow(g: &Game, lamps: &[Instance]) -> (usize, usize, Vec<u8>) {
         let along = mul(sub(f1, f0), 1.0 / len);
         let o = mul(p.face, SPILL_OUT);
         let (a, b) = (add(f0, o), add(f1, o));
-        const ACROSS: f32 = 0.17;
+        const ACROSS: f32 = 0.2;
         const ENDS: f32 = 0.15;
         let e = 2.2 * ACROSS;
         let (lo, hi) = ([a[0].min(b[0]) - e, a[1].min(b[1]) - e], [a[0].max(b[0]) + e, a[1].max(b[1]) + e]);

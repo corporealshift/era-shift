@@ -641,7 +641,11 @@ impl Net {
     }
 
     /// Join two straight pieces of one way wherever a node does nothing
-    /// but split them (left behind when a crossing way is removed).
+    /// but split them (left behind when a crossing way is removed). Not
+    /// where they differ in what's on or under them (streetcar track on
+    /// one side of the crossing only, a sewer, the paving, the county's
+    /// lane): joined, one side's would have been lost or given to the
+    /// other.
     pub fn merge_through(&mut self) {
         loop {
             let mut merged = false;
@@ -657,6 +661,10 @@ impl Net {
                 };
                 let (x, y) = (self.other(e[0]), self.other(e[1]));
                 if !is_straight(&b1) || !is_straight(&b2) || x == y {
+                    continue;
+                }
+                let (g1, g2) = (self.segs[e[0].seg], self.segs[e[1].seg]);
+                if g1.tram != g2.tram || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county {
                     continue;
                 }
                 let (px, py, pn) = (self.nodes[x].p, self.nodes[y].p, self.nodes[n].p);

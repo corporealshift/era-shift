@@ -716,4 +716,32 @@ mod tests {
         assert_eq!(g.bulldoze_at([x + 13.0, y]), Some(Way::Street));
         assert_eq!(g.net.segs.len(), before - 1);
     }
+
+    #[test]
+    fn taking_up_a_railway_across_a_street_leaves_the_street_as_it_was() {
+        // Kyle: removing track lifted the streetcar line along the street
+        // it crossed. The street's two halves were joined again with one
+        // half's track, sewer and paving.
+        let mut g = Game::open(9);
+        g.money = 1e9;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        assert_eq!(g.build_way(&straight([x, y], [x + 8.0, y]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([x + 4.0, y - 3.0], [x + 4.0, y + 3.0]), Way::Rail, false).problem, None);
+        // Track, a sewer and paving on the east half only.
+        let east = g.tram_seg_at([x + 6.0, y]).unwrap();
+        assert!(g.toggle_tram([x + 6.0, y]).is_ok());
+        g.net.segs[east].sewer = true;
+        g.net.segs[east].paved = 2;
+        let along = |g: &Game, f: &dyn Fn(&crate::net::Seg) -> bool| -> f32 { (0..g.net.segs.len()).filter(|&s| f(&g.net.segs[s])).map(|s| length(&g.net.bez(s))).sum() };
+        let had = (along(&g, &|s| s.tram), along(&g, &|s| s.sewer), along(&g, &|s| s.paved == 2));
+        assert!(had.0 > 3.0, "{had:?}");
+        assert_eq!(g.bulldoze_at([x + 4.0, y + 2.5]), Some(Way::Rail));
+        assert_eq!(g.bulldoze_at([x + 4.0, y - 2.5]), Some(Way::Rail));
+        assert!(g.net.segs.iter().all(|s| s.way != Way::Rail || s.county));
+        let now = (along(&g, &|s| s.tram), along(&g, &|s| s.sewer), along(&g, &|s| s.paved == 2));
+        assert!((now.0 - had.0).abs() < 0.05 && (now.1 - had.1).abs() < 0.05 && (now.2 - had.2).abs() < 0.05, "{had:?} -> {now:?}");
+        // The west half has none of it.
+        let west = g.tram_seg_at([x + 2.0, y]).unwrap();
+        assert!(!g.net.segs[west].tram && !g.net.segs[west].sewer);
+    }
 }

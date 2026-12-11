@@ -636,7 +636,7 @@ void fragment() {
 			float face = 0.55 + 0.45 * max(wn.y, 0.0);
 			float lamp_k = gl.r * (1.0 - smoothstep(0.2, 0.55, up)) * face * lamps;
 			float win_k = gl.g * (1.0 - smoothstep(0.04, 0.3, up)) * face * lights;
-			emit += ALBEDO * (lamp_tint * lamp_k * 0.8 + window_tint * win_k * 1.0);
+			emit += ALBEDO * (lamp_tint * lamp_k * 0.8 + window_tint * window_tint * win_k * 3.2);
 		}
 	}
 	// Moving lights fall on whatever faces them, up to a little above

@@ -1596,7 +1596,7 @@ impl EraCity {
         root.set_anchors_preset(LayoutPreset::FULL_RECT);
         root.set_mouse_filter(MouseFilter::IGNORE);
 
-        // Top bar
+        // Top bar: one line, or more in a narrower window (`fit_lines`).
         let mut top = PanelContainer::new_alloc();
         top.set_anchors_preset(LayoutPreset::TOP_WIDE);
         let hud = label("", 18);
@@ -3517,8 +3517,10 @@ impl EraCity {
         let top = self.free_top_text().unwrap_or_default();
         let alarm = if g.credit.collapsed.is_some() || g.credit.receivership || g.credit.notice_until.is_some() { 3 } else if g.money < 0.0 { 2 } else if g.months_to_broke().is_some_and(|m| m < 24.0) { 1 } else { 0 };
         let pal = palette(self.ui_era.min(5));
+        let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
         if let Some(l) = self.hud.as_mut() {
-            l.set_text(&top);
+            let text = fit_lines(l, &top, vw - 28.0);
+            l.set_text(&text);
             // Flash the top bar while the creditors are at the door.
             let flash = alarm == 3 && (self.clock * 2.0).fract() < 0.5;
             let c = match alarm {
@@ -3581,9 +3583,21 @@ impl EraCity {
                 p.set_position(Vector2::new(((vw - 300.0 - 560.0) / 2.0).max(0.0), 150.0));
             }
         }
+        // The top bar as tall as its lines (it wraps in a narrow window),
+        // and what hangs below it under it.
+        let top_h = match self.hud.as_ref().and_then(|l| l.get_parent()).and_then(|p| p.try_cast::<Control>().ok()) {
+            Some(mut t) => {
+                t.set_offset(godot::builtin::Side::BOTTOM, 0.0);
+                t.get_size().y
+            }
+            None => 42.0,
+        };
+        if let Some(side) = self.side.as_mut() {
+            side.set_offset(godot::builtin::Side::TOP, top_h + 8.0);
+        }
         if let Some(p) = self.toast_panel.as_mut() {
             p.reset_size();
-            p.set_position(Vector2::new(((vw - 300.0 - 640.0) / 2.0).max(0.0), 46.0));
+            p.set_position(Vector2::new(((vw - 300.0 - 640.0) / 2.0).max(0.0), top_h + 4.0));
             if self.toast_left <= 0.0 {
                 p.set_visible(false);
             }
@@ -3601,6 +3615,25 @@ impl EraCity {
         self.update_reports();
         self.era_card_step(dt);
     }
+}
+
+/// The top bar's figures (set apart by four spaces) on as many lines as
+/// it takes to fit `width` in the label's font, breaking only between
+/// figures: it ran off the screen in a narrow window.
+fn fit_lines(l: &Gd<Label>, text: &str, width: f32) -> String {
+    let Some(font) = l.get_theme_font("font") else { return text.to_string() };
+    let size = l.get_theme_font_size("font_size");
+    let mut lines: Vec<String> = vec![String::new()];
+    for fig in text.split("    ") {
+        let cur = lines.last_mut().unwrap();
+        let both = if cur.is_empty() { fig.to_string() } else { format!("{cur}    {fig}") };
+        if !cur.is_empty() && font.get_string_size_ex(&both).font_size(size).done().x > width {
+            lines.push(fig.to_string());
+        } else {
+            *cur = both;
+        }
+    }
+    lines.join("\n")
 }
 
 /// "Rail era" from "RAIL ERA".

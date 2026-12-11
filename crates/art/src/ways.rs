@@ -370,12 +370,15 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
             face(m, a, c, half, -SKIRT, ROAD_Y, col, 1.0);
             face(m, a, c, -half, -SKIRT, ROAD_Y, col, -1.0);
         }
-        // Streetcar track: a pair of rails down the middle (by the median
-        // on a divided way).
+        // Streetcar track: double, a track down each side's inner lane
+        // (by the median on a divided way), so cars running each way pass
+        // (one down the middle, they ran through each other).
         if g.tram {
-            let o = if med > 0.0 { med + 0.12 } else { 0.0 };
-            for r in [-0.06, 0.06] {
-                strip(m, a, c, o + r - 0.011, o + r + 0.011, MARK_Y + 0.001, TRAM_RAIL);
+            let o = way.lane_offset(0);
+            for side in [-o, o] {
+                for r in [-0.06, 0.06] {
+                    strip(m, a, c, side + r - 0.011, side + r + 0.011, MARK_Y + 0.001, TRAM_RAIL);
+                }
             }
         }
         // Sewers: a manhole cover every so often down the middle.
@@ -385,8 +388,7 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
                 let f = (x - along) / step.max(1e-4);
                 let q = Sec { p: lerp(a.p, c.p, f), d: a.d, y: a.y + (c.y - a.y) * f, ..a };
                 let e = Sec { p: add(q.p, mul(q.d, 0.09)), ..q };
-                let o = if g.tram && med == 0.0 { 0.2 } else { 0.0 };
-                strip(m, q, e, o - 0.045, o + 0.045, MARK_Y + 0.0015, MANHOLE);
+                strip(m, q, e, -0.045, 0.045, MARK_Y + 0.0015, MANHOLE);
                 x += 1.6;
             }
         }

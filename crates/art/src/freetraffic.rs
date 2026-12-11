@@ -94,12 +94,6 @@ impl Track {
         } else if lane == BIKE_LANE {
             let w = self.way.sidewalk();
             if w > 0.0 { self.way.half() - w - 0.04 } else { self.way.half() - 0.05 }
-        } else if lane == TRAM_LANE {
-            // On the streetcar track: the middle, or by the median (on
-            // the left of the way as drawn).
-            let m = self.way.median() * 0.5;
-            let o = if m > 0.0 { m + 0.12 } else { 0.0 };
-            if fwd { -o } else { o }
         } else {
             self.way.lane_offset(lane)
         };
@@ -128,10 +122,42 @@ impl Kind {
     fn afoot(self) -> bool {
         matches!(self, Kind::Walker(_) | Kind::Cyclist(_))
     }
+
+    /// How far it reaches behind where it is and ahead (its model's
+    /// length; a train's cars behind its engine).
+    fn reach(self) -> (f32, f32) {
+        let m = match self {
+            Kind::Car(c) => Model::Car(c),
+            Kind::Truck(e) => Model::Truck(e),
+            Kind::Wagon => Model::Wagon,
+            Kind::Train(e) => Model::Locomotive(e),
+            Kind::Tram => Model::Streetcar,
+            Kind::Walker(_) | Kind::Cyclist(_) => return (0.05, 0.05),
+        };
+        let (back, front, _) = crate::models::extent(m);
+        match self {
+            // Its last car's middle (`instances`) and half a car.
+            Kind::Train(_) => (TRAIN_CARS + 0.25, front),
+            _ => (back, front),
+        }
+    }
 }
 
-/// The lane a streetcar keeps to: its track.
-const TRAM_LANE: usize = usize::MAX;
+/// Clear road kept to the one ahead, bumper to bumper, standing in a
+/// queue (Kyle: "maybe it just needs more space between vehicles"); and
+/// how much further back a vehicle starts to slow for the one ahead.
+const CLEAR: f32 = 0.1;
+const FOLLOW: f32 = 0.5;
+/// How far behind its engine a train's last car's middle is.
+const TRAIN_CARS: f32 = 2.2;
+/// How long one stays waiting at a junction for room on the way it is
+/// taking before it gives up and goes off the road (so a jam that locks
+/// up round a block clears in the end).
+const GIVE_UP: f32 = 40.0;
+
+/// The lane a streetcar keeps to: its track, down the inner lane (cars
+/// queue behind it there).
+const TRAM_LANE: usize = 0;
 /// The sidewalks a walker keeps to: on the right of their way, or the left.
 const WALK_LANE: usize = usize::MAX - 1;
 const WALK_LANE_LEFT: usize = usize::MAX - 2;
@@ -230,8 +256,10 @@ struct Vehicle {
     /// Seconds left before a walker goes indoors (another sets out
     /// somewhere else); vehicles keep going.
     life: f32,
-    /// Going through a junction: its node and the segment it came from.
+    /// Going through a junction: its node and the segment it came from,
+    /// and the lane.
     via: Option<(usize, usize)>,
+    from_lane: usize,
     /// Seconds waiting to go into a junction.
     wait: f32,
     /// How fast it is going, as a share of its top speed: motor vehicles
@@ -255,12 +283,21 @@ struct Vehicle {
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false }
     }
 
     /// Cars, lorries and carts: they ease in and out of their speed.
     fn eases(&self) -> bool {
         matches!(self.kind, Kind::Car(_) | Kind::Truck(_) | Kind::Wagon)
+    }
+
+    /// How far along its lane it is: going through a junction, on the way
+    /// it is turning into, short of its start by the rest of its turn.
+    fn along(&self) -> f32 {
+        match &self.turning {
+            Some((_, len, at, _, _)) => at - len,
+            None => self.s,
+        }
     }
 }
 
@@ -383,11 +420,20 @@ impl FreeTraffic {
                 };
                 let s = self.rand() * self.tracks[seg].len();
                 let speed = 0.75 + 0.5 * self.rand();
-                let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
-                v.paint = self.paint_for(kind);
-                v.blink = (self.rand() * 16.0) as u8 % 16;
-                v.puff = self.rand();
-                self.vehicles.push(v);
+                // Only where there's room for it (another try next frame).
+                let (back, front) = kind.reach();
+                let free = self.vehicles.iter().filter(|o| !o.kind.afoot() && o.seg == seg && o.fwd == fwd && o.lane == lane).all(|o| {
+                    let (ob, of) = o.kind.reach();
+                    let d = o.along() - s;
+                    d > front + ob + CLEAR + FOLLOW || -d > back + of + CLEAR + FOLLOW
+                });
+                if free {
+                    let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
+                    v.paint = self.paint_for(kind);
+                    v.blink = (self.rand() * 16.0) as u8 % 16;
+                    v.puff = self.rand();
+                    self.vehicles.push(v);
+                }
             }
         } else if cars > want_cars + 2 {
             if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram) && !v.kind.afoot()) {
@@ -404,36 +450,18 @@ impl FreeTraffic {
 
     /// Move everything on by dt seconds, keeping gaps and giving way.
     fn advance(&mut self, g: &Game, dt: f32) {
-        // Keep a gap: room to the one just ahead in the same lane, past
-        // the gap it needs (a vehicle with none waits).
-        let room: Vec<f32> = (0..self.vehicles.len())
-            .map(|k| {
-                let v = &self.vehicles[k];
-                if v.kind.afoot() || v.turning.is_some() {
-                    return f32::INFINITY;
-                }
-                self.vehicles
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, o)| j != k && o.turning.is_none() && o.seg == v.seg && o.fwd == v.fwd && o.lane == v.lane && o.s > v.s)
-                    .map(|(_, o)| {
-                        let gap = match (v.kind, o.kind) {
-                            (Kind::Train(_), _) | (_, Kind::Train(_)) => 2.6,
-                            (Kind::Tram, Kind::Tram) => 1.5,
-                            _ => 0.42,
-                        };
-                        o.s - v.s - gap
-                    })
-                    .fold(f32::INFINITY, f32::min)
-            })
-            .collect();
-        let gated = self.give_way(g);
+        let (room, blocked) = self.room(g);
+        let gated = self.give_way(g, &blocked);
+        let mut gone: Vec<usize> = Vec::new();
         for k in 0..self.vehicles.len() {
             let v = &mut self.vehicles[k];
             v.moving = false;
             if gated[k] || room[k] <= 0.0 {
                 if gated[k] {
                     v.wait += dt;
+                    if blocked[k] && v.wait > GIVE_UP {
+                        gone.push(k);
+                    }
                 }
                 // Stopped: the brakes held on.
                 v.vel = 0.0;
@@ -448,7 +476,7 @@ impl FreeTraffic {
             if v.eases() {
                 // Slow for the one ahead, for the junction coming (more
                 // for a turn), and through a turn; then pull away.
-                let mut want = (room[k] / 0.35).clamp(0.0, 1.0);
+                let mut want = (room[k] / FOLLOW).clamp(0.0, 1.0);
                 let turning = |t: Turn| matches!(t, Turn::Left | Turn::Right);
                 match &v.turning {
                     Some(_) => want = want.min(if v.signal != 0 { 0.75 } else { 1.0 }),
@@ -464,8 +492,99 @@ impl FreeTraffic {
                 v.vel = if want < v.vel { (v.vel - 3.0 * dt).max(want) } else { (v.vel + 1.8 * dt).min(want) };
                 v.brake = v.vel < was - 1e-5 || v.vel < 0.02;
             }
-            self.step(g, k, dt);
+            self.step(g, k, dt, room[k]);
         }
+        for k in gone.into_iter().rev() {
+            self.vehicles.swap_remove(k);
+        }
+    }
+
+    /// Each vehicle's room: how far it can go before it is too close to
+    /// the one ahead (that one's length behind it, its own ahead, and
+    /// `CLEAR` between), along its lane and on through the junction it is
+    /// coming up to (past those going through it from the same mouth, and
+    /// up to those on the way it is taking, those still turning into it
+    /// included); and whether one at a junction's mouth has to wait for
+    /// room on the way it is taking to be clear of the junction (so none
+    /// stops in the middle of one, in the way of the rest).
+    fn room(&self, g: &Game) -> (Vec<f32>, Vec<bool>) {
+        use std::collections::HashMap;
+        let n = self.vehicles.len();
+        let mut lanes: HashMap<(usize, bool, usize), Vec<(f32, usize)>> = HashMap::new();
+        let mut leaving: HashMap<(usize, usize, usize), Vec<(f32, usize)>> = HashMap::new();
+        for (k, v) in self.vehicles.iter().enumerate() {
+            if v.kind.afoot() {
+                continue;
+            }
+            lanes.entry((v.seg, v.fwd, v.lane)).or_default().push((v.along(), k));
+            if let (Some((node, from)), Some((_, _, at, _, _))) = (v.via, &v.turning) {
+                leaving.entry((node, from, v.from_lane)).or_default().push((*at, k));
+            }
+        }
+        let mut room = vec![f32::INFINITY; n];
+        let mut blocked = vec![false; n];
+        for k in 0..n {
+            let v = &self.vehicles[k];
+            if v.kind.afoot() {
+                continue;
+            }
+            let (back, front) = v.kind.reach();
+            let gap = |j: usize| self.vehicles[j].kind.reach().0 + front + CLEAR;
+            let at = v.along();
+            let mut r = f32::INFINITY;
+            for &(s, j) in lanes.get(&(v.seg, v.fwd, v.lane)).into_iter().flatten() {
+                if j != k && (s > at || (s == at && j < k)) {
+                    r = r.min(s - at - gap(j));
+                }
+            }
+            if v.turning.is_none() && !matches!(v.kind, Kind::Train(_)) {
+                let tr = &self.tracks[v.seg];
+                let left = tr.len() - v.s;
+                if left < 2.0 {
+                    let node = g.net.node_of(End { seg: v.seg, at_a: !v.fwd });
+                    for &(s, j) in leaving.get(&(node, v.seg, v.lane)).into_iter().flatten() {
+                        r = r.min(left + s - gap(j));
+                    }
+                    if let Some(l) = v.next {
+                        let (_, across, _, _, lane) = self.turn_curve(v, l);
+                        let mut through = f32::INFINITY;
+                        for &(s, j) in lanes.get(&(l.to.seg, l.to.at_a, lane)).into_iter().flatten() {
+                            through = through.min(left + across + s - gap(j));
+                        }
+                        r = r.min(through);
+                        // At the mouth: wait for room to come right out of
+                        // the junction.
+                        blocked[k] = left <= 0.08 && through < across + back;
+                    }
+                }
+            }
+            room[k] = r;
+        }
+        (room, blocked)
+    }
+
+    /// The curve across the junction at the end of a vehicle's stretch to
+    /// the way `l` leads on to, its length, its heights at either end, and
+    /// the lane it comes out in.
+    fn turn_curve(&self, v: &Vehicle, l: Link) -> (Bez, f32, f32, f32, usize) {
+        let tr = &self.tracks[v.seg];
+        let (p0, d0, y0) = tr.pose(v.fwd, v.lane, tr.len());
+        let nt = &self.tracks[l.to.seg];
+        let lane = match l.turn {
+            _ if v.kind == Kind::Tram => TRAM_LANE,
+            // Walkers keep to their side of the street, cyclists to the
+            // kerb.
+            _ if v.kind.afoot() => v.lane,
+            // Turning right keeps to the outside lane, left the inside.
+            Turn::Right => nt.way.lanes() - 1,
+            Turn::Left => 0,
+            _ => v.lane.min(nt.way.lanes() - 1),
+        };
+        let (p1, d1, y1) = nt.pose(l.to.at_a, lane, 0.0);
+        let gap = dist(p0, p1).max(0.05);
+        let curve = [p0, add(p0, mul(d0, gap * 0.45)), sub(p1, mul(d1, gap * 0.45)), p1];
+        let len = length(&curve);
+        (curve, len, y0, y1, lane)
     }
 
     /// Which vehicles must wait at a junction's mouth: one approach at a
@@ -473,7 +592,7 @@ impl FreeTraffic {
     /// on, unless another approach has waited a while), the longest
     /// waiting first; and none over a level crossing with a train on it or
     /// near (the length of its cars behind it).
-    fn give_way(&self, g: &Game) -> Vec<bool> {
+    fn give_way(&self, g: &Game, blocked: &[bool]) -> Vec<bool> {
         use std::collections::{HashMap, HashSet};
         let n = self.vehicles.len();
         let mut gate = vec![false; n];
@@ -509,10 +628,12 @@ impl FreeTraffic {
             })
             .collect();
         mouth.sort_by(|a, b| self.vehicles[b.0].wait.total_cmp(&self.vehicles[a.0].wait));
-        let longest = |node: usize, seg: usize| mouth.iter().filter(|&&(k, m)| m == node && self.vehicles[k].seg != seg).map(|&(k, _)| self.vehicles[k].wait).fold(0.0f32, f32::max);
+        // (Not those waiting for room on the way they are taking: they
+        // can't go, so they don't hold the rest up.)
+        let longest = |node: usize, seg: usize| mouth.iter().filter(|&&(k, m)| m == node && self.vehicles[k].seg != seg && !blocked[k]).map(|&(k, _)| self.vehicles[k].wait).fold(0.0f32, f32::max);
         for &(k, node) in &mouth {
             let v = &self.vehicles[k];
-            if trains.contains(&node) {
+            if trains.contains(&node) || blocked[k] {
                 gate[k] = true;
                 continue;
             }
@@ -798,12 +919,12 @@ impl FreeTraffic {
         links
     }
 
-    fn step(&mut self, g: &Game, k: usize, dt: f32) {
+    fn step(&mut self, g: &Game, k: usize, dt: f32, room: f32) {
         let r = self.rand();
         // Coming up to a junction: choose the way on now, so the turn can
         // be signalled.
         let v = &self.vehicles[k];
-        if v.eases() && v.next.is_none() && v.turning.is_none() && self.tracks[v.seg].len() - v.s < 0.7 {
+        if (v.eases() || v.kind == Kind::Tram) && v.next.is_none() && v.turning.is_none() && self.tracks[v.seg].len() - v.s < 0.7 {
             let links = self.ways_on(g, v);
             if !links.is_empty() {
                 let pick = links[(self.rand() * links.len() as f32) as usize % links.len()];
@@ -819,7 +940,8 @@ impl FreeTraffic {
             Kind::Tram => tr.way.speed() * 0.6 * 0.7,
             _ => tr.way.speed() * 0.7,
         };
-        let go = top * v.speed * dt * if v.eases() { v.vel } else { 1.0 };
+        // (Never past its room: up to the one ahead and no further.)
+        let go = (top * v.speed * dt * if v.eases() { v.vel } else { 1.0 }).min(room.max(0.0));
         // The ways on, if it reaches the end of its stretch this time.
         let links = if v.turning.is_none() && v.s + go >= tr.len() { self.ways_on(g, v) } else { Vec::new() };
         let v = &mut self.vehicles[k];
@@ -861,35 +983,32 @@ impl FreeTraffic {
                     v.lane = if v.lane == WALK_LANE { WALK_LANE_LEFT } else { WALK_LANE };
                     v.s = 0.0;
                 }
-                // The rest turn round (a streetcar at the end of its line).
+                // The rest turn round (a streetcar at the end of its line),
+                // once there's room on the other side.
                 _ => {
-                    v.fwd = !v.fwd;
-                    v.s = 0.0;
+                    let (back, front) = v.kind.reach();
+                    let (seg, fwd, lane) = (v.seg, !v.fwd, v.lane);
+                    let free = self.vehicles.iter().enumerate().all(|(j, o)| j == k || o.kind.afoot() || o.seg != seg || o.fwd != fwd || o.lane != lane || o.along() > front + o.kind.reach().0 + CLEAR || o.along() < -back);
+                    let v = &mut self.vehicles[k];
+                    if free {
+                        v.fwd = !v.fwd;
+                        v.s = 0.0;
+                    } else {
+                        v.s = self.tracks[v.seg].len();
+                        v.moving = false;
+                    }
                 }
             }
             return;
         }
         // The way it chose coming up, if it's still there.
         let pick = next.filter(|l| links.contains(l)).unwrap_or(links[(r * links.len() as f32) as usize % links.len()]);
-        let (p0, d0, y0) = tr.pose(v.fwd, v.lane, tr.len());
+        let (curve, len, y0, y1, lane) = self.turn_curve(&self.vehicles[k], pick);
         let to = pick.to;
         let nfwd = to.at_a;
-        let nt = &self.tracks[to.seg];
-        let lane = match pick.turn {
-            _ if v.kind == Kind::Tram => TRAM_LANE,
-            // Walkers keep to their side of the street, cyclists to the
-            // kerb.
-            _ if v.kind.afoot() => v.lane,
-            // Turning right keeps to the outside lane, left the inside.
-            Turn::Right => nt.way.lanes() - 1,
-            Turn::Left => 0,
-            _ => v.lane.min(nt.way.lanes() - 1),
-        };
-        let (p1, d1, y1) = nt.pose(nfwd, lane, 0.0);
-        let gap = dist(p0, p1).max(0.05);
-        let curve = [p0, add(p0, mul(d0, gap * 0.45)), sub(p1, mul(d1, gap * 0.45)), p1];
-        let len = length(&curve);
+        let v = &mut self.vehicles[k];
         v.via = Some((g.net.node_of(from), v.seg));
+        v.from_lane = v.lane;
         v.wait = 0.0;
         v.signal = match pick.turn {
             Turn::Left => scene::LEFT,
@@ -1052,9 +1171,81 @@ mod tests {
             turns += t.vehicles.iter().filter(|v| v.turning.as_ref().is_some_and(|c| c.2 == 0.0)).count();
         }
         println!("longest wait {longest:.1} s, {turns} turns");
-        assert!(longest > 0.0 && longest < 12.0, "waited {longest} s");
+        // (Thirty cars on four short streets: queues reach back to the
+        // junction, and one at a mouth waits for room past it rather than
+        // stopping in the middle, 14 s at the longest.)
+        assert!(longest > 0.0 && longest < 16.0, "waited {longest} s");
         // They keep going through it (and turn round at the dead ends).
         assert!(turns > 0);
         assert!(t.vehicles.iter().all(|v| v.s < t.tracks[v.seg].len() || v.turning.is_some() || v.wait > 0.0));
+    }
+
+    /// Whether two vehicles' bodies overlap where they are (each a box as
+    /// long and wide as its model, a little narrowed for mirrors).
+    fn bump(t: &FreeTraffic, a: &Vehicle, b: &Vehicle) -> bool {
+        let corners = |v: &Vehicle| {
+            let (p, d, _, _) = t.place(v);
+            let (back, front) = v.kind.reach();
+            let w = 0.9 * match v.kind {
+                Kind::Truck(e) => crate::models::extent(Model::Truck(e)).2,
+                Kind::Tram => crate::models::extent(Model::Streetcar).2,
+                _ => 0.07,
+            };
+            let l = left(d);
+            let at = |u: f32, x: f32| add(p, add(mul(d, u), mul(l, x)));
+            [at(front, w), at(front, -w), at(-back, -w), at(-back, w)]
+        };
+        let (ca, cb) = (corners(a), corners(b));
+        for poly in [&ca, &cb] {
+            for k in 0..4 {
+                let e = sub(poly[(k + 1) % 4], poly[k]);
+                let n = [e[1], -e[0]];
+                let span = |c: &[P; 4]| c.iter().map(|q| dot(*q, n)).fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+                let ((a0, a1), (b0, b1)) = (span(&ca), span(&cb));
+                if a1 <= b0 || b1 <= a0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn cars_queue_without_running_into_each_other() {
+        // Kyle: "it looks like collision isn't great or being ignored
+        // entirely on traffic too". Only the one just ahead on the same
+        // stretch of the same lane was kept clear of, by a gap shorter than
+        // a lorry: one going through a junction ran over the rest, one
+        // coming out of it landed on the queue past it, lorries in a queue
+        // overlapped, and new ones were put down on top of others.
+        let g = crossroads();
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        for k in 0..24 {
+            let seg = k % t.tracks.len();
+            let s = t.rand() * t.tracks[seg].len();
+            let kind = if k % 3 == 0 { Kind::Truck(3) } else { Kind::Car((k % 20) as u8) };
+            t.vehicles.push(Vehicle::new(kind, seg, k % 2 == 0, 0, s, 0.75 + 0.02 * (k % 25) as f32));
+        }
+        let mut bumps = 0;
+        let mut seen = 0;
+        for i in 0..4800 {
+            t.advance(&g, 1.0 / 60.0);
+            // (Once those put down on top of each other have drawn apart.)
+            if i < 1800 {
+                continue;
+            }
+            let vs = &t.vehicles;
+            for a in 0..vs.len() {
+                for b in a + 1..vs.len() {
+                    seen += 1;
+                    if bump(&t, &vs[a], &vs[b]) {
+                        bumps += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen > 0);
+        assert_eq!(bumps, 0, "{bumps} times two vehicles overlapped");
     }
 }

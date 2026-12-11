@@ -1905,6 +1905,22 @@ pub fn smoke_tops(model: Model) -> std::sync::Arc<[V3]> {
     t
 }
 
+/// How far a model reaches behind its origin and ahead of it (along -z
+/// and +z), and half its width: worked out once a model by building it.
+pub fn extent(model: Model) -> (f32, f32, f32) {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    type Reach = (f32, f32, f32);
+    static EXT: LazyLock<Mutex<HashMap<Model, Reach>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(e) = EXT.lock().unwrap().get(&model) {
+        return *e;
+    }
+    let m = model.build();
+    let e = m.positions.iter().fold((0.0f32, 0.0f32, 0.0f32), |(b, f, w), p| (b.max(-p[2]), f.max(p[2]), w.max(p[0].abs())));
+    EXT.lock().unwrap().insert(model, e);
+    e
+}
+
 /// Stack top height for smoke, by level (mill, then factory).
 pub fn stack_top(mill: bool, level: u8) -> (V3, f32) {
     if mill {

@@ -893,6 +893,9 @@ impl INode3D for EraCity {
                 "B" => Some(Key::B),
                 "E" => Some(Key::E),
                 "=" => Some(Key::EQUAL),
+                "7" => Some(Key::KEY_7),
+                "8" => Some(Key::KEY_8),
+                "9" => Some(Key::KEY_9),
                 _ => None,
             };
             if let Some(key) = key {

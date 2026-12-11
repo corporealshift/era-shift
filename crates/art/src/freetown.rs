@@ -687,6 +687,12 @@ pub fn shop_labels(g: &Game, x: f32, z: f32, reach: f32, max: usize) -> Vec<Sign
 /// A thin strip along the edge a to b, `w` wide, inside the plot (toward
 /// `c`), draped on the ground.
 fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
+    edge_at(m, g, a, b, c, 0.0, w, col);
+}
+
+/// As `edge`, the strip `o` further in.
+#[allow(clippy::too_many_arguments)]
+fn edge_at(m: &mut Mesh, g: &Game, a: P, b: P, c: P, o: f32, w: f32, col: Rgba) {
     let d = norm(sub(b, a));
     let mut n = left(d);
     if dot(sub(c, a), n) < 0.0 {
@@ -696,9 +702,32 @@ fn edge(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
     let y = |p: P| ground_y(&g.map, p[0], p[1]) + 0.014;
     for k in 0..steps {
         let (p0, p1) = (lerp(a, b, k as f32 / steps as f32), lerp(a, b, (k + 1) as f32 / steps as f32));
+        let (p0, p1) = (add(p0, mul(n, o)), add(p1, mul(n, o)));
         let (q0, q1) = (add(p0, mul(n, w)), add(p1, mul(n, w)));
         m.quad_out([p0[0], y(p0), p0[1]], [p1[0], y(p1), p1[1]], [q1[0], y(q1), q1[1]], [q0[0], y(q0), q0[1]], col, [p0[0], y(p0) - 1.0, p0[1]]);
     }
+}
+
+/// A plot's outline along one side, `w` wide in its colour with a thin
+/// dark line inside it, painted (as road markings are) so snow doesn't
+/// cover it: the colour reads on grass, the dark line on snow.
+fn outline(m: &mut Mesh, g: &Game, a: P, b: P, c: P, w: f32, col: Rgba) {
+    edge(m, g, a, b, c, w, with(col, mat::PAINT));
+    edge_at(m, g, a, b, c, w, OUTLINE_RIM, OUTLINE_DARK);
+}
+
+/// The dark line inside plots' outlines (see `outline`).
+const OUTLINE_RIM: f32 = 0.009;
+const OUTLINE_DARK: Rgba = with([0.16, 0.17, 0.19, 1.0], mat::PAINT);
+/// A bare plot's outline: white on the grass, slate under snow (white
+/// would be lost in it).
+const BARE: Rgba = [0.93, 0.93, 0.88, 1.0];
+const BARE_IN_SNOW: Rgba = [0.24, 0.27, 0.32, 1.0];
+
+/// Whether snow lies thick enough (December to March) for bare plots'
+/// outlines to be drawn dark.
+fn snowy(g: &Game) -> bool {
+    crate::snow_cover((g.month % 12) as f32) >= 0.4
 }
 
 /// Names a movie palace may have.
@@ -817,7 +846,7 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
                 let col = zone_colour(z);
                 for k in 0..n {
                     let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
-                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.03, col);
+                    outline(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.03, col);
                     // A stake at each corner.
                     let q = lerp(a, c, 0.05);
                     let y = ground_y(&g.map, q[0], q[1]);
@@ -838,7 +867,7 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
             (None, None) if all => {
                 for k in 0..n {
                     let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
-                    edge(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.018, [0.93, 0.93, 0.88, 1.0]);
+                    outline(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.018, if snowy(g) { BARE_IN_SNOW } else { BARE });
                 }
             }
             _ => {}
@@ -939,6 +968,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
         eat(s.kind as u64 * 31 + s.tech as u64);
     }
     eat(g.offers.fair_until.is_some() as u64);
+    eat(snowy(g) as u64);
     for (k, &o) in g.land.owned.iter().enumerate() {
         eat((k as u64) << 1 | o as u64);
     }
@@ -1629,6 +1659,31 @@ mod tests {
         assert!(parks(&g).iter().all(|p| p.0 == 3), "the pool's era");
         g.year_set(2005);
         assert!(parks(&g).iter().all(|p| p.0 == crate::models::PARK_LOOKS - 1));
+    }
+
+    #[test]
+    fn plot_outlines_are_painted_so_snow_leaves_them_and_dark_in_snow() {
+        // Kyle: "you cannot see plot lines in winter": snow lies on all
+        // that faces the sky except paint (and glass, water, metal), and
+        // a white outline is lost in it anyway.
+        let mut g = street();
+        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
+        g.plots[0].zone = Some(Zone::Res);
+        let paint = mat::alpha(mat::PAINT);
+        let lum = |c: &Rgba| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        for (month, light) in [(6, true), (0, false)] {
+            g.year_set(1900);
+            g.month += month;
+            let m = plots(&g, true);
+            assert!(!m.colors.is_empty());
+            // The outlines, zoned and bare, are painted (and nothing
+            // light and flat goes unpainted).
+            assert!(m.colors.contains(&with(zone_colour(Zone::Res), mat::PAINT)));
+            assert!(!m.colors.iter().any(|c| c[3] != paint && lum(c) > 0.6), "month {month}");
+            // The bare plots' outlines: white in summer, none in winter.
+            assert_eq!(m.colors.iter().any(|c| lum(c) > 0.85), light, "month {month}");
+        }
     }
 
     #[test]

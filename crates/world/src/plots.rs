@@ -766,9 +766,28 @@ impl Game {
     /// plots stay unless a way now runs over their building or their road
     /// has gone; the rest are laid out afresh around them.
     pub fn refresh_plots(&mut self) {
+        let keep = self.kept_plots();
+        self.plots = lay_out(self, &keep);
+        self.redraw_ground();
+        self.mark_corners();
+        // Plots kept from before take their street from the fresh layout of
+        // the plot nearest them on the same side.
+        let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();
+        for p in self.plots[..keep.len()].iter_mut() {
+            let fm = lerp(p.front[0], p.front[1], 0.5);
+            if let Some(&(_, st, l)) = fresh.iter().filter(|f| dot(sub(f.0, fm), p.face) .abs() < 0.3).min_by(|a, b| dist(a.0, fm).total_cmp(&dist(b.0, fm))) {
+                p.street = st;
+                p.left = l;
+            }
+        }
+    }
+
+    /// The plots laid out again keeps as they are: those with something
+    /// on them still clear of the ways, on a street, and clear of the
+    /// services.
+    fn kept_plots(&self) -> Vec<Plot> {
         let net = &self.net;
-        let keep: Vec<Plot> = self
-            .plots
+        self.plots
             .iter()
             .filter(|p| !p.bare())
             .filter(|p| {
@@ -783,20 +802,23 @@ impl Game {
                 clear && road && self.clear_of_services(&p.poly)
             })
             .cloned()
-            .collect();
-        self.plots = lay_out(self, &keep);
-        self.redraw_ground();
-        self.mark_corners();
-        // Plots kept from before take their street from the fresh layout of
-        // the plot nearest them on the same side.
-        let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();
-        for p in self.plots[..keep.len()].iter_mut() {
-            let fm = lerp(p.front[0], p.front[1], 0.5);
-            if let Some(&(_, st, l)) = fresh.iter().filter(|f| dot(sub(f.0, fm), p.face) .abs() < 0.3).min_by(|a, b| dist(a.0, fm).total_cmp(&dist(b.0, fm))) {
-                p.street = st;
-                p.left = l;
-            }
-        }
+            .collect()
+    }
+
+    /// The plots there would be with a planned way built (`plan_way`'s
+    /// net and new segments), as `refresh_plots` would lay them, the
+    /// ground under it settled first: to show what a road would make
+    /// before it's built. Only those that aren't there now.
+    pub fn plots_with(&self, net: &crate::net::Net, segs: &[usize]) -> Vec<Plot> {
+        let mut g = self.clone();
+        g.net = net.clone();
+        g.settle(segs);
+        let keep = g.kept_plots();
+        let n = keep.len();
+        let mut out = lay_out(&g, &keep);
+        out.drain(..n);
+        out.retain(|p| !self.plots.iter().any(|q| dist(q.centre, p.centre) < 0.02 && q.poly.len() == p.poly.len()));
+        out
     }
 
     /// The plot at a point.
@@ -1015,6 +1037,31 @@ mod tests {
             assert!(p.poly.len() >= 3 && p.poly.len() <= MAX_SIDES);
             assert!(inside(&p.poly, p.centre));
             assert!((len(p.face) - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn the_plots_a_planned_road_shows_are_those_building_it_lays() {
+        // Kyle: "I'd like the road tool to show projected plots when
+        // you're drawing the road". A street behind one with plots, the
+        // block between them, and one crossing them both.
+        let mut g = flat_game();
+        g.build_way(&straight([20.0, 20.0], [32.0, 20.0]), Way::Street, false);
+        g.plots[3].zone = Some(Zone::Res);
+        for b in [straight([20.0, 23.0], [32.0, 23.0]), straight([26.0, 17.0], [26.0, 26.0])] {
+            let (plan, net, segs) = g.plan_way(&b, Way::Street, false);
+            assert!(plan.problem.is_none());
+            let shown = g.plots_with(&net, &segs);
+            assert!(shown.len() >= 10, "{}", shown.len());
+            let before = g.plots.clone();
+            g.build_way(&b, Way::Street, false);
+            let laid: Vec<&Plot> = g.plots.iter().filter(|p| !before.iter().any(|q| dist(q.centre, p.centre) < 0.02 && q.poly.len() == p.poly.len())).collect();
+            assert_eq!(shown.len(), laid.len());
+            for p in &shown {
+                assert!(laid.iter().any(|q| dist(q.centre, p.centre) < 1e-4 && q.poly == p.poly), "{:?} shown but not laid", p.centre);
+            }
+            // The zoned plot is no new one (it's kept as it was).
+            assert!(!shown.iter().any(|p| dist(p.centre, before[3].centre) < 0.02));
         }
     }
 

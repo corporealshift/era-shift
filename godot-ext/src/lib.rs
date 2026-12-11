@@ -91,6 +91,45 @@ fn v3(p: [f32; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
 }
 
+/// Draw the plots a road being drawn would make (see `RoadPlots`): each
+/// tinted, with an outline a little in from its edges, in the colour of
+/// the road's preview.
+fn road_plots(hm: &mut ArtMesh, map: &era_world::Map, plots: &[era_world::plots::Plot]) {
+    use era_world::geom::{add, dot, left, lerp, mul, norm, sub};
+    let y = |p: [f32; 2]| era_art::freeworld::surface_y(map, p[0], p[1]) + 0.03;
+    // (The highlight takes its colours as linear: this outline shows a
+    // deep orange, to read on snow as on grass.)
+    let (fill, line) = ([1.0, 0.72, 0.2, 0.16], [0.8, 0.17, 0.0, 0.9]);
+    for pl in plots {
+        let c = pl.centre;
+        let n = pl.poly.len();
+        for k in 0..n {
+            let (a, b) = (pl.poly[k], pl.poly[(k + 1) % n]);
+            hm.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], fill, [c[0], y(c) - 1.0, c[1]]);
+            let (a, b) = (lerp(a, c, 0.04), lerp(b, c, 0.04));
+            let mut inward = left(norm(sub(b, a)));
+            if dot(sub(c, a), inward) < 0.0 {
+                inward = mul(inward, -1.0);
+            }
+            let (a2, b2) = (add(a, mul(inward, 0.035)), add(b, mul(inward, 0.035)));
+            hm.quad_out([a[0], y(a), a[1]], [b[0], y(b), b[1]], [b2[0], y(b2), b2[1]], [a2[0], y(a2), a2[1]], line, [a[0], y(a) - 1.0, a[1]]);
+        }
+    }
+}
+
+/// The plots a road being drawn would lay out, worked out off the frame
+/// (laying out a town's plots takes several milliseconds): the latest
+/// shown while the next is worked out.
+#[derive(Default)]
+struct RoadPlots {
+    /// What the plots shown were worked out for (see `road_plots_key`).
+    key: Option<u64>,
+    plots: Vec<era_world::plots::Plot>,
+    /// One being worked out: for what, and where it comes back.
+    job: Option<(u64, std::sync::mpsc::Receiver<Vec<era_world::plots::Plot>>)>,
+}
+
+
 /// Convert an art mesh into a Godot ArrayMesh. Godot treats clockwise
 /// triangles as front faces, so the winding is reversed.
 /// A levelling drag under way: the height it flattens to, the points
@@ -600,6 +639,8 @@ pub struct EraCity {
     /// The parking tool: click a plot to make it a lot.
     free_parking: bool,
     free_pts: Vec<[f32; 2]>,
+    /// The plots the road being drawn would make.
+    free_road_plots: RoadPlots,
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// New buildings going up, and when the last chime for one rang.
     free_rise: era_art::freetown::Rise,
@@ -782,6 +823,7 @@ impl INode3D for EraCity {
             free_line: None,
             free_parking: false,
             free_pts: Vec::new(),
+            free_road_plots: RoadPlots::default(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
             last_chime: 0.0,
@@ -2589,7 +2631,61 @@ impl EraCity {
             m.set_shader_parameter("bare", &era_art::bare_trees(month).to_variant());
             m.set_shader_parameter("season", &month.to_variant());
         }
+        self.update_road_plots();
         self.render_free();
+    }
+
+    /// What the plots a road being drawn would make depend on: the road,
+    /// and the ways and plots there now. None when no road is being drawn.
+    fn road_plots_key(&self) -> Option<u64> {
+        let (g, b) = (self.free.as_ref()?, self.free_curve()?);
+        let mut h: u64 = era_art::ways::key(g) ^ era_art::freetown::key(g, false).rotate_left(17);
+        for q in b {
+            for v in q {
+                h = (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        Some((h ^ self.free_way as u64 ^ (self.free_raised as u64) << 8).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Keep the plots the road being drawn would make up to date: take in
+    /// those worked out, and when the road has changed since, start on
+    /// them again (one at a time, on a thread of its own: the frame
+    /// doesn't wait).
+    fn update_road_plots(&mut self) {
+        let rp = &mut self.free_road_plots;
+        if let Some((k, rx)) = &rp.job {
+            match rx.try_recv() {
+                Ok(plots) => {
+                    rp.key = Some(*k);
+                    rp.plots = plots;
+                    rp.job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => rp.job = None,
+            }
+        }
+        let Some(key) = self.road_plots_key() else {
+            self.free_road_plots.key = None;
+            self.free_road_plots.plots.clear();
+            return;
+        };
+        if self.free_road_plots.key == Some(key) {
+            return;
+        }
+        let (Some(g), Some(b)) = (self.free.as_ref(), self.free_curve()) else { return };
+        let (plan, net, segs) = g.plan_way(&b, self.free_way, self.free_raised);
+        if plan.problem.is_some() {
+            self.free_road_plots.key = Some(key);
+            self.free_road_plots.plots.clear();
+            return;
+        }
+        let game = g.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(game.plots_with(&net, &segs));
+        });
+        self.free_road_plots.job = Some((key, rx));
     }
 
 
@@ -2832,6 +2928,11 @@ impl EraCity {
                 hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
                 let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
                 hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+            }
+            // The plots it would make, to shape blocks by: each one tinted
+            // and outlined.
+            if plan.problem.is_none() {
+                road_plots(&mut hm, map, &self.free_road_plots.plots);
             }
         }
         // Levelling: the ground flattened so far, as a plate at its
@@ -3784,6 +3885,12 @@ impl EraCity {
                             Some(why) => format!(": {why}"),
                             None => {
                                 let mut x = format!(": {:.1} long, ${:.0}, ${:.0} a month", pl.length, pl.cost, g.plan_upkeep(&net, &segs));
+                                // The plots it would make (shown on the map).
+                                match self.free_road_plots.plots.len() {
+                                    0 => {}
+                                    1 => x += ", 1 new plot",
+                                    n => x += &format!(", {n} new plots"),
+                                }
                                 if pl.bridge > 0.0 {
                                     x += &format!(", {:.1} bridge", pl.bridge);
                                 }

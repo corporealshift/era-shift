@@ -22,6 +22,7 @@ const MARQUEE: Rgba = with([0.97, 0.96, 0.92, 1.0], mat::BACKLIT);
 /// into the unit square the site's instance scales up again.
 pub(crate) fn fit(m: &mut Mesh, from: usize, w: f32, d: f32) {
     let ys = site_lift(w, d);
+    m.move_smoke(from, |p| [p[0] / w, p[1] / ys, p[2] / d]);
     for p in m.positions[from..].iter_mut() {
         *p = [p[0] / w, p[1] / ys, p[2] / d];
     }

@@ -26,6 +26,10 @@ pub struct Mesh {
     pub panes: Vec<(Opening, std::ops::Range<usize>)>,
     /// Windows left out (or taken out) for doors.
     pub panes_dropped: usize,
+    /// The tops of its chimneys and stacks, where smoke comes out, each
+    /// with the vertex count when it was drawn (so a part moved after
+    /// drawing takes its smoke with it: `move_smoke`).
+    pub smoke: Vec<(usize, V3)>,
 }
 
 /// A door or window on a wall: the wall (along X, in a plane of z; or
@@ -186,6 +190,21 @@ pub fn darken(c: Rgba, k: f32) -> Rgba {
 impl Mesh {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Smoke comes out here (the top of a chimney or stack).
+    pub fn smoke_at(&mut self, p: V3) {
+        self.smoke.push((self.positions.len(), p));
+    }
+
+    /// Move the smoke of what was drawn from vertex `from` on, as its
+    /// vertices were moved.
+    pub fn move_smoke(&mut self, from: usize, f: impl Fn(V3) -> V3) {
+        for (at, p) in self.smoke.iter_mut() {
+            if *at >= from {
+                *p = f(*p);
+            }
+        }
     }
 
     /// A door on the front (+Z) wall at z, centred at cx, `w` wide and `h`

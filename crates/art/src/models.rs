@@ -455,6 +455,7 @@ impl Model {
                 let l = if long { l - 3 } else { l };
                 if matches!(self, Model::Tower(..)) { tower(&mut m, s, v, l) } else { office(&mut m, s, v, l) }
                 if long {
+                    m.move_smoke(0, |p| [p[0] * 2.0, p[1], p[2]]);
                     for p in m.positions.iter_mut() {
                         p[0] *= 2.0;
                     }
@@ -789,6 +790,7 @@ fn chimney(m: &mut Mesh, x: f32, z: f32, y0: f32, y1: f32, brick: Rgba) {
             darken(TERRACOTTA, 0.4),
         );
     }
+    m.smoke_at([x, y1 + 0.03, z]);
 }
 
 /// Horizontal stone bands across the front face at each floor line.
@@ -1101,6 +1103,7 @@ fn tenement(m: &mut Mesh, var: u8, lvl: u8) {
             v(x + 0.06, h + 0.12, -0.24),
             darken(brick, 0.8),
         );
+        m.smoke_at([x + 0.03, h + 0.12, -0.27]);
     }
     if var % 2 == 0 || lvl == 3 {
         for (lx, lz) in [(-0.27, 0.0), (-0.15, 0.0), (-0.27, 0.12), (-0.15, 0.12)] {
@@ -1310,6 +1313,7 @@ fn cottage(m: &mut Mesh, var: u8, lvl: u8) {
     m.block(v(cx - 0.04, 0.0, z1), v(cx + 0.04, 0.02, z1 + 0.04), STONE); // step
     let cz = 0.5 * (z0 + z1);
     m.block(v(cx - 0.015, h, cz - 0.015), v(cx + 0.015, h + 0.16, cz + 0.015), with(rgb(0.55, 0.3, 0.22), mat::BRICK)); // chimney
+    m.smoke_at([cx, h + 0.16, cz]);
     if lvl >= 2 {
         // Kitchen wing out the back with a lean-to roof.
         m.cuboid(v(x0 + 0.03, 0.0, z0 - 0.12), v(x1 - 0.05, 0.09, z0), wall, wall);
@@ -1807,6 +1811,7 @@ fn mill(m: &mut Mesh, var: u8, lvl: u8) {
     }
     let stack = if lvl == 1 { 0.85 } else { 1.2 };
     m.cylinder(0.32, -0.34, 0.0, stack, 0.055, 10, darken(brick, 0.9), IRON);
+    m.smoke_at([0.32, stack, -0.34]);
     m.cylinder(
         0.32,
         -0.34,
@@ -1833,6 +1838,7 @@ fn mill(m: &mut Mesh, var: u8, lvl: u8) {
     if lvl >= 3 && var != 2 {
         m.cylinder(-0.38, -0.36, 0.0, 1.1, 0.05, 10, darken(brick, 0.85), IRON);
         m.cylinder(-0.38, -0.36, 1.02, 1.1, 0.062, 10, darken(brick, 0.7), IRON);
+        m.smoke_at([-0.38, 1.1, -0.36]);
         m.cuboid(
             v(-0.12, 0.0, z1 - 0.1),
             v(0.04, h + 0.2, z1 + 0.02),
@@ -1883,6 +1889,20 @@ fn mill(m: &mut Mesh, var: u8, lvl: u8) {
             darken(WOOD, 0.8),
         );
     }
+}
+
+/// Where a model's smoke comes out (its chimney and stack tops, in its
+/// own space), worked out once a model by building it.
+pub fn smoke_tops(model: Model) -> std::sync::Arc<[V3]> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+    static TOPS: LazyLock<Mutex<HashMap<Model, Arc<[V3]>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(t) = TOPS.lock().unwrap().get(&model) {
+        return t.clone();
+    }
+    let t: Arc<[V3]> = model.build().smoke.iter().map(|s| s.1).collect();
+    TOPS.lock().unwrap().insert(model, t.clone());
+    t
 }
 
 /// Stack top height for smoke, by level (mill, then factory).
@@ -2001,6 +2021,7 @@ fn factory(m: &mut Mesh, var: u8, lvl: u8) {
         rgb(0.5, 0.48, 0.45),
         IRON,
     );
+    m.smoke_at([-0.35, h + 0.35, -0.33]);
     if lvl >= 3 {
         // Deco office block on the front corner with a rooftop sign.
         m.cuboid(
@@ -2447,6 +2468,7 @@ fn steel_works(m: &mut Mesh) {
         (-0.04, -0.38, 1.15),
     ] {
         m.cylinder(x, z, 0.0, h, 0.045, 10, rgb(0.32, 0.30, 0.30), IRON);
+        m.smoke_at([x, h, z]);
     }
     // Ore pile and a skip incline
     m.cone(0.36, 0.3, 0.0, 0.12, 0.13, 8, rgb(0.42, 0.18, 0.12));
@@ -3845,6 +3867,7 @@ fn farmstead(m: &mut Mesh, era: u8, var: u8) {
     }
     m.block(v(-0.43, 0.1, 0.355), v(-0.15, 0.11, 0.44), shingle);
     m.block(v(-0.22, 0.2, 0.2), v(-0.19, 0.34, 0.24), with(rgb(0.55, 0.3, 0.22), mat::BRICK)); // chimney
+    m.smoke_at([-0.205, 0.34, 0.22]);
     // Barn: gable before 1900, gambrel after.
     let (bx0, bz0, bx1, bz1) = (0.0, -0.44, 0.38, 0.02);
     m.cuboid(v(bx0, 0.0, bz0), v(bx1, 0.2, bz1), red, red);
@@ -4013,6 +4036,21 @@ fn flame(m: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn works_smoke_from_the_top_of_a_stack() {
+        for model in Model::all() {
+            let works = matches!(model, Model::Mill(..) | Model::Factory(..) | Model::Wide(2 | 3, ..) | Model::SteelWorks);
+            let m = model.build();
+            assert!(!works || !m.smoke.is_empty(), "{model:?} has no stack");
+            for &(_, p) in &m.smoke {
+                // Something of the mesh lies just under it (the stack's
+                // rim), and nothing far above it.
+                let near = m.positions.iter().any(|q| (q[0] - p[0]).abs() < 0.08 && (q[2] - p[2]).abs() < 0.08 && (p[1] - q[1]).abs() < 0.04);
+                assert!(near, "{model:?}: smoke at {p:?} isn't on a chimney");
+            }
+        }
+    }
 
     #[test]
     fn no_window_covers_a_door() {
@@ -4470,6 +4508,7 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.quad_out(v(x0, h, zb), v(x1, h, zb), v(x1, h + 0.08, zb), v(x0, h + 0.08, zb), GLASS, v(0.0, 0.0, -1.0));
             }
             m.cylinder(0.34, -0.3, h, h + 0.3 + 0.1 * l, 0.04, 8, BRICKS[1], IRON);
+            m.smoke_at([0.34, h + 0.3 + 0.1 * l, -0.3]);
             later_lot(m, -0.48, 0.1, 0.24, 2, var);
         }
         1 => {
@@ -4908,6 +4947,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             let stack = if l == 1 { 0.85 } else { 1.2 };
             m.cylinder(0.32, -0.34, 0.0, stack, 0.06, 10, darken(brick, 0.9), IRON);
             m.cylinder(0.32, -0.34, stack - 0.08, stack, 0.07, 10, darken(brick, 0.7), IRON);
+            m.smoke_at([0.32, stack, -0.34]);
         }
         // Factory works: a concrete daylight block on the street with a
         // long sawtooth shed behind, and the chimney.
@@ -4933,6 +4973,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             }
             let top = h + 0.38;
             m.cylinder(-0.35, -0.33, 0.0, top, 0.05, 10, rgb(0.5, 0.48, 0.45), IRON);
+            m.smoke_at([-0.35, top, -0.33]);
         }
         // Mansion block: a brick apartment house of the better sort, two
         // stone entrances, bays up the front, a deep cornice.

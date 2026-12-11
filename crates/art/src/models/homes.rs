@@ -46,6 +46,7 @@ fn side_pane(m: &mut Mesh, x: f32, z0: f32, z1: f32, y0: f32, y1: f32, out: f32)
 
 /// Mirror a mesh across x (a corner store with its corner on the left).
 fn mirror_x(m: &mut Mesh, from: usize) {
+    m.move_smoke(from, |p| [-p[0], p[1], p[2]]);
     for p in m.positions[from..].iter_mut() {
         p[0] = -p[0];
     }

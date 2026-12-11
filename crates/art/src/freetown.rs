@@ -522,6 +522,9 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         out.push(inst);
         if age >= BUILD_SECONDS && b.fire == 0 && !b.ruin {
             add_ons(g, p, m, look, &base, &mut out);
+            if !b.abandoned && b.occ > 0 {
+                chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
+            }
         }
         // The shop's sign, once it's up.
         if age >= BUILD_SECONDS
@@ -1290,9 +1293,105 @@ pub fn air_motion(g: &Game, time: f32) -> Vec<Instance> {
 
 /// What moves at the power plants: smoke from the stacks of those
 /// burning fuel, steam over a cooling tower, the wind farm's rotors.
+/// How heavy a works' smoke is in year y (1: a coal-fired steam engine's
+/// black plume), lighter with electric drive (a works on the power
+/// lines) and, from the clean-air laws of around 1970, a thin white
+/// vapour. A steel works stays heavy longer.
+fn works_smoke(y: f32, powered: bool, steel: bool) -> (f32, f32) {
+    let ramp = |y0: f32, y1: f32, a: f32, b: f32| a + (b - a) * ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+    let heavy = if steel {
+        if y < 1950.0 { 1.0 } else if y < 1972.0 { ramp(1950.0, 1972.0, 1.0, 0.5) } else { ramp(1972.0, 1995.0, 0.5, 0.3) }
+    } else if y < 1950.0 {
+        ramp(1910.0, 1950.0, 1.0, 0.55)
+    } else if y < 1972.0 {
+        ramp(1950.0, 1972.0, 0.55, 0.25)
+    } else {
+        ramp(1972.0, 1995.0, 0.25, 0.12)
+    } * if powered && !steel { 0.75 } else { 1.0 };
+    // Grey: black coal smoke, greying, then white vapour.
+    let grey = if y < 1950.0 { ramp(1890.0, 1950.0, 0.16, 0.4) } else { ramp(1950.0, 1975.0, 0.4, 0.88) };
+    (heavy, grey)
+}
+
+/// The share of homes with a fire lit in month m (0 January) of year y:
+/// coal and wood heat through the cold months until gas and oil take
+/// over in the fifties, the kitchen range all year before 1930, an
+/// open fire now and then after.
+fn hearths(y: f32, m: f32) -> f32 {
+    let cold: f32 = match m as u32 % 12 {
+        11 | 0 | 1 => 1.0,
+        10 | 2 => 0.7,
+        9 | 3 => 0.35,
+        _ => 0.0,
+    };
+    let range: f32 = if y < 1930.0 { 0.15 } else { 0.0 };
+    let coal = 1.0 - ((y - 1940.0) / 25.0).clamp(0.0, 0.9);
+    0.8 * cold.max(range) * coal
+}
+
+/// Smoke from a building's chimneys or stacks: a working mill's or
+/// factory's heavy plume (`works_smoke`), or a wisp from a home's
+/// chimney when its fire is lit (`hearths`). It drifts east on the wind
+/// as it rises, as the power plants' does.
+#[allow(clippy::too_many_arguments)]
+fn chimney_smoke(g: &Game, p: &Plot, b: &era_world::plots::Building, m: Model, inst: &Instance, time: f32, k: usize, out: &mut Vec<Instance>) {
+    let tops = crate::models::smoke_tops(m);
+    if tops.is_empty() {
+        return;
+    }
+    let y = g.year_f();
+    let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
+    let works = matches!(b.kind, BKind::Mill | BKind::Factory);
+    let lit = hearths(y, (g.month % 12) as f32);
+    let (n, rate, size, grey, alpha, rise, drift): (usize, f32, (f32, f32), f32, f32, f32, f32) = if works {
+        let (heavy, grey) = works_smoke(y, p.st.power > 0.0, false);
+        // The busier, the more of it.
+        let busy = (b.occ as f32 / b.cap.max(1) as f32).clamp(0.6, 1.0);
+        let heavy = heavy * busy;
+        ((5.0 + 6.0 * heavy).round() as usize, 0.2, (1.2, 2.0 + 3.4 * heavy), grey, 0.5 + 0.45 * heavy, 0.7 + 0.6 * heavy, 1.0)
+    } else if lit > 0.0 {
+        // A grey wisp from each chimney with a fire lit (a row's or a
+        // tenement's chimneys each a family's).
+        (6, 0.2, (0.6, 1.7), 0.42 + 0.12 * h(2), 0.6, 0.32, 0.3)
+    } else {
+        return;
+    };
+    for (j, top) in tops.iter().enumerate().take(if works { 4 } else { 3 }) {
+        if !works && h(10 + j) >= lit {
+            continue;
+        }
+        let at = add3(inst.pos, rot_y([top[0] * inst.scale[0], top[1] * inst.scale[1], top[2] * inst.scale[2]], inst.yaw));
+        for q in 0..n {
+            let ph = (time * rate + q as f32 / n as f32 + h(3 + j)).fract();
+            let mut i = Instance::new(Model::Smoke, [at[0] + ph * drift, at[1] + 0.02 + ph * rise, at[2] + ph * drift * 0.28], 0.0);
+            i.scale = [size.0 + (size.1 - size.0) * ph; 3];
+            let gr = grey + (1.0 - grey) * 0.3 * ph;
+            i.tint = [gr, gr, gr * 0.98, alpha * (1.0 - ph) * (ph * 16.0).min(1.0)];
+            out.push(i);
+        }
+    }
+}
+
 pub fn plant_motion(g: &Game, time: f32) -> Vec<Instance> {
     use era_world::services::Service;
     let mut out = Vec::new();
+    // A working steel works' stacks.
+    for (k, s) in g.services.iter().enumerate().filter(|(_, s)| s.kind == Service::SteelWorks && s.staff > 0) {
+        let at = plant_frame(g, s);
+        let (heavy, grey) = works_smoke(g.year_f(), false, true);
+        let n = (6.0 + 6.0 * heavy).round() as usize;
+        for (j, top) in crate::models::smoke_tops(Model::SteelWorks).iter().enumerate() {
+            let p = at(top[0], top[1], top[2]);
+            for q in 0..n {
+                let ph = (time * 0.2 + q as f32 / n as f32 + (k * 3 + j) as f32 * 0.23).fract();
+                let mut i = Instance::new(Model::Smoke, [p[0] + ph * 1.1, p[1] + 0.03 + ph * (0.8 + 0.6 * heavy), p[2] + ph * 0.3], 0.0);
+                i.scale = [1.3 + ph * (1.6 + 3.2 * heavy); 3];
+                let gr = grey + (1.0 - grey) * 0.3 * ph;
+                i.tint = [gr * 1.02, gr, gr * 0.96, (0.5 + 0.45 * heavy) * (1.0 - ph) * (ph * 16.0).min(1.0)];
+                out.push(i);
+            }
+        }
+    }
     for (k, s) in g.services.iter().enumerate().filter(|(_, s)| s.kind == Service::Power) {
         let at = plant_frame(g, s);
         let kind = s.tech.min(crate::models::PLANT_KINDS - 1);

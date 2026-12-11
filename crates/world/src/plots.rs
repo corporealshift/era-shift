@@ -301,6 +301,8 @@ pub struct PlotState {
     pub flooded: u8,
     /// A flood ruined this season's crop.
     pub crop_lost: bool,
+    /// A shop's or mill's jobs this month, as the commute offered them.
+    pub jobs: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

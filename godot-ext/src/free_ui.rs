@@ -22,6 +22,8 @@ pub(crate) enum FreeAct {
     Widen,
     Level,
     Dozer,
+    /// What a building is and how it's doing (a card, not a change).
+    Info,
 }
 
 /// The toolbar, in groups: (caption, [(label, act, tooltip)]).
@@ -108,6 +110,14 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             ],
         ),
         ("Clear", vec![one("X Bulldoze", FreeAct::Dozer, "Bulldoze (X), on the town's own land")]),
+        (
+            "Look",
+            vec![one(
+                "- Info",
+                FreeAct::Info,
+                "Info (-): click a building, a service or a plot to see how it's doing and what's wrong with it: its staff and why it's short of them, its jobs or residents, power, upkeep",
+            )],
+        ),
     ]
 }
 
@@ -198,6 +208,7 @@ fn icon_of(act: FreeAct) -> usize {
         FreeAct::Widen => WIDEN,
         FreeAct::Level => LEVEL,
         FreeAct::Dozer => BULLDOZE,
+        FreeAct::Info => INFO,
     }
 }
 
@@ -329,7 +340,7 @@ impl EraCity {
             self.free_line
         } else if self.free_parking {
             Some(FreeAct::Parking)
-        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level)) {
+        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info)) {
             self.free_line
         } else if let Some(s) = self.free_service {
             Some(FreeAct::Service(s))
@@ -358,6 +369,7 @@ impl EraCity {
             Some(FreeAct::Pave) => return "paving".into(),
             Some(FreeAct::Widen) => return "widening".into(),
             Some(FreeAct::Level) => return "levelling".into(),
+            Some(FreeAct::Info) => return "info".into(),
             _ => {}
         }
         if self.free_parking {
@@ -505,7 +517,7 @@ impl EraCity {
             let act = self.free_buttons[pressed.unwrap()].1;
             self.free_dozer = act == FreeAct::Dozer;
             self.free_tram = act == FreeAct::Tram;
-            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level).then_some(act);
+            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info).then_some(act);
             self.free_parking = act == FreeAct::Parking;
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };

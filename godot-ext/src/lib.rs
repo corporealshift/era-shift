@@ -15,6 +15,7 @@ use era_world::{OX, OY, SIZE};
 mod dsp;
 mod free_ui;
 mod icons;
+mod inspect_ui;
 mod menu;
 mod music;
 mod reports;
@@ -95,25 +96,30 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// tinted, with an outline a little in from its edges, in the colour of
 /// the road's preview.
 fn road_plots(hm: &mut ArtMesh, map: &era_world::Map, plots: &[era_world::plots::Plot]) {
-    use era_world::geom::{add, dot, left, lerp, mul, norm, sub};
-    let y = |p: [f32; 2]| era_art::freeworld::surface_y(map, p[0], p[1]) + 0.03;
     // (The highlight takes its colours as linear: this outline shows a
     // deep orange, to read on snow as on grass.)
-    let (fill, line) = ([1.0, 0.72, 0.2, 0.16], [0.8, 0.17, 0.0, 0.9]);
     for pl in plots {
-        let c = pl.centre;
-        let n = pl.poly.len();
-        for k in 0..n {
-            let (a, b) = (pl.poly[k], pl.poly[(k + 1) % n]);
-            hm.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], fill, [c[0], y(c) - 1.0, c[1]]);
-            let (a, b) = (lerp(a, c, 0.04), lerp(b, c, 0.04));
-            let mut inward = left(norm(sub(b, a)));
-            if dot(sub(c, a), inward) < 0.0 {
-                inward = mul(inward, -1.0);
-            }
-            let (a2, b2) = (add(a, mul(inward, 0.035)), add(b, mul(inward, 0.035)));
-            hm.quad_out([a[0], y(a), a[1]], [b[0], y(b), b[1]], [b2[0], y(b2), b2[1]], [a2[0], y(a2), a2[1]], line, [a[0], y(a) - 1.0, a[1]]);
+        shade(hm, map, &pl.poly, [1.0, 0.72, 0.2, 0.16], [0.8, 0.17, 0.0, 0.9]);
+    }
+}
+
+/// A convex outline on the ground in the highlight: tinted, and edged
+/// just inside.
+fn shade(hm: &mut ArtMesh, map: &era_world::Map, poly: &[[f32; 2]], fill: [f32; 4], line: [f32; 4]) {
+    use era_world::geom::{add, dot, left, lerp, mul, norm, sub};
+    let y = |p: [f32; 2]| era_art::freeworld::surface_y(map, p[0], p[1]) + 0.03;
+    let n = poly.len();
+    let c = mul(poly.iter().fold([0.0, 0.0], |s, &p| add(s, p)), 1.0 / n.max(1) as f32);
+    for k in 0..n {
+        let (a, b) = (poly[k], poly[(k + 1) % n]);
+        hm.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], fill, [c[0], y(c) - 1.0, c[1]]);
+        let (a, b) = (lerp(a, c, 0.04), lerp(b, c, 0.04));
+        let mut inward = left(norm(sub(b, a)));
+        if dot(sub(c, a), inward) < 0.0 {
+            inward = mul(inward, -1.0);
         }
+        let (a2, b2) = (add(a, mul(inward, 0.035)), add(b, mul(inward, 0.035)));
+        hm.quad_out([a[0], y(a), a[1]], [b[0], y(b), b[1]], [b2[0], y(b2), b2[1]], [a2[0], y(a2), a2[1]], line, [a[0], y(a) - 1.0, a[1]]);
     }
 }
 
@@ -661,6 +667,11 @@ pub struct EraCity {
     free_hist_on: bool,
     /// A levelling drag under way (see `LevelDrag`).
     free_level: Option<LevelDrag>,
+    /// The Info tool's card, while it's open.
+    free_inspect: Option<inspect_ui::InspectCard>,
+    inspect_panel: Option<Gd<PanelContainer>>,
+    /// Its title, what's wrong, and the rest.
+    inspect_labels: Vec<Gd<Label>>,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
     /// The kind of power plant the Power tool builds (None: the era's
@@ -835,6 +846,9 @@ impl INode3D for EraCity {
             free_painting: false,
             free_hist_on: true,
             free_level: None,
+            free_inspect: None,
+            inspect_panel: None,
+            inspect_labels: Vec::new(),
             free_service: None,
             free_plant: None,
             free_bar: None,
@@ -918,6 +932,10 @@ impl INode3D for EraCity {
         if args.iter().any(|a| a == "--dozer") {
             self.free_dozer = true;
         }
+        // --inspect x,z: the Info tool's card open on what stands there.
+        if let Some(at) = point("--inspect") {
+            self.free_inspect = Some(inspect_ui::InspectCard { at, month: u32::MAX, card: Default::default() });
+        }
         // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B, E).
         // `--speed N`: start the clock (screenshots of a town at work).
         if let Some(n) = arg("--speed").and_then(|s| s.parse::<u32>().ok()) {
@@ -935,6 +953,7 @@ impl INode3D for EraCity {
                 "B" => Some(Key::B),
                 "E" => Some(Key::E),
                 "=" => Some(Key::EQUAL),
+                "-" => Some(Key::MINUS),
                 "7" => Some(Key::KEY_7),
                 "8" => Some(Key::KEY_8),
                 "9" => Some(Key::KEY_9),
@@ -2023,6 +2042,7 @@ impl EraCity {
         self.build_reports(&mut root);
         self.build_menu_ui(&mut root);
         self.build_free_ui(&mut root);
+        self.build_inspect_ui(&mut root);
         self.build_tutorial_ui(&mut root);
         self.build_saves_ui(&mut root);
         root.set_theme(&era_theme(0));
@@ -2201,6 +2221,8 @@ impl EraCity {
                 // of, it opens the menu.
                 if self.reports_open() {
                     self.show_reports(false);
+                } else if self.free_inspect.is_some() {
+                    self.free_inspect = None;
                 } else {
                     self.show_menu(true);
                 }
@@ -2935,6 +2957,8 @@ impl EraCity {
                 road_plots(&mut hm, map, &self.free_road_plots.plots);
             }
         }
+        // The building the Info card is of.
+        self.inspect_outline(&mut hm, map);
         // Levelling: the ground flattened so far, as a plate at its
         // height (the ground is drawn again when the drag ends), and the
         // tool's reach around the cursor at the height it flattens to
@@ -3285,13 +3309,14 @@ impl EraCity {
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
-                Key::Y | Key::L | Key::K | Key::J | Key::W | Key::EQUAL => {
+                Key::Y | Key::L | Key::K | Key::J | Key::W | Key::EQUAL | Key::MINUS => {
                     let act = match k.get_keycode() {
                         Key::Y => free_ui::FreeAct::Sewer,
                         Key::L => free_ui::FreeAct::Levee,
                         Key::J => free_ui::FreeAct::Pave,
                         Key::W => free_ui::FreeAct::Widen,
                         Key::EQUAL => free_ui::FreeAct::Level,
+                        Key::MINUS => free_ui::FreeAct::Info,
                         _ => free_ui::FreeAct::Land,
                     };
                     self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
@@ -3544,6 +3569,10 @@ impl EraCity {
                     }
                     return true;
                 }
+                Some(free_ui::FreeAct::Info) => {
+                    self.open_inspect(p);
+                    return true;
+                }
                 Some(free_ui::FreeAct::Level) => {
                     let Some(g) = self.free.as_mut() else { return true };
                     // (Finishing a drag whose button came up unseen.)
@@ -3743,6 +3772,12 @@ impl EraCity {
                         None if !g.owns(p) => "Bulldoze (X): the town doesn't own this land".to_string(),
                         None => "Bulldoze (X)".to_string(),
                     }
+                } else if self.free_line == Some(free_ui::FreeAct::Info) {
+                    let what = g.service_at(p).map(|k| g.services[k].kind.name()).or_else(|| g.plot_at(p).map(|k| g.plots[k].building.map_or("a plot", |b| b.name())));
+                    match what {
+                        Some(what) => format!("Info (-): {what}, click for how it's doing"),
+                        None => "Info (-): click a building, a service or a plot".into(),
+                    }
                 } else if self.free_line == Some(free_ui::FreeAct::Level) {
                     let y = self.free_level.as_ref().map_or(m.height(p), |d| d.y);
                     let what = match g.plan_level(p, y) {
@@ -3909,34 +3944,7 @@ impl EraCity {
                 };
                 // What stands here, if anything.
                 let here = if let Some(k) = g.service_at(p) {
-                    let s = &g.services[k];
-                    if s.kind == era_world::services::Service::Power {
-                        g.plant_info(k)
-                    } else if matches!(s.kind, era_world::services::Service::Airport | era_world::services::Service::Airfield) {
-                        let mut t = g.air_info(k);
-                        let behind = g.behind(k);
-                        if behind > 0 {
-                            t += &format!("; OUT OF DATE, {:.0}% of its flights: its tool again refits it for ${:.0}", era_world::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0, g.modernise_cost(k));
-                        }
-                        t
-                    } else if s.kind.is_landmark() {
-                        g.landmark_info(k)
-                    } else if s.kind == era_world::services::Service::Depot {
-                        let rail = era_world::rail::Rail::new(g);
-                        let live = rail.depots(g).iter().any(|d| d.0 == k);
-                        format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
-                    } else {
-                        use era_world::modern::*;
-                        let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
-                        if modernises(s.kind) || s.kind == era_world::services::Service::Waterworks {
-                            t += &format!("; runs {}", tech_name(s.kind, s.tech.max(tech_floor(s.kind))));
-                            let behind = g.behind(k);
-                            if behind > 0 {
-                                t += &format!("; OUT OF DATE, cover {:.0}%: its tool again refits it for ${:.0}", BEHIND_EFF[behind.min(2) as usize] * 100.0, g.modernise_cost(k));
-                            }
-                        }
-                        t
-                    }
+                    g.site_summary(k)
                 } else if let Some(k) = g.plot_at(p) {
                     g.plot_info(k)
                 } else {
@@ -4006,6 +4014,7 @@ impl EraCity {
         if let Some(l) = self.log.as_mut() {
             l.set_text(&log);
         }
+        self.update_inspect();
         self.toast_left -= dt;
         let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
         let g = self.free.as_ref().unwrap();

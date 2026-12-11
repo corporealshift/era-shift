@@ -1,0 +1,519 @@
+//! What the Info tool shows of a building: what it is, how it's doing,
+//! and what's wrong with it and why. (Kyle: "it was hard for me to see at
+//! first why my power plant had no workers".)
+
+use crate::game::Game;
+use crate::geom::*;
+use crate::plots::Zone;
+use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
+use crate::services::Service;
+
+/// A building's (or a plot's) card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inspect {
+    pub title: String,
+    /// What's wrong and why, shown first.
+    pub problems: Vec<String>,
+    /// The rest: one fact a line.
+    pub lines: Vec<String>,
+    /// Its outline on the map.
+    pub outline: Vec<P>,
+}
+
+/// Who lives within a commute of a workplace, as the month's commute
+/// would find them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reach {
+    /// Its street is joined to the way into the valley (else no one
+    /// comes).
+    pub joined: bool,
+    /// People who could come to work there (car owners by car, the rest
+    /// on foot or by streetcar), and of them those out of work.
+    pub workers: f32,
+    pub jobless: f32,
+    /// The nearest homes, in minutes (infinite: none anywhere).
+    pub nearest: f32,
+}
+
+/// A note split into lines: "; " and new lines part them, each
+/// starting with a capital.
+fn lines_of(text: &str) -> Vec<String> {
+    text.split('\n')
+        // (The plant's own short-of-staff note: the card says why.)
+        .filter(|l| !l.starts_with("Short of staff"))
+        .flat_map(|l| l.split("; "))
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            // "$+40 a month", "$-14 a month": in words.
+            if let Some(n) = l.strip_prefix("$+").or(l.strip_prefix("$-")).and_then(|r| r.strip_suffix(" a month")) {
+                return format!("{} ${n} a month", if l.starts_with("$+") { "Makes" } else { "Loses" });
+            }
+            sentence(l)
+        })
+        .collect()
+}
+
+impl Game {
+    /// The card for whatever stands at p: a service, or a plot (built
+    /// on, zoned or bare).
+    pub fn inspect(&self, p: P) -> Option<Inspect> {
+        if let Some(k) = self.service_at(p) {
+            return Some(self.inspect_site(k));
+        }
+        self.plot_at(p).map(|k| self.inspect_plot(k))
+    }
+
+    /// A service's line in the side panel (and the start of its card):
+    /// what it is, its staff, and what it does or costs.
+    pub fn site_summary(&self, k: usize) -> String {
+        let s = &self.services[k];
+        if s.kind == Service::Power {
+            self.plant_info(k)
+        } else if matches!(s.kind, Service::Airport | Service::Airfield) {
+            let mut t = self.air_info(k);
+            let behind = self.behind(k);
+            if behind > 0 {
+                t += &format!("; OUT OF DATE, {:.0}% of its flights: its tool again refits it for ${:.0}", crate::modern::BEHIND_EFF[behind.min(2) as usize] * 100.0, self.modernise_cost(k));
+            }
+            t
+        } else if s.kind.is_landmark() {
+            self.landmark_info(k)
+        } else if s.kind == Service::Depot {
+            let rail = crate::rail::Rail::new(self);
+            let live = rail.depots(self).iter().any(|d| d.0 == k);
+            format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
+        } else {
+            use crate::modern::*;
+            let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
+            if modernises(s.kind) || s.kind == Service::Waterworks {
+                t += &format!("; runs {}", tech_name(s.kind, s.tech.max(tech_floor(s.kind))));
+                let behind = self.behind(k);
+                if behind > 0 {
+                    t += &format!("; OUT OF DATE, cover {:.0}%: its tool again refits it for ${:.0}", BEHIND_EFF[behind.min(2) as usize] * 100.0, self.modernise_cost(k));
+                }
+            }
+            t
+        }
+    }
+
+    /// What service k costs the town a month to keep up (at the services
+    /// budget), as the month's books have it.
+    pub fn site_upkeep(&self, k: usize) -> f64 {
+        let s = &self.services[k];
+        let f = if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) };
+        s.kind.upkeep() * f * self.town.service_budget as f64
+    }
+
+    /// Who lives within a commute of a workplace whose front is at
+    /// `front` (the middle of the edge on its street) and its middle at
+    /// `centre` (where its drivers look to park).
+    pub fn reach_of(&self, front: P, centre: P) -> Option<Reach> {
+        let spot = route::spot_near(&self.net, front, 1.6)?;
+        let reach = self.reachable();
+        let mut r = Reach { joined: reach[spot.seg], nearest: f32::INFINITY, ..Default::default() };
+        if !r.joined {
+            return Some(r);
+        }
+        let cs = crate::era::car_share(self.year_f());
+        let era2 = self.year() >= crate::era::SHIFT_YEAR;
+        let parking = self.car_ready_at(centre, Some(spot.seg));
+        let g = Graph::new(&self.net, route::CAR_MIN, true);
+        let mut seeds = Vec::new();
+        route::seeds_from(&g, spot, if cs > 0.0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
+        let s = Search::run(&g, &seeds, COMMUTE_BUDGET * 4.0);
+        let at = |hs: Spot| -> (f32, f32) {
+            let (mut tt, _, _) = s.transit_to_spot(&g, hs);
+            let mut tc = if cs > 0.0 { s.to_spot(&g, hs, CAR).0 } else { f32::INFINITY };
+            if hs.seg == spot.seg {
+                let d = (hs.f - spot.f).abs();
+                tt = tt.min(d * g.cost[spot.seg][WALK]);
+                if cs > 0.0 {
+                    tc = tc.min(d * g.cost[spot.seg][CAR]);
+                }
+            }
+            if era2 && !parking {
+                tc += crate::sim::PARKING_PENALTY;
+            }
+            (tt, tc)
+        };
+        for p in &self.plots {
+            let Some(b) = p.building else { continue };
+            if b.kind.zone() != Zone::Res || b.occ == 0 || b.abandoned {
+                continue;
+            }
+            // (As the commute finds homes: on a street joined to the way in.)
+            let Some(hs) = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6).filter(|hs| reach[hs.seg]) else { continue };
+            let (tt, tc) = at(hs);
+            r.nearest = r.nearest.min(tt.min(tc));
+            let idle = b.occ.saturating_sub(p.st.employed) as f32;
+            if tt <= COMMUTE_BUDGET {
+                r.workers += b.occ as f32;
+                r.jobless += idle;
+            } else if tc <= COMMUTE_BUDGET {
+                // Only those with cars; and they look for work first, so
+                // those out of work here are the ones without.
+                r.workers += b.occ as f32 * cs;
+            }
+        }
+        Some(r)
+    }
+
+    /// Why a workplace whose front is at `front` is `short` workers
+    /// short, from who lives within a commute of it. (Each month every
+    /// household takes the nearest work it can: a workplace gets those
+    /// with no nearer job.)
+    pub fn short_why(&self, front: P, centre: P, short: u16) -> String {
+        let Some(r) = self.reach_of(front, centre) else {
+            return "It isn't on a street, so no one can get to work there.".into();
+        };
+        if !r.joined {
+            return "Its street isn't joined by road to the way into the valley, so no one can get there to work. Join it up.".into();
+        }
+        if r.workers < 0.5 {
+            let by = if crate::era::car_share(self.year_f()) > 0.05 { "on foot, by streetcar or by car" } else { "on foot or by streetcar" };
+            return if r.nearest.is_finite() {
+                format!(
+                    "No one lives within a commute of it: the nearest homes are {:.0} minutes away, and people go at most {:.0} minutes to work ({by}). Zone homes near it, or run a streetcar line or better roads to it from where people live.",
+                    r.nearest, COMMUTE_BUDGET
+                )
+            } else {
+                format!("No one lives within a commute of it ({:.0} minutes {by}), and no homes are anywhere near. Zone homes near it.", COMMUTE_BUDGET)
+            };
+        }
+        let near = "people take the nearest work they can, so it gets only those with no job nearer home. Zone homes near it, so it's the nearest work for more people";
+        if r.jobless >= 0.5 {
+            let mut t = format!("{:.0} people out of work live within a commute of it: people look for work at the start of each month, and they may start here then.", r.jobless);
+            if r.jobless < short as f32 {
+                t += &format!(" The rest of the {:.0} within a commute of it work nearer home: {near}.", r.workers - r.jobless);
+            }
+            return t;
+        }
+        format!("The {:.0} people who live within a commute of it all work nearer home: {near}.", r.workers)
+    }
+
+    /// What a shop or mill (plot k) has to offer this month, as the
+    /// month's commute counts it.
+    pub(crate) fn offer_of(&self, k: usize) -> Option<crate::sim::Offer> {
+        let p = &self.plots[k];
+        let spot = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
+        let yf = self.year_f();
+        let rail = crate::rail::Rail::new(self);
+        let depots: Vec<P> = rail.depots(self).iter().map(|&(j, _, _)| self.services[j].centre()).collect();
+        let near: Vec<(usize, f32)> = (0..self.plots.len())
+            .filter(|&j| j != k && self.plots[j].building.is_some())
+            .map(|j| (j, dist(p.centre, self.plots[j].centre)))
+            .filter(|&(_, d)| d <= 8.0)
+            .collect();
+        let t = crate::sim::Trade { depots: &depots, ports: &self.ports(), by_road: &self.reach_from(false), econ: crate::era::economy(yf), ts: crate::era::truck_share(yf) };
+        Some(self.offer(k, spot, &t, &near))
+    }
+
+    /// A shop's or mill's jobs: how many there are this month, what holds
+    /// them back, and why they aren't filled.
+    fn work_card(&self, k: usize, out: &mut Inspect) {
+        let p = &self.plots[k];
+        let Some(b) = p.building else { return };
+        let Some(o) = self.offer_of(k) else { return };
+        // The month's jobs (worked out afresh in a town saved before they
+        // were kept).
+        let jobs = if p.st.jobs > 0 || b.occ == 0 { p.st.jobs } else { (o.jobs.round() as u16).clamp(b.occ, b.cap) };
+        out.lines.push(format!("{jobs} jobs this month (room for {}), {} of them filled", b.cap, b.occ));
+        if (jobs as f32) < 0.8 * b.cap as f32 {
+            let mut why = Vec::new();
+            if b.kind.zone() == Zone::Ind {
+                let ts = crate::era::truck_share(self.year_f());
+                if o.freight < 0.05 {
+                    why.push(if ts < 0.05 {
+                        format!("Its goods can't get away: no railway depot or port within {:.0} of it. Build a depot on a railway near it", crate::rail::DEPOT_REACH)
+                    } else {
+                        format!("Its goods can't get away: no depot or port within {:.0}, and its street isn't joined to the way out for lorries", crate::rail::DEPOT_REACH)
+                    });
+                } else if o.freight < 0.95 {
+                    let by = if o.port { "ships" } else if o.rail && o.road { "rail and lorries" } else if o.rail { "rail (lorries are taking the trade: its street needs joining to the way out)" } else { "lorries" };
+                    why.push(format!("Its goods get away by {by} at {:.0}%", o.freight * 100.0));
+                }
+                if b.condition < 0.9 {
+                    why.push(format!("Run down (condition {:.0}%): it does less trade", b.condition * 100.0));
+                }
+            } else {
+                let room = o.people / (o.shops * 5.0).max(1.0);
+                if room < 0.95 {
+                    why.push(format!(
+                        "Few customers: {:.0} {} near it, enough to keep {:.0}% of its counters and its neighbours' busy. Zone homes near it",
+                        o.people,
+                        if o.people.round() == 1.0 { "person lives" } else { "people live" },
+                        room * 100.0
+                    ));
+                }
+                if o.appeal < 0.95 {
+                    why.push(format!("Its street draws shoppers at {:.0}% (desirability {:.2})", o.appeal * 100.0, p.st.desir));
+                }
+            }
+            if o.econ < 0.95 {
+                why.push(format!("Hard times: trade at {:.0}%", o.econ * 100.0));
+            }
+            out.problems.extend(why);
+        }
+        if b.occ < jobs {
+            out.problems.push(format!("Short of workers: {} of its {jobs} jobs filled.", b.occ));
+            out.problems.push(self.short_why(lerp(p.front[0], p.front[1], 0.5), p.centre, jobs - b.occ));
+        }
+    }
+
+    /// The card for service k.
+    pub fn inspect_site(&self, k: usize) -> Inspect {
+        let s = &self.services[k];
+        let mut out = Inspect { outline: s.corners.to_vec(), ..Default::default() };
+        out.title = match s.kind {
+            Service::Power => crate::power::PLANTS[s.tech.min(crate::power::WIND) as usize].name.to_string(),
+            Service::WaterTower => format!("{} water tower", self.town_name()),
+            _ => s.kind.name().to_string(),
+        };
+        // The summary, less its name (the title).
+        let summary = self.site_summary(k);
+        let body = summary.split_once(": ").map_or(summary.as_str(), |(_, b)| b);
+        for l in lines_of(body) {
+            if l.starts_with("OUT OF DATE") || l.starts_with("The town wants") {
+                out.problems.push(l);
+            } else {
+                out.lines.push(l);
+            }
+        }
+        let need = s.staff_needed();
+        if need > 0 {
+            let crew = s.crew();
+            if crew < need && s.staffing() < 0.95 {
+                out.problems.insert(0, format!("Short of staff: {} of the {need} it needs, so it works at {:.0}%.", crew, s.staffing() * 100.0));
+                out.problems.insert(1, self.short_why(lerp(s.corners[0], s.corners[1], 0.5), s.centre(), need - crew));
+            } else if let Some(r) = self.reach_of(lerp(s.corners[0], s.corners[1], 0.5), s.centre()) {
+                out.lines.push(format!("{:.0} people live within a commute of it", r.workers));
+            }
+        }
+        if s.kind != Service::Power && !s.private {
+            let up = self.site_upkeep(k);
+            if up > 0.5 && !out.lines.iter().any(|l| l.contains("a month")) {
+                out.lines.push(format!("${up:.0} a month to keep up"));
+            }
+        }
+        if s.wear > 0.1 {
+            out.lines.push(format!("Wear {:.0}% (repairs in the budget keep it up)", s.wear * 100.0));
+        }
+        out
+    }
+
+    /// The card for plot k.
+    pub fn inspect_plot(&self, k: usize) -> Inspect {
+        let p = &self.plots[k];
+        let s = p.st;
+        let mut out = Inspect { outline: p.poly.clone(), ..Default::default() };
+        let Some(b) = p.building else {
+            // Bare, zoned, a park or a parking lot: its side-panel line.
+            let info = self.plot_info(k);
+            let mut it = info.lines();
+            out.title = it.next().unwrap_or_default().to_string();
+            if p.zone.is_some() && !s.linked {
+                out.problems.push("No road from here to the way into the valley: nothing will be built".into());
+            } else if p.zone.is_some() {
+                out.lines.push("Waiting for a builder: they come when the town wants more of this kind".into());
+            }
+            if p.zone.is_some() {
+                out.lines.push(format!("Desirability {:.2}, land value {:.2}", s.desir, s.land_value));
+            }
+            return out;
+        };
+        out.title = format!("{} (level {})", b.name(), b.level);
+        if b.fire > 0 {
+            out.problems.push("On fire".into());
+        } else if b.ruin {
+            out.problems.push("Burned out: the ruin is cleared after two years".into());
+        } else if b.abandoned {
+            out.problems.push("Abandoned: it stood empty until it fell to ruin, and it draws crime to the streets around it. Bulldoze it to clear the plot for a new building (the plot keeps its zone)".into());
+        }
+        if !s.linked {
+            out.problems.push("No road from here to the way into the valley: no one can get here".into());
+        }
+        let res = b.kind.zone() == Zone::Res;
+        if res || b.kind == crate::plots::BKind::Farmstead {
+            out.lines.push(format!("{} of {} people", b.occ, b.cap));
+        }
+        if res && b.occ > 0 {
+            out.lines.push(format!("{} working ({} drive), {:.0} minutes to work", s.employed, s.cars, s.commute));
+            let idle = b.occ.saturating_sub(s.employed);
+            if idle > 0 {
+                out.problems.push(format!(
+                    "{idle} out of work: no open job within a commute ({:.0} minutes), or newly moved in (people look for work at the start of each month)",
+                    COMMUTE_BUDGET
+                ));
+            }
+        }
+        if matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned && b.fire == 0 {
+            self.work_card(k, &mut out);
+        }
+        if b.kind == crate::plots::BKind::Farmstead {
+            let crop = format!("{:?}", self.crop(k)).to_lowercase();
+            out.lines.push(format!("A {crop} plot: feeds {:.0} people a month (soil {:.2})", self.farm_output(k), self.soil(p.centre)));
+            if s.crop_lost {
+                out.problems.push("The flood ruined this year's crop".into());
+            }
+        }
+        match self.level_blocker(k) {
+            None if b.level < 3 => out.lines.push(format!("Improving: {}/{} months to the next level", b.streak, crate::sim::LEVEL_MONTHS[(b.level - 1) as usize])),
+            Some("needs more residents" | "needs more workers") => {
+                let who = if res { "people living" } else { "people working" };
+                out.problems.push(format!("Next level: needs more {who} here (it's {:.0}% full)", b.occupancy() * 100.0));
+            }
+            Some(why) if !matches!(why, "top level" | "abandoned" | "on fire" | "burned out" | "farms grow by machinery, not levels") => out.problems.push(format!("Next level: {why}")),
+            _ => {}
+        }
+        out.lines.push(format!("Desirability {:.2}, land value {:.2}, access {:.2}", s.desir, s.land_value, s.access));
+        out.lines.push(format!("Near: police {:.1}, fire {:.1}, school {:.1}, health {:.1}, park {:.1}", s.police, s.fire, s.school, s.health, s.park));
+        let mut ills = Vec::new();
+        if s.crime > 0.02 {
+            ills.push(format!("crime {:.0}%", s.crime * 100.0));
+        }
+        if s.pollution > 0.05 {
+            ills.push(format!("pollution {:.2}", s.pollution));
+        }
+        ills.push(format!("fire risk {:.1}% a year", self.fire_risk(k) * 100.0));
+        out.lines.push(sentence(&ills.join(", ")));
+        // Power, water and drains.
+        let mut u = Vec::new();
+        if self.services.iter().any(|x| x.kind == Service::Power) {
+            u.push(if s.power >= 0.99 {
+                "power".to_string()
+            } else if s.power > 0.0 {
+                format!("power {:.0}% (brownouts)", s.power * 100.0)
+            } else {
+                "no power".to_string()
+            });
+        }
+        u.push(if s.water > 0.0 { format!("piped water {:.0}% ({:.0}% safe)", s.water * 100.0, s.water_q * 100.0) } else { "a yard well".into() });
+        if s.sewered {
+            u.push("on the sewer".into());
+        }
+        out.lines.push(sentence(&u.join(", ")));
+        if self.services.iter().any(|x| x.kind == Service::Power) && s.power <= 0.0 {
+            out.problems.push("No power: no plant's lines reach it. Build a power plant near it".into());
+        }
+        if s.fouled > 0 {
+            out.problems.push("The well is foul".into());
+        }
+        if s.sick > 0 {
+            out.problems.push("Sickness here".into());
+        }
+        if s.flooded > 0 {
+            out.problems.push("Flooded".into());
+        }
+        let fm = lerp(p.front[0], p.front[1], 0.5);
+        if let Some(sp) = route::spot_near(&self.net, fm, 1.6) {
+            let sg = &self.net.segs[sp.seg];
+            let mut t = format!("The street is {}", crate::modern::SURFACE_NAMES[sg.surface() as usize]);
+            if sg.wear > 0.3 {
+                t += &format!(", {:.0}% worn", sg.wear * 100.0);
+            }
+            out.lines.push(t);
+        }
+        out
+    }
+}
+
+/// With a capital first letter.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Way;
+
+    #[test]
+    fn lines_part_on_semicolons_and_start_with_capitals() {
+        assert_eq!(lines_of("a: b; c d\ne; $-14 a month\nShort of staff: x; y"), vec!["A: b", "C d", "E", "Loses $14 a month"]);
+    }
+
+    #[test]
+    fn the_cards_jobs_are_the_commutes() {
+        // A shop's or mill's jobs on its card are those the month's
+        // commute offered: no more are ever filled.
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        g.year_set(1905);
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
+        for k in 0..g.plots.len() {
+            let c = g.plots[k].centre;
+            if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 30.0 {
+                let z = [Zone::Res, Zone::Res, Zone::Com, Zone::Ind][k % 4];
+                g.zone_plot(k, Some(z));
+            }
+        }
+        let mut seen = 0;
+        for _ in 0..48 {
+            g.month_tick();
+            for k in 0..g.plots.len() {
+                let Some(b) = g.plots[k].building else { continue };
+                if matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned {
+                    let jobs = g.plots[k].st.jobs;
+                    assert!(b.occ <= jobs, "{} has {} working of {jobs} jobs", b.name(), b.occ);
+                    // The card's reasons are worked out as the commute
+                    // offers jobs: from the town after the month, near what
+                    // it offered then.
+                    let now = g.offer_of(k).unwrap().jobs;
+                    assert!((now - jobs as f32).abs() <= 0.25 * b.cap as f32 + 1.0, "{} offered {jobs}, now {now}", b.name());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 20, "{seen}");
+        let k = (0..g.plots.len()).find(|&k| g.plots[k].building.is_some_and(|b| matches!(b.kind.zone(), Zone::Com | Zone::Ind))).unwrap();
+        let card = g.inspect_plot(k);
+        println!("{card:#?}");
+        assert!(card.lines.iter().any(|l| l.contains("jobs this month")), "{card:?}");
+    }
+
+    #[test]
+    fn a_power_plant_far_from_homes_says_why_it_has_no_staff() {
+        // Kyle's power plant: built where no one lives within a commute.
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        g.year_set(1905);
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 60.0, y]), Way::Street, false);
+        for k in 0..g.plots.len() {
+            let c = g.plots[k].centre;
+            if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 6.0 {
+                g.zone_plot(k, Some(Zone::Res));
+            }
+        }
+        for _ in 0..24 {
+            g.month_tick();
+        }
+        let side = if g.service_at([x + 56.0, y + 1.5]).is_none() && g.plot_at([x + 56.0, y + 1.5]).is_some() { 1.5 } else { -1.5 };
+        g.build_service(Service::Power, [x + 56.0, y + side]).unwrap();
+        g.month_tick();
+        let k = g.services.iter().position(|s| s.kind == Service::Power).unwrap();
+        let card = g.inspect(g.services[k].centre()).unwrap();
+        println!("{card:#?}");
+        assert!(card.problems[0].starts_with("Short of staff"), "{card:?}");
+        assert!(card.problems[1].starts_with("No one lives within a commute"), "{card:?}");
+        assert!(!card.lines.iter().any(|l| l.contains("Build homes")), "{card:?}");
+        // A home: who lives there and how they get on.
+        let h = (0..g.plots.len()).find(|&k| g.plots[k].building.is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0)).unwrap();
+        let home = g.inspect(g.plots[h].centre).unwrap();
+        println!("{home:#?}");
+        assert!(home.title.contains("level"), "{home:?}");
+        assert!(home.lines.iter().any(|l| l.contains("people")), "{home:?}");
+        // Off its street, nothing reaches it.
+        let mut cut = g.clone();
+        let s = cut.net.nearest_on(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), 1.6, |_| true).unwrap().0;
+        cut.net.remove_seg(s);
+        let why = cut.short_why(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), cut.services[k].centre(), 18);
+        assert!(why.starts_with("It isn't on a street") || why.starts_with("Its street isn't joined"), "{why}");
+    }
+}

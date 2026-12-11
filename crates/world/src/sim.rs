@@ -23,7 +23,7 @@ const TAX_FELT_RATE: f32 = 0.15;
 const APPEAL_NORM: f32 = 0.55;
 /// Rounds of newcomers and building a month (the tile game's steps).
 const STEPS_PER_MONTH: u32 = 3;
-const LEVEL_MONTHS: [u32; 2] = [8, 14];
+pub(crate) const LEVEL_MONTHS: [u32; 2] = [8, 14];
 use crate::hazards::SCHOOL_YEAR;
 const POLICE_CAPACITY: f32 = 1000.0;
 const SCHOOL_CAPACITY: f32 = 300.0;
@@ -149,6 +149,36 @@ struct Work {
     parking: bool,
 }
 
+/// What the town's trade this month is set by, for `Game::offer`: the
+/// live depots and ports, the segments joined by road to the way in, the
+/// times, and how much freight goes by lorry.
+pub(crate) struct Trade<'a> {
+    pub depots: &'a [P],
+    pub ports: &'a [P],
+    pub by_road: &'a [bool],
+    pub econ: f32,
+    pub ts: f32,
+}
+
+/// What a shop's or mill's jobs this month come from (`Game::offer`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Offer {
+    pub jobs: f32,
+    /// The times: how much trade there is.
+    pub econ: f32,
+    /// A mill: a depot or a port near it, a road out, and how well its
+    /// goods get away (0..1).
+    pub rail: bool,
+    pub port: bool,
+    pub road: bool,
+    pub freight: f32,
+    /// A shop: people near it, the counters they share (its own and its
+    /// neighbours'), and how much the street draws them (0..1).
+    pub people: f32,
+    pub shops: f32,
+    pub appeal: f32,
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -181,7 +211,7 @@ impl Game {
 
     /// Which segments are joined by road to the way in (and with
     /// `depots`, to a live depot).
-    fn reach_from(&self, depots: bool) -> Vec<bool> {
+    pub(crate) fn reach_from(&self, depots: bool) -> Vec<bool> {
         let net = &self.net;
         let mut seen = vec![false; net.segs.len()];
         let mut starts: Vec<usize> = net.nearest_on(self.map.road[0], 1.0, |g| g.way.is_road()).map(|x| x.0).into_iter().collect();
@@ -360,31 +390,9 @@ impl Game {
                 self.plots[k].st.freight = 0.0;
                 continue;
             };
-            let jobs = if b.kind.zone() == Zone::Ind {
-                let rail_ok = depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
-                let port_ok = ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
-                let road_ok = by_road[spot.seg];
-                // Shipping holds up better than rail freight once trucks come.
-                let f = (if rail_ok { 1.0 - 0.5 * ts } else { 0.0 }).max(if port_ok { 1.0 - 0.2 * ts } else { 0.0 }).max(if road_ok { ts } else { 0.0 });
-                self.plots[k].st.freight = f;
-                b.cap as f32 * f * (0.5 + 0.5 * b.condition) * econ
-            } else {
-                let (mut people, mut shops) = (0.0f32, b.cap as f32);
-                people += self.farm_shoppers(p.centre);
-                for &(j, _) in &near8[k] {
-                    if let Some(bj) = self.plots[j].building {
-                        match bj.kind.zone() {
-                            Zone::Res => people += bj.occ as f32,
-                            Zone::Com if !bj.abandoned => shops += bj.cap as f32,
-                            _ => {}
-                        }
-                    }
-                }
-                let demand = (people / (shops * 5.0).max(1.0)).min(1.0) * econ;
-                let appeal = (0.4 + p.st.desir).clamp(0.0, 1.0);
-                b.cap as f32 * demand * appeal
-            };
-            let jobs = (jobs.round() as u16).min(b.cap);
+            let o = self.offer(k, spot, &Trade { depots: &depots, ports: &ports, by_road: &by_road, econ, ts }, &near8[k]);
+            self.plots[k].st.freight = o.freight;
+            let jobs = (o.jobs.round() as u16).min(b.cap);
             let parking = self.car_ready_at(self.plots[k].centre, Some(spot.seg));
             works.push(Work { spot, open: jobs, jobs, plot: Some(k), site: None, parking });
         }
@@ -398,6 +406,40 @@ impl Game {
             }
         }
         works
+    }
+
+    /// The jobs a shop or mill (plot k, on `spot`) has this month, and
+    /// what sets them: for a mill how its goods get away, for a shop its
+    /// customers near it (within 8, `near`) against the shops they share.
+    pub(crate) fn offer(&self, k: usize, spot: Spot, t: &Trade, near: &[(usize, f32)]) -> Offer {
+        let p = &self.plots[k];
+        let Some(b) = p.building else { return Offer::default() };
+        let (econ, ts) = (t.econ, t.ts);
+        let mut o = Offer { econ, ..Default::default() };
+        if b.kind.zone() == Zone::Ind {
+            o.rail = t.depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
+            o.port = t.ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
+            o.road = t.by_road[spot.seg];
+            // Shipping holds up better than rail freight once trucks come.
+            o.freight = (if o.rail { 1.0 - 0.5 * ts } else { 0.0 }).max(if o.port { 1.0 - 0.2 * ts } else { 0.0 }).max(if o.road { ts } else { 0.0 });
+            o.jobs = b.cap as f32 * o.freight * (0.5 + 0.5 * b.condition) * econ;
+        } else {
+            o.shops = b.cap as f32;
+            o.people += self.farm_shoppers(p.centre);
+            for &(j, _) in near {
+                if let Some(bj) = self.plots[j].building {
+                    match bj.kind.zone() {
+                        Zone::Res => o.people += bj.occ as f32,
+                        Zone::Com if !bj.abandoned => o.shops += bj.cap as f32,
+                        _ => {}
+                    }
+                }
+            }
+            let demand = (o.people / (o.shops * 5.0).max(1.0)).min(1.0) * econ;
+            o.appeal = (0.4 + p.st.desir).clamp(0.0, 1.0);
+            o.jobs = b.cap as f32 * demand * o.appeal;
+        }
+        o
     }
 
     /// Goods by rail: each mill's tonnage from its depot out along the
@@ -452,6 +494,7 @@ impl Game {
             p.st.employed = 0;
             p.st.cars = 0;
             p.st.commute = 0.0;
+            p.st.jobs = 0;
         }
         for &h in &homes {
             let sp = spots[h].unwrap();
@@ -595,6 +638,7 @@ impl Game {
                 && let Some(b) = self.plots[k].building.as_mut()
             {
                 b.occ = filled;
+                self.plots[k].st.jobs = wk.jobs;
             }
             if let Some(k) = wk.site {
                 self.services[k].staff = filled;

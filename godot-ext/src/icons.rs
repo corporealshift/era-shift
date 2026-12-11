@@ -189,8 +189,9 @@ pub const STADIUM: usize = 46;
 pub const LIGHTHOUSE: usize = 47;
 pub const HISTORIC: usize = 48;
 pub const LEVEL: usize = 49;
+pub const INFO: usize = 50;
 #[cfg(test)]
-pub const COUNT: usize = 50;
+pub const COUNT: usize = 51;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -686,6 +687,14 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.34, 0.5, 0.66, 0.6, accent);
             c.rect(0.44, 0.525, 0.56, 0.575, CLEAR);
             c.circle(0.5, 0.55, 0.022, ink);
+        }
+        INFO => {
+            // An "i" on a disc.
+            c.circle(0.5, 0.5, 0.44, ink);
+            c.circle(0.5, 0.26, 0.075, accent);
+            c.rect(0.36, 0.4, 0.58, 0.48, accent);
+            c.rect(0.44, 0.4, 0.58, 0.72, accent);
+            c.rect(0.36, 0.7, 0.66, 0.78, accent);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

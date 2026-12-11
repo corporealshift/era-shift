@@ -328,24 +328,22 @@ fn boathouse_at(g: &Game, p: &Plot) -> Option<([f32; 3], f32)> {
     Some(([at[0], crate::terrain::WATER_Y + 0.03, at[1]], d[0].atan2(d[1])))
 }
 
-/// What a building has besides itself: a cabin's boathouse; a garage or
-/// car park behind a home on a deep plot in the motor age; once its
+/// What a building has besides itself: a cabin's boathouse; once its
 /// street is spruced up, a new porch at each free front door of a house
 /// and a new awning and planters on a shopfront.
-fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, out: &mut Vec<Instance>) {
+fn add_ons(g: &Game, p: &Plot, m: Model, look: u8, base: &Instance, out: &mut Vec<Instance>) {
     let b = p.building.unwrap();
     if matches!(m, Model::Cabin(..))
         && let Some((at, yaw)) = boathouse_at(g, p)
     {
         out.push(Instance::new(Model::Boathouse((b.style >= 2) as u8), at, yaw));
     }
-    out_back(g, k, &b, base, out);
     if look != 4 {
         return;
     }
     let c = base.pos;
     let place = |lx: f32, lz: f32| {
-        let o = rot_y([lx, 0.0, lz], base.yaw);
+        let o = rot_y([lx, 0.0, lz * base.scale[2]], base.yaw);
         [c[0] + o[0], c[1], c[2] + o[2]]
     };
     // An add-on stands on the building's floor, its feet down the same
@@ -370,41 +368,6 @@ fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, ou
             }
         }
         _ => {}
-    }
-}
-
-/// A home on a deep plot in the motor age, with its own room for cars
-/// behind it (`Game::home_garage`): a house's garage at the back, its
-/// drive beside the house (to one side or the other, by its look), or a
-/// car park behind flats.
-fn out_back(g: &Game, k: usize, b: &era_world::plots::Building, base: &Instance, out: &mut Vec<Instance>) {
-    if g.year() < era_world::era::SHIFT_YEAR || !g.home_garage(k) {
-        return;
-    }
-    let p = &g.plots[k];
-    let back = mul(p.face, -1.0);
-    let wide = dist(p.foot[0], p.foot[1]);
-    if matches!(b.kind, BKind::Cottage | BKind::Detached) {
-        let era = (b.style >= 2) as u8;
-        let hw = if era == 0 { 0.09 } else { 0.16 };
-        let side = if b.variant.is_multiple_of(2) { 1.0 } else { -1.0 };
-        let x = side * (0.5 * wide - hw - 0.08);
-        let local = |lx: f32, lz: f32| {
-            let o = rot_y([lx, 0.0, lz], p.yaw());
-            [p.centre[0] + o[0], p.centre[1] + o[2]]
-        };
-        let at = local(x, -1.25);
-        let outline = [local(x - hw, -1.38), local(x + hw, -1.38), local(x + hw, -1.25 + 0.13 + crate::models::GARAGE_DRIVE), local(x - hw, -1.25 + 0.13 + crate::models::GARAGE_DRIVE)];
-        let mut gi = Instance::new(Model::BackGarage(era), [at[0], 0.0, at[1]], p.yaw());
-        stand(&mut gi, g, &outline);
-        gi.tint = base.tint;
-        out.push(gi);
-    } else {
-        let c = add(p.centre, back);
-        let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [c[0], 0.0, c[1]], p.yaw());
-        lot.scale[0] = wide;
-        drape(&mut lot, g);
-        out.push(lot);
     }
 }
 
@@ -442,6 +405,9 @@ fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
 
 /// Seconds a new building takes to rise (the tile game's).
 pub const BUILD_SECONDS: f32 = 1.5;
+/// How deep a roomy home on a deep plot is drawn, in plot depths
+/// (`Building::roomy`): on back into the yard, half a unit of it left.
+pub const ROOMY_DEPTH: f32 = 1.5;
 /// How long the dust from a new building hangs about.
 pub const DUST_SECONDS: f32 = BUILD_SECONDS + 1.3;
 
@@ -517,8 +483,19 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         let Some(m) = model(p, year) else { continue };
         let b = p.building.unwrap();
-        let mut inst = Instance::new(m, [p.centre[0], 0.0, p.centre[1]], p.yaw());
-        stand(&mut inst, g, &p.foot);
+        // A roomy home on a deep plot runs on back into its yard: drawn
+        // half as deep again, its front where it was.
+        let deep = if b.roomy_now() { ROOMY_DEPTH } else { 1.0 };
+        let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
+        let mut inst = Instance::new(m, [c[0], 0.0, c[1]], p.yaw());
+        inst.scale[2] *= deep;
+        if deep > 1.0 {
+            let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
+            let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));
+            stand(&mut inst, g, &foot);
+        } else {
+            stand(&mut inst, g, &p.foot);
+        }
         // How worn or spruced up it looks (the surface shader reads it
         // off the ground reach).
         let look = wear_look(p);
@@ -570,11 +547,11 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             }
         }
         inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
-        let (sy, inst_yaw) = (inst.scale[1], inst.yaw);
+        let (sy, sz, inst_yaw, at) = (inst.scale[1], inst.scale[2], inst.yaw, inst.pos);
         let base = inst;
         out.push(inst);
         if age >= BUILD_SECONDS && b.fire == 0 && !b.ruin {
-            add_ons(g, k, p, m, look, &base, &mut out);
+            add_ons(g, p, m, look, &base, &mut out);
             if !b.abandoned && b.occ > 0 {
                 chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
             }
@@ -588,13 +565,13 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         // A fire: flames from the roof and windows, a column of black
         // smoke (the tile game's).
-        let c = [p.centre[0], y, p.centre[1]];
+        let c = [at[0], y, at[2]];
         if b.fire > 0 {
             let h = y + model_box(m)[4] * sy;
             // Out of the windows round the walls, and up through the roof.
             let [x0, x1, z0, z1, _] = model_box(m);
             let (sn, cs) = inst_yaw.sin_cos();
-            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz, c[2] - sn * lx + cs * lz];
+            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz * sz, c[2] - sn * lx + cs * lz * sz];
             let n = 4 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
             for q in 0..n {
                 let a = q as f32 * 2.399 + k as f32;

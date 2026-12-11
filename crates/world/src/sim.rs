@@ -1012,7 +1012,7 @@ impl Game {
             }
             if era2 {
                 let strength = cs / 0.7;
-                let parking = self.car_ready_plot(k, spots[k].map(|s| s.seg));
+                let parking = self.car_ready_at(p.centre, spots[k].map(|s| s.seg));
                 match p.building.map(|b| b.kind) {
                     Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
                     Some(BKind::Detached) => d += 0.05,
@@ -1321,6 +1321,9 @@ impl Game {
             let mut b = Building::new(kind, variant);
             b.style = style;
             b.setting = self.setting_for(k, kind);
+            // A home on a deep plot builds on back into its yard.
+            b.roomy = zone == Zone::Res && self.plots[k].room_behind();
+            b.cap = b.level_cap();
             if kind == BKind::Cottage && self.suburb_site(k) {
                 b.suburb = true;
                 b.cap = SUBURB_CAP;
@@ -1420,7 +1423,16 @@ impl Game {
         let mut ups = 0;
         for k in 0..self.plots.len() {
             let ok = self.level_blocker(k).is_none();
+            let room = self.plots[k].room_behind();
             let Some(b) = self.plots[k].building.as_mut() else { continue };
+            // A home on a deep plot is roomy (and one from a save from
+            // before roomy homes becomes so here).
+            let roomy = room && b.kind.zone() == Zone::Res;
+            if b.roomy != roomy {
+                b.roomy = roomy;
+                b.cap = b.level_cap();
+                b.occ = b.occ.min(b.cap);
+            }
             if b.abandoned || b.kind == BKind::Farmstead {
                 continue;
             }
@@ -1520,6 +1532,7 @@ impl Game {
             nb.setting = ba.setting;
             nb.level = ba.level.max(bb.level);
             nb.wide = 2;
+            nb.roomy = ba.roomy && bb.roomy;
             nb.cap = nb.level_cap();
             let all = ba.occ + bb.occ;
             nb.occ = all.min(nb.cap);
@@ -1877,11 +1890,10 @@ mod tests {
     }
 
     #[test]
-    fn homes_on_deep_plots_have_room_for_their_cars() {
-        // Kyle: deep-plot homes get "a garage?" once cars come: a home with
-        // a unit of plot behind it suits cars as a wide road or a car park
-        // near does, so it isn't marked down for want of parking and can
-        // go up as flats (with a car park behind).
+    fn homes_on_deep_plots_are_roomier() {
+        // Kyle: "I want the roomier houses" on deep plots. A home built on
+        // a deep plot runs on back into its yard, with a third more room;
+        // one on a shallow plot is as it was, and so is a shop.
         let mut g = Game::open(9);
         g.map.water = Default::default();
         g.map.ground = crate::ground::Ground::flat(crate::SIZE);
@@ -1890,28 +1902,51 @@ mod tests {
         g.plots.clear();
         g.services.clear();
         g.money = 1e6;
-        g.year_set(1930);
+        g.year_set(1905);
         assert!(g.build_way_deep(&straight([40.0, 40.0], [52.0, 40.0]), Way::Street, false, true).problem.is_none());
         assert!(g.build_way_deep(&straight([40.0, 46.0], [52.0, 46.0]), Way::Street, false, false).problem.is_none());
-        for p in g.plots.iter_mut() {
-            p.zone = Some(Zone::Res);
-            (p.st.land_value, p.st.desir) = (LV_APARTMENT + 0.01, 0.6);
-        }
         let deep: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].room_behind()).collect();
         let shallow: Vec<usize> = (0..g.plots.len()).filter(|&k| !g.plots[k].room_behind()).collect();
         assert!(deep.len() >= 16 && shallow.len() >= 16, "{} deep, {} shallow", deep.len(), shallow.len());
         assert!(deep.iter().all(|&k| g.plots[k].centre[1] < 43.0), "only the deep street's");
-        for &k in &deep {
-            assert!(g.home_garage(k) && g.car_ready_plot(k, None));
-            assert_eq!(g.home_for(k, true, false), BKind::Apartment);
+        for p in g.plots.iter_mut() {
+            p.zone = Some(Zone::Res);
+            p.st.linked = true;
         }
-        for &k in &shallow {
-            assert!(!g.car_ready_plot(k, None));
-            assert_ne!(g.home_for(k, true, false), BKind::Apartment);
+        let shop = deep[0];
+        g.plots[shop].zone = Some(Zone::Com);
+        // Growth builds them.
+        let mut rng = Rng(7);
+        for _ in 0..40 {
+            g.town.housing_demand = 1e4;
+            g.growth(&mut Stats::default(), &mut rng);
         }
-        // Not a shop's: it's homes that get the garage.
-        g.plots[deep[0]].zone = Some(Zone::Com);
-        assert!(!g.home_garage(deep[0]));
+        // (No call for shops in a town of no one: one put up by hand.)
+        g.plots[shop].building = Some(Building::new(BKind::Shop, 0));
+        g.levels();
+        for &k in deep.iter().chain(&shallow) {
+            let b = g.plots[k].building.unwrap_or_else(|| panic!("plot {k} unbuilt"));
+            if k == shop {
+                assert!(!b.roomy_now() && b.cap == b.kind.capacity(), "{b:?}");
+            } else if deep.contains(&k) {
+                assert!(b.roomy && b.cap == (b.kind.capacity() as f32 * crate::plots::ROOMY).round() as u16, "{b:?}");
+            } else {
+                assert!(!b.roomy && b.cap == b.kind.capacity(), "{b:?}");
+            }
+        }
+        assert!(deep.iter().any(|&k| g.plots[k].building.unwrap().cap == 8), "a roomy cottage holds 8");
+        // A home from a save from before roomy homes becomes roomy at its
+        // next month, and rising a level keeps the extra room.
+        let k = deep[1];
+        let mut b = Building::new(BKind::Cottage, 0);
+        b.occ = 6;
+        g.plots[k].building = Some(b);
+        g.levels();
+        let b = g.plots[k].building.unwrap();
+        assert!(b.roomy && b.cap == 8 && b.occ == 6, "{b:?}");
+        let mut b = b;
+        b.level = 2;
+        assert_eq!(b.level_cap(), (6.0 * 1.3 * crate::plots::ROOMY).round() as u16);
     }
 
     #[test]
@@ -2178,7 +2213,7 @@ impl Game {
         if motor {
             let y = self.year();
             let fm = lerp(self.plots[k].front[0], self.plots[k].front[1], 0.5);
-            let car = self.car_ready_plot(k, route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg));
+            let car = self.car_ready_at(self.plots[k].centre, route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg));
             if wide && y >= era::MODERN_YEAR && lv >= LV_TOWER && car {
                 BKind::Tower
             } else if y >= era::POSTWAR_YEAR && lv >= LV_GARDEN && car {
@@ -2273,6 +2308,7 @@ impl Game {
             nb.wide = b.wide;
             nb.style = self.style_now();
             nb.setting = b.setting;
+            nb.roomy = b.roomy;
             nb.cap = nb.level_cap();
             nb.occ = b.occ.min(nb.cap);
             self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
@@ -2405,7 +2441,7 @@ impl Game {
         let front = route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg);
         let suits = match b.kind.zone() {
             Zone::Ind => self.net.nearest_on(p.centre, 2.5, |s| s.way.lanes() >= 2).is_some() || self.ports().iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH),
-            _ => self.car_ready_plot(k, front),
+            _ => self.car_ready_at(p.centre, front),
         };
         if !suits {
             return Some(match b.kind.zone() {
@@ -2444,6 +2480,7 @@ impl Game {
                 nb.style = now;
                 nb.setting = b.setting;
                 nb.wide = b.wide;
+                nb.roomy = b.roomy;
                 nb.cap = nb.level_cap();
                 nb.occ = b.occ.min(nb.cap);
                 self.plots[k].building = Some(nb);
@@ -2465,6 +2502,7 @@ impl Game {
             nb.style = now;
             nb.setting = b.setting;
             nb.wide = b.wide;
+            nb.roomy = b.roomy;
             nb.cap = nb.level_cap();
             nb.occ = b.occ.min(nb.cap);
             if kind.zone() == Zone::Res {

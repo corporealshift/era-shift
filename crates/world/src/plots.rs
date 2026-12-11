@@ -168,7 +168,15 @@ pub struct Building {
     /// by the mills. Looks only.
     #[serde(default = "unset")]
     pub setting: u8,
+    /// A home on a deep plot, built on back into its yard: roomier, with
+    /// a third more room (`ROOMY`; see `Plot::room_behind`).
+    #[serde(default)]
+    pub roomy: bool,
 }
+
+/// How much more room a home on a deep plot has (`Building::roomy`): a
+/// house for 8 rather than 6, as a streetcar-suburb house.
+pub const ROOMY: f32 = 4.0 / 3.0;
 
 fn unset() -> u8 {
     crate::looks::SETTING_UNSET
@@ -246,7 +254,7 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN }
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false }
     }
     /// Room at its level (merged: a villa holds 1.3 houses, others two
     /// plots' worth and a quarter more).
@@ -263,7 +271,13 @@ impl Building {
         } else {
             c
         };
+        let c = if self.roomy_now() { c * ROOMY } else { c };
         c.round() as u16
+    }
+    /// Whether it has a roomy home's extra room: a home on a deep plot,
+    /// unless a streetcar-suburb house (roomy already) or a tower block.
+    pub fn roomy_now(&self) -> bool {
+        self.roomy && self.kind.zone() == Zone::Res && !self.suburb && !self.kind.big()
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
@@ -365,8 +379,8 @@ impl Plot {
         area(&self.poly).abs()
     }
     /// Whether the plot runs a unit on behind its building (a deep plot's
-    /// back half): in the motor age, room for a home's garage, or a car
-    /// park behind flats.
+    /// back half): room for a home to build on back into its yard
+    /// (`Building::roomy`).
     pub fn room_behind(&self) -> bool {
         let sh = mul(self.face, -FOOT);
         let c = add(self.centre, sh);
@@ -1383,21 +1397,6 @@ impl Game {
     pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
         front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
             || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
-    }
-
-    /// Whether plot k works in the motor age: as `car_ready_at`, or a home
-    /// with room behind it on a deep plot (a garage out back, or a car park
-    /// behind flats).
-    pub fn car_ready_plot(&self, k: usize, front: Option<usize>) -> bool {
-        let p = &self.plots[k];
-        self.home_garage(k) || self.car_ready_at(p.centre, front)
-    }
-
-    /// Whether plot k is a home with room behind it for its own cars (see
-    /// `Plot::room_behind`).
-    pub fn home_garage(&self, k: usize) -> bool {
-        let p = &self.plots[k];
-        p.zone == Some(Zone::Res) && p.room_behind()
     }
 }
 

@@ -1,3 +1,4 @@
 /target
 /godot/bin/*.so
+/godot/bin/*.dll
 /godot/.godot/

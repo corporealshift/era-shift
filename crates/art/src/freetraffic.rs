@@ -148,8 +148,13 @@ impl Kind {
 /// how much further back a vehicle starts to slow for the one ahead.
 const CLEAR: f32 = 0.1;
 const FOLLOW: f32 = 0.5;
-/// How far behind its engine a train's last car's middle is.
+/// How far behind its engine a train's last car's middle is, and the
+/// train end to end from its engine's middle (where it turns back, the
+/// head goes to the other end).
 const TRAIN_CARS: f32 = 2.2;
+const TRAIN_LEN: f32 = TRAIN_CARS + 0.25;
+/// Seconds a train stands at the end of the line before it goes back.
+const TRAIN_DWELL: f32 = 4.0;
 /// How much of where a train's engine has been it keeps (a little more
 /// than its cars), and how far apart the points are.
 const TRAIL: f32 = 2.8;
@@ -318,11 +323,16 @@ struct Vehicle {
     /// A train: where its engine has been lately (x, drawn height, z),
     /// oldest first, for its cars to follow (see `TRAIL`).
     trail: Vec<[f32; 3]>,
+    /// A train: its engine at the back, pushing (since it turned back at
+    /// the end of a line; it pulls again after the next), and the
+    /// stretches it has run along lately, newest last.
+    pushed: bool,
+    came: Vec<usize>,
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new() }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new() }
     }
 
     /// Cars, lorries and carts: they ease in and out of their speed.
@@ -675,7 +685,8 @@ impl FreeTraffic {
                 if len - v.s < 1.0 {
                     trains.insert(g.net.node_of(End { seg: v.seg, at_a: !v.fwd }));
                 }
-                if v.s < 2.4 {
+                // (Pushing, its engine is at the back.)
+                if v.s < if v.pushed { TRAIN_LEN + 0.4 } else { 2.4 } {
                     trains.insert(g.net.node_of(End { seg: v.seg, at_a: v.fwd }));
                 }
             }
@@ -940,7 +951,7 @@ impl FreeTraffic {
                 continue;
             }
             let v = &self.vehicles[k];
-            let (p, d, y, _) = self.place(v);
+            let (p, d, y, _) = self.engine_place(v);
             // The model's +x is the vehicle's left: (d.z, -d.x) on the map.
             let at = [p[0] + d[0] * local[2] + d[1] * local[0], y + 0.006 + local[1], p[1] + d[1] * local[2] - d[0] * local[0]];
             // A steam engine's puffs: white steam, every third coal smoke.
@@ -989,6 +1000,8 @@ impl FreeTraffic {
             if matches!(v.kind, Kind::Train(_)) && v.trail.is_empty() {
                 v.trail = laid_trail(&self.tracks[v.seg], v.fwd, v.s);
             }
+            // (The stretches are numbered afresh.)
+            v.came.clear();
         }
     }
 
@@ -1090,6 +1103,22 @@ impl FreeTraffic {
         }
         // The way it chose coming up, if it's still there.
         let pick = next.filter(|l| links.contains(l)).unwrap_or(links[(r * links.len() as f32) as usize % links.len()]);
+        if pick.turn == Turn::Back && matches!(self.vehicles[k].kind, Kind::Train(_)) {
+            // A train at the end of the line stands a while, then goes
+            // back the way it came as it stands, its engine now pushing
+            // (or pulling again).
+            // (Its wait counts up at the end of its stretch, in `advance`.)
+            let v = &mut self.vehicles[k];
+            v.s = self.tracks[v.seg].len();
+            if v.wait < TRAIN_DWELL {
+                v.moving = false;
+                return;
+            }
+            v.wait = 0.0;
+            if self.reverse_train(k) {
+                return;
+            }
+        }
         let (curve, len, y0, y1, lane) = self.turn_curve(&self.vehicles[k], pick);
         let to = pick.to;
         let nfwd = to.at_a;
@@ -1107,12 +1136,79 @@ impl FreeTraffic {
         v.lane = lane;
         v.s = 0.0;
         v.turning = Some((curve, len, 0.0, y0, y1));
-        // A train going back the way it came at the end of the line: its
-        // cars come on behind it again as it goes (they'd fold back over
-        // it along where it has been).
+        if matches!(v.kind, Kind::Train(_)) {
+            v.came.push(to.seg);
+            if v.came.len() > 8 {
+                v.came.remove(0);
+            }
+        }
+        // A train turning back where its back isn't known (it
+        // has only just come on): its cars come on behind it again as it
+        // goes (they'd fold back over it along where it has been).
         if pick.turn == Turn::Back {
             v.trail.clear();
         }
+    }
+
+    /// Train k at the end of the line goes back the way it came as it
+    /// stands: the head of the train goes to its other end, where the
+    /// last car was, and leads from there; its engine, which led, now
+    /// pushes at the back (or, pushing, it leads again). Nothing on the
+    /// screen moves as it does. Its trail is the train as it stood, and a
+    /// little past where its engine was. False where the back of the
+    /// train isn't known (its trail is too short).
+    fn reverse_train(&mut self, k: usize) -> bool {
+        let v = &self.vehicles[k];
+        let (p, _, y, _) = self.place(v);
+        let h0 = [p[0], y, p[1]];
+        let (Some(h1), Some(near), Some(prev)) = (trail_at(&v.trail, h0, TRAIN_LEN), trail_at(&v.trail, h0, TRAIN_LEN - 0.1), trail_at(&v.trail, h0, 0.1)) else {
+            return false;
+        };
+        // Where the back of the train is on the line, and the way on from
+        // there (away from where the head was).
+        let on = norm([h1[0] - near[0], h1[2] - near[2]]);
+        let mut best: Option<(f32, usize, f32)> = None;
+        for &seg in v.came.iter().chain(std::iter::once(&v.seg)) {
+            let Some(tr) = self.tracks.get(seg).filter(|t| t.way == Way::Rail) else { continue };
+            let l = tr.len();
+            let n = (l / 0.02).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let r = l * i as f32 / n as f32;
+                let (q, _, _) = tr.pose(true, 0, r);
+                let d = (q[0] - h1[0]).powi(2) + (q[1] - h1[2]).powi(2);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, seg, r));
+                }
+            }
+        }
+        let Some((_, seg, r)) = best.filter(|b| b.0 < 0.15 * 0.15) else { return false };
+        let tr = &self.tracks[seg];
+        let (_, along, _) = tr.pose(true, 0, r);
+        let fwd = dot(along, on) > 0.0;
+        let s = if fwd { r } else { tr.len() - r };
+        let past = norm([h0[0] - prev[0], h0[2] - prev[2]]);
+        let mut trail = vec![[h0[0] + past[0] * 0.3, h0[1], h0[2] + past[1] * 0.3], h0];
+        trail.extend((1..(TRAIN_LEN / TRAIL_STEP) as usize).filter_map(|i| trail_at(&v.trail, h0, i as f32 * TRAIL_STEP)));
+        let v = &mut self.vehicles[k];
+        (v.seg, v.fwd, v.s, v.lane) = (seg, fwd, s, 0);
+        (v.turning, v.via, v.next, v.signal) = (None, None, None, 0);
+        v.trail = trail;
+        v.pushed = !v.pushed;
+        true
+    }
+
+    /// Where a vehicle's engine is: a train's pushing at the back faces
+    /// back, the length of the train behind its head.
+    fn engine_place(&self, v: &Vehicle) -> (P, P, f32, f32) {
+        let (p, d, y, climb) = self.place(v);
+        if v.pushed {
+            let head = [p[0], y, p[1]];
+            if let (Some(q), Some(a), Some(b)) = (trail_at(&v.trail, head, TRAIN_LEN), trail_at(&v.trail, head, TRAIN_LEN - 0.12), trail_at(&v.trail, head, TRAIN_LEN + 0.12)) {
+                let run = ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt().max(1e-4);
+                return ([q[0], q[2]], norm([b[0] - a[0], b[2] - a[2]]), q[1], (b[1] - a[1]) / run);
+            }
+        }
+        (p, d, y, climb)
     }
 
     /// What's on segment `seg` now, as drawn (the Info tool's road card).
@@ -1139,7 +1235,7 @@ impl FreeTraffic {
     /// with the camera).
     pub fn train_at(&self) -> Option<[f32; 3]> {
         let v = self.vehicles.iter().find(|v| matches!(v.kind, Kind::Train(_)))?;
-        let (p, _, y, _) = self.place(v);
+        let (p, _, y, _) = self.engine_place(v);
         Some([p[0], y, p[1]])
     }
 
@@ -1191,14 +1287,27 @@ impl FreeTraffic {
                 let brake = if v.brake { scene::BRAKE } else { 0 };
                 inst.lamps = brake | signal | ((v.blink % 16) * scene::BLINK_STEP);
             }
-            out.push(inst);
+            // (A train pushed: its head is its last car's front, and its
+            // engine is drawn at the back with the cars.)
+            if !v.pushed {
+                out.push(inst);
+            }
             if matches!(v.kind, Kind::Train(_)) {
                 // Cars behind, back along the way the engine came: over
                 // the nodes it has passed (where a road crosses the line,
                 // the railway is in pieces) as along the piece it's on.
+                // Pushed, the same train the other way round: each car
+                // where it stood when it turned back, the engine last,
+                // facing back.
                 let head = [p[0], y, p[1]];
-                for c in 1..=4 {
-                    let back = 0.5 * c as f32 + 0.2;
+                let mut slots: Vec<(f32, Model, bool)> = (1..=4).map(|c| (0.5 * c as f32 + 0.2, Model::Boxcar((c % 4) as u8), false)).collect();
+                if v.pushed {
+                    for sl in slots.iter_mut() {
+                        sl.0 = TRAIN_LEN - sl.0;
+                    }
+                    slots.push((TRAIN_LEN, model, true));
+                }
+                for (back, m, facing_back) in slots {
                     let Some(q) = trail_at(&v.trail, head, back) else { break };
                     let ahead = trail_at(&v.trail, head, back - 0.12).unwrap_or(q);
                     let behind = trail_at(&v.trail, head, back + 0.12).unwrap_or(q);
@@ -1207,8 +1316,9 @@ impl FreeTraffic {
                     if run < 1e-4 {
                         break;
                     }
-                    let mut car = Instance::new(Model::Boxcar((c % 4) as u8), [q[0], q[1] + lift, q[2]], dx.atan2(dz));
-                    car.pitch = ((ahead[1] - behind[1]) / run).atan();
+                    let (dx, dz, rise) = if facing_back { (-dx, -dz, behind[1] - ahead[1]) } else { (dx, dz, ahead[1] - behind[1]) };
+                    let mut car = Instance::new(m, [q[0], q[1] + lift, q[2]], dx.atan2(dz));
+                    car.pitch = (rise / run).atan();
                     out.push(car);
                 }
             }
@@ -1247,6 +1357,67 @@ mod tests {
         g.build_way(&straight([x, z + 5.0], [x + 10.0, z + 5.0]), Way::Street, false);
         g.build_way(&straight([x + 5.0, z], [x + 5.0, z + 10.0]), Way::Street, false);
         g
+    }
+
+    #[test]
+    fn a_train_turns_back_at_the_end_of_the_line_with_its_cars() {
+        // Kyle picked "train turnarounds": cars blinked out when a train
+        // turned back at the end of a line (they came on again behind the
+        // engine as it went). Now it stands, then goes back as it stands,
+        // its engine pushing, and pulls again from the other end; nothing
+        // on the screen jumps or goes.
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false);
+        g.build_way(&straight([x + 8.0, z - 4.0], [x + 8.0, z + 4.0]), Way::Lane, false);
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        let first = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail && g.net.nodes[g.net.segs[s].a].p[0] < x + 1.0).unwrap();
+        let mut v = Vehicle::new(Kind::Train(0), first, true, 0, 3.0, 1.0);
+        v.trail = laid_trail(&t.tracks[first], true, 3.0);
+        t.vehicles.push(v);
+        let dt = 1.0 / 60.0;
+        let step = Way::Rail.speed() * 0.7 * 1.0 * dt + 0.01;
+        let mut last: Option<Vec<Instance>> = None;
+        let mut turns = 0;
+        let mut was = false;
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for i in 0..4200 {
+            t.advance(&g, dt);
+            let v = &t.vehicles[0];
+            if v.pushed != was {
+                turns += 1;
+                was = v.pushed;
+            }
+            let mut train: Vec<Instance> = t.instances().into_iter().filter(|i| matches!(i.model, Model::Boxcar(_) | Model::Locomotive(_))).collect();
+            train.sort_by_key(|i| match i.model {
+                Model::Boxcar(c) => c as usize,
+                _ => 9,
+            });
+            assert_eq!(train.len(), 5, "frame {i}: {} cars and engine (pushed {}, seg {} at {:.2})", train.len(), v.pushed, v.seg, v.s);
+            assert!(train.iter().all(|c| (c.pos[2] - z).abs() < 0.01), "frame {i}: off the line");
+            let engine = train[4].pos[0];
+            (lo, hi) = (lo.min(engine), hi.max(engine));
+            // Its cars before the engine, half a unit apart, as it pulls
+            // or pushes.
+            let cars: Vec<f32> = [1, 2, 3, 0].iter().map(|&m| train.iter().find(|c| c.model == Model::Boxcar(m)).unwrap().pos[0]).collect();
+            for w in cars.windows(2) {
+                assert!(((w[0] - w[1]).abs() - 0.5).abs() < 0.02, "frame {i}: cars {:.3} apart", (w[0] - w[1]).abs());
+            }
+            assert!(((engine - cars[0]).abs() - 0.7).abs() < 0.02, "frame {i}: engine {:.3} from the first car", (engine - cars[0]).abs());
+            if let Some(prev) = &last {
+                for (a, b) in prev.iter().zip(&train) {
+                    let d = ((a.pos[0] - b.pos[0]).powi(2) + (a.pos[2] - b.pos[2]).powi(2)).sqrt();
+                    assert!(d <= step, "frame {i}: {:?} jumped {d:.3} (pushed {})", b.model, v.pushed);
+                }
+            }
+            last = Some(train);
+        }
+        assert!(turns >= 2, "turned back {turns} times");
+        assert!(lo < x + 3.5 && hi > x + 11.0, "ran {lo:.1}..{hi:.1}");
     }
 
     #[test]

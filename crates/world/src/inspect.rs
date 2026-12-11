@@ -163,7 +163,9 @@ impl Game {
     /// short, from who lives within a commute of it. (Each month every
     /// household takes the nearest work it can: a workplace gets those
     /// with no nearer job.)
-    pub fn short_why(&self, front: P, centre: P, short: u16) -> String {
+    /// `first`: it's one of the town's services, which hire before other
+    /// work.
+    pub fn short_why(&self, front: P, centre: P, short: u16, first: bool) -> String {
         let Some(r) = self.reach_of(front, centre) else {
             return "It isn't on a street, so no one can get to work there.".into();
         };
@@ -181,15 +183,25 @@ impl Game {
                 format!("No one lives within a commute of it ({:.0} minutes {by}), and no homes are anywhere near. Zone homes near it.", COMMUTE_BUDGET)
             };
         }
-        let near = "people take the nearest work they can, so it gets only those with no job nearer home. Zone homes near it, so it's the nearest work for more people";
+        // Who has the people near it: the town's other services (they hire
+        // first, the oldest first), or for other work also the jobs nearer
+        // their homes.
+        let (taken, how) = if first {
+            ("work for the town's other services", "the town's services hire before other work, the oldest first. Zone homes near it")
+        } else {
+            (
+                "work nearer home or for the town's services",
+                "the town's services hire first, then people take the nearest work they can, so it gets only those left over. Zone homes near it, so it's the nearest work for more people",
+            )
+        };
         if r.jobless >= 0.5 {
             let mut t = format!("{:.0} people out of work live within a commute of it: people look for work at the start of each month, and they may start here then.", r.jobless);
             if r.jobless < short as f32 {
-                t += &format!(" The rest of the {:.0} within a commute of it work nearer home: {near}.", r.workers - r.jobless);
+                t += &format!(" The rest of the {:.0} within a commute of it {taken}: {how}.", r.workers - r.jobless);
             }
             return t;
         }
-        format!("The {:.0} people who live within a commute of it all work nearer home: {near}.", r.workers)
+        format!("The {:.0} people who live within a commute of it all {taken}: {how}.", r.workers)
     }
 
     /// What a shop or mill (plot k) has to offer this month, as the
@@ -257,7 +269,7 @@ impl Game {
         }
         if b.occ < jobs {
             out.problems.push(format!("Short of workers: {} of its {jobs} jobs filled.", b.occ));
-            out.problems.push(self.short_why(lerp(p.front[0], p.front[1], 0.5), p.centre, jobs - b.occ));
+            out.problems.push(self.short_why(lerp(p.front[0], p.front[1], 0.5), p.centre, jobs - b.occ, false));
         }
     }
 
@@ -281,11 +293,14 @@ impl Game {
             }
         }
         let need = s.staff_needed();
+        if need > 0 && s.kind.hires_first() {
+            out.lines.push("A town service: it hires before shops, mills and other work".into());
+        }
         if need > 0 {
             let crew = s.crew();
             if crew < need && s.staffing() < 0.95 {
                 out.problems.insert(0, format!("Short of staff: {} of the {need} it needs, so it works at {:.0}%.", crew, s.staffing() * 100.0));
-                out.problems.insert(1, self.short_why(lerp(s.corners[0], s.corners[1], 0.5), s.centre(), need - crew));
+                out.problems.insert(1, self.short_why(lerp(s.corners[0], s.corners[1], 0.5), s.centre(), need - crew, s.kind.hires_first()));
             } else if let Some(r) = self.reach_of(lerp(s.corners[0], s.corners[1], 0.5), s.centre()) {
                 out.lines.push(format!("{:.0} people live within a commute of it", r.workers));
             }
@@ -513,7 +528,7 @@ mod tests {
         let mut cut = g.clone();
         let s = cut.net.nearest_on(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), 1.6, |_| true).unwrap().0;
         cut.net.remove_seg(s);
-        let why = cut.short_why(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), cut.services[k].centre(), 18);
+        let why = cut.short_why(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), cut.services[k].centre(), 18, true);
         assert!(why.starts_with("It isn't on a street") || why.starts_with("Its street isn't joined"), "{why}");
     }
 }

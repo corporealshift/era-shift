@@ -179,6 +179,83 @@ pub(crate) struct Offer {
     pub appeal: f32,
 }
 
+/// A trip between where a search set out (`from`) and a spot (`to`):
+/// minutes without a car and how it comes in, and by car.
+#[derive(Clone, Copy)]
+struct Way2 {
+    tt: f32,
+    tmode: usize,
+    t_at: bool,
+    tc: f32,
+    c_at: bool,
+    /// On foot along the one segment both are on.
+    direct: bool,
+    /// The car's minutes looking for parking (in `tc`).
+    pen: f32,
+}
+
+impl Way2 {
+    /// The way from `from` (search `s`'s start) to `to`; by car only if
+    /// `car`, a car's minutes with `pen` for parking.
+    fn find(g: &Graph, s: &Search, from: Spot, to: Spot, car: bool, pen: f32) -> Way2 {
+        let (mut tt, tmode, t_at) = s.transit_to_spot(g, to);
+        let (mut tc, c_at) = if car { s.to_spot(g, to, CAR) } else { (f32::INFINITY, true) };
+        let mut direct = false;
+        if to.seg == from.seg {
+            let d = (to.f - from.f).abs();
+            if d * g.cost[from.seg][WALK] < tt {
+                tt = d * g.cost[from.seg][WALK];
+                direct = true;
+            }
+            if car {
+                tc = tc.min(d * g.cost[from.seg][CAR]);
+            }
+        }
+        if car {
+            tc += pen;
+        }
+        Way2 { tt, tmode, t_at, tc, c_at, direct, pen }
+    }
+
+    /// k cars along it load the roads (volume is the average along a
+    /// segment: a trip loads the share of it that it drives).
+    fn load_car(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, vol: &mut [f32]) {
+        let direct = (to.seg == from.seg).then(|| (to.f - from.f).abs());
+        if let Some(d) = direct.filter(|&d| d * g.cost[from.seg][CAR] + self.pen <= self.tc + 1e-4) {
+            vol[from.seg] += k as f32 * d;
+        } else {
+            let (a, b) = g.ends[to.seg];
+            vol[to.seg] += k as f32 * if self.c_at { to.f } else { 1.0 - to.f };
+            let (n, _) = s.trace(g, if self.c_at { a } else { b }, CAR, |x, _| vol[x] += k as f32);
+            vol[from.seg] += k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f };
+        }
+    }
+
+    /// k people along it without a car: riders load the lines they ride.
+    /// Whether they rode.
+    fn load_transit(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, riders: &mut [f32]) -> bool {
+        let mut rode = false;
+        if !self.direct {
+            let (a, b) = g.ends[to.seg];
+            if self.tmode == RIDE {
+                riders[to.seg] += k as f32 * if self.t_at { to.f } else { 1.0 - to.f };
+                rode = true;
+            }
+            let (n, m0) = s.trace(g, if self.t_at { a } else { b }, self.tmode, |x, m| {
+                if m == RIDE {
+                    riders[x] += k as f32;
+                    rode = true;
+                }
+            });
+            if m0 == RIDE {
+                riders[from.seg] += k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f };
+                rode = true;
+            }
+        }
+        rode
+    }
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -496,130 +573,157 @@ impl Game {
             p.st.commute = 0.0;
             p.st.jobs = 0;
         }
+        // Each household's workers: those with a car, and the rest.
+        let mut pool = vec![(0u32, 0u32); self.plots.len()];
         for &h in &homes {
-            let sp = spots[h].unwrap();
             let workers = self.plots[h].building.unwrap().occ as u32;
             let owners = rng.round(workers as f32 * cs).min(workers);
+            pool[h] = (owners, workers - owners);
+        }
+        // What each household has found: (employed, by car, minutes).
+        let mut found = vec![(0u32, 0u32, 0.0f32); self.plots.len()];
+        // The town's services hire first, each from the nearest homes
+        // within a commute of it (the oldest first).
+        for wk in works.iter_mut() {
+            let Some(k) = wk.site else { continue };
+            if !self.services[k].kind.hires_first() || wk.open == 0 {
+                continue;
+            }
+            let ws = wk.spot;
+            let mut seeds = Vec::new();
+            route::seeds_from(&g, ws, if cs > 0.0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
+            let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
+            let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
+            // (minutes, home, with a car, the way there)
+            let mut cand: Vec<(f32, usize, bool, Way2)> = Vec::new();
+            for &h in &homes {
+                let (own, rest) = pool[h];
+                if own + rest == 0 {
+                    continue;
+                }
+                let hs = spots[h].unwrap();
+                let wy = Way2::find(&g, &s, ws, hs, own > 0, pen);
+                // Those without a car go first if they can get there (the
+                // others have more choice of work).
+                let walk = rest > 0 && wy.tt <= COMMUTE_BUDGET;
+                if walk {
+                    cand.push((wy.tt, h, false, wy));
+                }
+                if own > 0 && wy.tt.min(wy.tc) <= COMMUTE_BUDGET {
+                    cand.push((if walk { wy.tt + 1e-3 } else { wy.tt.min(wy.tc) }, h, true, wy));
+                }
+            }
+            cand.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, h, car, wy) in cand {
+                if wk.open == 0 {
+                    break;
+                }
+                let have = if car { pool[h].0 } else { pool[h].1 };
+                let k = have.min(wk.open as u32);
+                if k == 0 {
+                    continue;
+                }
+                if car {
+                    pool[h].0 -= k;
+                } else {
+                    pool[h].1 -= k;
+                }
+                wk.open -= k as u16;
+                let f = &mut found[h];
+                f.0 += k;
+                if car && wy.tc < wy.tt {
+                    f.1 += k;
+                    f.2 += wy.tc * k as f32;
+                    wy.load_car(&g, &s, ws, spots[h].unwrap(), k, &mut new_vol);
+                } else {
+                    f.2 += wy.tt * k as f32;
+                    if wy.load_transit(&g, &s, ws, spots[h].unwrap(), k, &mut riders) {
+                        st.transit_trips += k;
+                    } else {
+                        st.walk_trips += k;
+                    }
+                }
+            }
+        }
+        for &h in &homes {
+            let sp = spots[h].unwrap();
+            let (owners, rest) = pool[h];
+            let workers = owners + rest;
+            let (mut employed, mut cars, mut minutes) = found[h];
+            if workers == 0 {
+                st.car_trips += cars;
+                minutes_all += minutes;
+                let p = &mut self.plots[h].st;
+                p.employed = employed as u16;
+                p.cars = cars as u16;
+                p.commute = if employed > 0 { minutes / employed as f32 } else { 0.0 };
+                st.employed += employed;
+                continue;
+            }
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, if owners > 0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
             let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
             // Times to each workplace with jobs open: without a car (on
             // foot or by streetcar) and by car, and how each comes in.
-            struct Cand {
-                w: usize,
-                ws: Spot,
-                tt: f32,
-                tmode: usize,
-                t_at: bool,
-                tc: f32,
-                c_at: bool,
-                direct: bool,
-            }
-            let mut cand: Vec<Cand> = Vec::new();
+            let mut cand: Vec<(usize, Way2)> = Vec::new();
             for (w, wk) in works.iter().enumerate() {
                 if wk.open == 0 {
                     continue;
                 }
-                let (mut tt, tmode, t_at) = s.transit_to_spot(&g, wk.spot);
-                let (mut tc, c_at) = if owners > 0 { s.to_spot(&g, wk.spot, CAR) } else { (f32::INFINITY, true) };
-                let mut direct = false;
-                if wk.spot.seg == sp.seg {
-                    let d = (wk.spot.f - sp.f).abs();
-                    if d * g.cost[sp.seg][WALK] < tt {
-                        tt = d * g.cost[sp.seg][WALK];
-                        direct = true;
-                    }
-                    if owners > 0 {
-                        tc = tc.min(d * g.cost[sp.seg][CAR]);
-                    }
-                }
                 // Hunting for a place to leave the car.
-                if era2 && !wk.parking {
-                    tc += PARKING_PENALTY;
-                }
-                if tt.min(tc) <= COMMUTE_BUDGET {
-                    cand.push(Cand { w, ws: wk.spot, tt, tmode, t_at, tc, c_at, direct });
+                let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
+                let wy = Way2::find(&g, &s, sp, wk.spot, owners > 0, pen);
+                if wy.tt.min(wy.tc) <= COMMUTE_BUDGET {
+                    cand.push((w, wy));
                 }
             }
-            let (mut employed, mut cars, mut minutes) = (0u32, 0u32, 0.0f32);
-            // A trip without a car: riders load the lines they ride.
-            let transit = |c: &Cand, k: u32, riders: &mut Vec<f32>, st: &mut Stats| {
-                let ws = c.ws;
-                let mut rode = false;
-                if !c.direct {
-                    let (a, b) = g.ends[ws.seg];
-                    if c.tmode == RIDE {
-                        riders[ws.seg] += k as f32 * if c.t_at { ws.f } else { 1.0 - ws.f };
-                        rode = true;
-                    }
-                    let (from, m0) = s.trace(&g, if c.t_at { a } else { b }, c.tmode, |x, m| {
-                        if m == RIDE {
-                            riders[x] += k as f32;
-                            rode = true;
-                        }
-                    });
-                    if m0 == RIDE {
-                        riders[sp.seg] += k as f32 * if from == g.ends[sp.seg].0 { sp.f } else { 1.0 - sp.f };
-                        rode = true;
-                    }
-                }
-                if rode {
-                    st.transit_trips += k;
-                } else {
-                    st.walk_trips += k;
-                }
-            };
             // Car owners take the quickest way; the rest go on foot or by
             // streetcar.
             let mut rem = owners;
-            cand.sort_by(|a, b| a.tt.min(a.tc).total_cmp(&b.tt.min(b.tc)));
-            for c in &cand {
+            cand.sort_by(|a, b| a.1.tt.min(a.1.tc).total_cmp(&b.1.tt.min(b.1.tc)));
+            for (w, c) in &cand {
                 if rem == 0 {
                     break;
                 }
-                let k = rem.min(works[c.w].open as u32);
+                let k = rem.min(works[*w].open as u32);
                 if k == 0 {
                     continue;
                 }
                 rem -= k;
-                works[c.w].open -= k as u16;
+                works[*w].open -= k as u16;
                 employed += k;
                 if c.tc < c.tt {
                     cars += k;
                     minutes += c.tc * k as f32;
-                    // Volume is the average along a segment: a trip loads
-                    // the share of it that it drives.
-                    let ws = works[c.w].spot;
-                    let direct = (ws.seg == sp.seg).then(|| (ws.f - sp.f).abs());
-                    let pen = if era2 && !works[c.w].parking { PARKING_PENALTY } else { 0.0 };
-                    if let Some(d) = direct.filter(|&d| d * g.cost[sp.seg][CAR] + pen <= c.tc + 1e-4) {
-                        new_vol[sp.seg] += k as f32 * d;
-                    } else {
-                        let (a, b) = g.ends[ws.seg];
-                        new_vol[ws.seg] += k as f32 * if c.c_at { ws.f } else { 1.0 - ws.f };
-                        let (from, _) = s.trace(&g, if c.c_at { a } else { b }, CAR, |x, _| new_vol[x] += k as f32);
-                        new_vol[sp.seg] += k as f32 * if from == g.ends[sp.seg].0 { sp.f } else { 1.0 - sp.f };
-                    }
+                    c.load_car(&g, &s, sp, works[*w].spot, k, &mut new_vol);
                 } else {
                     minutes += c.tt * k as f32;
-                    transit(c, k, &mut riders, st);
+                    if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                        st.transit_trips += k;
+                    } else {
+                        st.walk_trips += k;
+                    }
                 }
             }
-            let mut rem = workers - owners + rem;
-            cand.sort_by(|a, b| a.tt.total_cmp(&b.tt));
-            for c in &cand {
+            let mut rem = rest + rem;
+            cand.sort_by(|a, b| a.1.tt.total_cmp(&b.1.tt));
+            for (w, c) in &cand {
                 if rem == 0 || c.tt > COMMUTE_BUDGET {
                     break;
                 }
-                let k = rem.min(works[c.w].open as u32);
+                let k = rem.min(works[*w].open as u32);
                 if k == 0 {
                     continue;
                 }
                 rem -= k;
-                works[c.w].open -= k as u16;
+                works[*w].open -= k as u16;
                 employed += k;
                 minutes += c.tt * k as f32;
-                transit(c, k, &mut riders, st);
+                if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                    st.transit_trips += k;
+                } else {
+                    st.walk_trips += k;
+                }
             }
             st.car_trips += cars;
             minutes_all += minutes;
@@ -1623,6 +1727,46 @@ mod tests {
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 16.0, y]), Way::Street, false);
         (g, [x, y])
+    }
+
+    #[test]
+    fn the_towns_services_hire_before_nearer_work() {
+        // Two houses of ten at the start of a street; an opera house (it
+        // hires as other work does) beside them and a police station
+        // down the street, both within a walk. The police station takes
+        // its eight first (Kyle: "Services hire first"); the opera house
+        // gets the rest, nearer though it is.
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        g.year_set(1905);
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 24.0, y]), Way::Street, false);
+        let mut homes = 0;
+        for p in g.plots.iter_mut() {
+            if homes < 2 && p.centre[0] > x && p.centre[0] < x + 4.0 && (p.centre[1] - y).abs() < 2.0 {
+                p.zone = Some(Zone::Res);
+                let mut b = Building::new(BKind::Cottage, 0);
+                b.occ = 10;
+                p.building = Some(b);
+                homes += 1;
+            }
+        }
+        assert_eq!(homes, 2);
+        let open_side = |g: &Game, at: f32| [1.5f32, -1.5].into_iter().map(|o| [x + at, y + o]).find(|&p| g.plot_at(p).is_none_or(|k| g.plots[k].building.is_none())).unwrap();
+        let near = open_side(&g, 7.0);
+        g.build_service(Service::Police, near).unwrap();
+        let far = open_side(&g, 16.0);
+        g.build_service(Service::Police, far).unwrap();
+        let (kn, kf) = (g.service_at(near).unwrap(), g.service_at(far).unwrap());
+        g.services[kn].kind = Service::OperaHouse;
+        g.month_tick();
+        assert_eq!((g.services[kf].staff, g.services[kn].staff), (8, 12), "police, opera house");
+        // The police station's card says so.
+        let card = g.inspect_site(kf);
+        assert!(card.lines.iter().any(|l| l.contains("hires before")), "{card:?}");
+        assert!(card.problems.is_empty(), "{card:?}");
+        let opera = g.inspect_site(kn);
+        assert!(opera.problems.iter().any(|l| l.contains("services hire first")), "{opera:?}");
     }
 
     #[test]

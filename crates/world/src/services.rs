@@ -80,6 +80,28 @@ impl Service {
         Service::GrainElevator,
         Service::Mall,
     ];
+    /// The town's public services and utilities: they hire before
+    /// anyone else each month (Kyle: "Services hire first"), so one out
+    /// past the town's other jobs isn't left with whoever's over. Shops,
+    /// the mall, the works that come by offer, the port and airports and
+    /// the landmarks hire as other jobs do.
+    pub fn hires_first(self) -> bool {
+        matches!(
+            self,
+            Service::Police
+                | Service::Fire
+                | Service::School
+                | Service::College
+                | Service::Park
+                | Service::Hospital
+                | Service::Sanatorium
+                | Service::Waterworks
+                | Service::SewageWorks
+                | Service::Power
+                | Service::Courthouse
+        )
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Service::Police => "Police station",

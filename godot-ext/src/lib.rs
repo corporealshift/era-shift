@@ -634,6 +634,8 @@ pub struct EraCity {
     free_raised: bool,
     /// The road tool lays deep plots (Shift+D).
     free_deep: bool,
+    /// The rail tool lays run-round loops at the ends of lines (Shift+L).
+    free_loop: bool,
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
@@ -689,6 +691,7 @@ pub struct EraCity {
     free_button_last: Option<usize>,
     free_raised_button: Option<Gd<Button>>,
     free_deep_button: Option<Gd<Button>>,
+    free_loop_button: Option<Gd<Button>>,
     /// The toolbar's labels, and its labelled width while it's shown
     /// without them (too wide for the window).
     free_button_texts: Vec<String>,
@@ -700,6 +703,7 @@ pub struct EraCity {
     demand_fills: Vec<Gd<godot::classes::ColorRect>>,
     free_raised_last: bool,
     free_deep_last: bool,
+    free_loop_last: bool,
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
     free_last_month: Option<era_world::sim::Stats>,
@@ -831,6 +835,7 @@ impl INode3D for EraCity {
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_deep: false,
+            free_loop: false,
             free_dozer: false,
             free_tram: false,
             free_overlay: Overlay::None,
@@ -864,6 +869,7 @@ impl INode3D for EraCity {
             free_button_last: None,
             free_raised_button: None,
             free_deep_button: None,
+            free_loop_button: None,
             free_button_texts: Vec::new(),
             free_button_tips: Vec::new(),
             free_act_last: None,
@@ -871,6 +877,7 @@ impl INode3D for EraCity {
             demand_fills: Vec::new(),
             free_raised_last: false,
             free_deep_last: false,
+            free_loop_last: false,
             free_speed_buttons: Vec::new(),
             free_speed_last: None,
             free_last_month: None,
@@ -942,6 +949,12 @@ impl INode3D for EraCity {
         // --deep: the road tool lays deep plots.
         if args.iter().any(|a| a == "--deep") {
             self.free_deep = true;
+        }
+        // --loop: the rail tool lays run-round loops (with --hover, a
+        // shot of one about to be laid).
+        if args.iter().any(|a| a == "--loop") {
+            self.free_loop = true;
+            self.take_loop_tool();
         }
         // --inspect x,z: the Info tool's card open on what stands there.
         if let Some(at) = point("--inspect") {
@@ -2968,6 +2981,27 @@ impl EraCity {
                 road_plots(&mut hm, map, &self.free_road_plots.plots);
             }
         }
+        // A run-round loop being laid: its track, as the way being drawn.
+        if self.laying_loop()
+            && let Some(p) = self.free_hover
+        {
+            let pl = game.plan_loop(p);
+            let col = if pl.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
+            let h = era_world::net::Way::Rail.half();
+            for b in &pl.curves {
+                let sm = era_world::geom::samples(b);
+                for w in sm.windows(2) {
+                    let (a, c) = (w[0].1, w[1].1);
+                    let n = era_world::geom::left(era_world::geom::norm(era_world::geom::sub(c, a)));
+                    let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+                    let (ya, yc) = (era_art::freeworld::surface_y(map, a[0], a[1]) + 0.05, era_art::freeworld::surface_y(map, c[0], c[1]) + 0.05);
+                    let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
+                    hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
+                    let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
+                    hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+                }
+            }
+        }
         // The building the Info card is of.
         self.inspect_outline(&mut hm, map);
         // Levelling: the ground flattened so far, as a plate at its
@@ -3213,6 +3247,9 @@ impl EraCity {
             };
             if let Some(w) = way {
                 self.free_way = w;
+                if w != Way::Rail {
+                    self.free_loop = false;
+                }
                 self.free_dozer = false;
                 self.free_tram = false;
                 self.free_line = None;
@@ -3246,6 +3283,13 @@ impl EraCity {
                 Key::D if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
                     self.free_deep = !self.free_deep;
                     self.show_toast(if self.free_deep { "Deep plots: the next roads' plots run twice as deep, a yard behind each building" } else { "Shallow plots: the next roads' plots are a building deep" });
+                }
+                Key::L if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    self.free_loop = !self.free_loop;
+                    if self.free_loop {
+                        self.take_loop_tool();
+                        self.show_toast("Run-round loop: click near the end of a railway line, on the side the loop should go");
+                    }
                 }
                 Key::O => {
                     // Cycle the overlays (shift: back), off between.
@@ -3640,6 +3684,17 @@ impl EraCity {
                 }
                 _ => {}
             }
+            if self.laying_loop() {
+                match self.free.as_mut().map(|g| g.build_loop(p)) {
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Err(why)) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                    None => {}
+                }
+                return true;
+            }
             if self.free_parking {
                 let r = self.free.as_mut().map(|g| match g.plot_at(p) {
                     Some(k) => g.make_parking(k),
@@ -3855,6 +3910,19 @@ impl EraCity {
                         None => "click to start it on the bank".into(),
                     };
                     format!("Levee (L): {what}")
+                } else if self.laying_loop() {
+                    let pl = g.plan_loop(p);
+                    let what = match pl.problem {
+                        Some(why) => why,
+                        None => {
+                            let mut x = format!("${:.0}, ${:.0} a month: a train stops short of it, and its engine runs round", pl.cost, g.plan_upkeep(&pl.net, &pl.segs));
+                            if let Some(l) = pl.loss.text() {
+                                x += &format!("\n{l}");
+                            }
+                            x
+                        }
+                    };
+                    format!("Run-round loop (Shift+L): {what}")
                 } else if self.free_parking {
                     let what = match g.plot_at(p).ok_or("Parking lots go on plots".to_string()).and_then(|k| g.plan_parking(k)) {
                         Ok(cost) => format!("${cost:.0}, ${:.1} a month; serves workplaces within {:.0} units", era_world::plots::PARKING_UPKEEP, era_world::plots::PARKING_REACH),
@@ -3968,11 +4036,11 @@ impl EraCity {
                     place
                 };
                 let drawing = !self.free_pts.is_empty();
-                let way_tool = self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer;
+                let way_tool = self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer && !self.laying_loop();
                 if self.free_zone.is_none() && (drawing || !way_tool) && tool != "Bulldoze (X)" {
                     tip = tool.clone();
                 }
-                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, X bulldoze, F6/F7 tax")
+                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, Shift+L rail loop, X bulldoze, F6/F7 tax")
             }
             _ => String::new(),
         };

@@ -308,6 +308,14 @@ impl EraCity {
                 b.set_tooltip_text("Deep plots (Shift+D): the next roads' plots run twice as deep, a yard behind each building, for a suburban lane. Off: a building deep, for a downtown street");
                 r.add_child(&b);
                 self.free_deep_button = Some(b);
+                let mut b = toggle("Loop", None);
+                b.add_theme_font_size_override("font_size", 12);
+                b.set_button_icon(&tool_icon(crate::icons::LOOP));
+                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+                b.set_tooltip_text(&format!("Run-round loop (Shift+L): click near the end of a railway line, on the side it should go, to lay a second track beside its last {:.0} units. A train stops with its cars clear of it, and its engine runs round them on the loop and pulls them back out", era_world::loops::loop_length()));
+                r.add_child(&b);
+                self.free_loop_button = Some(b);
             }
             col.add_child(&r);
             row.add_child(&col);
@@ -539,6 +547,10 @@ impl EraCity {
             if let FreeAct::Way(w) = act {
                 self.free_way = w;
             }
+            // (Loops are laid with the railway in hand.)
+            if act != FreeAct::Way(era_world::net::Way::Rail) {
+                self.free_loop = false;
+            }
             self.free_pts.clear();
         }
         let now = self.free_act_now();
@@ -575,6 +587,19 @@ impl EraCity {
                 b.set_pressed_no_signal(self.free_deep);
             }
             self.free_deep_last = self.free_deep;
+        }
+        let mut loop_on = false;
+        if let Some(b) = self.free_loop_button.as_mut() {
+            if b.is_pressed() != self.free_loop_last {
+                self.free_loop = b.is_pressed();
+                loop_on = self.free_loop;
+            } else if b.is_pressed() != self.free_loop {
+                b.set_pressed_no_signal(self.free_loop);
+            }
+            self.free_loop_last = self.free_loop;
+        }
+        if loop_on {
+            self.take_loop_tool();
         }
         let sp = self.free_speed_buttons.iter().position(|b| b.is_pressed());
         let cur = [0, 1, 3].iter().position(|&s| s == self.speed);
@@ -726,6 +751,25 @@ impl EraCity {
         let h = menu.get_size().y as f32;
         menu.set_position(godot::builtin::Vector2i::new(at.x as i32, (at.y - h - 4.0).max(0.0) as i32));
         menu.popup();
+    }
+
+    /// Take the railway in hand to lay loops with (the Loop toggle).
+    pub(crate) fn take_loop_tool(&mut self) {
+        self.free_way = era_world::net::Way::Rail;
+        self.free_service = None;
+        self.free_plant = None;
+        self.free_zone = None;
+        self.free_dozer = false;
+        self.free_tram = false;
+        self.free_line = None;
+        self.free_parking = false;
+        self.free_pts.clear();
+    }
+
+    /// Whether a click lays a run-round loop: the Loop toggle is on and
+    /// the railway is in hand.
+    pub(crate) fn laying_loop(&self) -> bool {
+        self.free_loop && self.free_way == era_world::net::Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
     }
 
     /// Take a landmark's tool in hand.

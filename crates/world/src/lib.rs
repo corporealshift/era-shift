@@ -18,6 +18,7 @@ pub mod finance;
 pub mod records;
 pub mod events;
 pub mod land;
+pub mod loops;
 pub mod civic;
 pub mod county;
 pub mod looks;

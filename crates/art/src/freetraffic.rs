@@ -21,6 +21,7 @@ use crate::models::CAR_BODIES;
 use era_world::game::Game;
 use era_world::geom::*;
 use era_world::net::{End, Link, Turn, Way};
+use std::collections::HashMap;
 
 /// A segment's lanes, ready to drive: its curve, the stretch between the
 /// junctions at its ends, distance along it, and heights.
@@ -63,6 +64,21 @@ impl Track {
         }
         let rise = (self.at(b).1 - self.at(a).1) / (b - a);
         if fwd { rise } else { -rise }
+    }
+
+    /// The drawn height at parameter t (held level past the stretch's
+    /// ends, in the junctions).
+    fn y_at_t(&self, t: f32) -> f32 {
+        let k = self.table.partition_point(|q| q.0 < t);
+        if k == 0 {
+            return self.table[0].2;
+        }
+        if k >= self.table.len() {
+            return self.table[self.table.len() - 1].2;
+        }
+        let (a, b) = (self.table[k - 1], self.table[k]);
+        let f = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+        a.2 + (b.2 - a.2) * f
     }
 
     /// Distance along the stretch at parameter t.
@@ -157,8 +173,142 @@ const TRAIN_LEN: f32 = TRAIN_CARS + 0.25;
 const TRAIN_DWELL: f32 = 4.0;
 /// How much of where a train's engine has been it keeps (a little more
 /// than its cars), and how far apart the points are.
-const TRAIL: f32 = 2.8;
+const TRAIL: f32 = 3.4;
 const TRAIL_STEP: f32 = 0.05;
+/// A run-round loop's other track is clear of a train's cars where it's
+/// this far from theirs (centre to centre); and an engine runs round at
+/// this share of its speed.
+const LOOP_CLEAR: f32 = 0.32;
+const SHUNT: f32 = 0.45;
+
+/// A polyline as (distance along it, point as drawn).
+type Line = Vec<(f32, [f32; 3])>;
+
+/// Measure out points into a `Line`.
+fn measure(pts: &[[f32; 3]]) -> Line {
+    let mut out: Line = Vec::with_capacity(pts.len());
+    let mut d = 0.0;
+    for (i, &q) in pts.iter().enumerate() {
+        if i > 0 {
+            let p = pts[i - 1];
+            let l = ((q[0] - p[0]).powi(2) + (q[2] - p[2]).powi(2)).sqrt();
+            if l < 1e-5 {
+                continue;
+            }
+            d += l;
+        }
+        out.push((d, q));
+    }
+    out
+}
+
+/// The point at distance d along a line (held at its ends).
+fn line_at(line: &[(f32, [f32; 3])], d: f32) -> [f32; 3] {
+    let k = line.partition_point(|q| q.0 < d);
+    if k == 0 {
+        return line[0].1;
+    }
+    if k >= line.len() {
+        return line[line.len() - 1].1;
+    }
+    let (a, b) = (line[k - 1], line[k]);
+    let f = if b.0 > a.0 { (d - a.0) / (b.0 - a.0) } else { 0.0 };
+    [a.1[0] + (b.1[0] - a.1[0]) * f, a.1[1] + (b.1[1] - a.1[1]) * f, a.1[2] + (b.1[2] - a.1[2]) * f]
+}
+
+/// The points along a line from d0 to d1 (either way), ends included.
+fn line_part(line: &[(f32, [f32; 3])], d0: f32, d1: f32) -> Vec<[f32; 3]> {
+    let mut out = vec![line_at(line, d0)];
+    if d0 < d1 {
+        out.extend(line.iter().filter(|q| q.0 > d0 && q.0 < d1).map(|q| q.1));
+    } else {
+        out.extend(line.iter().rev().filter(|q| q.0 < d0 && q.0 > d1).map(|q| q.1));
+    }
+    out.push(line_at(line, d1));
+    out
+}
+
+/// The distance along a measured line of the i'th of the points it was
+/// measured from (the same point, repeats dropped).
+fn line_at_index(line: &[(f32, [f32; 3])], pts: &[[f32; 3]], i: usize) -> f32 {
+    let q = pts[i];
+    line.iter().min_by(|a, b| {
+        let da = (a.1[0] - q[0]).powi(2) + (a.1[2] - q[2]).powi(2);
+        let db = (b.1[0] - q[0]).powi(2) + (b.1[2] - q[2]).powi(2);
+        da.total_cmp(&db)
+    }).map(|x| x.0).unwrap_or(0.0)
+}
+
+/// The nearest point of a line to p: its distance along, and from p.
+fn line_near(line: &[(f32, [f32; 3])], p: P) -> (f32, f32) {
+    let mut best = (0.0, f32::MAX);
+    for w in line.windows(2) {
+        let (a, b) = ([w[0].1[0], w[0].1[2]], [w[1].1[0], w[1].1[2]]);
+        let ab = sub(b, a);
+        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+        let d = dist(p, add(a, mul(ab, t)));
+        if d < best.1 {
+            best = (w[0].0 + (w[1].0 - w[0].0) * t, d);
+        }
+    }
+    best
+}
+
+/// A run-round loop at the end of a line (`era_world::loops`), for a
+/// train coming in toward the end along one of its two tracks: the other
+/// is its engine's way round.
+#[derive(Clone, Debug)]
+struct RunLoop {
+    /// From the end of the line in along the train's track, on past the
+    /// far switch a little.
+    side: Line,
+    /// From the near switch along the other track to the far one.
+    free: Line,
+    /// The switches, from the end of the line.
+    near: f32,
+    far: f32,
+    /// Where the engine stands as the train comes in (its middle, from
+    /// the end of the line): its cars just clear of the other track.
+    stop: f32,
+    /// The train's track, switch to switch.
+    segs: Vec<usize>,
+}
+
+/// An engine running round its train on a loop (`FreeTraffic::run_round`).
+#[derive(Clone, Debug)]
+struct RunRound {
+    /// Its way round, and where along it each move ends: forward off its
+    /// train past the near switch; back round the loop and past the far
+    /// switch; forward again to the train's other end.
+    path: Line,
+    ends: [f32; 3],
+    at: f32,
+    leg: usize,
+    /// Seconds to stand before the next move (or before it pulls away).
+    pause: f32,
+    /// Where the engine stood: the cars stand behind it as they were.
+    head: [f32; 3],
+    /// The train's head once coupled at the other end (stretch, way,
+    /// along) and its trail then; the stretches it stands on.
+    then: (usize, bool, f32),
+    trail: Vec<[f32; 3]>,
+    segs: Vec<usize>,
+}
+
+impl RunRound {
+    /// Where the engine is: point, the way it faces (toward the end of
+    /// the line all the way round: it never turns), height and climb.
+    fn engine(&self) -> (P, P, f32, f32) {
+        let leg = self.ends.iter().position(|&e| self.at <= e + 1e-4).unwrap_or(2);
+        let (lo, hi) = (if leg == 0 { 0.0 } else { self.ends[leg - 1] }, self.ends[leg]);
+        let (a, b) = (line_at(&self.path, (self.at - 0.06).max(lo)), line_at(&self.path, (self.at + 0.06).min(hi)));
+        let q = line_at(&self.path, self.at);
+        let run = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt().max(1e-4);
+        // Out and back in it runs forward; round the loop, backward.
+        let k = if leg == 1 { -1.0 } else { 1.0 };
+        ([q[0], q[2]], [k * (b[0] - a[0]) / run, k * (b[2] - a[2]) / run], q[1], k * (b[1] - a[1]) / run)
+    }
+}
 
 /// A train's trail laid back along the stretch it is on from `s` (as it
 /// comes on: it has been nowhere else yet).
@@ -328,11 +478,17 @@ struct Vehicle {
     /// stretches it has run along lately, newest last.
     pushed: bool,
     came: Vec<usize>,
+    /// A train: its engine facing back along it (tender first: it has
+    /// run round its train, or pushes it), its cars the other way round
+    /// from how they came on, and its engine running round now.
+    tender_first: bool,
+    flipped: bool,
+    runround: Option<Box<RunRound>>,
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new() }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None }
     }
 
     /// Cars, lorries and carts: they ease in and out of their speed.
@@ -394,6 +550,10 @@ pub struct FreeTraffic {
     vehicles: Vec<Vehicle>,
     puffs: Vec<Puff>,
     seed: u64,
+    /// The run-round loops, and which one a train on a stretch (going
+    /// the way given) is coming in to.
+    loops: Vec<RunLoop>,
+    loop_of: HashMap<(usize, bool), usize>,
 }
 
 impl FreeTraffic {
@@ -523,6 +683,10 @@ impl FreeTraffic {
         for k in 0..self.vehicles.len() {
             let v = &mut self.vehicles[k];
             v.moving = false;
+            if v.runround.is_some() {
+                self.run_round_step(k, dt);
+                continue;
+            }
             if gated[k] || room[k] <= 0.0 {
                 if gated[k] {
                     v.wait += dt;
@@ -1000,8 +1164,124 @@ impl FreeTraffic {
             if matches!(v.kind, Kind::Train(_)) && v.trail.is_empty() {
                 v.trail = laid_trail(&self.tracks[v.seg], v.fwd, v.s);
             }
-            // (The stretches are numbered afresh.)
+            // (The stretches are numbered afresh; an engine running round
+            // is back on its train.)
             v.came.clear();
+            v.runround = None;
+        }
+        self.find_loops(g);
+    }
+
+    /// The run-round loops at the ends of lines: a line's last stretch
+    /// meets two tracks at a switch, and they meet again at another, the
+    /// line going on from there (see `RunLoop`).
+    fn find_loops(&mut self, g: &Game) {
+        self.loops.clear();
+        self.loop_of.clear();
+        let net = &g.net;
+        let rail = |s: usize| net.segs[s].way == Way::Rail && !net.raised(s);
+        // Points along stretch s from node `from`, as drawn, up to `most`.
+        let along = |s: usize, from: usize, most: f32| -> Vec<[f32; 3]> {
+            let bz = net.bez(s);
+            let n = ((length(&bz) / 0.05).ceil() as usize).max(2);
+            let fwd = net.segs[s].a == from;
+            let mut out: Vec<[f32; 3]> = Vec::new();
+            let mut d = 0.0;
+            for i in 0..=n {
+                let t = if fwd { i as f32 / n as f32 } else { 1.0 - i as f32 / n as f32 };
+                let q = eval(&bz, t);
+                if let Some(l) = out.last() {
+                    d += dist([l[0], l[2]], q);
+                }
+                if d > most {
+                    break;
+                }
+                out.push([q[0], self.tracks[s].y_at_t(t), q[1]]);
+            }
+            out
+        };
+        for e in 0..net.nodes.len() {
+            let ends = net.ends(e);
+            let q = net.nodes[e].p;
+            // (Where the line runs off the map, it goes on.)
+            if ends.len() != 1 || !rail(ends[0].seg) || q[0] < 1.0 || q[1] < 1.0 || q[0] > era_world::SIZE[0] - 1.0 || q[1] > era_world::SIZE[1] - 1.0 {
+                continue;
+            }
+            let stub = ends[0].seg;
+            let b = net.other_node(stub, e);
+            let at_b: Vec<usize> = net.ends(b).iter().map(|x| x.seg).filter(|&x| x != stub).collect();
+            if at_b.len() != 2 || !at_b.iter().all(|&x| rail(x)) {
+                continue;
+            }
+            // Each track on from the switch to where it next meets another:
+            // its stretches, each with the node it's entered from.
+            let walk = |s0: usize| -> (Vec<(usize, usize)>, usize) {
+                let (mut out, mut n, mut s) = (Vec::new(), b, s0);
+                loop {
+                    out.push((s, n));
+                    n = net.other_node(s, n);
+                    let x = net.ends(n);
+                    if x.len() != 2 || out.len() > 24 {
+                        break;
+                    }
+                    s = x.iter().map(|y| y.seg).find(|&y| y != s).unwrap_or(s);
+                    if !rail(s) {
+                        break;
+                    }
+                }
+                (out, n)
+            };
+            let ((p1, a1), (p2, a2)) = (walk(at_b[0]), walk(at_b[1]));
+            if a1 != a2 || a1 == b || a1 == e {
+                continue;
+            }
+            let a = a1;
+            let (l1, l2) = (p1.last().unwrap().0, p2.last().unwrap().0);
+            let at_a: Vec<usize> = net.ends(a).iter().map(|x| x.seg).collect();
+            let Some(&beyond) = at_a.iter().find(|&&x| x != l1 && x != l2) else { continue };
+            if at_a.len() != 3 || !rail(beyond) || length(&net.bez(beyond)) < 0.7 {
+                continue;
+            }
+            for (side, free) in [(&p1, &p2), (&p2, &p1)] {
+                let mut pts = along(stub, e, f32::MAX);
+                let near_pts = pts.len();
+                for &(sg, from) in side.iter() {
+                    pts.extend(along(sg, from, f32::MAX).into_iter().skip(1));
+                }
+                let far_pts = pts.len();
+                pts.extend(along(beyond, a, 0.7).into_iter().skip(1));
+                let line = measure(&pts);
+                let (near, far) = (line_at_index(&line, &pts, near_pts - 1), line_at_index(&line, &pts, far_pts - 1));
+                let mut fp = Vec::new();
+                for (i, &(sg, from)) in free.iter().enumerate() {
+                    fp.extend(along(sg, from, f32::MAX).into_iter().skip((i > 0) as usize));
+                }
+                let free_line = measure(&fp);
+                // Where the other track is clear of the train's, from each switch.
+                let clear = |d: f32| {
+                    let q = line_at(&line, d);
+                    line_near(&free_line, [q[0], q[2]]).1 >= LOOP_CLEAR
+                };
+                let step = 0.05;
+                let mut fb = near;
+                while fb < far && !clear(fb) {
+                    fb += step;
+                }
+                let mut fa = far;
+                while fa > near && !clear(fa) {
+                    fa -= step;
+                }
+                let stop = fb - 0.5;
+                if near < 0.3 || stop + TRAIN_LEN > fa || stop + TRAIN_CARS + 0.7 > far + 0.3 {
+                    continue;
+                }
+                let k = self.loops.len();
+                for &(sg, from) in side.iter() {
+                    // Toward the end of the line is toward the near switch.
+                    self.loop_of.insert((sg, net.segs[sg].a != from), k);
+                }
+                self.loops.push(RunLoop { side: line, free: free_line, near, far, stop, segs: side.iter().map(|x| x.0).collect() });
+            }
         }
     }
 
@@ -1020,6 +1300,28 @@ impl FreeTraffic {
 
     fn step(&mut self, g: &Game, k: usize, dt: f32, room: f32) {
         let r = self.rand();
+        // A train coming in to a run-round loop stops with its cars clear
+        // of the loop, and its engine runs round (see `run_round`).
+        let mut cap = f32::MAX;
+        {
+            let v = &self.vehicles[k];
+            if matches!(v.kind, Kind::Train(_))
+                && !v.pushed
+                && v.turning.is_none()
+                && let Some(&li) = self.loop_of.get(&(v.seg, v.fwd))
+            {
+                let (p, _, _, _) = self.place(v);
+                let lp = &self.loops[li];
+                let left = line_near(&lp.side, p).0 - lp.stop;
+                // (One that came on past where it would stand goes on to the
+                // end of the line and back, as at any other.)
+                if left > 0.01 {
+                    cap = left;
+                } else if left > -0.1 && self.run_round(k, li) {
+                    return;
+                }
+            }
+        }
         // Coming up to a junction: choose the way on now, so the turn can
         // be signalled.
         let v = &self.vehicles[k];
@@ -1040,7 +1342,7 @@ impl FreeTraffic {
             _ => tr.way.speed() * 0.7,
         };
         // (Never past its room: up to the one ahead and no further.)
-        let go = (top * v.speed * dt * if v.eases() { v.vel } else { 1.0 }).min(room.max(0.0));
+        let go = (top * v.speed * dt * if v.eases() { v.vel } else { 1.0 }).min(room.max(0.0)).min(cap);
         // The ways on, if it reaches the end of its stretch this time.
         let links = if v.turning.is_none() && v.s + go >= tr.len() { self.ways_on(g, v) } else { Vec::new() };
         let v = &mut self.vehicles[k];
@@ -1194,21 +1496,115 @@ impl FreeTraffic {
         (v.turning, v.via, v.next, v.signal) = (None, None, None, 0);
         v.trail = trail;
         v.pushed = !v.pushed;
+        v.tender_first = !v.tender_first;
         true
     }
 
-    /// Where a vehicle's engine is: a train's pushing at the back faces
-    /// back, the length of the train behind its head.
+    /// Train k has come in to run-round loop li and stands with its cars
+    /// clear of the loop's other track. Its engine leaves them, runs on
+    /// past the near switch, back round the loop and past the far switch,
+    /// and on again to couple at the far end of its train, as far from
+    /// the last car as it was from the first; it pulls away from there
+    /// tender first, every car where it stood. False where the cars
+    /// stand isn't known (its trail is too short).
+    fn run_round(&mut self, k: usize, li: usize) -> bool {
+        let v = &self.vehicles[k];
+        let lp = &self.loops[li];
+        let (p, _, y, _) = self.place(v);
+        let h0 = [p[0], y, p[1]];
+        let back = TRAIN_CARS + 0.7;
+        let (Some(c), Some(prev)) = (trail_at(&v.trail, h0, back), trail_at(&v.trail, h0, 0.1)) else { return false };
+        let d0 = line_near(&lp.side, p).0;
+        let dc = line_near(&lp.side, [c[0], c[2]]).0;
+        let leg0 = line_part(&lp.side, d0, lp.near - 0.3);
+        let mut leg1 = line_part(&lp.side, lp.near - 0.3, lp.near);
+        leg1.extend(lp.free.iter().map(|q| q.1));
+        leg1.extend(line_part(&lp.side, lp.far, lp.far + 0.35));
+        let leg2 = line_part(&lp.side, lp.far + 0.35, dc);
+        let len = |l: &[[f32; 3]]| measure(l).last().map(|q| q.0).unwrap_or(0.0);
+        let (l0, l1, l2) = (len(&leg0), len(&leg1), len(&leg2));
+        let mut all = leg0;
+        all.extend(leg1);
+        all.extend(leg2);
+        let path = measure(&all);
+        // Where its head is once coupled, and the way on (from the end).
+        let on = sub([line_at(&lp.side, dc + 0.1)[0], line_at(&lp.side, dc + 0.1)[2]], [line_at(&lp.side, dc - 0.1)[0], line_at(&lp.side, dc - 0.1)[2]]);
+        let mut best: Option<(f32, usize, f32)> = None;
+        for &seg in &lp.segs {
+            let tr = &self.tracks[seg];
+            let l = tr.len();
+            let n = (l / 0.02).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let r = l * i as f32 / n as f32;
+                let (q, _, _) = tr.pose(true, 0, r);
+                let d = (q[0] - c[0]).powi(2) + (q[1] - c[2]).powi(2);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, seg, r));
+                }
+            }
+        }
+        let Some((_, seg, r)) = best.filter(|b| b.0 < 0.15 * 0.15) else { return false };
+        let tr = &self.tracks[seg];
+        let fwd = dot(tr.pose(true, 0, r).1, on) > 0.0;
+        let then = (seg, fwd, if fwd { r } else { tr.len() - r });
+        // Its trail then: the train as it stands, and a little past its
+        // last car's far end, toward the end of the line.
+        let past = norm([h0[0] - prev[0], h0[2] - prev[2]]);
+        let mut trail = vec![[h0[0] + past[0] * 0.3, h0[1], h0[2] + past[1] * 0.3], h0];
+        trail.extend((1..(back / TRAIL_STEP).ceil() as usize).filter_map(|i| trail_at(&v.trail, h0, i as f32 * TRAIL_STEP)));
+        trail.push(c);
+        let rr = RunRound { path, ends: [l0, l0 + l1, l0 + l1 + l2], at: 0.0, leg: 0, pause: TRAIN_DWELL * 0.5, head: h0, then, trail, segs: lp.segs.clone() };
+        let v = &mut self.vehicles[k];
+        v.runround = Some(Box::new(rr));
+        (v.turning, v.via, v.next, v.signal, v.wait) = (None, None, None, 0, 0.0);
+        true
+    }
+
+    /// An engine running round its train moves on by dt seconds: it
+    /// stands a moment before each move, and once it's coupled at the far
+    /// end the train goes on from there.
+    fn run_round_step(&mut self, k: usize, dt: f32) {
+        let speed = Way::Rail.speed() * 0.7 * SHUNT * self.vehicles[k].speed;
+        let v = &mut self.vehicles[k];
+        let Some(r) = v.runround.as_mut() else { return };
+        if r.pause > 0.0 {
+            r.pause -= dt;
+            return;
+        }
+        if r.leg < 3 {
+            r.at = (r.at + speed * dt).min(r.ends[r.leg]);
+            v.moving = true;
+            if r.at >= r.ends[r.leg] - 1e-5 {
+                r.leg += 1;
+                r.pause = if r.leg == 3 { 1.2 } else { 0.7 };
+            }
+            return;
+        }
+        let r = v.runround.take().unwrap();
+        (v.seg, v.fwd, v.s, v.lane) = (r.then.0, r.then.1, r.then.2, 0);
+        v.trail = r.trail;
+        v.came = r.segs;
+        v.tender_first = !v.tender_first;
+        v.flipped = !v.flipped;
+    }
+
+    /// Where a train's engine is, and the way it faces: leading; pushing
+    /// at the back, the length of the train behind its head; or running
+    /// round. Tender first, it faces back along the train.
     fn engine_place(&self, v: &Vehicle) -> (P, P, f32, f32) {
+        if let Some(r) = &v.runround {
+            return r.engine();
+        }
         let (p, d, y, climb) = self.place(v);
+        let k = if v.tender_first { -1.0 } else { 1.0 };
         if v.pushed {
             let head = [p[0], y, p[1]];
             if let (Some(q), Some(a), Some(b)) = (trail_at(&v.trail, head, TRAIN_LEN), trail_at(&v.trail, head, TRAIN_LEN - 0.12), trail_at(&v.trail, head, TRAIN_LEN + 0.12)) {
                 let run = ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt().max(1e-4);
-                return ([q[0], q[2]], norm([b[0] - a[0], b[2] - a[2]]), q[1], (b[1] - a[1]) / run);
+                return ([q[0], q[2]], [k * (a[0] - b[0]) / run, k * (a[2] - b[2]) / run], q[1], k * (a[1] - b[1]) / run);
             }
         }
-        (p, d, y, climb)
+        (p, [k * d[0], k * d[1]], y, k * climb)
     }
 
     /// What's on segment `seg` now, as drawn (the Info tool's road card).
@@ -1287,40 +1683,41 @@ impl FreeTraffic {
                 let brake = if v.brake { scene::BRAKE } else { 0 };
                 inst.lamps = brake | signal | ((v.blink % 16) * scene::BLINK_STEP);
             }
-            // (A train pushed: its head is its last car's front, and its
-            // engine is drawn at the back with the cars.)
-            if !v.pushed {
+            if !matches!(v.kind, Kind::Train(_)) {
                 out.push(inst);
+                continue;
             }
-            if matches!(v.kind, Kind::Train(_)) {
-                // Cars behind, back along the way the engine came: over
-                // the nodes it has passed (where a road crosses the line,
-                // the railway is in pieces) as along the piece it's on.
-                // Pushed, the same train the other way round: each car
-                // where it stood when it turned back, the engine last,
-                // facing back.
-                let head = [p[0], y, p[1]];
-                let mut slots: Vec<(f32, Model, bool)> = (1..=4).map(|c| (0.5 * c as f32 + 0.2, Model::Boxcar((c % 4) as u8), false)).collect();
-                if v.pushed {
-                    for sl in slots.iter_mut() {
-                        sl.0 = TRAIN_LEN - sl.0;
-                    }
-                    slots.push((TRAIN_LEN, model, true));
+            // A train: its engine where it is (leading, pushing at the back
+            // or running round), and its cars behind its head, back along
+            // the way it came: over the nodes it has passed (where a road
+            // crosses the line, the railway is in pieces) as along the piece
+            // it's on. Pushed, the same train the other way round, each car
+            // where it stood when it turned back. The cars keep their order
+            // from the engine's end: once it has run round, the last car is
+            // next to it.
+            let (ep, ed, ey, ec) = self.engine_place(v);
+            let mut eng = Instance::new(model, [ep[0], ey + lift, ep[1]], ed[0].atan2(ed[1]));
+            eng.pitch = ec.atan();
+            out.push(eng);
+            let head = match &v.runround {
+                Some(r) => r.head,
+                None => [p[0], y, p[1]],
+            };
+            for c in 1..=4u8 {
+                let near = 0.5 * c as f32 + 0.2;
+                let back = if v.pushed { TRAIN_LEN - near } else { near };
+                let m = Model::Boxcar(if v.flipped { (5 - c) % 4 } else { c % 4 });
+                let Some(q) = trail_at(&v.trail, head, back) else { break };
+                let ahead = trail_at(&v.trail, head, back - 0.12).unwrap_or(q);
+                let behind = trail_at(&v.trail, head, back + 0.12).unwrap_or(q);
+                let (dx, dz) = (ahead[0] - behind[0], ahead[2] - behind[2]);
+                let run = (dx * dx + dz * dz).sqrt();
+                if run < 1e-4 {
+                    break;
                 }
-                for (back, m, facing_back) in slots {
-                    let Some(q) = trail_at(&v.trail, head, back) else { break };
-                    let ahead = trail_at(&v.trail, head, back - 0.12).unwrap_or(q);
-                    let behind = trail_at(&v.trail, head, back + 0.12).unwrap_or(q);
-                    let (dx, dz) = (ahead[0] - behind[0], ahead[2] - behind[2]);
-                    let run = (dx * dx + dz * dz).sqrt();
-                    if run < 1e-4 {
-                        break;
-                    }
-                    let (dx, dz, rise) = if facing_back { (-dx, -dz, behind[1] - ahead[1]) } else { (dx, dz, ahead[1] - behind[1]) };
-                    let mut car = Instance::new(m, [q[0], q[1] + lift, q[2]], dx.atan2(dz));
-                    car.pitch = (rise / run).atan();
-                    out.push(car);
-                }
+                let mut car = Instance::new(m, [q[0], q[1] + lift, q[2]], dx.atan2(dz));
+                car.pitch = ((ahead[1] - behind[1]) / run).atan();
+                out.push(car);
             }
         }
         for p in &self.puffs {
@@ -1418,6 +1815,88 @@ mod tests {
         }
         assert!(turns >= 2, "turned back {turns} times");
         assert!(lo < x + 3.5 && hi > x + 11.0, "ran {lo:.1}..{hi:.1}");
+    }
+
+    #[test]
+    fn an_engine_runs_round_its_train_on_a_loop_at_the_end_of_the_line() {
+        // Kyle: a loop at the end of a line "so engines can run around
+        // their trains" ("4 yes sure why not"). The train stops with its
+        // cars clear of the loop; the engine goes round on the loop
+        // without touching them, couples on at the far end and pulls the
+        // train away tender first, every car where it stood.
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
+        g.net = Default::default();
+        g.plots.clear();
+        g.services.clear();
+        g.money = 1e6;
+        let (x, z) = (era_world::OX + 6.0, era_world::OY + 8.0);
+        assert!(g.build_way(&straight([x, z], [x + 24.0, z]), Way::Rail, false).problem.is_none());
+        g.build_loop([x + 23.0, z + 1.0]).unwrap();
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        // (A train can come in on either track and stand clear: the
+        // other is its engine's way round.)
+        assert_eq!(t.loops.len(), 2);
+        let first = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail && g.net.nodes[g.net.segs[s].a].p[0] < x + 1.0).unwrap();
+        let mut v = Vehicle::new(Kind::Train(0), first, true, 0, 3.0, 1.0);
+        v.trail = laid_trail(&t.tracks[first], true, 3.0);
+        t.vehicles.push(v);
+        let dt = 1.0 / 60.0;
+        let step = Way::Rail.speed() * 0.7 * dt + 0.01;
+        let parts = |t: &FreeTraffic| -> (Instance, Vec<Instance>) {
+            let out = t.instances();
+            let eng = *out.iter().find(|i| matches!(i.model, Model::Locomotive(_))).unwrap();
+            let cars = out.into_iter().filter(|i| matches!(i.model, Model::Boxcar(_))).collect();
+            (eng, cars)
+        };
+        let d2 = |a: &Instance, b: &Instance| ((a.pos[0] - b.pos[0]).powi(2) + (a.pos[2] - b.pos[2]).powi(2)).sqrt();
+        let (mut last, mut stood): (Option<Instance>, Option<Vec<Instance>>) = (None, None);
+        let (mut off_line, mut done, mut coupled_x) = (0.0f32, None, 0.0f32);
+        for i in 0..4000 {
+            t.advance(&g, dt);
+            let (eng, cars) = parts(&t);
+            assert_eq!(cars.len(), 4, "frame {i}");
+            if let Some(l) = &last {
+                assert!(d2(l, &eng) <= step, "frame {i}: the engine jumped {:.3}", d2(l, &eng));
+            }
+            last = Some(eng);
+            let v = &t.vehicles[0];
+            if v.runround.is_some() {
+                let s0 = stood.get_or_insert_with(|| cars.clone());
+                for (a, b) in s0.iter().zip(&cars) {
+                    assert!(d2(a, b) < 1e-4 && a.model == b.model, "frame {i}: a car moved while the engine ran round");
+                }
+                let nearest = cars.iter().map(|c| d2(c, &eng)).fold(f32::MAX, f32::min);
+                assert!(nearest >= 0.3, "frame {i}: the engine ran into its cars ({nearest:.3})");
+                off_line = off_line.max((eng.pos[2] - z).abs());
+            } else if stood.is_some() && done.is_none() {
+                done = Some(i);
+                coupled_x = eng.pos[0];
+                // Coupled at the far end, tender first: the cars as they
+                // stood, the old last car next to the engine.
+                for b in &cars {
+                    let a = stood.as_ref().unwrap().iter().find(|a| a.model == b.model).unwrap();
+                    assert!(d2(a, b) < 0.01, "frame {i}: car {:?} jumped {:.3} as the engine coupled on", b.model, d2(a, b));
+                }
+                assert!(cars.iter().all(|c| c.pos[0] > eng.pos[0]), "the engine is at the west end now");
+                let next = cars.iter().min_by(|a, b| d2(a, &eng).total_cmp(&d2(b, &eng))).unwrap();
+                assert_eq!(next.model, Model::Boxcar(0), "the old last car is next to it");
+                assert!((d2(next, &eng) - 0.7).abs() < 0.03);
+                assert!(v.tender_first && !v.pushed);
+            }
+            if let Some(d) = done
+                && i == d + 300
+            {
+                assert!(eng.pos[0] < coupled_x - 1.0, "pulling away west ({:.2} from where it coupled on)", eng.pos[0] - coupled_x);
+                assert!(cars.iter().all(|c| c.pos[0] > eng.pos[0] && (c.pos[2] - z).abs() < 0.01), "its cars behind it on the line");
+                break;
+            }
+        }
+        assert!(off_line > 0.5, "the engine went round on the loop ({off_line:.2} off the line)");
+        assert!(done.is_some(), "the engine coupled on at the far end");
     }
 
     #[test]

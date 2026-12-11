@@ -191,8 +191,9 @@ pub const HISTORIC: usize = 48;
 pub const LEVEL: usize = 49;
 pub const INFO: usize = 50;
 pub const DEEP: usize = 51;
+pub const LOOP: usize = 52;
 #[cfg(test)]
-pub const COUNT: usize = 52;
+pub const COUNT: usize = 53;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -706,6 +707,18 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
                 c.rect(x + 0.08, 0.5, x + 0.34, 0.76, ink);
                 c.poly(&[(x + 0.04, 0.52), (x + 0.21, 0.36), (x + 0.38, 0.52)], ink);
                 c.circle(x + 0.21, 0.18, 0.09, accent);
+            }
+        }
+        LOOP => {
+            // A line ending at a buffer stop, and a loop beside it: out
+            // over one crossover, along, and back over the other.
+            c.line((0.0, 0.7), (0.9, 0.7), 0.09, ink);
+            c.rect(0.88, 0.58, 0.97, 0.82, ink);
+            c.line((0.78, 0.7), (0.62, 0.32), 0.08, accent);
+            c.line((0.62, 0.32), (0.34, 0.32), 0.08, accent);
+            c.line((0.34, 0.32), (0.16, 0.7), 0.08, accent);
+            for x in [0.08, 0.3, 0.52, 0.74] {
+                c.rect(x, 0.62, x + 0.04, 0.78, soft);
             }
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),

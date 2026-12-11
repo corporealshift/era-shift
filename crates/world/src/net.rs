@@ -165,7 +165,7 @@ pub const CLEARANCE: f32 = 0.22;
 pub const MAX_GRADE: f32 = 0.14;
 /// Snapping and joining distance.
 pub const EPS: f32 = 0.05;
-const MIN_SEG: f32 = 0.2;
+pub const MIN_SEG: f32 = 0.2;
 /// Spacing of a profile's samples.
 pub const PROFILE_STEP: f32 = 0.25;
 /// Rounded kerb radius at junctions.

@@ -21,7 +21,7 @@ pub struct Rail {
     pub toward: Vec<Option<u32>>,
 }
 
-fn on_edge(p: P) -> bool {
+pub(crate) fn on_edge(p: P) -> bool {
     p[0] < 1.0 || p[1] < 1.0 || p[0] > SIZE[0] - 1.0 || p[1] > SIZE[1] - 1.0
 }
 

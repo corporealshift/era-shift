@@ -73,6 +73,10 @@ pub const BANK: f32 = 0.9;
 const SAG: f32 = 0.1;
 /// How far from a bend a triangle of the ground can reach across it.
 const SPAN: f32 = 0.36;
+/// A lot is drawn level this far round its building's footprint, and
+/// eases back to the ground round it over `LOT_BLEND` beyond that.
+const LOT_MARGIN: f32 = 0.06;
+const LOT_BLEND: f32 = 0.35;
 
 /// How far toward a way's height the ground is drawn `e` past the edge
 /// of its bed: level with it for the first 0.3 or so (wider than the
@@ -367,6 +371,32 @@ impl Game {
         // Under ways where they overlap (where they meet, cross or end at
         // each other), the lowest of them, so none comes up through another.
         let mut under = vec![f32::INFINITY; best.len()];
+        // Beside the ways, the nearest of another way (or junction) too,
+        // where it is near enough to bank the ground as well: between two
+        // ways close together the ground runs straight from one's edge to
+        // the other's, where taking only the nearest one's left a pit or a
+        // cliff where their banks met (two streets close together on a
+        // hill left a pit between the rows). Each with what it is (a way's
+        // segment, or past them a junction).
+        let mut first: Vec<(f32, f32, usize)> = vec![(BANK, 0.0, usize::MAX); best.len()];
+        let mut second: Vec<(f32, f32, usize)> = vec![(BANK, 0.0, usize::MAX); best.len()];
+        let mut beside = |k: usize, e: f32, y: f32, who: usize| {
+            if e < 0.0 || e >= BANK {
+                return;
+            }
+            if who == first[k].2 {
+                first[k] = (first[k].0.min(e), if e < first[k].0 { y } else { first[k].1 }, who);
+            } else if e < first[k].0 {
+                second[k] = first[k];
+                first[k] = (e, y, who);
+            } else if who == second[k].2 {
+                if e < second[k].0 {
+                    second[k] = (e, y, who);
+                }
+            } else if e < second[k].0 {
+                second[k] = (e, y, who);
+            }
+        };
         let mut any = false;
         for s in 0..self.net.segs.len() {
             let pr = self.net.profile(&self.map, s);
@@ -423,6 +453,7 @@ impl Game {
                             let near = (wk.saturating_sub(1)..(wk + 3).min(n)).filter(|&q| (pr[q].s - at).abs() <= SPAN).map(|q| bend[q]).fold(0.0, f32::max);
                             sag[k] = sag[k].max(near);
                         }
+                        beside(k, e, y, s);
                         if e < best[k].0 {
                             best[k] = (e, y);
                             any = true;
@@ -457,6 +488,7 @@ impl Game {
                     if e < 0.0 {
                         under[k] = under[k].min(y);
                     }
+                    beside(k, e, y, self.net.segs.len() + n);
                     if e < best[k].0 {
                         best[k] = (e, y);
                         any = true;
@@ -471,6 +503,15 @@ impl Game {
         let mut look = self.map.ground.height.clone();
         for (k, &(e, y)) in best.iter().enumerate() {
             if e < BANK {
+                let ((e1, y1, _), (e2, y2, _)) = (first[k], second[k]);
+                if e >= 0.0 && e2 < BANK {
+                    // Between two: straight from one edge to the other, and
+                    // held to that the more for having both near.
+                    let y = (y1 * e2 + y2 * e1) / (e1 + e2).max(1e-4);
+                    let pull = 1.0 - (1.0 - bank_pull(e1)) * (1.0 - bank_pull(e2));
+                    look.v[k] += (y - look.v[k]) * pull;
+                    continue;
+                }
                 // A little under a way where it bends up, so the ground's
                 // straight triangles can't cut the corner through it (but
                 // not beyond its edges, so its kerbs stay on the ground).
@@ -478,8 +519,57 @@ impl Game {
                 look.v[k] += (y - look.v[k]) * bank_pull(e);
             }
         }
+        self.level_lots(&mut look, &best);
         self.grade_look(&mut look);
         self.map.ground.look = crate::ground::Look(Some(look));
+    }
+
+    /// Each lot drawn level at its street's height (the height at the
+    /// middle of its front), round its building's footprint, easing back
+    /// to the ground beyond (`LOT_MARGIN`, `LOT_BLEND`). On a hillside
+    /// each row stands on its own terrace, the bank between two rows
+    /// behind the houses. Without it a row's houses stood on the bank
+    /// itself, set into it to their eaves where two streets ran close
+    /// together. Where two lots' pads both reach a point, the one it is
+    /// further inside has it, so the bank between them is as steep as the
+    /// lattice draws. Not under the ways (`best`), nor in the water (nor
+    /// at all for a lot reaching into it).
+    fn level_lots(&self, look: &mut Field, best: &[(f32, f32)]) {
+        let (step, nx, ny) = (look.step, look.nx, look.ny);
+        let mut pad: Vec<(f32, f32)> = vec![(0.0, 0.0); look.v.len()];
+        for p in &self.plots {
+            if p.foot.iter().chain([&p.centre]).any(|&q| wet(&self.map.ground, q)) {
+                continue;
+            }
+            let y = look.sample(lerp(p.front[0], p.front[1], 0.5));
+            let c = crate::plots::centroid(&p.foot);
+            let poly: Vec<P> = p.foot.iter().map(|&q| add(q, mul(norm(sub(q, c)), LOT_MARGIN))).collect();
+            let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+            let i0 = ((lo[0] - LOT_BLEND) / step).floor().max(0.0) as usize;
+            let j0 = ((lo[1] - LOT_BLEND) / step).floor().max(0.0) as usize;
+            let i1 = (((hi[0] + LOT_BLEND) / step).ceil() as usize).min(nx - 1);
+            let j1 = (((hi[1] + LOT_BLEND) / step).ceil() as usize).min(ny - 1);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let k = j * nx + i;
+                    let q = [i as f32 * step, j as f32 * step];
+                    if best[k].0 < 0.0 || wet(&self.map.ground, q) {
+                        continue;
+                    }
+                    let d = crate::ground::poly_distance(&poly, q);
+                    let t = if d <= 0.0 { 1.0 } else { (1.0 - d / LOT_BLEND).max(0.0) };
+                    let t = t * t * (3.0 - 2.0 * t);
+                    if t > pad[k].0 {
+                        pad[k] = (t, y);
+                    }
+                }
+            }
+        }
+        for (k, &(t, y)) in pad.iter().enumerate() {
+            if t > 0.0 {
+                look.v[k] += (y - look.v[k]) * t;
+            }
+        }
     }
 
     /// Lay the quays of ports in saves from before ports had them.
@@ -570,6 +660,65 @@ mod tests {
         }
         g.money = 1e9;
         g
+    }
+
+    /// A steep hillside, rising `rise` a unit to the north, with no water.
+    fn steep(rise: f32) -> Game {
+        let mut g = hillside();
+        let f = &mut g.map.ground.height;
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                let y = j as f32 * f.step;
+                f.set(i, j, (1.0 + rise * (y - 30.0)).clamp(0.3, 6.0));
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn a_lot_beside_a_street_across_a_hill_is_drawn_level_with_it() {
+        // Kyle: "homes did not sit on the ground when the ground was
+        // leveled by building a road on a hill, they looked buried". The
+        // street banked the ground beside it, a house's lot half on the
+        // bank, and the house stood on a plane through it, its front set
+        // into the bank.
+        let mut g = steep(0.3);
+        assert_eq!(g.build_way(&straight([12.0, 30.0], [28.0, 30.0]), Way::Street, false).problem, None);
+        let mut checked = 0;
+        for p in g.plots.iter().filter(|p| p.centre[0] > 15.0 && p.centre[0] < 25.0 && (p.centre[1] - 30.0).abs() < 2.0) {
+            let y = g.map.ground.drawn().sample(lerp(p.front[0], p.front[1], 0.5));
+            let c = crate::plots::centroid(&p.foot);
+            for q in p.foot.iter().map(|&q| lerp(q, c, 0.02)).chain([c]) {
+                let h = g.map.ground.drawn().sample(q);
+                assert!((h - y).abs() < 0.02, "the lot at {:?} is drawn at {h} at {q:?}, its street at {y}", p.centre);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "{checked}");
+    }
+
+    #[test]
+    fn between_two_streets_close_together_up_a_hill_the_ground_climbs_evenly() {
+        // Kyle: "there was this weird chasm between two rows when I built
+        // two roads close together". Each way banked the ground to its
+        // own height and the nearer one's bank had it, so halfway between
+        // them the ground stepped from one's height to the other's (2.6
+        // to 1 up a hill climbing 0.6 to 1 on average from edge to edge).
+        let mut g = steep(0.3);
+        assert_eq!(g.build_way(&straight([12.0, 30.0], [28.0, 30.0]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([12.0, 31.8], [28.0, 31.8]), Way::Street, false).problem, None);
+        let e = Way::Street.half() + VERGE;
+        let (z0, z1) = (30.0 + e, 31.8 - e);
+        for x in [16.0, 18.3, 20.0, 21.7, 24.0] {
+            let d = g.map.ground.drawn();
+            let even = (d.sample([x, z1]) - d.sample([x, z0])) / (z1 - z0);
+            let mut z = z0;
+            while z < z1 - 0.01 {
+                let rise = (d.sample([x, z + 0.05]) - d.sample([x, z])) / 0.05;
+                assert!(rise > -0.01 && rise < 1.3 * even, "the ground climbs {rise} to 1 at {x},{z}, {even} to 1 from edge to edge");
+                z += 0.05;
+            }
+        }
     }
 
     #[test]

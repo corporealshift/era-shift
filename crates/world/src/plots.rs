@@ -364,6 +364,14 @@ impl Plot {
     pub fn area(&self) -> f32 {
         area(&self.poly).abs()
     }
+    /// Whether the plot runs a unit on behind its building (a deep plot's
+    /// back half): in the motor age, room for a home's garage, or a car
+    /// park behind flats.
+    pub fn room_behind(&self) -> bool {
+        let sh = mul(self.face, -FOOT);
+        let c = add(self.centre, sh);
+        self.foot.iter().all(|&q| inside(&self.poly, lerp(add(q, sh), c, 0.08)))
+    }
     /// Whether the plot is just laid out: nothing zoned, built or
     /// painted on.
     pub fn bare(&self) -> bool {
@@ -1375,6 +1383,21 @@ impl Game {
     pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
         front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
             || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
+    }
+
+    /// Whether plot k works in the motor age: as `car_ready_at`, or a home
+    /// with room behind it on a deep plot (a garage out back, or a car park
+    /// behind flats).
+    pub fn car_ready_plot(&self, k: usize, front: Option<usize>) -> bool {
+        let p = &self.plots[k];
+        self.home_garage(k) || self.car_ready_at(p.centre, front)
+    }
+
+    /// Whether plot k is a home with room behind it for its own cars (see
+    /// `Plot::room_behind`).
+    pub fn home_garage(&self, k: usize) -> bool {
+        let p = &self.plots[k];
+        p.zone == Some(Zone::Res) && p.room_behind()
     }
 }
 

@@ -1012,7 +1012,7 @@ impl Game {
             }
             if era2 {
                 let strength = cs / 0.7;
-                let parking = self.car_ready_at(p.centre, spots[k].map(|s| s.seg));
+                let parking = self.car_ready_plot(k, spots[k].map(|s| s.seg));
                 match p.building.map(|b| b.kind) {
                     Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
                     Some(BKind::Detached) => d += 0.05,
@@ -1877,6 +1877,44 @@ mod tests {
     }
 
     #[test]
+    fn homes_on_deep_plots_have_room_for_their_cars() {
+        // Kyle: deep-plot homes get "a garage?" once cars come: a home with
+        // a unit of plot behind it suits cars as a wide road or a car park
+        // near does, so it isn't marked down for want of parking and can
+        // go up as flats (with a car park behind).
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        g.net = Default::default();
+        g.plots.clear();
+        g.services.clear();
+        g.money = 1e6;
+        g.year_set(1930);
+        assert!(g.build_way_deep(&straight([40.0, 40.0], [52.0, 40.0]), Way::Street, false, true).problem.is_none());
+        assert!(g.build_way_deep(&straight([40.0, 46.0], [52.0, 46.0]), Way::Street, false, false).problem.is_none());
+        for p in g.plots.iter_mut() {
+            p.zone = Some(Zone::Res);
+            (p.st.land_value, p.st.desir) = (LV_APARTMENT + 0.01, 0.6);
+        }
+        let deep: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].room_behind()).collect();
+        let shallow: Vec<usize> = (0..g.plots.len()).filter(|&k| !g.plots[k].room_behind()).collect();
+        assert!(deep.len() >= 16 && shallow.len() >= 16, "{} deep, {} shallow", deep.len(), shallow.len());
+        assert!(deep.iter().all(|&k| g.plots[k].centre[1] < 43.0), "only the deep street's");
+        for &k in &deep {
+            assert!(g.home_garage(k) && g.car_ready_plot(k, None));
+            assert_eq!(g.home_for(k, true, false), BKind::Apartment);
+        }
+        for &k in &shallow {
+            assert!(!g.car_ready_plot(k, None));
+            assert_ne!(g.home_for(k, true, false), BKind::Apartment);
+        }
+        // Not a shop's: it's homes that get the garage.
+        g.plots[deep[0]].zone = Some(Zone::Com);
+        assert!(!g.home_garage(deep[0]));
+    }
+
+    #[test]
     fn parking_lots_come_with_the_motor_age_and_spare_drivers_the_hunt() {
         let (mut g, [x, y]) = town(9);
         let k = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
@@ -2140,7 +2178,7 @@ impl Game {
         if motor {
             let y = self.year();
             let fm = lerp(self.plots[k].front[0], self.plots[k].front[1], 0.5);
-            let car = self.car_ready_at(self.plots[k].centre, route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg));
+            let car = self.car_ready_plot(k, route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg));
             if wide && y >= era::MODERN_YEAR && lv >= LV_TOWER && car {
                 BKind::Tower
             } else if y >= era::POSTWAR_YEAR && lv >= LV_GARDEN && car {
@@ -2367,7 +2405,7 @@ impl Game {
         let front = route::spot_near(&self.net, fm, 1.6).map(|sp| sp.seg);
         let suits = match b.kind.zone() {
             Zone::Ind => self.net.nearest_on(p.centre, 2.5, |s| s.way.lanes() >= 2).is_some() || self.ports().iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH),
-            _ => self.car_ready_at(p.centre, front),
+            _ => self.car_ready_plot(k, front),
         };
         if !suits {
             return Some(match b.kind.zone() {

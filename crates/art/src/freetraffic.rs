@@ -17,6 +17,7 @@
 use crate::freeworld::draw_y;
 use crate::scene::Instance;
 use crate::Model;
+use crate::models::CAR_BODIES;
 use era_world::game::Game;
 use era_world::geom::*;
 use era_world::net::{End, Turn, Way};
@@ -105,10 +106,12 @@ impl Track {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
+    /// A car and its model (`Model::Car`): its era and body.
     Car(u8),
-    Truck,
+    /// A lorry of its era, a train behind an engine of its era.
+    Truck(u8),
     Wagon,
-    Train,
+    Train(u8),
     Tram,
     /// Someone on foot, and their look (see `Model::Pedestrian`).
     Walker(u8),
@@ -126,6 +129,19 @@ const HALF_CAR: f32 = 0.14;
 
 /// Walking pace, units a second (running looks go faster).
 const WALK_SPEED: f32 = 0.13;
+
+/// A vehicle whose time is past in `year`: a car or lorry older than any
+/// still about (built more than sixteen or twenty years ago), a steam
+/// engine once the diesels have taken over.
+fn stale(kind: Kind, year: i32) -> bool {
+    use crate::models::{car_era, loco_era, truck_era};
+    match kind {
+        Kind::Car(m) => m / CAR_BODIES < car_era(year - 16),
+        Kind::Truck(e) => e < truck_era(year - 20),
+        Kind::Train(e) => e < loco_era(year - 8),
+        _ => false,
+    }
+}
 
 /// Where people walk: roads with sidewalks, and country lanes (not
 /// expressways or the railway).
@@ -214,7 +230,7 @@ impl FreeTraffic {
         let year = g.year();
         self.walkers(g, dt);
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
-            Kind::Train => (c, t + 1),
+            Kind::Train(_) => (c, t + 1),
             Kind::Tram | Kind::Walker(_) => (c, t),
             _ => (c + 1, t),
         });
@@ -239,24 +255,29 @@ impl FreeTraffic {
                 let lane = (self.rand() * lanes as f32) as usize % lanes;
                 let r = self.rand();
                 let kind = if train {
-                    Kind::Train
+                    // Diesels take over through the fifties.
+                    Kind::Train(crate::models::loco_era(year - (self.rand() * 8.0) as i32))
                 } else if year < 1905 {
-                    if r < 0.85 { Kind::Wagon } else { Kind::Car((self.rand() * 4.0) as u8 % 4) }
+                    if r < 0.85 { Kind::Wagon } else { Kind::Car(self.car_model(year)) }
                 } else if r < 0.15 {
-                    Kind::Truck
+                    Kind::Truck(crate::models::truck_era(year - (self.rand() * self.rand() * 20.0) as i32))
                 } else if year < 1915 && r < 0.5 {
                     Kind::Wagon
                 } else {
-                    Kind::Car((self.rand() * 4.0) as u8 % 4)
+                    Kind::Car(self.car_model(year))
                 };
                 let s = self.rand() * self.tracks[seg].len();
                 let speed = 0.75 + 0.5 * self.rand();
                 self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0 });
             }
         } else if cars > want_cars + 2 {
-            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train | Kind::Tram | Kind::Walker(_))) {
+            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram | Kind::Walker(_))) {
                 self.vehicles.swap_remove(k);
             }
+        } else if let Some(k) = self.vehicles.iter().position(|v| v.turning.is_none() && stale(v.kind, year)) {
+            // One whose day is past goes off the road (one a frame, a new
+            // one coming on in its place).
+            self.vehicles.swap_remove(k);
         }
         self.advance(g, dt);
     }
@@ -271,7 +292,7 @@ impl FreeTraffic {
                     && v.turning.is_none()
                     && self.vehicles.iter().enumerate().any(|(j, o)| {
                         let gap = match (v.kind, o.kind) {
-                            (Kind::Train, _) | (_, Kind::Train) => 2.6,
+                            (Kind::Train(_), _) | (_, Kind::Train(_)) => 2.6,
                             (Kind::Tram, Kind::Tram) => 1.5,
                             _ => 0.42,
                         };
@@ -304,7 +325,7 @@ impl FreeTraffic {
             if let Some((node, from)) = v.via {
                 match v.kind {
                     Kind::Walker(_) => {}
-                    Kind::Train => {
+                    Kind::Train(_) => {
                         trains.insert(node);
                     }
                     _ => {
@@ -312,7 +333,7 @@ impl FreeTraffic {
                     }
                 }
             }
-            if v.kind == Kind::Train && v.seg < self.tracks.len() {
+            if matches!(v.kind, Kind::Train(_)) && v.seg < self.tracks.len() {
                 let len = self.tracks[v.seg].len();
                 if len - v.s < 1.0 {
                     trains.insert(g.net.node_of(End { seg: v.seg, at_a: !v.fwd }));
@@ -326,7 +347,7 @@ impl FreeTraffic {
         let mut mouth: Vec<(usize, usize)> = (0..n)
             .filter_map(|k| {
                 let v = &self.vehicles[k];
-                (!matches!(v.kind, Kind::Walker(_) | Kind::Train) && v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08).then(|| (k, g.net.node_of(End { seg: v.seg, at_a: !v.fwd })))
+                (!matches!(v.kind, Kind::Walker(_) | Kind::Train(_)) && v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08).then(|| (k, g.net.node_of(End { seg: v.seg, at_a: !v.fwd })))
             })
             .collect();
         mouth.sort_by(|a, b| self.vehicles[b.0].wait.total_cmp(&self.vehicles[a.0].wait));
@@ -407,6 +428,15 @@ impl FreeTraffic {
         self.vehicles.push(Vehicle { kind: Kind::Walker(look), seg, fwd, lane, s: s.clamp(0.0, len), speed, turning: None, phase, life, via: None, wait: 0.0 });
     }
 
+    /// A car for the roads in `year`: most a few years old, some up to
+    /// sixteen, so each decade's shapes come in over the years after it
+    /// starts and the last ones go a while after it ends.
+    fn car_model(&mut self, year: i32) -> u8 {
+        let built = year - (self.rand() * self.rand() * 17.0) as i32;
+        let body = (self.rand() * CAR_BODIES as f32) as u8 % CAR_BODIES;
+        crate::models::car_era(built) * CAR_BODIES + body
+    }
+
     fn rebuild(&mut self, g: &Game) {
         let net = &g.net;
         let (_, spans) = net.spans();
@@ -432,7 +462,7 @@ impl FreeTraffic {
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == (v.kind == Kind::Train) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Walker(_)) || walkable(self.tracks[v.seg].way)));
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Walker(_)) || walkable(self.tracks[v.seg].way)));
         for v in self.vehicles.iter_mut() {
             v.turning = None;
             v.via = None;
@@ -495,7 +525,7 @@ impl FreeTraffic {
         }
         if links.is_empty() {
             // A dead end: turn round (a train waits at the end of the line).
-            if v.kind == Kind::Train {
+            if matches!(v.kind, Kind::Train(_)) {
                 v.s = tr.len();
             } else {
                 v.fwd = !v.fwd;
@@ -550,13 +580,13 @@ impl FreeTraffic {
                     Model::Pedestrian(look * crate::models::PED_FRAMES + f)
                 }
                 Kind::Car(c) => Model::Car(c),
-                Kind::Truck => Model::Truck,
+                Kind::Truck(e) => Model::Truck(e),
                 Kind::Wagon => Model::Wagon,
-                Kind::Train => Model::Locomotive,
+                Kind::Train(e) => Model::Locomotive(e),
                 Kind::Tram => Model::Streetcar,
             };
             let lift = match v.kind {
-                Kind::Train => 0.035,
+                Kind::Train(_) => 0.035,
                 Kind::Walker(_) => 0.016,
                 _ => 0.006,
             };
@@ -566,7 +596,7 @@ impl FreeTraffic {
                 inst.pitch = climb.atan();
             }
             out.push(inst);
-            if v.kind == Kind::Train {
+            if matches!(v.kind, Kind::Train(_)) {
                 // Cars behind, back along the line.
                 for c in 1..=4 {
                     let back = v.s - 0.5 * c as f32 - 0.2;
@@ -599,6 +629,24 @@ mod tests {
         g.build_way(&straight([x, z + 5.0], [x + 10.0, z + 5.0]), Way::Street, false);
         g.build_way(&straight([x + 5.0, z], [x + 5.0, z + 10.0]), Way::Street, false);
         g
+    }
+
+    #[test]
+    fn cars_fit_the_year_and_old_ones_retire() {
+        use crate::models::car_era;
+        let mut t = FreeTraffic::new(5);
+        for year in [1912, 1931, 1958, 1985, 2010] {
+            let eras: Vec<u8> = (0..400).map(|_| t.car_model(year) / CAR_BODIES).collect();
+            let now = car_era(year);
+            // None newer than the year, none older than sixteen years, and
+            // most of this era's.
+            assert!(eras.iter().all(|&e| e <= now && e >= car_era(year - 16)), "{year}: {eras:?}");
+            assert!(eras.iter().filter(|&&e| e == now).count() > 200, "{year}");
+            assert!(eras.iter().all(|&e| !stale(Kind::Car(e * CAR_BODIES), year)));
+        }
+        // A thirties car is gone by the sixties; steam goes in the fifties.
+        assert!(stale(Kind::Car(CAR_BODIES), 1963) && !stale(Kind::Car(CAR_BODIES), 1950));
+        assert!(stale(Kind::Train(0), 1960) && !stale(Kind::Train(0), 1950));
     }
 
     #[test]

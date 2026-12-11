@@ -154,6 +154,12 @@ pub mod mat {
     pub const BACKLIT: u8 = 33;
     /// A tail lamp: its own colour by day, glowing at night.
     pub const TAIL: u8 = 34;
+    /// A vehicle's body paint: as `PAINT`, in the colour the traffic gives
+    /// that car (`Instance::paint`) where it gives one.
+    pub const BODY: u8 = 35;
+    /// A turn signal: amber, blinking on the side the vehicle is turning
+    /// to (`Instance::signal`).
+    pub const SIGNAL: u8 = 36;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

@@ -12,6 +12,8 @@ pub(crate) mod civic;
 mod homes;
 pub use homes::HOME_LOOKS;
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
+mod motor;
+pub use motor::{car_era, exhaust, loco_era, truck_era, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
@@ -164,14 +166,17 @@ pub enum Model {
     Prop(u8),
     /// Stone foundation under a building on sloping ground: unit height.
     Plinth,
+    /// A car: era (`motor::car_era`) * `CAR_BODIES` + body.
     Car(u8),
-    Truck,
+    /// A lorry of its era (`motor::truck_era`).
+    Truck(u8),
     Wagon,
     /// Someone walking: look (0..PED_LOOKS, four an era) * PED_FRAMES +
     /// the frame of the walk cycle.
     Pedestrian(u8),
     Streetcar,
-    Locomotive,
+    /// 0 a steam engine, 1 a diesel (`motor::loco_era`).
+    Locomotive(u8),
     Boxcar(u8),
     Flame,
     Smoke,
@@ -318,10 +323,8 @@ impl Model {
             Model::FruitTree,
             Model::FarmTeam(0),
             Model::FarmTeam(1),
-            Model::Truck,
             Model::Wagon,
             Model::Streetcar,
-            Model::Locomotive,
             Model::Flame,
             Model::Smoke,
             Model::Ruin(0),
@@ -382,13 +385,11 @@ impl Model {
             v.push(Model::Tree(k));
         }
         for k in 0..VARIANTS {
-            v.extend([
-                Model::Tree(k),
-                Model::Car(k),
-                Model::Boxcar(k),
-                Model::ParkedCar(k),
-            ]);
+            v.extend([Model::Tree(k), Model::Boxcar(k), Model::ParkedCar(k)]);
         }
+        v.extend((0..CARS).map(Model::Car));
+        v.extend((0..TRUCK_ERAS).map(Model::Truck));
+        v.extend((0..LOCO_ERAS).map(Model::Locomotive));
         v.append(&mut parks);
         v
     }
@@ -541,12 +542,13 @@ impl Model {
                     darken(stone, 0.8),
                 );
             }
-            Model::Car(v) | Model::ParkedCar(v) => car(&mut m, v),
-            Model::Truck => truck(&mut m),
+            Model::Car(v) => motor::car(&mut m, v),
+            Model::ParkedCar(v) => car(&mut m, v),
+            Model::Truck(e) => motor::truck(&mut m, e),
             Model::Wagon => wagon(&mut m),
             Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
             Model::Streetcar => streetcar(&mut m),
-            Model::Locomotive => locomotive(&mut m),
+            Model::Locomotive(e) => motor::locomotive(&mut m, e),
             Model::Boxcar(v) => boxcar(&mut m, v),
             Model::Flame => flame(&mut m),
             Model::Ruin(k) => ruin(&mut m, k),

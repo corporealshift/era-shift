@@ -2273,9 +2273,9 @@ impl EraCity {
                 // (where the light falls, radius, colour), ahead and behind.
                 let lights: [Option<([f32; 3], f32, [f32; 4])>; 2] = match inst.model {
                     Model::Car(_) => [Some((at(0.0, 0.06, 0.34), 0.24, HEAD)), Some((at(0.0, 0.05, -0.16), 0.1, TAIL))],
-                    Model::Truck | Model::FireEngine => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
+                    Model::Truck(_) | Model::FireEngine => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
                     Model::Streetcar => [Some((at(0.0, 0.07, 0.56), 0.26, HEAD)), None],
-                    Model::Locomotive => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
+                    Model::Locomotive(_) => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
                     _ => continue,
                 };
                 for (p, r, col) in lights.into_iter().flatten() {

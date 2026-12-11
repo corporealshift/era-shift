@@ -602,11 +602,12 @@ const AWNINGS: [Rgba; 4] = [
     [0.20, 0.35, 0.65, 1.0],
     [0.85, 0.65, 0.20, 1.0],
 ];
+/// The brass-era motorcars' paint (`mat::BODY`: the traffic repaints them).
 const CAR_PAINT: [Rgba; 4] = [
-    with([0.08, 0.08, 0.09, 1.0], mat::PAINT),
-    with([0.15, 0.25, 0.18, 1.0], mat::PAINT),
-    with([0.38, 0.10, 0.10, 1.0], mat::PAINT),
-    with([0.15, 0.18, 0.32, 1.0], mat::PAINT),
+    with([0.08, 0.08, 0.09, 1.0], mat::BODY),
+    with([0.15, 0.25, 0.18, 1.0], mat::BODY),
+    with([0.38, 0.10, 0.10, 1.0], mat::BODY),
+    with([0.15, 0.18, 0.32, 1.0], mat::BODY),
 ];
 
 const SLATE: Rgba = with([0.24, 0.26, 0.30, 1.0], mat::SLATE);
@@ -3042,7 +3043,7 @@ fn car(m: &mut Mesh, var: u8) {
 fn truck(m: &mut Mesh) {
     // A chain-drive 1920s lorry: cab, long bonnet, stake bed with a
     // tarpaulined load.
-    let paint = with(rgb(0.25, 0.32, 0.22), mat::PAINT);
+    let paint = with(rgb(0.25, 0.32, 0.22), mat::BODY);
     let black = with(rgb(0.08, 0.08, 0.09), mat::PAINT);
     let chrome = with(rgb(0.7, 0.7, 0.66), mat::METAL);
     m.cuboid(v(-0.06, 0.035, -0.2), v(0.06, 0.055, 0.19), black, black); // frame

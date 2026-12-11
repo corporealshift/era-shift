@@ -15,12 +15,12 @@
 //! work, and dress for the era.
 
 use crate::freeworld::draw_y;
-use crate::scene::Instance;
+use crate::scene::{self, Instance};
 use crate::Model;
 use crate::models::CAR_BODIES;
 use era_world::game::Game;
 use era_world::geom::*;
-use era_world::net::{End, Turn, Way};
+use era_world::net::{End, Link, Turn, Way};
 
 /// A segment's lanes, ready to drive: its curve, the stretch between the
 /// junctions at its ends, distance along it, and heights.
@@ -130,6 +130,29 @@ const HALF_CAR: f32 = 0.14;
 /// Walking pace, units a second (running looks go faster).
 const WALK_SPEED: f32 = 0.13;
 
+/// Cars' colours by era (`models::car_era`), with how common each was.
+const CAR_COLOURS: [&[([f32; 3], f32)]; 5] = [
+    // To 1925: mostly black.
+    &[([0.07, 0.07, 0.08], 6.0), ([0.15, 0.25, 0.18], 1.0), ([0.36, 0.11, 0.10], 1.0), ([0.14, 0.17, 0.30], 1.0), ([0.30, 0.22, 0.15], 1.0)],
+    // The thirties: black, maroon, green, navy; some tan, grey and cream.
+    &[([0.07, 0.07, 0.08], 3.0), ([0.38, 0.12, 0.12], 2.0), ([0.16, 0.27, 0.20], 2.0), ([0.14, 0.18, 0.32], 2.0), ([0.58, 0.50, 0.38], 1.0), ([0.36, 0.37, 0.38], 1.0), ([0.86, 0.82, 0.68], 0.6)],
+    // The fifties: turquoise, pink, yellow, mint, sky blue, red, cream.
+    &[([0.33, 0.70, 0.68], 2.0), ([0.90, 0.60, 0.64], 1.2), ([0.94, 0.86, 0.52], 1.2), ([0.62, 0.84, 0.68], 1.0), ([0.50, 0.68, 0.86], 1.6), ([0.74, 0.14, 0.13], 1.6), ([0.92, 0.89, 0.80], 1.0), ([0.08, 0.08, 0.09], 0.8), ([0.20, 0.30, 0.52], 0.8)],
+    // 1965-94: browns, harvest gold, avocado, burgundy, orange, navy,
+    // powder blue, white, beige, red, silver.
+    &[([0.44, 0.29, 0.17], 2.0), ([0.80, 0.62, 0.22], 1.6), ([0.46, 0.51, 0.24], 1.2), ([0.46, 0.11, 0.15], 1.6), ([0.86, 0.42, 0.14], 0.8), ([0.14, 0.18, 0.34], 1.0), ([0.56, 0.68, 0.80], 1.0), ([0.90, 0.89, 0.85], 1.6), ([0.78, 0.70, 0.56], 1.0), ([0.70, 0.12, 0.11], 1.0), ([0.66, 0.67, 0.70], 0.8), ([0.16, 0.30, 0.22], 0.6)],
+    // From 1995: silver, white, black and grey, some blue and red.
+    &[([0.72, 0.73, 0.76], 5.0), ([0.92, 0.92, 0.90], 4.0), ([0.07, 0.07, 0.08], 3.0), ([0.40, 0.41, 0.43], 2.0), ([0.13, 0.19, 0.34], 2.0), ([0.62, 0.09, 0.09], 2.0), ([0.15, 0.28, 0.20], 0.7), ([0.74, 0.68, 0.56], 0.7), ([0.42, 0.58, 0.74], 0.7)],
+];
+
+/// Lorries' colours by era (`models::truck_era`).
+const TRUCK_COLOURS: [&[([f32; 3], f32)]; 4] = [
+    &[([0.25, 0.32, 0.22], 3.0), ([0.36, 0.13, 0.11], 1.0), ([0.16, 0.20, 0.32], 1.0), ([0.32, 0.25, 0.17], 1.0)],
+    &[([0.58, 0.14, 0.12], 2.0), ([0.22, 0.36, 0.24], 2.0), ([0.18, 0.28, 0.50], 1.0), ([0.86, 0.48, 0.12], 1.0), ([0.30, 0.30, 0.32], 1.0)],
+    &[([0.88, 0.88, 0.85], 6.0), ([0.92, 0.76, 0.18], 1.0), ([0.70, 0.71, 0.72], 2.0), ([0.70, 0.14, 0.12], 1.0), ([0.20, 0.32, 0.58], 1.0)],
+    &[([0.92, 0.92, 0.92], 6.0), ([0.94, 0.80, 0.20], 1.0), ([0.72, 0.73, 0.75], 2.0), ([0.66, 0.12, 0.10], 1.0), ([0.18, 0.30, 0.56], 1.0)],
+];
+
 /// A vehicle whose time is past in `year`: a car or lorry older than any
 /// still about (built more than sixteen or twenty years ago), a steam
 /// engine once the diesels have taken over.
@@ -169,7 +192,56 @@ struct Vehicle {
     via: Option<(usize, usize)>,
     /// Seconds waiting to go into a junction.
     wait: f32,
+    /// How fast it is going, as a share of its top speed: motor vehicles
+    /// and carts slow for junctions and for the one ahead, and pull away
+    /// again.
+    vel: f32,
+    /// Slowing, or stopped in traffic: the brake lights are on.
+    brake: bool,
+    /// The way it will take at the next junction, chosen as it comes up
+    /// to it (so it can signal the turn), and its signal through one.
+    next: Option<Link>,
+    signal: u8,
+    /// Its own paint, if any; when its signals blink (0..16).
+    paint: Option<[f32; 3]>,
+    blink: u8,
+    /// Seconds to its next puff of smoke or steam; whether it moved this
+    /// frame.
+    puff: f32,
+    moving: bool,
 }
+
+impl Vehicle {
+    fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false }
+    }
+
+    /// Cars, lorries and carts: they ease in and out of their speed.
+    fn eases(&self) -> bool {
+        matches!(self.kind, Kind::Car(_) | Kind::Truck(_) | Kind::Wagon)
+    }
+}
+
+/// A puff of smoke or steam left behind a vehicle: where it is, how old
+/// (seconds) and how long it lasts, its size growing from one scale to
+/// another, its grey and how thick it starts, and how fast it rises.
+#[derive(Clone, Copy, Debug)]
+struct Puff {
+    at: [f32; 3],
+    age: f32,
+    life: f32,
+    size: (f32, f32),
+    grey: f32,
+    alpha: f32,
+    rise: f32,
+}
+
+/// How a vehicle puffs: seconds between puffs, grey (0: a steam engine's
+/// mix), thickness, size from and to, life and rise.
+type PuffKind = (f32, f32, f32, (f32, f32), f32, f32);
+
+/// At most this many puffs about at once.
+const MAX_PUFFS: usize = 600;
 
 /// The traffic on the free world's network.
 #[derive(Default)]
@@ -177,6 +249,7 @@ pub struct FreeTraffic {
     key: u64,
     tracks: Vec<Track>,
     vehicles: Vec<Vehicle>,
+    puffs: Vec<Puff>,
     seed: u64,
 }
 
@@ -220,7 +293,7 @@ impl FreeTraffic {
             let fwd = self.rand() < 0.5;
             // Not on top of another.
             if !self.vehicles.iter().any(|v| v.kind == Kind::Tram && v.seg == seg && (v.s - s).abs() < 1.5) {
-                self.vehicles.push(Vehicle { kind: Kind::Tram, seg, fwd, lane: TRAM_LANE, s, speed: 0.9, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0 });
+                self.vehicles.push(Vehicle::new(Kind::Tram, seg, fwd, TRAM_LANE, s, 0.9));
             }
         } else if trams > want_trams
             && let Some(k) = self.vehicles.iter().position(|v| v.kind == Kind::Tram)
@@ -268,7 +341,11 @@ impl FreeTraffic {
                 };
                 let s = self.rand() * self.tracks[seg].len();
                 let speed = 0.75 + 0.5 * self.rand();
-                self.vehicles.push(Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0 });
+                let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
+                v.paint = self.paint_for(kind);
+                v.blink = (self.rand() * 16.0) as u8 % 16;
+                v.puff = self.rand();
+                self.vehicles.push(v);
             }
         } else if cars > want_cars + 2 {
             if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram | Kind::Walker(_))) {
@@ -280,33 +357,72 @@ impl FreeTraffic {
             self.vehicles.swap_remove(k);
         }
         self.advance(g, dt);
+        self.exhaust(dt);
     }
 
     /// Move everything on by dt seconds, keeping gaps and giving way.
     fn advance(&mut self, g: &Game, dt: f32) {
-        // Keep a gap: a vehicle with another just ahead in its lane waits.
-        let held: Vec<bool> = (0..self.vehicles.len())
+        // Keep a gap: room to the one just ahead in the same lane, past
+        // the gap it needs (a vehicle with none waits).
+        let room: Vec<f32> = (0..self.vehicles.len())
             .map(|k| {
                 let v = &self.vehicles[k];
-                !matches!(v.kind, Kind::Walker(_))
-                    && v.turning.is_none()
-                    && self.vehicles.iter().enumerate().any(|(j, o)| {
+                if matches!(v.kind, Kind::Walker(_)) || v.turning.is_some() {
+                    return f32::INFINITY;
+                }
+                self.vehicles
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, o)| j != k && o.turning.is_none() && o.seg == v.seg && o.fwd == v.fwd && o.lane == v.lane && o.s > v.s)
+                    .map(|(_, o)| {
                         let gap = match (v.kind, o.kind) {
                             (Kind::Train(_), _) | (_, Kind::Train(_)) => 2.6,
                             (Kind::Tram, Kind::Tram) => 1.5,
                             _ => 0.42,
                         };
-                        j != k && o.turning.is_none() && o.seg == v.seg && o.fwd == v.fwd && o.lane == v.lane && o.s > v.s && o.s - v.s < gap
+                        o.s - v.s - gap
                     })
+                    .fold(f32::INFINITY, f32::min)
             })
             .collect();
         let gated = self.give_way(g);
         for k in 0..self.vehicles.len() {
-            if gated[k] {
-                self.vehicles[k].wait += dt;
-            } else if !held[k] {
-                self.step(g, k, dt);
+            let v = &mut self.vehicles[k];
+            v.moving = false;
+            if gated[k] || room[k] <= 0.0 {
+                if gated[k] {
+                    v.wait += dt;
+                }
+                // Stopped: the brakes held on.
+                v.vel = 0.0;
+                v.brake = true;
+                continue;
             }
+            // One let through the junction keeps counting its wait until
+            // it is in, so it stays first in line while it pulls away.
+            if v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08 {
+                v.wait += dt;
+            }
+            if v.eases() {
+                // Slow for the one ahead, for the junction coming (more
+                // for a turn), and through a turn; then pull away.
+                let mut want = (room[k] / 0.35).clamp(0.0, 1.0);
+                let turning = |t: Turn| matches!(t, Turn::Left | Turn::Right);
+                match &v.turning {
+                    Some(_) => want = want.min(if v.signal != 0 { 0.75 } else { 1.0 }),
+                    None => {
+                        let left = self.tracks[v.seg].len() - v.s;
+                        if left < 0.4 {
+                            let slow = if v.next.is_some_and(|l| turning(l.turn)) { 0.6 } else { 0.9 };
+                            want = want.min(slow + (1.0 - slow) * left / 0.4);
+                        }
+                    }
+                }
+                let was = v.vel;
+                v.vel = if want < v.vel { (v.vel - 3.0 * dt).max(want) } else { (v.vel + 1.8 * dt).min(want) };
+                v.brake = v.vel < was - 1e-5 || v.vel < 0.02;
+            }
+            self.step(g, k, dt);
         }
     }
 
@@ -425,7 +541,9 @@ impl FreeTraffic {
         let speed = 0.78 + 0.42 * self.rand();
         let phase = self.rand();
         let life = 12.0 + 20.0 * self.rand();
-        self.vehicles.push(Vehicle { kind: Kind::Walker(look), seg, fwd, lane, s: s.clamp(0.0, len), speed, turning: None, phase, life, via: None, wait: 0.0 });
+        let mut v = Vehicle::new(Kind::Walker(look), seg, fwd, lane, s.clamp(0.0, len), speed);
+        (v.phase, v.life) = (phase, life);
+        self.vehicles.push(v);
     }
 
     /// A car for the roads in `year`: most a few years old, some up to
@@ -435,6 +553,102 @@ impl FreeTraffic {
         let built = year - (self.rand() * self.rand() * 17.0) as i32;
         let body = (self.rand() * CAR_BODIES as f32) as u8 % CAR_BODIES;
         crate::models::car_era(built) * CAR_BODIES + body
+    }
+
+    /// A car's or lorry's own paint: its era's colours, as often as they
+    /// were seen (black early, the fifties' pastels, the seventies'
+    /// browns and golds, silver and white later), a little lighter or
+    /// darker one to the next.
+    fn paint_for(&mut self, kind: Kind) -> Option<[f32; 3]> {
+        let list: &[([f32; 3], f32)] = match kind {
+            Kind::Car(m) => CAR_COLOURS[(m / CAR_BODIES) as usize % CAR_COLOURS.len()],
+            Kind::Truck(e) => TRUCK_COLOURS[e as usize % TRUCK_COLOURS.len()],
+            _ => return None,
+        };
+        let total: f32 = list.iter().map(|c| c.1).sum();
+        let mut r = self.rand() * total;
+        let mut pick = list[0].0;
+        for &(c, w) in list {
+            pick = c;
+            r -= w;
+            if r <= 0.0 {
+                break;
+            }
+        }
+        let k = 0.92 + 0.14 * self.rand();
+        Some([(pick[0] * k).min(1.0), (pick[1] * k).min(1.0), (pick[2] * k).min(1.0)])
+    }
+
+    /// Where a vehicle is drawn: point, heading, height, and how steeply
+    /// it climbs.
+    fn place(&self, v: &Vehicle) -> (P, P, f32, f32) {
+        match &v.turning {
+            Some((c, len, s, y0, y1)) => {
+                let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
+                (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t, (y1 - y0) / len.max(0.05))
+            }
+            None => {
+                let (p, d, y) = self.tracks[v.seg].pose(v.fwd, v.lane, v.s);
+                (p, d, y, self.tracks[v.seg].climb(v.fwd, v.s))
+            }
+        }
+    }
+
+    /// Smoke and steam: a steam engine puffs from its stack as it runs
+    /// (a wisp now and then standing), a diesel a little as it goes, the
+    /// old lorries and motorcars from their tailpipes (most as they pull
+    /// away), the later lorries from their stacks pulling away. The puffs
+    /// stay where they were let go, rising, spreading and drifting east
+    /// on the wind as they thin out.
+    fn exhaust(&mut self, dt: f32) {
+        for p in self.puffs.iter_mut() {
+            p.age += dt;
+            p.at[0] += 0.1 * dt;
+            p.at[1] += p.rise * dt;
+            p.at[2] += 0.03 * dt;
+        }
+        self.puffs.retain(|p| p.age < p.life);
+        for k in 0..self.vehicles.len() {
+            let v = &self.vehicles[k];
+            let model = match v.kind {
+                Kind::Train(e) => Model::Locomotive(e),
+                Kind::Truck(e) => Model::Truck(e),
+                Kind::Car(m) => Model::Car(m),
+                _ => continue,
+            };
+            let Some(local) = crate::models::exhaust(model) else { continue };
+            let pulling = v.moving && v.eases() && !v.brake && v.vel < 0.75;
+            // (seconds to the next, grey, thickness, size from and to,
+            // life, rise), or none now.
+            let what: Option<PuffKind> = match model {
+                Model::Locomotive(0) if v.moving => Some((0.09, 0.0, 0.8, (0.7, 2.6), 2.4, 0.3)),
+                Model::Locomotive(0) => Some((0.7, 0.92, 0.5, (0.4, 1.4), 2.0, 0.22)),
+                Model::Locomotive(_) if v.moving => Some((0.3, 0.3, 0.45, (0.4, 1.4), 1.4, 0.25)),
+                Model::Truck(0 | 1) if pulling => Some((0.22, 0.42, 0.6, (0.3, 1.0), 1.1, 0.1)),
+                Model::Truck(0 | 1) if v.moving => Some((0.75, 0.6, 0.4, (0.25, 0.8), 1.0, 0.08)),
+                Model::Truck(_) if pulling => Some((0.28, 0.25, 0.55, (0.3, 1.1), 1.2, 0.25)),
+                Model::Car(_) if pulling => Some((0.35, 0.62, 0.45, (0.2, 0.7), 0.9, 0.08)),
+                Model::Car(_) if v.moving => Some((2.2, 0.68, 0.3, (0.2, 0.6), 0.8, 0.06)),
+                _ => None,
+            };
+            let Some((every, grey, alpha, size, life, rise)) = what else { continue };
+            self.vehicles[k].puff -= dt;
+            if self.vehicles[k].puff > 0.0 {
+                continue;
+            }
+            let jitter = 0.7 + 0.6 * self.rand();
+            self.vehicles[k].puff = every * jitter;
+            if self.puffs.len() >= MAX_PUFFS {
+                continue;
+            }
+            let v = &self.vehicles[k];
+            let (p, d, y, _) = self.place(v);
+            // The model's +x is the vehicle's left: (d.z, -d.x) on the map.
+            let at = [p[0] + d[0] * local[2] + d[1] * local[0], y + 0.006 + local[1], p[1] + d[1] * local[2] - d[0] * local[0]];
+            // A steam engine's puffs: white steam, every third coal smoke.
+            let grey = if grey == 0.0 { if self.rand() < 0.33 { 0.38 + 0.12 * self.rand() } else { 0.86 + 0.08 * self.rand() } } else { grey };
+            self.puffs.push(Puff { at, age: 0.0, life: life * jitter, size, grey, alpha, rise });
+        }
     }
 
     fn rebuild(&mut self, g: &Game) {
@@ -466,6 +680,8 @@ impl FreeTraffic {
         for v in self.vehicles.iter_mut() {
             v.turning = None;
             v.via = None;
+            v.next = None;
+            v.signal = 0;
             if v.kind != Kind::Tram && !matches!(v.kind, Kind::Walker(_)) {
                 v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
             }
@@ -473,9 +689,32 @@ impl FreeTraffic {
         }
     }
 
+    /// The ways on from where a vehicle's stretch ends that it may take:
+    /// a streetcar keeps to its line, people to the walkable ways.
+    fn ways_on(&self, g: &Game, v: &Vehicle) -> Vec<Link> {
+        let mut links = g.net.links_from(End { seg: v.seg, at_a: !v.fwd });
+        if v.kind == Kind::Tram {
+            links.retain(|l| self.tracks[l.to.seg].tram);
+        }
+        if matches!(v.kind, Kind::Walker(_)) {
+            links.retain(|l| walkable(self.tracks[l.to.seg].way) && self.tracks[l.to.seg].len() > 0.05);
+        }
+        links
+    }
+
     fn step(&mut self, g: &Game, k: usize, dt: f32) {
         let r = self.rand();
-        let v = &mut self.vehicles[k];
+        // Coming up to a junction: choose the way on now, so the turn can
+        // be signalled.
+        let v = &self.vehicles[k];
+        if v.eases() && v.next.is_none() && v.turning.is_none() && self.tracks[v.seg].len() - v.s < 0.7 {
+            let links = self.ways_on(g, v);
+            if !links.is_empty() {
+                let pick = links[(self.rand() * links.len() as f32) as usize % links.len()];
+                self.vehicles[k].next = Some(pick);
+            }
+        }
+        let v = &self.vehicles[k];
         let tr = &self.tracks[v.seg];
         let top = match v.kind {
             Kind::Walker(look) => WALK_SPEED * if crate::models::ped_runs(look) { 1.8 } else { 1.0 },
@@ -483,7 +722,12 @@ impl FreeTraffic {
             Kind::Tram => tr.way.speed() * 0.6 * 0.7,
             _ => tr.way.speed() * 0.7,
         };
-        let go = top * v.speed * dt;
+        let go = top * v.speed * dt * if v.eases() { v.vel } else { 1.0 };
+        // The ways on, if it reaches the end of its stretch this time.
+        let links = if v.turning.is_none() && v.s + go >= tr.len() { self.ways_on(g, v) } else { Vec::new() };
+        let v = &mut self.vehicles[k];
+        let tr = &self.tracks[v.seg];
+        v.moving = go > 0.0;
         if let Kind::Walker(look) = v.kind {
             v.phase += go / crate::models::ped_cycle(look);
         }
@@ -493,6 +737,7 @@ impl FreeTraffic {
                 v.turning = None;
                 v.via = None;
                 v.s = 0.0;
+                v.signal = 0;
             }
             return;
         }
@@ -502,38 +747,31 @@ impl FreeTraffic {
         }
         // At the end of the stretch: on through the junction.
         let from = End { seg: v.seg, at_a: !v.fwd };
-        let mut links = g.net.links_from(from);
-        if v.kind == Kind::Tram {
-            // Along the line, or back the way it came at the end of it.
-            links.retain(|l| self.tracks[l.to.seg].tram);
-            if links.is_empty() {
-                v.fwd = !v.fwd;
-                v.s = 0.0;
-                return;
-            }
-        }
-        if matches!(v.kind, Kind::Walker(_)) {
-            // On along the walkable ways; at a dead end, turn round on the
-            // same sidewalk (the same side of the street the other way).
-            links.retain(|l| walkable(self.tracks[l.to.seg].way) && self.tracks[l.to.seg].len() > 0.05);
-            if links.is_empty() {
-                v.fwd = !v.fwd;
-                v.lane = if v.lane == WALK_LANE { WALK_LANE_LEFT } else { WALK_LANE };
-                v.s = 0.0;
-                return;
-            }
-        }
+        let next = v.next.take();
         if links.is_empty() {
-            // A dead end: turn round (a train waits at the end of the line).
-            if matches!(v.kind, Kind::Train(_)) {
-                v.s = tr.len();
-            } else {
-                v.fwd = !v.fwd;
-                v.s = 0.0;
+            match v.kind {
+                // A train waits at the end of the line.
+                Kind::Train(_) => {
+                    v.s = tr.len();
+                    v.moving = false;
+                }
+                // People turn round on the same sidewalk (the same side of
+                // the street the other way).
+                Kind::Walker(_) => {
+                    v.fwd = !v.fwd;
+                    v.lane = if v.lane == WALK_LANE { WALK_LANE_LEFT } else { WALK_LANE };
+                    v.s = 0.0;
+                }
+                // The rest turn round (a streetcar at the end of its line).
+                _ => {
+                    v.fwd = !v.fwd;
+                    v.s = 0.0;
+                }
             }
             return;
         }
-        let pick = links[(r * links.len() as f32) as usize % links.len()];
+        // The way it chose coming up, if it's still there.
+        let pick = next.filter(|l| links.contains(l)).unwrap_or(links[(r * links.len() as f32) as usize % links.len()]);
         let (p0, d0, y0) = tr.pose(v.fwd, v.lane, tr.len());
         let to = pick.to;
         let nfwd = to.at_a;
@@ -553,6 +791,11 @@ impl FreeTraffic {
         let len = length(&curve);
         v.via = Some((g.net.node_of(from), v.seg));
         v.wait = 0.0;
+        v.signal = match pick.turn {
+            Turn::Left => scene::LEFT,
+            Turn::Right => scene::RIGHT,
+            _ => 0,
+        };
         v.seg = to.seg;
         v.fwd = nfwd;
         v.lane = lane;
@@ -560,20 +803,19 @@ impl FreeTraffic {
         v.turning = Some((curve, len, 0.0, y0, y1));
     }
 
+    /// Where the first train's engine is, if one is running (to follow it
+    /// with the camera).
+    pub fn train_at(&self) -> Option<[f32; 3]> {
+        let v = self.vehicles.iter().find(|v| matches!(v.kind, Kind::Train(_)))?;
+        let (p, _, y, _) = self.place(v);
+        Some([p[0], y, p[1]])
+    }
+
     /// Where every vehicle is, to draw.
     pub fn instances(&self) -> Vec<Instance> {
         let mut out = Vec::new();
         for v in &self.vehicles {
-            let (p, d, y, climb) = match &v.turning {
-                Some((c, len, s, y0, y1)) => {
-                    let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
-                    (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t, (y1 - y0) / len.max(0.05))
-                }
-                None => {
-                    let (p, d, y) = self.tracks[v.seg].pose(v.fwd, v.lane, v.s);
-                    (p, d, y, self.tracks[v.seg].climb(v.fwd, v.s))
-                }
-            };
+            let (p, d, y, climb) = self.place(v);
             let model = match v.kind {
                 Kind::Walker(look) => {
                     let f = (v.phase.fract() * crate::models::PED_FRAMES as f32) as u8 % crate::models::PED_FRAMES;
@@ -595,6 +837,22 @@ impl FreeTraffic {
             if !matches!(v.kind, Kind::Walker(_)) {
                 inst.pitch = climb.atan();
             }
+            if v.eases() {
+                // Its paint, brake lights, and the signal for the turn it is
+                // making or coming up to.
+                inst.paint = v.paint;
+                let signal = if v.turning.is_some() {
+                    v.signal
+                } else {
+                    match v.next.map(|l| l.turn) {
+                        Some(Turn::Left) => scene::LEFT,
+                        Some(Turn::Right) => scene::RIGHT,
+                        _ => 0,
+                    }
+                };
+                let brake = if v.brake { scene::BRAKE } else { 0 };
+                inst.lamps = brake | signal | ((v.blink % 16) * scene::BLINK_STEP);
+            }
             out.push(inst);
             if matches!(v.kind, Kind::Train(_)) {
                 // Cars behind, back along the line.
@@ -609,6 +867,14 @@ impl FreeTraffic {
                     out.push(car);
                 }
             }
+        }
+        for p in &self.puffs {
+            let t = p.age / p.life;
+            let mut i = Instance::new(Model::Smoke, p.at, 0.0);
+            let sz = p.size.0 + (p.size.1 - p.size.0) * t.sqrt();
+            i.scale = [sz; 3];
+            i.tint = [p.grey, p.grey, p.grey, p.alpha * (1.0 - t).powf(1.3) * (p.age * 10.0).min(1.0)];
+            out.push(i);
         }
         out
     }
@@ -658,7 +924,7 @@ mod tests {
         for k in 0..30 {
             let seg = k % t.tracks.len();
             let s = t.rand() * t.tracks[seg].len();
-            t.vehicles.push(Vehicle { kind: Kind::Car(0), seg, fwd: k % 2 == 0, lane: 0, s, speed: 1.0, turning: None, phase: 0.0, life: f32::INFINITY, via: None, wait: 0.0 });
+            t.vehicles.push(Vehicle::new(Kind::Car(0), seg, k % 2 == 0, 0, s, 1.0));
         }
         let mut longest = 0.0f32;
         let mut turns = 0;

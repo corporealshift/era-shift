@@ -15,6 +15,14 @@ varying flat float base_y;
 /// A building's wear (`freetown::wear_look`): 0 as built, 1 shabby, 2 run
 /// down, 3 empty and boarded up, 4 spruced up.
 varying flat float look;
+/// A vehicle's own paint (red below 0: none), and its lamps (see
+/// `Instance::lamps`): brake, left and right signals, when they blink.
+varying flat vec3 paint;
+varying flat float brake;
+varying flat float blink_side;
+varying flat float blink_at;
+/// Which side of the vehicle a point is on (+ its left, - its right).
+varying float side;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
@@ -98,6 +106,8 @@ const float FOAM = 31.0;
 const float NEON = 32.0;
 const float BACKLIT = 33.0;
 const float TAIL = 34.0;
+const float BODY = 35.0;
+const float SIGNAL = 36.0;
 
 void vertex() {
 	// Standing on the ground (INSTANCE_CUSTOM: the ground's rise along x
@@ -108,6 +118,21 @@ void vertex() {
 	// A paved lot (reach past 1500) is draped over the ground itself, each
 	// point at the ground's height under it, so no slope or hump buries it.
 	float reach = INSTANCE_CUSTOM.w;
+	// A vehicle carries its paint and lamps instead (a negative reach).
+	paint = vec3(-1.0);
+	brake = 0.0;
+	blink_side = 0.0;
+	blink_at = 0.0;
+	side = VERTEX.x;
+	if (reach < 0.0) {
+		float f = floor(-reach - 1.0 + 0.5);
+		float bits = mod(f, 8.0);
+		paint = INSTANCE_CUSTOM.rgb;
+		brake = mod(bits, 2.0);
+		blink_side = mod(floor(bits / 2.0), 2.0) - floor(bits / 4.0);
+		blink_at = floor(f / 8.0) / 16.0;
+		reach = 0.0;
+	}
 	// A building's reach carries its wear look in steps of 10.
 	look = 0.0;
 	if (reach < 100.0) {
@@ -128,6 +153,12 @@ void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+	if (code == BODY) {
+		code = PAINT;
+		if (paint.r >= 0.0) {
+			COLOR.rgb = paint;
+		}
+	}
 	// Per-pane seed from the mesh, mixed with where this instance stands.
 	vec2 o = MODEL_MATRIX[3].xz;
 	float inst = fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
@@ -482,8 +513,15 @@ void fragment() {
 		emit = lamp_tint * lamp_tint * lamps * 4.0;
 		rough = 0.3;
 	} else if (code == TAIL) {
-		// A tail lamp: red glass by day, lit after dark.
-		emit = c * lamps * 3.0;
+		// A tail lamp: red glass by day, lit after dark, bright when the
+		// brakes are on.
+		emit = c * (lamps * 3.0 + brake * (2.0 + 2.0 * lamps));
+		rough = 0.3;
+	} else if (code == SIGNAL) {
+		// Amber, blinking on the side the vehicle is turning to.
+		float on = (blink_side * side > 0.0) ? step(0.5, fract(TIME * 1.5 + blink_at)) : 0.0;
+		c = mix(c * 0.55, vec3(1.0, 0.62, 0.12), on);
+		emit = vec3(1.0, 0.42, 0.04) * on * (1.4 + 1.6 * lamps);
 		rough = 0.3;
 	} else if (code == NEON) {
 		// Gas in a tube: its own colour, a little lit by day, vivid at night.

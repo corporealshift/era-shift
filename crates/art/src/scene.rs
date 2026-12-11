@@ -20,7 +20,20 @@ pub struct Instance {
     /// a road that climbs (Kyle: "cars don't change based on the slope,
     /// so they look weird on a hill"). Zero: level.
     pub pitch: f32,
+    /// A vehicle's own body colour (its `mat::BODY` parts), where the
+    /// traffic gives it one.
+    pub paint: Option<[f32; 3]>,
+    /// A vehicle's lamps: `BRAKE`, and `LEFT` or `RIGHT` for the turn
+    /// signals, with when they blink (0..16) in the bits above
+    /// (`BLINK_STEP` each).
+    pub lamps: u8,
 }
+
+/// `Instance::lamps`: the brake lights on, a turn signal blinking.
+pub const BRAKE: u8 = 1;
+pub const LEFT: u8 = 2;
+pub const RIGHT: u8 = 4;
+pub const BLINK_STEP: u8 = 8;
 
 impl Instance {
     pub fn new(model: Model, pos: V3, yaw: f32) -> Self {
@@ -32,7 +45,21 @@ impl Instance {
             tint: [1.0; 4],
             ground: [0.0; 4],
             pitch: 0.0,
+            paint: None,
+            lamps: 0,
         }
+    }
+
+    /// What goes to the surface shader with each instance: the ground
+    /// under it (`ground`), or for a vehicle with a paint or lamps of its
+    /// own, its paint (red below 0: the model's) and, negative, 1 more
+    /// than its lamps.
+    pub fn custom(&self) -> [f32; 4] {
+        if self.paint.is_none() && self.lamps == 0 {
+            return self.ground;
+        }
+        let p = self.paint.unwrap_or([-1.0; 3]);
+        [p[0], p[1], p[2], -1.0 - self.lamps as f32]
     }
 }
 

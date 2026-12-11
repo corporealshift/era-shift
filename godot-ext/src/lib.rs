@@ -990,6 +990,11 @@ impl INode3D for EraCity {
         self.step(dt);
         if let Some(g) = &self.free {
             self.free_traffic.update(g, dt);
+            // --follow-train: keep the first train in view (screenshots).
+            static FOLLOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-train"));
+            if *FOLLOW && let Some(p) = self.free_traffic.train_at() {
+                self.target = Vector3::new(p[0], p[1], p[2]);
+            }
         }
         self.update_hover();
         self.daylight(dt);
@@ -2528,10 +2533,19 @@ impl EraCity {
             }
         }
         town.extend(era_art::freetown::services(game));
-        for &(m, at, yaw) in &self.gallery {
+        // --gallery-lamps N: the gallery's vehicles with those lamps on
+        // (`Instance::lamps`), each blinking at its own time.
+        static LAMPS: std::sync::LazyLock<Option<u8>> = std::sync::LazyLock::new(|| {
+            let a: Vec<String> = std::env::args().collect();
+            a.iter().position(|x| x == "--gallery-lamps").and_then(|i| a.get(i + 1)).and_then(|n| n.parse().ok())
+        });
+        for (i, &(m, at, yaw)) in self.gallery.iter().enumerate() {
             let mut inst = era_art::Instance::new(m, [at[0], 0.0, at[1]], yaw);
             let foot = [[at[0] - 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] + 0.5], [at[0] - 0.5, at[1] + 0.5]];
             era_art::freetown::stand(&mut inst, game, &foot);
+            if let Some(n) = *LAMPS {
+                inst.lamps = (n & 7) | ((i as u8 * 5) % 16) * era_art::scene::BLINK_STEP;
+            }
             town.push(inst);
         }
         town.extend(era_art::freetown::plant_motion(game, self.clock));
@@ -2561,7 +2575,7 @@ impl EraCity {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;
-            let (t, gd) = (inst.tint, inst.ground);
+            let (t, gd) = (inst.tint, inst.custom());
             // Its axes in the world: sideways, up and forward (the nose
             // raised by its pitch).
             let (sp, cp) = inst.pitch.sin_cos();

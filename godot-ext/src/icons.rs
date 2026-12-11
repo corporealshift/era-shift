@@ -188,8 +188,9 @@ pub const DRIVE_IN: usize = 45;
 pub const STADIUM: usize = 46;
 pub const LIGHTHOUSE: usize = 47;
 pub const HISTORIC: usize = 48;
+pub const LEVEL: usize = 49;
 #[cfg(test)]
-pub const COUNT: usize = 49;
+pub const COUNT: usize = 50;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -676,6 +677,15 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
                 c.poly(&[(x - 0.07, 0.18), (x, 0.11), (x + 0.07, 0.18)], ink);
             }
             c.rect(0.04, 0.86, 0.96, 0.94, ink);
+        }
+        LEVEL => {
+            // A hillside with a flat shelf cut into it (the earth taken
+            // away faint above it), a spirit level on the shelf.
+            c.poly(&[(0.32, 0.62), (0.7, 0.42), (0.7, 0.62)], soft);
+            c.poly(&[(0.04, 0.94), (0.04, 0.78), (0.32, 0.62), (0.7, 0.62), (0.96, 0.28), (0.96, 0.94)], ink);
+            c.rect(0.34, 0.5, 0.66, 0.6, accent);
+            c.rect(0.44, 0.525, 0.56, 0.575, CLEAR);
+            c.circle(0.5, 0.55, 0.022, ink);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

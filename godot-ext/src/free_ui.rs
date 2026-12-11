@@ -20,6 +20,7 @@ pub(crate) enum FreeAct {
     Land,
     Pave,
     Widen,
+    Level,
     Dozer,
 }
 
@@ -99,6 +100,11 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 one("W Widen", FreeAct::Widen, "Widen (W) a road: a lane to a street, a street to an avenue, an avenue to a boulevard"),
                 one("J Pave", FreeAct::Pave, "Pave (J) a street to the era's surface"),
                 one("K Land", FreeAct::Land, "Buy land (K): a whole square next to the town's own"),
+                one(
+                    "= Level",
+                    FreeAct::Level,
+                    "Level (=) the ground: drag over it to flatten it to the height where the drag starts, on the town's own land. Not under buildings, services or ways, nor in the water. The earth moved is paid for, dearer in later eras",
+                ),
             ],
         ),
         ("Clear", vec![one("X Bulldoze", FreeAct::Dozer, "Bulldoze (X), on the town's own land")]),
@@ -190,6 +196,7 @@ fn icon_of(act: FreeAct) -> usize {
         FreeAct::Land => LAND,
         FreeAct::Pave => PAVE,
         FreeAct::Widen => WIDEN,
+        FreeAct::Level => LEVEL,
         FreeAct::Dozer => BULLDOZE,
     }
 }
@@ -322,7 +329,7 @@ impl EraCity {
             self.free_line
         } else if self.free_parking {
             Some(FreeAct::Parking)
-        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::Pave | FreeAct::Widen)) {
+        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level)) {
             self.free_line
         } else if let Some(s) = self.free_service {
             Some(FreeAct::Service(s))
@@ -350,6 +357,7 @@ impl EraCity {
             Some(FreeAct::Land) => return "buying land".into(),
             Some(FreeAct::Pave) => return "paving".into(),
             Some(FreeAct::Widen) => return "widening".into(),
+            Some(FreeAct::Level) => return "levelling".into(),
             _ => {}
         }
         if self.free_parking {
@@ -497,7 +505,7 @@ impl EraCity {
             let act = self.free_buttons[pressed.unwrap()].1;
             self.free_dozer = act == FreeAct::Dozer;
             self.free_tram = act == FreeAct::Tram;
-            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::Pave | FreeAct::Widen).then_some(act);
+            self.free_line = matches!(act, FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level).then_some(act);
             self.free_parking = act == FreeAct::Parking;
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };

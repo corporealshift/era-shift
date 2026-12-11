@@ -28,7 +28,9 @@ LINES AND LAND                               Enter / Backspace: accept / decline
 T Streetcar  Y Sewer  L Levee
 K Buy land (a whole square)                  Shift+K: day and night (or always day)
 J Pave a street  W Widen a road              Shift+W: weather (or always fair)
-X Bulldoze (the town's own land only)        Esc: menu    F2: this sheet";
+= Level the ground: drag from the height     Esc: menu    F2: this sheet
+  to keep (the town's own land only)
+X Bulldoze (the town's own land only)";
 
 impl EraCity {
     pub(crate) fn build_menu_ui(&mut self, root: &mut Gd<Control>) {

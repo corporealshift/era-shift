@@ -987,6 +987,8 @@ pub fn key(g: &Game) -> u64 {
     // Services: building one can grade the ground (an airport's field, a
     // fairground's pad and its retaining wall), so the ground and ways
     // are looked at again.
+    // The ground reshaped (levelled, or that undone).
+    mixk(g.map.ground.edits.0 as u64);
     mixk(g.services.len() as u64);
     for s in &g.services {
         mixk(s.kind as u64 ^ ((s.corners[0][0].to_bits() as u64) << 16) ^ ((s.corners[0][1].to_bits() as u64) << 40));

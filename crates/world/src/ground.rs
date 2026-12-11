@@ -87,6 +87,22 @@ pub struct Ground {
     /// The ground as drawn (see `Look`).
     #[serde(skip)]
     pub look: Look,
+    /// How many times the player has reshaped it (see `Edits`).
+    #[serde(skip)]
+    pub edits: Edits,
+}
+
+/// A count of the player's reshapings of the ground (the levelling tool,
+/// and undoing it), so the front end knows to draw the ground again when
+/// nothing else about the town has changed. Not saved, and no part of
+/// what makes two grounds the same.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Edits(pub u32);
+
+impl PartialEq for Edits {
+    fn eq(&self, _: &Edits) -> bool {
+        true
+    }
 }
 
 /// The ground as it's drawn, where that differs from `Ground::height`
@@ -107,7 +123,7 @@ impl PartialEq for Look {
 
 impl Ground {
     pub fn flat(size: P) -> Ground {
-        Ground { size, height: Field::new(size, STEP, 0.0), woods: Field::new(size, 1.0, 0.0), look: Look::default() }
+        Ground { size, height: Field::new(size, STEP, 0.0), woods: Field::new(size, 1.0, 0.0), look: Look::default(), edits: Edits::default() }
     }
 
     pub fn height(&self, p: P) -> f32 {

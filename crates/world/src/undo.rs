@@ -137,7 +137,7 @@ impl Game {
         let woods = diff(&m.woods, &self.map.ground.woods.v);
         let height = diff(&m.height, &self.map.ground.height.v);
         let cost = m.money - self.money;
-        let nothing = net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && cost == 0.0;
+        let nothing = net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && height.is_empty() && cost == 0.0;
         (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, levees, woods, height })
     }
 
@@ -181,6 +181,9 @@ impl Game {
             if let Some(w) = self.map.ground.woods.v.get_mut(i) {
                 *w = v;
             }
+        }
+        if !step.height.is_empty() {
+            self.map.ground.edits.0 += 1;
         }
         for (i, v) in step.height {
             if let Some(h) = self.map.ground.height.v.get_mut(i) {

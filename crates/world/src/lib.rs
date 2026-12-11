@@ -2,6 +2,7 @@
 //! spline networks and polygon plots. Nothing here is a tile.
 
 pub mod era;
+pub mod earth;
 pub mod game;
 pub mod geom;
 pub mod ground;

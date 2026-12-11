@@ -93,6 +93,19 @@ fn v3(p: [f32; 3]) -> Vector3 {
 
 /// Convert an art mesh into a Godot ArrayMesh. Godot treats clockwise
 /// triangles as front faces, so the winding is reversed.
+/// A levelling drag under way: the height it flattens to, the points
+/// it has levelled around, what it has cost so far, and whether it ran
+/// out of money.
+struct LevelDrag {
+    y: f32,
+    pts: Vec<[f32; 2]>,
+    spent: f64,
+    broke: bool,
+}
+
+/// How far apart a levelling drag's steps are.
+const LEVEL_STEP: f32 = 0.2;
+
 /// A key for the free world's ground as drawn: its heights (as drawn)
 /// and woods.
 fn ground_key(map: &era_world::Map) -> u64 {
@@ -605,6 +618,8 @@ pub struct EraCity {
     /// The historic district's tool paints plots in (or, begun on a
     /// painted plot, out) for the rest of a drag.
     free_hist_on: bool,
+    /// A levelling drag under way (see `LevelDrag`).
+    free_level: Option<LevelDrag>,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
     /// The kind of power plant the Power tool builds (None: the era's
@@ -777,6 +792,7 @@ impl INode3D for EraCity {
             free_zone: None,
             free_painting: false,
             free_hist_on: true,
+            free_level: None,
             free_service: None,
             free_plant: None,
             free_bar: None,
@@ -876,10 +892,41 @@ impl INode3D for EraCity {
                 "P" => Some(Key::P),
                 "B" => Some(Key::B),
                 "E" => Some(Key::E),
+                "=" => Some(Key::EQUAL),
                 _ => None,
             };
             if let Some(key) = key {
                 self.push_key(key);
+            }
+        }
+        // --level x0,z0,x1,z1[,x2,z2...][,open]: a levelling drag along
+        // those points, done (or, with an odd number left over, still
+        // under way: its plate shows) at the start, for screenshots.
+        if let Some(v) = arg("--level") {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if n.len() >= 4
+                && let Some(g) = self.free.as_mut()
+            {
+                let pts: Vec<[f32; 2]> = n.chunks_exact(2).map(|c| [c[0] + OX, c[1] + OY]).collect();
+                let y = g.map.height(pts[0]);
+                let mut d = LevelDrag { y, pts: Vec::new(), spent: 0.0, broke: false };
+                for w in pts.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let steps = (era_world::geom::dist(a, b) / LEVEL_STEP).ceil().max(1.0) as usize;
+                    for k in 0..=steps {
+                        let q = era_world::geom::lerp(a, b, k as f32 / steps as f32);
+                        if let Ok(c) = g.level_ground(q, y) {
+                            d.spent += c;
+                        }
+                        d.pts.push(q);
+                    }
+                }
+                godot_print!("[free] --level: ${:.0}", d.spent);
+                if n.len() % 2 == 1 {
+                    self.free_level = Some(d);
+                } else {
+                    g.levelled();
+                }
             }
         }
         // --landmarks: the landmarks' menu open (for a screenshot).
@@ -2784,6 +2831,38 @@ impl EraCity {
                 hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
             }
         }
+        // Levelling: the ground flattened so far, as a plate at its
+        // height (the ground is drawn again when the drag ends), and the
+        // tool's reach around the cursor at the height it flattens to
+        // (red where it can't start or reach).
+        if self.free_line == Some(free_ui::FreeAct::Level)
+            && let Some(p) = self.free_hover
+        {
+            let y = self.free_level.as_ref().map_or(map.height(p), |d| d.y);
+            let dy = era_art::freeworld::draw_y(y) + 0.02;
+            let f = &map.ground.height;
+            let plate = [0.55, 0.38, 0.18, 0.5];
+            let s = f.step * 0.5;
+            for (&k, &(_, t)) in game.drag.0.iter() {
+                if t >= 0.999 {
+                    let c = f.pos(k % f.nx, k / f.nx);
+                    hm.quad_out([c[0] - s, dy, c[1] - s], [c[0] + s, dy, c[1] - s], [c[0] + s, dy, c[1] + s], [c[0] - s, dy, c[1] + s], plate, [c[0], dy - 1.0, c[1]]);
+                }
+            }
+            let ok = game.level_refused(p).is_none();
+            let col = if ok { [1.0, 0.85, 0.45, 0.8] } else { [0.95, 0.2, 0.15, 0.8] };
+            let r = era_world::earth::LEVEL_R;
+            const N: usize = 40;
+            let at = |a: f32, r: f32| [p[0] + r * a.cos(), p[1] + r * a.sin()];
+            for i in 0..N {
+                let (a0, a1) = (i as f32 / N as f32 * std::f32::consts::TAU, (i + 1) as f32 / N as f32 * std::f32::consts::TAU);
+                let (o0, o1, i0, i1) = (at(a0, r), at(a1, r), at(a0, r - 0.05), at(a1, r - 0.05));
+                hm.quad_out([o0[0], dy, o0[1]], [o1[0], dy, o1[1]], [i1[0], dy, i1[1]], [i0[0], dy, i0[1]], col, [p[0], dy - 1.0, p[1]]);
+                if self.free_level.is_none() {
+                    hm.tri_out([p[0], dy, p[1]], [i0[0], dy, i0[1]], [i1[0], dy, i1[1]], [col[0], col[1], col[2], 0.3], [p[0], dy - 1.0, p[1]]);
+                }
+            }
+        }
         let hist_tool = self.free_service == Some(era_world::services::Service::HistoricDistrict);
         if hist_tool {
             // The district as painted so far, lightly.
@@ -2856,7 +2935,9 @@ impl EraCity {
                     }
                 }
             }
-        } else if let Some(p) = self.free_hover.map(|p| self.free_snap(p)) {
+        } else if self.free_line != Some(free_ui::FreeAct::Level)
+            && let Some(p) = self.free_hover.map(|p| self.free_snap(p))
+        {
             let y = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z) + 0.04;
             let (r, n) = (0.35, 20);
             let c = [p[0], y(p[0], p[1]), p[1]];
@@ -2909,6 +2990,38 @@ impl EraCity {
         use era_world::net::Way;
         // Painting zones over plots while the button is held.
         if let Ok(mm) = event.clone().try_cast::<InputEventMouseMotion>() {
+            // Levelling: a step every `LEVEL_STEP` along the way the
+            // cursor went (a quick drag leaves no gaps). Ground it may not
+            // touch is passed over; it stops when the money runs out.
+            if self.free_painting
+                && let Some(p) = self.pick_free(mm.get_position())
+                && let (Some(g), Some(d)) = (self.free.as_mut(), self.free_level.as_mut())
+                && !d.broke
+            {
+                let last = *d.pts.last().unwrap();
+                let gap = era_world::geom::dist(p, last);
+                let mut broke = None;
+                if gap >= LEVEL_STEP {
+                    let n = (gap / LEVEL_STEP).ceil() as usize;
+                    for k in 1..=n {
+                        let q = era_world::geom::lerp(last, p, k as f32 / n as f32);
+                        match g.level_ground(q, d.y) {
+                            Ok(c) => d.spent += c,
+                            Err(why) if why.starts_with("Not enough money") => {
+                                d.broke = true;
+                                broke = Some(why);
+                                break;
+                            }
+                            Err(_) => {}
+                        }
+                        d.pts.push(q);
+                    }
+                }
+                if let Some(why) = broke {
+                    self.synth.play(sound::Sfx::Denied);
+                    self.show_toast(&why);
+                }
+            }
             // And parks.
             if self.free_painting
                 && self.free_service == Some(era_world::services::Service::Park)
@@ -3068,12 +3181,13 @@ impl EraCity {
                 self.free_parking = false;
                     self.free_pts.clear();
                 }
-                Key::Y | Key::L | Key::K | Key::J | Key::W => {
+                Key::Y | Key::L | Key::K | Key::J | Key::W | Key::EQUAL => {
                     let act = match k.get_keycode() {
                         Key::Y => free_ui::FreeAct::Sewer,
                         Key::L => free_ui::FreeAct::Levee,
                         Key::J => free_ui::FreeAct::Pave,
                         Key::W => free_ui::FreeAct::Widen,
+                        Key::EQUAL => free_ui::FreeAct::Level,
                         _ => free_ui::FreeAct::Land,
                     };
                     self.free_line = if self.free_line == Some(act) { None } else { Some(act) };
@@ -3126,6 +3240,16 @@ impl EraCity {
         {
             if !mb.is_pressed() {
                 self.free_painting = false;
+                // A levelling drag ends: the ground drawn again, the plots
+                // laid out on it again.
+                if let Some(d) = self.free_level.take() {
+                    if let Some(g) = self.free.as_mut() {
+                        g.levelled();
+                    }
+                    if d.spent >= 0.5 {
+                        self.show_toast(&format!("Levelled, ${:.0}", d.spent));
+                    }
+                }
                 return true;
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
@@ -3316,6 +3440,24 @@ impl EraCity {
                     }
                     return true;
                 }
+                Some(free_ui::FreeAct::Level) => {
+                    let Some(g) = self.free.as_mut() else { return true };
+                    // (Finishing a drag whose button came up unseen.)
+                    g.levelled();
+                    let y = g.map.height(p);
+                    match g.level_ground(p, y) {
+                        Ok(cost) => {
+                            self.synth.play(sound::Sfx::Bulldoze);
+                            self.free_level = Some(LevelDrag { y, pts: vec![p], spent: cost, broke: false });
+                            self.free_painting = true;
+                        }
+                        Err(why) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                    }
+                    return true;
+                }
                 Some(free_ui::FreeAct::Land) => {
                     match self.free.as_mut().map(|g| g.buy_land(p)) {
                         Some(Ok(cost)) => {
@@ -3497,6 +3639,15 @@ impl EraCity {
                         None if !g.owns(p) => "Bulldoze (X): the town doesn't own this land".to_string(),
                         None => "Bulldoze (X)".to_string(),
                     }
+                } else if self.free_line == Some(free_ui::FreeAct::Level) {
+                    let y = self.free_level.as_ref().map_or(m.height(p), |d| d.y);
+                    let what = match g.plan_level(p, y) {
+                        Ok(l) if l.cost >= 0.5 => format!("flat at height {:.2} here, ${:.0}", y - era_world::water::SHORE, l.cost),
+                        Ok(_) => format!("level at height {:.2} here", y - era_world::water::SHORE),
+                        Err(why) => why,
+                    };
+                    let how = if self.free_level.is_some() { "" } else { "; drag to flatten the ground to this height" };
+                    format!("Level (=): {what}{how}")
                 } else if self.free_line == Some(free_ui::FreeAct::Land) {
                     let what = match era_world::land::parcel_of(p).map(|k| g.land_refused(k)) {
                         Some(None) => format!("${:.0} for this square", g.land_cost()),

@@ -27,8 +27,8 @@ A Airport  I Airfield                        F5: save    F9: saves   F12: photo
 LINES AND LAND                               Enter / Backspace: accept / decline an offer
 T Streetcar  Y Sewer  L Levee
 K Buy land (a whole square)                  Shift+K: day and night (or always day)
-J Pave a street  W Widen a road              Esc: menu    F2: this sheet
-X Bulldoze (the town's own land only)";
+J Pave a street  W Widen a road              Shift+W: weather (or always fair)
+X Bulldoze (the town's own land only)        Esc: menu    F2: this sheet";
 
 impl EraCity {
     pub(crate) fn build_menu_ui(&mut self, root: &mut Gd<Control>) {

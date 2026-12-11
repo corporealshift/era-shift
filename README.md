@@ -73,6 +73,7 @@ Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--nohud`, `--nosigns`, `--shot FILE` (with `--shot-frames N`), `--speed N`
 (start the clock), `--menu`, `--controls`, `--card`,
 `--orbit x,z,dist`, `--follow-train` (the camera on the first train),
+`--weather clear|overcast|rain|storm|snow` (shots are fair without it),
 `--gallery "Model;..."` with `--gallery-at x,z,step[,yaw[,per_row]]` (models
 stood in rows, for looking at art) and `--gallery-lamps N` (their brake
 lights and turn signals on). A town can be laid out and grown from the command
@@ -106,7 +107,7 @@ built); `BALANCE_SEED`, `BALANCE_CSV`, `BALANCE_SAVE` and
 | **F1** | Reports: the report card, the budget by line, people, services, and the town decade by decade. |
 | **F5 F9 F12** | Save, the Saves window, photo (to `~/Pictures/era-shift`). |
 | **Ctrl+Z** | Undo the last build, up to twenty of them and up to six months back: its cost comes back, and what it cleared comes back as it was; the town's growth since is left alone. |
-| **F8 / Shift+F8** | Sound, music. **Shift+K**: day and night, or always day. |
+| **F8 / Shift+F8** | Sound, music. **Shift+K**: day and night, or always day. **Shift+W**: weather (rain, snow and grey skies), or always fair; kept between sessions. |
 | **Mouse** | Right drag orbits, middle drag pans, wheel zooms; arrows pan, Home resets. **,** and **.** turn; the mouse at the window's edge scrolls. The minimap: click or drag to look there. **Tab** hides the side panel, **H** the whole HUD, **F2** shows the keys. |
 
 ## Land and money

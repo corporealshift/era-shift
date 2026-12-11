@@ -48,6 +48,60 @@ pub fn autumn(month: f32) -> f32 {
     }
 }
 
+/// The weather: how overcast (0 clear to 1 grey), and how hard it rains
+/// or snows (0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Weather {
+    pub cloud: f32,
+    pub rain: f32,
+    pub snow: f32,
+}
+
+impl Weather {
+    /// From a word (screenshots): clear, overcast, rain, storm or snow.
+    pub fn named(s: &str) -> Option<Weather> {
+        Some(match s {
+            "clear" => Weather::default(),
+            "overcast" => Weather { cloud: 0.8, ..Default::default() },
+            "rain" => Weather { cloud: 1.0, rain: 0.6, snow: 0.0 },
+            "storm" => Weather { cloud: 1.0, rain: 1.0, snow: 0.0 },
+            "snow" => Weather { cloud: 0.9, rain: 0.0, snow: 0.7 },
+            _ => return None,
+        })
+    }
+}
+
+/// The weather at `t` seconds of play in month m (0 January, with the
+/// fraction): spells that come and go over a minute or two, overcast
+/// about two days in five and wet about one in six (more in spring and
+/// late autumn, less in high summer), snow instead of rain while the
+/// ground is snowy.
+pub fn weather(month: f32, t: f32) -> Weather {
+    let m = month.rem_euclid(12.0);
+    // How wet a month is, January first.
+    const WET: [f32; 12] = [0.5, 0.5, 0.6, 0.7, 0.6, 0.45, 0.35, 0.35, 0.45, 0.6, 0.7, 0.55];
+    let (i, f) = (m.floor() as usize % 12, m.fract());
+    let wet = WET[i] + (WET[(i + 1) % 12] - WET[i]) * f;
+    // Two octaves of value noise: long spells, and showers within them.
+    let hash = |k: i64| {
+        let mut x = (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x2545_F491_4F6C_DD1D;
+        x ^= x >> 29;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 32;
+        (x % 10_000) as f32 / 10_000.0
+    };
+    let noise = |x: f32| {
+        let (k, f) = (x.floor() as i64, x.fract());
+        let s = f * f * (3.0 - 2.0 * f);
+        hash(k) + (hash(k + 1) - hash(k)) * s
+    };
+    let n = 0.75 * noise(t / 80.0) + 0.25 * noise(t / 23.0 + 100.0);
+    let cloud = smooth(0.62 - 0.22 * wet, 0.74 - 0.22 * wet, n);
+    let fall = smooth(0.72 - 0.16 * wet, 0.84 - 0.16 * wet, n);
+    let cold = smooth(0.15, 0.4, snow_cover(m));
+    Weather { cloud, rain: fall * (1.0 - cold), snow: fall * cold }
+}
+
 /// Light at one hour of the day (0..24), for the renderer's day and night.
 #[derive(Clone, Copy, Debug)]
 pub struct Daylight {
@@ -145,5 +199,24 @@ pub fn bare_trees(month: f32) -> f32 {
         1.0 - (m - 3.3)
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod weather_tests {
+    use super::*;
+
+    #[test]
+    fn spells_of_weather_come_and_go() {
+        // Over a long stretch of play: some rain in April, snow (not rain)
+        // in January, fair more often than not.
+        let share = |month: f32, f: fn(&Weather) -> bool| (0..20_000).filter(|&k| f(&weather(month, k as f32 * 0.5))).count() as f32 / 20_000.0;
+        let wet_april = share(3.5, |w| w.rain > 0.3);
+        let clear_july = share(6.5, |w| w.cloud < 0.2);
+        let snow_jan = share(0.5, |w| w.snow > 0.3);
+        let rain_jan = share(0.5, |w| w.rain > 0.05);
+        assert!((0.08..0.35).contains(&wet_april), "{wet_april}");
+        assert!(clear_july > 0.5, "{clear_july}");
+        assert!(snow_jan > 0.05 && rain_jan == 0.0, "{snow_jan} {rain_jan}");
     }
 }

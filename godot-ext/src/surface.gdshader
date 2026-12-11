@@ -26,6 +26,8 @@ varying float side;
 
 /// Snow lying (0 none, 1 deep winter) and autumn colour in broadleaf trees.
 uniform float snow = 0.0;
+// How wet everything is after rain (0 dry to 1 soaked).
+uniform float wet = 0.0;
 uniform float autumn = 0.0;
 /// Broadleaf trees bare (0 in leaf, 1 all bare).
 uniform float bare = 0.0;
@@ -656,6 +658,23 @@ void fragment() {
 		vec3 white = vec3(0.86, 0.89, 0.93) * (0.92 + 0.08 * noise2(xz * 40.0));
 		c = mix(c, street ? vec3(0.55, 0.55, 0.56) : white, clamp(cover, 0.0, 1.0));
 		rough = mix(rough, 0.6, cover);
+	}
+	// Wet after rain: streets, paving and roofs darken and shine, walls
+	// and grass less; puddles stand in the hollows of the streets.
+	if (wet > 0.0 && code != WATER && code != FLOOD && code != GLASS && code != LAMP && code != NEON) {
+		bool street = code == SETTS || code == ASPHALT || code == MACADAM || code == PAVING || code == DIRT || code == BALLAST || code == CONCRETE;
+		bool roof = code == SHINGLE || code == SLATE || code == TILE || code == TARROOF || code == METAL;
+		bool green = code == GRASS || code == FOLIAGE || code == LEAVES || code == CROP_GRAIN || code == CROP_ROW;
+		float k = wet * (street ? 1.0 : (roof ? 0.8 : (green ? 0.3 : 0.45))) * (1.0 - snow);
+		c *= 1.0 - 0.38 * k;
+		rough = mix(rough, street ? 0.22 : 0.4, k);
+		spec = mix(spec, 0.65, k);
+		if (street && wn.y > 0.85) {
+			float puddle = smoothstep(0.56, 0.66, fbm2(xz * 4.0 + 3.7)) * k;
+			c = mix(c, c * 0.55, puddle);
+			rough = mix(rough, 0.04, puddle);
+			spec = mix(spec, 0.9, puddle);
+		}
 	}
 	ALBEDO = c;
 	ROUGHNESS = rough;

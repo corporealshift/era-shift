@@ -1,5 +1,5 @@
 //! Player settings kept between sessions: sound and music on or off and
-//! their volumes. A small `key = value` file in the config folder
+//! their volumes, and the weather on or off. A small `key = value` file in the config folder
 //! (~/.config/era-shift/settings.txt), apart from the saves.
 
 use std::path::PathBuf;
@@ -10,11 +10,13 @@ pub struct Settings {
     pub sound_volume: f32,
     pub music_on: bool,
     pub music_volume: f32,
+    /// Rain, snow and grey skies (Shift+W), or always fair.
+    pub weather: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { sound_on: true, sound_volume: 0.8, music_on: true, music_volume: 0.6 }
+        Settings { sound_on: true, sound_volume: 0.8, music_on: true, music_volume: 0.6, weather: true }
     }
 }
 
@@ -39,6 +41,7 @@ impl Settings {
                 "sound_volume" => s.sound_volume = f.unwrap_or(s.sound_volume),
                 "music" => s.music_on = b,
                 "music_volume" => s.music_volume = f.unwrap_or(s.music_volume),
+                "weather" => s.weather = b,
                 _ => {}
             }
         }
@@ -48,11 +51,12 @@ impl Settings {
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "# Era Shift settings\nsound = {}\nsound_volume = {:.2}\nmusic = {}\nmusic_volume = {:.2}\n",
+            "# Era Shift settings\nsound = {}\nsound_volume = {:.2}\nmusic = {}\nmusic_volume = {:.2}\nweather = {}\n",
             on(self.sound_on),
             self.sound_volume,
             on(self.music_on),
-            self.music_volume
+            self.music_volume,
+            on(self.weather)
         )
     }
 
@@ -72,8 +76,8 @@ impl Settings {
 #[cfg(test)]
 #[test]
 fn settings_round_trip_and_ignore_rubbish() {
-    let s = Settings { sound_on: false, sound_volume: 0.3, music_on: true, music_volume: 0.45 };
+    let s = Settings { sound_on: false, sound_volume: 0.3, music_on: true, music_volume: 0.45, weather: false };
     assert_eq!(Settings::parse(&s.text()), s);
     let t = Settings::parse("music = off\nmusic_volume = 7\nnonsense\n");
-    assert!(!t.music_on && t.music_volume == 1.0 && t.sound_on);
+    assert!(!t.music_on && t.music_volume == 1.0 && t.sound_on && t.weather);
 }

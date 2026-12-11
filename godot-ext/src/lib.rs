@@ -33,7 +33,7 @@ use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     ArrayMesh, AudioStreamGenerator, AudioStreamGeneratorPlayback, AudioStreamPlayer, Button, ButtonGroup, Camera3D, CanvasLayer, Control, DirectionalLight3D, Environment, GridContainer,
     HBoxContainer, INode3D, InputEvent, InputEventKey, InputEventMouseButton, InputEventMouseMotion, Label,
-    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Os, PanelContainer, ProceduralSkyMaterial, Sky, StandardMaterial3D,
+    GpuParticles3D, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Os, PanelContainer, ParticleProcessMaterial, ProceduralSkyMaterial, QuadMesh, Sky, StandardMaterial3D,
     VBoxContainer, WorldEnvironment,
 };
 use godot::global::{Key, MouseButton};
@@ -549,6 +549,16 @@ pub struct EraCity {
     sky_mat: Option<Gd<ProceduralSkyMaterial>>,
     smoke_mat: Option<Gd<godot::classes::ShaderMaterial>>,
     lamps_on: f32,
+    /// The weather as `--weather` sets it (screenshots, which are fair
+    /// unless asked), how wet the streets are (0 dry to 1), and the rain
+    /// and snow falling round the view (`build_weather`).
+    weather_force: Option<era_art::Weather>,
+    /// Where this session's weather starts (seconds into the spells), so
+    /// each opens differently.
+    weather_seed: f32,
+    wet: f32,
+    rain_fx: Option<(Gd<GpuParticles3D>, Gd<ParticleProcessMaterial>)>,
+    snow_fx: Option<(Gd<GpuParticles3D>, Gd<ParticleProcessMaterial>)>,
     /// What the step last saw: buildings alight, an offer open, the money
     /// warning said (for the bell, the pause and the toasts).
     burning_before: usize,
@@ -734,6 +744,11 @@ impl INode3D for EraCity {
             env: None,
             sky_mat: None,
             smoke_mat: None,
+            weather_force: None,
+            weather_seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs() % 100_000) as f32 * 0.37).unwrap_or(0.0),
+            wet: 0.0,
+            rain_fx: None,
+            snow_fx: None,
             lamps_on: 0.0,
             burning_before: 0,
             offer_before: false,
@@ -922,6 +937,15 @@ impl INode3D for EraCity {
         if let Some(g) = &self.free {
             self.target.y = era_art::freeworld::surface_y(&g.map, self.target.x, self.target.z);
         }
+        // --weather clear|overcast|rain|storm|snow: that weather and no
+        // other (streets wet in the rain). Screenshots are fair unless
+        // they ask.
+        if let Some(w) = arg("--weather").and_then(|s| era_art::Weather::named(&s)) {
+            self.weather_force = Some(w);
+            self.wet = if w.rain > 0.0 { 1.0 } else { 0.0 };
+        } else if args.iter().any(|a| a == "--shot") || self.free_selftest.is_some() {
+            self.weather_force = Some(era_art::Weather::default());
+        }
         // --clock T: start the animation clock at T seconds (planes in
         // flight, smoke, rotors where a shot wants them).
         if let Some(t) = arg("--clock").and_then(|s| s.parse::<f32>().ok()) {
@@ -1067,6 +1091,10 @@ impl INode3D for EraCity {
             if k.is_pressed() && !k.is_echo() {
                 if k.is_shift_pressed() && k.get_keycode() == Key::F8 {
                     self.toggle_music();
+                } else if k.is_shift_pressed() && k.get_keycode() == Key::W {
+                    self.settings.weather = !self.settings.weather;
+                    self.settings.save();
+                    self.show_toast(if self.settings.weather { "Weather: on (Shift+W)" } else { "Always fair weather (Shift+W)" });
                 } else if k.is_shift_pressed() && k.get_keycode() == Key::K {
                     self.day_cycle = !self.day_cycle;
                     if !self.day_cycle {
@@ -1504,11 +1532,131 @@ impl EraCity {
         self.base_mut().add_child(&sun);
         self.sun = Some(sun);
 
+        self.build_weather();
+
         let mut cam = Camera3D::new_alloc();
         cam.set_fov(43.0);
         cam.set_far(400.0);
         self.base_mut().add_child(&cam);
         self.camera = Some(cam);
+    }
+
+    /// Rain and snow: particles falling through a box round the view,
+    /// as many as the weather calls for (`weather_step`).
+    fn build_weather(&mut self) {
+        let make = |amount: i32, life: f64, size: Vector2, colour: Color, billboard: Option<godot::classes::base_material_3d::BillboardMode>| {
+            let mut pm = ParticleProcessMaterial::new_gd();
+            pm.set_emission_shape(godot::classes::particle_process_material::EmissionShape::BOX);
+            pm.set_emission_box_extents(Vector3::new(8.0, 3.0, 8.0));
+            let mut look = StandardMaterial3D::new_gd();
+            look.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+            look.set_transparency(godot::classes::base_material_3d::Transparency::ALPHA);
+            look.set_albedo(colour);
+            look.set_cull_mode(godot::classes::base_material_3d::CullMode::DISABLED);
+            // A streak (a quad turned to the view, upright), or a flake (a
+            // small ball, round from any side).
+            let mesh: Gd<godot::classes::PrimitiveMesh> = match billboard {
+                Some(b) => {
+                    look.set_billboard_mode(b);
+                    let mut quad = QuadMesh::new_gd();
+                    quad.set_size(size);
+                    quad.upcast()
+                }
+                None => {
+                    let mut ball = godot::classes::SphereMesh::new_gd();
+                    ball.set_radius(size.x * 0.5);
+                    ball.set_height(size.y);
+                    ball.set_radial_segments(6);
+                    ball.set_rings(3);
+                    ball.upcast()
+                }
+            };
+            let mut mesh = mesh;
+            mesh.set_material(&look);
+            let mut p = GpuParticles3D::new_alloc();
+            p.set_amount(amount);
+            p.set_lifetime(life);
+            p.set_use_local_coordinates(false);
+            p.set_visibility_aabb(Aabb::new(Vector3::new(-60.0, -60.0, -60.0), Vector3::new(120.0, 120.0, 120.0)));
+            p.set_process_material(&pm);
+            p.set_draw_pass_mesh(0, &mesh);
+            p.set_emitting(false);
+            (p, pm)
+        };
+        use godot::classes::base_material_3d::BillboardMode;
+        use godot::classes::particle_process_material::Parameter;
+        // Rain: thin streaks falling fast, a little slanted by the wind.
+        let (mut rain, mut pm) = make(12000, 0.9, Vector2::new(0.0028, 0.075), Color::from_rgba(0.76, 0.81, 0.9, 0.3), Some(BillboardMode::FIXED_Y));
+        pm.set_direction(Vector3::new(0.12, -1.0, 0.04));
+        pm.set_spread(2.0);
+        pm.set_gravity(Vector3::new(0.0, -2.0, 0.0));
+        pm.set_param_min(Parameter::INITIAL_LINEAR_VELOCITY, 3.6);
+        pm.set_param_max(Parameter::INITIAL_LINEAR_VELOCITY, 4.4);
+        rain.set_process_material(&pm);
+        // Snow: flakes drifting down and about.
+        let (mut snow, mut sm) = make(8000, 7.0, Vector2::new(0.011, 0.011), Color::from_rgba(0.97, 0.98, 1.0, 0.92), None);
+        sm.set_direction(Vector3::new(0.1, -1.0, 0.0));
+        sm.set_spread(12.0);
+        sm.set_gravity(Vector3::new(0.0, -0.05, 0.0));
+        sm.set_param_min(Parameter::INITIAL_LINEAR_VELOCITY, 0.35);
+        sm.set_param_max(Parameter::INITIAL_LINEAR_VELOCITY, 0.5);
+        sm.set_turbulence_enabled(true);
+        sm.set_turbulence_noise_strength(1.2);
+        sm.set_turbulence_noise_scale(1.5);
+        sm.set_param_min(Parameter::TURB_VEL_INFLUENCE, 0.04);
+        sm.set_param_max(Parameter::TURB_VEL_INFLUENCE, 0.09);
+        snow.set_process_material(&sm);
+        self.base_mut().add_child(&rain);
+        self.base_mut().add_child(&snow);
+        self.rain_fx = Some((rain, pm));
+        self.snow_fx = Some((snow, sm));
+    }
+
+    /// The weather now: as forced, fair if it's turned off, else the
+    /// season's spells (`era_art::weather`).
+    fn weather_now(&self) -> era_art::Weather {
+        if let Some(w) = self.weather_force {
+            return w;
+        }
+        if !self.settings.weather || self.free.is_none() {
+            return era_art::Weather::default();
+        }
+        let month = self.free.as_ref().map(|g| (g.month % 12) as f32).unwrap_or(6.0) + self.month_frac();
+        era_art::weather(month, self.clock + self.weather_seed)
+    }
+
+    /// Rain and snow fall round the view, as hard as the weather has it;
+    /// the streets get wet in the rain and dry after.
+    fn weather_step(&mut self, w: era_art::Weather, dt: f32) {
+        if self.weather_force.is_none() {
+            let k = if w.rain > 0.15 { 0.12 } else { -0.018 };
+            self.wet = (self.wet + k * dt).clamp(0.0, 1.0);
+        }
+        if let Some(m) = self.material.as_mut() {
+            m.set_shader_parameter("wet", &self.wet.to_variant());
+        }
+        // A box round the view, as wide as it shows and standing from the
+        // ground to well above it; flakes and drops larger when far off,
+        // so they still show.
+        let (t, d) = (self.target, self.dist);
+        let r = (d * 1.1).clamp(2.5, 40.0);
+        // Up to a little under the camera, so none falls past the lens.
+        let h = (d * self.pitch.sin() * 0.8).clamp(0.3, 30.0);
+        let scale = (d / 4.0).clamp(0.6, 5.0);
+        for (fx, amount) in [(self.rain_fx.as_mut(), w.rain), (self.snow_fx.as_mut(), w.snow)] {
+            let Some((p, pm)) = fx else { continue };
+            let on = amount > 0.02;
+            if p.is_emitting() != on {
+                p.set_emitting(on);
+            }
+            if on {
+                p.set_amount_ratio(amount.clamp(0.0, 1.0));
+                p.set_position(Vector3::new(t.x, t.y + h * 0.5, t.z));
+                pm.set_emission_box_extents(Vector3::new(r, h * 0.5, r));
+                pm.set_param_min(godot::classes::particle_process_material::Parameter::SCALE, scale);
+                pm.set_param_max(godot::classes::particle_process_material::Parameter::SCALE, scale);
+            }
+        }
     }
 
     fn build_scene_nodes(&mut self) {
@@ -2211,7 +2359,25 @@ impl EraCity {
             let night = self.tod >= 20.5 || self.tod < 5.0;
             self.tod = (self.tod + dt * if night { 0.22 } else { 0.1 }).rem_euclid(24.0);
         }
-        let d = era_art::daylight(self.tod);
+        let mut d = era_art::daylight(self.tod);
+        // Grey skies: the sun dimmed and whitened, the sky greyed (as dark
+        // as it was), a haze in the rain or snow.
+        let w = self.weather_now();
+        self.weather_step(w, dt);
+        let fall = w.rain.max(w.snow);
+        let grey = |c: [f32; 3], k: f32| {
+            let l = (c[0] + c[1] + c[2]) / 3.0 * 0.85;
+            let g = [l * 0.97, l, l * 1.06];
+            [c[0] + (g[0] - c[0]) * k, c[1] + (g[1] - c[1]) * k, c[2] + (g[2] - c[2]) * k]
+        };
+        d.energy *= 1.0 - 0.72 * w.cloud;
+        d.color = grey(d.color, 0.6 * w.cloud);
+        d.sky_top = grey(d.sky_top, 0.9 * w.cloud);
+        d.sky_horizon = grey(d.sky_horizon, 0.8 * w.cloud);
+        d.ambient *= 1.0 + 0.12 * w.cloud;
+        if let Some(env) = self.env.as_mut() {
+            env.set_fog_density(0.0016 + 0.014 * fall);
+        }
         let c3 = |c: [f32; 3]| Color::from_rgb(c[0], c[1], c[2]);
         if let Some(sun) = self.sun.as_mut() {
             sun.set_rotation(Vector3::new(-d.elevation, d.azimuth, 0.0));

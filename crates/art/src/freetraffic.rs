@@ -91,6 +91,9 @@ impl Track {
         } else if lane == WALK_LANE_LEFT {
             let w = self.way.sidewalk();
             -(if w > 0.0 { self.way.half() - w * 0.5 } else { self.way.half() - 0.06 })
+        } else if lane == BIKE_LANE {
+            let w = self.way.sidewalk();
+            if w > 0.0 { self.way.half() - w - 0.04 } else { self.way.half() - 0.05 }
         } else if lane == TRAM_LANE {
             // On the streetcar track: the middle, or by the median (on
             // the left of the way as drawn).
@@ -115,6 +118,16 @@ enum Kind {
     Tram,
     /// Someone on foot, and their look (see `Model::Pedestrian`).
     Walker(u8),
+    /// Someone on a bicycle, and their look (see `Model::Cyclist`).
+    Cyclist(u8),
+}
+
+impl Kind {
+    /// On foot or on a bicycle: kept to the walkable ways, through
+    /// junctions without waiting, and not counted as traffic.
+    fn afoot(self) -> bool {
+        matches!(self, Kind::Walker(_) | Kind::Cyclist(_))
+    }
 }
 
 /// The lane a streetcar keeps to: its track.
@@ -122,6 +135,8 @@ const TRAM_LANE: usize = usize::MAX;
 /// The sidewalks a walker keeps to: on the right of their way, or the left.
 const WALK_LANE: usize = usize::MAX - 1;
 const WALK_LANE_LEFT: usize = usize::MAX - 2;
+/// Where a bicycle rides: by the kerb on the right.
+const BIKE_LANE: usize = usize::MAX - 3;
 
 /// Half a car's length: how far ahead and behind the way's climb is read
 /// to tilt it.
@@ -129,6 +144,8 @@ const HALF_CAR: f32 = 0.14;
 
 /// Walking pace, units a second (running looks go faster).
 const WALK_SPEED: f32 = 0.13;
+/// Cycling pace.
+const CYCLE_SPEED: f32 = 0.3;
 
 /// Cars' colours by era (`models::car_era`), with how common each was.
 const CAR_COLOURS: [&[([f32; 3], f32)]; 5] = [
@@ -168,6 +185,31 @@ fn stale(kind: Kind, year: i32) -> bool {
 
 /// Where people walk: roads with sidewalks, and country lanes (not
 /// expressways or the railway).
+/// The share of people out who ride a bicycle as well as those who walk,
+/// by year: the bicycle craze of the 1890s, the working man's ride to the
+/// thirties, the car's years, then back from the seventies.
+fn cycle_share(y: f32) -> f32 {
+    let ramp = |y0: f32, y1: f32, a: f32, b: f32| a + (b - a) * ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+    if y < 1935.0 {
+        ramp(1885.0, 1898.0, 0.1, 0.3)
+    } else if y < 1970.0 {
+        ramp(1935.0, 1955.0, 0.3, 0.07)
+    } else {
+        ramp(1970.0, 2015.0, 0.08, 0.28)
+    }
+}
+
+/// How many people come and go at a public place, against a house's 1.
+fn draws_people(k: era_world::services::Service) -> f32 {
+    use era_world::services::Service;
+    match k {
+        k if k.is_landmark() => 24.0,
+        Service::Park | Service::School | Service::College | Service::Mall | Service::TownCentre | Service::Depot | Service::Hospital => 10.0,
+        Service::Police | Service::Fire => 1.0,
+        _ => 0.0,
+    }
+}
+
 fn walkable(w: Way) -> bool {
     w.is_road() && w != Way::Expressway
 }
@@ -304,7 +346,7 @@ impl FreeTraffic {
         self.walkers(g, dt);
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
             Kind::Train(_) => (c, t + 1),
-            Kind::Tram | Kind::Walker(_) => (c, t),
+            Kind::Tram | Kind::Walker(_) | Kind::Cyclist(_) => (c, t),
             _ => (c + 1, t),
         });
         if cars < want_cars || trains < want_trains {
@@ -348,7 +390,7 @@ impl FreeTraffic {
                 self.vehicles.push(v);
             }
         } else if cars > want_cars + 2 {
-            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram | Kind::Walker(_))) {
+            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram) && !v.kind.afoot()) {
                 self.vehicles.swap_remove(k);
             }
         } else if let Some(k) = self.vehicles.iter().position(|v| v.turning.is_none() && stale(v.kind, year)) {
@@ -367,7 +409,7 @@ impl FreeTraffic {
         let room: Vec<f32> = (0..self.vehicles.len())
             .map(|k| {
                 let v = &self.vehicles[k];
-                if matches!(v.kind, Kind::Walker(_)) || v.turning.is_some() {
+                if v.kind.afoot() || v.turning.is_some() {
                     return f32::INFINITY;
                 }
                 self.vehicles
@@ -440,7 +482,7 @@ impl FreeTraffic {
         for v in &self.vehicles {
             if let Some((node, from)) = v.via {
                 match v.kind {
-                    Kind::Walker(_) => {}
+                    Kind::Walker(_) | Kind::Cyclist(_) => {}
                     Kind::Train(_) => {
                         trains.insert(node);
                     }
@@ -463,7 +505,7 @@ impl FreeTraffic {
         let mut mouth: Vec<(usize, usize)> = (0..n)
             .filter_map(|k| {
                 let v = &self.vehicles[k];
-                (!matches!(v.kind, Kind::Walker(_) | Kind::Train(_)) && v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08).then(|| (k, g.net.node_of(End { seg: v.seg, at_a: !v.fwd })))
+                (!v.kind.afoot() && !matches!(v.kind, Kind::Train(_)) && v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08).then(|| (k, g.net.node_of(End { seg: v.seg, at_a: !v.fwd })))
             })
             .collect();
         mouth.sort_by(|a, b| self.vehicles[b.0].wait.total_cmp(&self.vehicles[a.0].wait));
@@ -488,62 +530,116 @@ impl FreeTraffic {
     /// Keep as many people on foot as the town has out walking, as the
     /// tile game had: one for every 60 people (more where most walk), and
     /// the walk to work (each walker to work counted along the eight or so
-    /// lengths they walk, one on the street for every 40), up to 220. A new
-    /// one sets out from a building, on the sidewalk in front of it, and
-    /// goes indoors again after half a minute or so.
+    /// lengths they walk, one on the street for every 40), and shoppers
+    /// and visitors (most of those out in the car's years): about one and a
+    /// half for each shop and four for each landmark, park or school; up to 260.
+    /// A share as many again ride bicycles (`cycle_share`). A new one sets
+    /// out from a building or a landmark, on the sidewalk in front of it
+    /// (or the kerb, on a bicycle), and goes indoors again after half a
+    /// minute or so. Shops, offices and flats send out more than houses,
+    /// landmarks and parks more again, so downtown is busiest.
     fn walkers(&mut self, g: &Game, dt: f32) {
-        for v in self.vehicles.iter_mut().filter(|v| matches!(v.kind, Kind::Walker(_))) {
+        for v in self.vehicles.iter_mut().filter(|v| v.kind.afoot()) {
             v.life -= dt;
         }
         self.vehicles.retain(|v| v.life > 0.0);
         let st = &g.town.stats;
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let walk_share = st.walk_trips as f32 / trips;
-        let want = ((st.pop as f32 * (0.2 + walk_share) / 60.0 + st.walk_trips as f32 * 8.0 / 40.0) as usize).min(220);
-        let have = self.vehicles.iter().filter(|v| matches!(v.kind, Kind::Walker(_))).count();
-        if have > want {
-            if let Some(k) = self.vehicles.iter().position(|v| matches!(v.kind, Kind::Walker(_))) {
-                self.vehicles.swap_remove(k);
-            }
+        let shops = g.plots.iter().filter(|p| p.building.as_ref().is_some_and(|b| b.kind.zone() == era_world::plots::Zone::Com)).count();
+        let places = g.services.iter().filter(|s| draws_people(s.kind) >= 10.0).count();
+        let visitors = shops as f32 * 1.5 + places as f32 * 4.0;
+        let want = ((st.pop as f32 * (0.2 + walk_share) / 60.0 + st.walk_trips as f32 * 8.0 / 40.0 + visitors) as usize).min(260);
+        let want_bikes = ((want as f32 * cycle_share(g.year() as f32)).round() as usize).min(70);
+        let walking = |v: &Vehicle| matches!(v.kind, Kind::Walker(_));
+        let riding = |v: &Vehicle| matches!(v.kind, Kind::Cyclist(_));
+        let (have, bikes) = (self.vehicles.iter().filter(|v| walking(v)).count(), self.vehicles.iter().filter(|v| riding(v)).count());
+        if have > want
+            && let Some(k) = self.vehicles.iter().position(walking)
+        {
+            self.vehicles.swap_remove(k);
+        }
+        if bikes > want_bikes
+            && let Some(k) = self.vehicles.iter().position(riding)
+        {
+            self.vehicles.swap_remove(k);
+        }
+        let bike = bikes < want_bikes && (have >= want || self.rand() < 0.4);
+        if have >= want && !bike {
             return;
         }
-        if have == want {
-            return;
-        }
-        let built: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].building.is_some()).collect();
-        if built.is_empty() {
-            return;
-        }
-        let k = built[(self.rand() * built.len() as f32) as usize % built.len()];
-        let p = &g.plots[k];
-        let front = lerp(p.front[0], p.front[1], 0.5);
+        let Some(front) = self.setting_out(g) else { return };
         let Some((seg, t, _, _)) = g.net.nearest_on(front, 1.6, |x| walkable(x.way)) else { return };
         if seg >= self.tracks.len() || self.tracks[seg].len() < 0.3 {
             return;
         }
-        // The era's clothes (four looks an era), some people a few years
-        // behind; runners are the odd one out.
+        // The era's clothes (four looks an era for walkers, two for
+        // cyclists), some people a few years behind; runners are the odd
+        // one out.
         let y = g.year() as f32 - self.rand() * 8.0;
         let era = [1915.0, 1945.0, 1970.0, 2000.0].iter().filter(|&&e| y >= e).count() as u8;
+        let fwd = self.rand() < 0.5;
+        let sa = self.tracks[seg].s_at(t);
+        let len = self.tracks[seg].len();
+        let s = (if fwd { sa } else { len - sa }).clamp(0.0, len);
+        let phase = self.rand();
+        let life = 12.0 + 20.0 * self.rand();
+        if bike {
+            let look = era * 2 + (self.rand() * 2.0) as u8 % 2;
+            let speed = 0.8 + 0.35 * self.rand();
+            let mut v = Vehicle::new(Kind::Cyclist(look), seg, fwd, BIKE_LANE, s, speed);
+            (v.phase, v.life) = (phase, life * 1.4);
+            self.vehicles.push(v);
+            return;
+        }
         let mut look = era * 4 + (self.rand() * 4.0) as u8 % 4;
         if crate::models::ped_runs(look) && self.rand() < 0.65 {
             look = era * 4 + (self.rand() * 3.0) as u8 % 3;
         }
-        let fwd = self.rand() < 0.5;
-        let sa = self.tracks[seg].s_at(t);
-        let len = self.tracks[seg].len();
-        let s = if fwd { sa } else { len - sa };
         // On the side the building is on.
         let tr = &self.tracks[seg];
-        let (q, d, _) = tr.pose(fwd, WALK_LANE, s.clamp(0.0, len));
+        let (q, d, _) = tr.pose(fwd, WALK_LANE, s);
         let on_right = dot(sub(front, q), right(d)) > -0.2;
         let lane = if on_right { WALK_LANE } else { WALK_LANE_LEFT };
         let speed = 0.78 + 0.42 * self.rand();
-        let phase = self.rand();
-        let life = 12.0 + 20.0 * self.rand();
-        let mut v = Vehicle::new(Kind::Walker(look), seg, fwd, lane, s.clamp(0.0, len), speed);
+        let mut v = Vehicle::new(Kind::Walker(look), seg, fwd, lane, s, speed);
         (v.phase, v.life) = (phase, life);
         self.vehicles.push(v);
+    }
+
+    /// Where someone sets out from: the front of a building or a public
+    /// place, chosen by how many people come and go there.
+    fn setting_out(&mut self, g: &Game) -> Option<P> {
+        use era_world::plots::BKind;
+        let plots = g.plots.iter().filter_map(|p| {
+            let b = p.building.as_ref()?;
+            let w = match b.kind {
+                BKind::Shop | BKind::Store | BKind::Office => 14.0,
+                BKind::Tenement | BKind::Apartment | BKind::Tower => 3.0,
+                BKind::Rowhouse | BKind::Townhouse => 1.6,
+                BKind::Mill | BKind::Factory => 1.3,
+                BKind::Farmstead => 0.3,
+                _ => 1.0,
+            };
+            Some((lerp(p.front[0], p.front[1], 0.5), w * (0.6 + 0.4 * b.level as f32)))
+        });
+        let places = g.services.iter().filter_map(|site| {
+            let w = draws_people(site.kind);
+            (w > 0.0).then(|| (lerp(site.corners[0], site.corners[1], 0.5), w))
+        });
+        let all: Vec<(P, f32)> = plots.chain(places).collect();
+        let total: f32 = all.iter().map(|a| a.1).sum();
+        if total <= 0.0 {
+            return None;
+        }
+        let mut pick = self.rand() * total;
+        for &(at, w) in &all {
+            if pick < w {
+                return Some(at);
+            }
+            pick -= w;
+        }
+        all.last().map(|a| a.0)
     }
 
     /// A car for the roads in `year`: most a few years old, some up to
@@ -676,13 +772,13 @@ impl FreeTraffic {
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Walker(_)) || walkable(self.tracks[v.seg].way)));
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!v.kind.afoot() || walkable(self.tracks[v.seg].way)));
         for v in self.vehicles.iter_mut() {
             v.turning = None;
             v.via = None;
             v.next = None;
             v.signal = 0;
-            if v.kind != Kind::Tram && !matches!(v.kind, Kind::Walker(_)) {
+            if v.kind != Kind::Tram && !v.kind.afoot() {
                 v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
             }
             v.s = v.s.min(self.tracks[v.seg].len());
@@ -696,7 +792,7 @@ impl FreeTraffic {
         if v.kind == Kind::Tram {
             links.retain(|l| self.tracks[l.to.seg].tram);
         }
-        if matches!(v.kind, Kind::Walker(_)) {
+        if v.kind.afoot() {
             links.retain(|l| walkable(self.tracks[l.to.seg].way) && self.tracks[l.to.seg].len() > 0.05);
         }
         links
@@ -718,6 +814,7 @@ impl FreeTraffic {
         let tr = &self.tracks[v.seg];
         let top = match v.kind {
             Kind::Walker(look) => WALK_SPEED * if crate::models::ped_runs(look) { 1.8 } else { 1.0 },
+            Kind::Cyclist(look) => CYCLE_SPEED * if matches!(look, 6 | 9) { 1.3 } else { 1.0 },
             Kind::Wagon => tr.way.speed() * 0.45 * 0.7,
             Kind::Tram => tr.way.speed() * 0.6 * 0.7,
             _ => tr.way.speed() * 0.7,
@@ -728,8 +825,10 @@ impl FreeTraffic {
         let v = &mut self.vehicles[k];
         let tr = &self.tracks[v.seg];
         v.moving = go > 0.0;
-        if let Kind::Walker(look) = v.kind {
-            v.phase += go / crate::models::ped_cycle(look);
+        match v.kind {
+            Kind::Walker(look) => v.phase += go / crate::models::ped_cycle(look),
+            Kind::Cyclist(_) => v.phase += go / crate::models::CYCLE_STEP,
+            _ => {}
         }
         if let Some(turn) = v.turning.as_mut() {
             turn.2 += go;
@@ -778,8 +877,9 @@ impl FreeTraffic {
         let nt = &self.tracks[to.seg];
         let lane = match pick.turn {
             _ if v.kind == Kind::Tram => TRAM_LANE,
-            // Walkers keep to their side of the street.
-            _ if matches!(v.kind, Kind::Walker(_)) => v.lane,
+            // Walkers keep to their side of the street, cyclists to the
+            // kerb.
+            _ if v.kind.afoot() => v.lane,
             // Turning right keeps to the outside lane, left the inside.
             Turn::Right => nt.way.lanes() - 1,
             Turn::Left => 0,
@@ -820,6 +920,10 @@ impl FreeTraffic {
                 Kind::Walker(look) => {
                     let f = (v.phase.fract() * crate::models::PED_FRAMES as f32) as u8 % crate::models::PED_FRAMES;
                     Model::Pedestrian(look * crate::models::PED_FRAMES + f)
+                }
+                Kind::Cyclist(look) => {
+                    let f = (v.phase.fract() * crate::models::CYCLE_FRAMES as f32) as u8 % crate::models::CYCLE_FRAMES;
+                    Model::Cyclist(look * crate::models::CYCLE_FRAMES + f)
                 }
                 Kind::Car(c) => Model::Car(c),
                 Kind::Truck(e) => Model::Truck(e),
@@ -884,6 +988,13 @@ impl FreeTraffic {
 mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn bicycles_rise_fall_and_come_back() {
+        let (y1898, y1912, y1958, y2010) = (cycle_share(1898.0), cycle_share(1912.0), cycle_share(1958.0), cycle_share(2010.0));
+        assert!(y1912 >= y1898 && y1898 > 0.25, "{y1898} {y1912}");
+        assert!(y1958 < 0.1 && y2010 > 0.2, "{y1958} {y2010}");
+    }
 
     /// Two streets crossing, and a dead end off one.
     fn crossroads() -> Game {

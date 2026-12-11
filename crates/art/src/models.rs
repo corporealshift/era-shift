@@ -12,7 +12,9 @@ pub(crate) mod civic;
 mod homes;
 pub use homes::HOME_LOOKS;
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
+mod cycle;
 mod motor;
+pub use cycle::{CYCLE_FRAMES, CYCLE_LOOKS, CYCLE_STEP};
 pub use motor::{car_era, exhaust, loco_era, truck_era, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
@@ -174,6 +176,9 @@ pub enum Model {
     /// Someone walking: look (0..PED_LOOKS, four an era) * PED_FRAMES +
     /// the frame of the walk cycle.
     Pedestrian(u8),
+    /// Someone on a bicycle: look (0..CYCLE_LOOKS, two an era) *
+    /// CYCLE_FRAMES + the turn of the cranks.
+    Cyclist(u8),
     Streetcar,
     /// 0 a steam engine, 1 a diesel (`motor::loco_era`).
     Locomotive(u8),
@@ -378,6 +383,7 @@ impl Model {
         }
         v.push(Model::Plinth);
         v.extend((0..PED_LOOKS * PED_FRAMES).map(Model::Pedestrian));
+        v.extend((0..CYCLE_LOOKS * CYCLE_FRAMES).map(Model::Cyclist));
         for k in 0..PROPS {
             v.push(Model::Prop(k));
         }
@@ -547,6 +553,7 @@ impl Model {
             Model::Truck(e) => motor::truck(&mut m, e),
             Model::Wagon => wagon(&mut m),
             Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
+            Model::Cyclist(k) => cycle::cyclist(&mut m, k / CYCLE_FRAMES, k % CYCLE_FRAMES),
             Model::Streetcar => streetcar(&mut m),
             Model::Locomotive(e) => motor::locomotive(&mut m, e),
             Model::Boxcar(v) => boxcar(&mut m, v),

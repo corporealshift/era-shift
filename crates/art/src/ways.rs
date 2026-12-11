@@ -9,7 +9,7 @@ use crate::mesh::{darken, mat, mix, with, Mesh, Rgba, V3};
 use crate::terrain::{hash01, ASPHALT, BALLAST, BOARDWALK, COBBLE, DIRT, MACADAM, RUT, SETTS, SIDEWALK, STEEL, TIE};
 use era_world::game::Game;
 use era_world::geom::*;
-use era_world::net::{Bed, Junction, Net, Sample, Way};
+use era_world::net::{closest_on, Bed, Junction, Net, Sample, Way};
 
 const ROAD_Y: f32 = 0.006;
 /// How far ways' edges and kerbs reach down into the ground (which is
@@ -185,7 +185,7 @@ pub fn ways(g: &Game) -> Mesh {
     if net.segs.is_empty() {
         return m;
     }
-    let (js, spans) = net.spans();
+    let (js, spans) = drawn_spans(net);
     let profiles: Vec<Vec<Sample>> = (0..net.segs.len()).map(|s| net.profile(&g.map, s)).collect();
     let tapers = taper_ends(net, &js);
     for s in 0..net.segs.len() {
@@ -203,6 +203,11 @@ pub fn ways(g: &Game) -> Mesh {
     for k in 0..g.services.len() {
         if let Some(pf) = g.pad_front(k) {
             retaining_wall(&mut m, &pf);
+        }
+    }
+    for n in 0..net.nodes.len() {
+        if let Some(x) = Crossing::at(net, n) {
+            level_crossing(&mut m, net, &profiles, n, &x);
         }
     }
     for j in &js {
@@ -442,83 +447,257 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
     }
 }
 
+/// A level crossing: a road at grade over the railway at a node (two road
+/// ends or more there; the widest road): the node, the line's direction
+/// there and the road's, the road's half-width, its sidewalks' width,
+/// colour and height, and its surface's colour.
+struct Crossing {
+    p: P,
+    along: P,
+    road: P,
+    half: f32,
+    walk_w: f32,
+    walk: Rgba,
+    kh: f32,
+}
+
+/// How far either side of the line's middle a level crossing's deck
+/// reaches (the railway's bed).
+const BED: f32 = 0.3;
+/// The planks' height over the line, and the rails' over the planks.
+const DECK: f32 = 0.014;
+
+impl Crossing {
+    fn at(n: &Net, node: usize) -> Option<Crossing> {
+        let ends = n.ends(node);
+        if ends.iter().filter(|e| n.segs[e.seg].way.is_road() && !n.raised(e.seg)).count() < 2 {
+            return None;
+        }
+        let rail = ends.iter().find(|e| n.segs[e.seg].way == Way::Rail && !n.raised(e.seg))?;
+        let e = ends.iter().filter(|e| n.segs[e.seg].way.is_road() && !n.raised(e.seg)).max_by(|x, y| n.segs[x.seg].way.half().total_cmp(&n.segs[y.seg].way.half()))?;
+        let g = n.segs[e.seg];
+        let (walk, kh) = if seg_surface(&g) == Surface::Dirt { (BOARDWALK, 0.012) } else { (SIDEWALK, 0.02) };
+        let along = norm(n.dir_from(*rail));
+        let road = norm(n.dir_from(*e));
+        // (Too shallow a crossing to draw: none is built so.)
+        if cross(along, road).abs() < 0.2 {
+            return None;
+        }
+        Some(Crossing { p: n.nodes[node].p, along, road, half: g.way.half(), walk_w: g.way.sidewalk(), walk, kh })
+    }
+
+    /// A point's place: along the line from the node, across it, and
+    /// across the road from its middle.
+    fn uvr(&self, q: P) -> (f32, f32, f32) {
+        let d = sub(q, self.p);
+        (dot(d, self.along), dot(d, left(self.along)), dot(d, left(self.road)))
+    }
+
+    /// The point v across the line and r across the road.
+    fn point(&self, v: f32, r: f32) -> P {
+        let (c1, c2) = (dot(self.along, left(self.road)), dot(left(self.along), left(self.road)));
+        let u = (r - v * c2) / c1;
+        add(self.p, add(mul(self.along, u), mul(left(self.along), v)))
+    }
+
+    /// The part of the line from a to b (0 to 1 along it) over the deck
+    /// (inside the bed, across the road), if any.
+    fn clip(&self, a: P, b: P) -> Option<(f32, f32)> {
+        let ((_, va, ra), (_, vb, rb)) = (self.uvr(a), self.uvr(b));
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        for (x0, x1, lim) in [(va, vb, BED), (ra, rb, self.half)] {
+            for (p, q) in [(x1 - x0, lim - x0), (x0 - x1, lim + x0)] {
+                if p.abs() < 1e-9 {
+                    if q < 0.0 {
+                        return None;
+                    }
+                } else {
+                    let t = q / p;
+                    if p > 0.0 { t1 = t1.min(t) } else { t0 = t0.max(t) }
+                }
+            }
+        }
+        (t0 < t1).then_some((t0, t1))
+    }
+
+    fn covers(&self, q: P) -> bool {
+        let (_, v, r) = self.uvr(q);
+        v.abs() <= BED && r.abs() <= self.half
+    }
+}
+
+/// The parts of a stretch from a to b off any deck: (from, to) along it.
+fn off_decks(xs: &[Crossing], a: P, b: P) -> Vec<(f32, f32)> {
+    let mut parts = vec![(0.0f32, 1.0f32)];
+    for x in xs {
+        let Some((c0, c1)) = x.clip(a, b) else { continue };
+        parts = parts.into_iter().flat_map(|(p0, p1)| [(p0, p1.min(c0)), (p0.max(c1), p1)]).filter(|(p0, p1)| p1 - p0 > 1e-4).collect();
+    }
+    parts
+}
+
 fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample]) {
     let net = &g.net;
     let secs = sections(net, s, 0.0, 1.0, pr, 0.12);
-    // Where a road crosses the line: the widest road there (its node,
-    // half-width, sidewalk, the sidewalk's colour and height, and how
-    // square it crosses).
-    let crossing_roads: Vec<(P, f32, f32, Rgba, f32, P)> = [net.segs[s].a, net.segs[s].b]
-        .into_iter()
-        .filter_map(|n| {
-            let e = net.ends(n).into_iter().filter(|e| net.segs[e.seg].way.is_road()).max_by(|x, y| net.segs[x.seg].way.half().total_cmp(&net.segs[y.seg].way.half()))?;
-            let g = net.segs[e.seg];
-            let surf = seg_surface(&g);
-            let (walk, kh) = if surf == Surface::Dirt { (BOARDWALK, 0.012) } else { (SIDEWALK, 0.02) };
-            Some((net.nodes[n].p, g.way.half(), g.way.sidewalk(), walk, kh, norm(net.dir_from(e))))
-        })
-        .collect();
+    let xs: Vec<Crossing> = [net.segs[s].a, net.segs[s].b].into_iter().filter_map(|n| Crossing::at(net, n)).collect();
     let half = Way::Rail.half();
-    const DECK: f32 = 0.014;
-    let groove = with([0.16, 0.14, 0.12, 1.0], mat::PLAIN);
+    let part = |a: Sec, c: Sec, f0: f32, f1: f32| (Sec { p: lerp(a.p, c.p, f0), y: a.y + (c.y - a.y) * f0, ..a }, Sec { p: lerp(a.p, c.p, f1), y: a.y + (c.y - a.y) * f1, ..a });
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
-        let mid = lerp(a.p, c.p, 0.5);
-        // How far along the line the road reaches either side of the node.
-        let reach = |&(p, h, _, _, _, d): &(P, f32, f32, Rgba, f32, P)| (p, h / cross(a.d, d).abs().max(0.3));
-        let level = crossing_roads.iter().find(|r| {
-            let (p, l) = reach(r);
-            dist(p, mid) < l + 0.02
-        });
         if a.bed == Bed::Ground {
             strip(m, a, c, -half, half, 0.012, BALLAST);
-            face(m, a, c, half, -SKIRT, 0.012, BALLAST, 1.0);
-            face(m, a, c, -half, -SKIRT, 0.012, BALLAST, -1.0);
+            for (o, toward) in [(half, 1.0), (-half, -1.0)] {
+                for (f0, f1) in off_decks(&xs, off(a.p, a.d, o), off(c.p, c.d, o)) {
+                    let (sa, sc) = part(a, c, f0, f1);
+                    face(m, sa, sc, o, -SKIRT, 0.012, BALLAST, toward);
+                }
+            }
         } else {
             strip(m, a, c, -half * 0.8, half * 0.8, 0.012, TIE);
         }
-        if let Some(r) = level {
-            // A level crossing: planks over the whole bed, level with the
-            // road either side, the rails' grooves in them, and the
-            // sidewalks carried across on boards of their own.
-            let (p, l) = reach(r);
-            let (_, h, w, walk, kh, _) = *r;
-            let wl = if h > 0.0 { w * l / h } else { 0.0 };
-            const SUB: usize = 6;
-            for q in 0..SUB {
-                let (f0, f1) = (q as f32 / SUB as f32, (q + 1) as f32 / SUB as f32);
-                let sa = Sec { p: lerp(a.p, c.p, f0), y: a.y + (c.y - a.y) * f0, ..a };
-                let sc = Sec { p: lerp(a.p, c.p, f1), y: a.y + (c.y - a.y) * f1, ..a };
-                let dm = dist(p, lerp(sa.p, sc.p, 0.5));
-                if dm > l + 0.02 {
-                    continue;
-                }
-                if w > 0.0 && dm > l - wl {
-                    let top = kh.max(DECK + 0.004);
-                    strip(m, sa, sc, -half, half, top, walk);
-                    face(m, sa, sc, half, ROAD_Y, top, walk, 1.0);
-                    face(m, sa, sc, -half, ROAD_Y, top, walk, -1.0);
-                } else {
-                    strip(m, sa, sc, -half, half, DECK, TIMBER);
-                    face(m, sa, sc, half, ROAD_Y, DECK, TIMBER, 1.0);
-                    face(m, sa, sc, -half, ROAD_Y, DECK, TIMBER, -1.0);
-                    for o in [-0.075, 0.075] {
-                        strip(m, sa, sc, o - 0.012, o + 0.012, DECK + 0.0006, groove);
+        // Sleepers across (none under a level crossing's planks), rails
+        // along, up to the crossing's edge.
+        let e = Sec { p: add(a.p, mul(a.d, 0.035)), ..a };
+        let tie = [off(a.p, a.d, -0.17), off(a.p, a.d, 0.17), off(e.p, e.d, -0.17), off(e.p, e.d, 0.17), a.p, e.p];
+        if !xs.iter().any(|x| tie.iter().any(|&q| x.covers(q))) {
+            strip(m, a, e, -0.17, 0.17, 0.02, TIE);
+        }
+        for o in [-0.075, 0.075] {
+            // (Clear of the deck along both its edges, so the square end of
+            // a rail running into an angled crossing doesn't poke onto it.)
+            let (pa, pb) = (off_decks(&xs, off(a.p, a.d, o - 0.009), off(c.p, c.d, o - 0.009)), off_decks(&xs, off(a.p, a.d, o + 0.009), off(c.p, c.d, o + 0.009)));
+            let parts: Vec<(f32, f32)> = pa.iter().flat_map(|&(a0, a1)| pb.iter().map(move |&(b0, b1)| (a0.max(b0), a1.min(b1)))).filter(|(f0, f1)| f1 - f0 > 1e-4).collect();
+            for &(f0, f1) in &parts {
+                let (sa, sc) = part(a, c, f0, f1);
+                strip(m, sa, sc, o - 0.009, o + 0.009, 0.034, STEEL);
+                face(m, sa, sc, o + 0.009, 0.02, 0.034, STEEL, 1.0);
+                face(m, sa, sc, o - 0.009, 0.02, 0.034, STEEL, -1.0);
+                // Its end where it goes into the crossing.
+                for (f, end) in [(f0, f0 > 1e-4), (f1, f1 < 1.0 - 1e-4)] {
+                    if end {
+                        let (q, _) = part(a, c, f, f);
+                        let (p0, p1) = (off(q.p, q.d, o - 0.009), off(q.p, q.d, o + 0.009));
+                        let inside = add(q.p, mul(q.d, if f == f0 { 0.02 } else { -0.02 }));
+                        m.quad_out(at(p0, q.y + 0.012), at(p1, q.y + 0.012), at(p1, q.y + 0.034), at(p0, q.y + 0.034), darken(STEEL, 0.85), at(off(inside, q.d, o), q.y + 0.02));
                     }
                 }
             }
-            continue;
-        }
-        // Sleepers across, rails along.
-        let e = Sec { p: add(a.p, mul(a.d, 0.035)), ..a };
-        strip(m, a, e, -0.17, 0.17, 0.02, TIE);
-        for o in [-0.075, 0.075] {
-            strip(m, a, c, o - 0.009, o + 0.009, 0.034, STEEL);
-            face(m, a, c, o + 0.009, 0.02, 0.034, STEEL, 1.0);
-            face(m, a, c, o - 0.009, 0.02, 0.034, STEEL, -1.0);
         }
     }
     let _ = g;
+}
+
+/// The height of the railway as drawn nearest a point (the line through
+/// a level crossing).
+fn line_y(net: &Net, profiles: &[Vec<Sample>], node: usize, q: P) -> f32 {
+    let mut best = (f32::MAX, draw_y(0.0));
+    for e in net.ends(node).into_iter().filter(|e| net.segs[e.seg].way == Way::Rail) {
+        for w in profiles[e.seg].windows(2) {
+            let (c, f) = closest_on(w[0].p, w[1].p, q);
+            let d = dist(c, q);
+            if d < best.0 {
+                best = (d, draw_y(w[0].y + (w[1].y - w[0].y) * f));
+            }
+        }
+    }
+    best.1
+}
+
+/// A level crossing's deck: the road's own outline over the railway's
+/// bed, planked over its roadway and boarded over its sidewalks (at any
+/// angle; it stood square to the line before, over the ballast beside an
+/// angled road and short of its corners), level with the line, the rails
+/// running through it flush with a groove inside each for the wheels'
+/// flanges.
+fn level_crossing(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], node: usize, x: &Crossing) {
+    let groove = with([0.16, 0.14, 0.12, 1.0], mat::PLAIN);
+    let h = x.half;
+    // One plane, climbing straight along the line from the deck's one end
+    // to the other (as the line does through it), so the rails set in it
+    // never dip under its planks.
+    let us: Vec<f32> = [(-BED, -h), (-BED, h), (BED, -h), (BED, h)].iter().map(|&(v, r)| x.uvr(x.point(v, r)).0).collect();
+    let (u0, u1) = us.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+    let on_line = |u: f32| add(x.p, mul(x.along, u));
+    let (y0, y1) = (line_y(net, profiles, node, on_line(u0)), line_y(net, profiles, node, on_line(u1)));
+    let y_at = |q: P| {
+        let f = ((x.uvr(q).0 - u0) / (u1 - u0).max(1e-4)).clamp(0.0, 1.0);
+        y0 + (y1 - y0) * f
+    };
+    let hin = h - x.walk_w;
+    let board = (x.kh + 0.0015).max(DECK + 0.004);
+    let mut bands: Vec<(f32, f32, f32, Rgba)> = vec![(-hin, hin, DECK, TIMBER)];
+    if x.walk_w > 0.0 {
+        bands.push((hin, h, board, x.walk));
+        bands.push((-h, -hin, board, x.walk));
+    }
+    const K: usize = 4;
+    for &(r0, r1, top, col) in &bands {
+        for k in 0..K {
+            let (v0, v1) = (-BED + 2.0 * BED * k as f32 / K as f32, -BED + 2.0 * BED * (k + 1) as f32 / K as f32);
+            let q = [x.point(v0, r0), x.point(v0, r1), x.point(v1, r1), x.point(v1, r0)];
+            let y: Vec<f32> = q.iter().map(|&p| y_at(p) + top).collect();
+            m.quad_out(at(q[0], y[0]), at(q[1], y[1]), at(q[2], y[2]), at(q[3], y[3]), col, at(q[0], y[0] - 1.0));
+        }
+        // Its sides where the road comes onto it.
+        for v in [-BED, BED] {
+            let (a, b) = (x.point(v, r0), x.point(v, r1));
+            let (ya, yb) = (y_at(a), y_at(b));
+            m.quad_out(at(a, ya + ROAD_Y), at(b, yb + ROAD_Y), at(b, yb + top), at(a, ya + top), darken(col, 0.85), at(x.point(0.0, 0.5 * (r0 + r1)), ya));
+        }
+    }
+    // The sidewalks' kerbs across it (a hair into the roadway, clear of the
+    // street's own kerb under it).
+    if x.walk_w > 0.0 {
+        for r in [hin - 0.0015, -(hin - 0.0015)] {
+            let (a, b) = (x.point(-BED, r), x.point(BED, r));
+            let (ya, yb) = (y_at(a), y_at(b));
+            m.quad_out(at(a, ya + DECK), at(b, yb + DECK), at(b, yb + board), at(a, ya + board), darken(x.walk, 0.85), at(x.point(0.0, r * 1.1), ya));
+        }
+    }
+    // The rails through it, flush, each with its flangeway inside.
+    let lane = |v0: f32, v1: f32, r0: f32, r1: f32, dy: f32, col: Rgba, m: &mut Mesh| {
+        let q = [x.point(v0, r0), x.point(v1, r0), x.point(v1, r1), x.point(v0, r1)];
+        let y: Vec<f32> = q.iter().map(|&p| y_at(p) + dy).collect();
+        m.quad_out(at(q[0], y[0]), at(q[1], y[1]), at(q[2], y[2]), at(q[3], y[3]), col, at(q[0], y[0] - 1.0));
+    };
+    for o in [-0.075f32, 0.075] {
+        let inward = -o.signum();
+        for &(r0, r1, top, _) in &bands {
+            lane(o - 0.009, o + 0.009, r0, r1, top + 0.0015, STEEL, m);
+            let (g0, g1) = (o + inward * 0.009, o + inward * 0.03);
+            lane(g0.min(g1), g0.max(g1), r0, r1, top + 0.0008, groove, m);
+        }
+    }
+}
+
+/// The junctions and each segment's span between them, as drawn: a street
+/// that ends on the railway stops at the edge of its bed, its dead end
+/// there, rather than out on the rails.
+pub fn drawn_spans(net: &Net) -> (Vec<Junction>, Vec<(f32, f32)>) {
+    let (mut js, mut spans) = net.spans();
+    for j in js.iter_mut() {
+        if j.mouths.len() != 1 {
+            continue;
+        }
+        let Some(r) = net.ends(j.node).into_iter().find(|e| net.segs[e.seg].way == Way::Rail && !net.raised(e.seg)) else { continue };
+        let mo = &mut j.mouths[0];
+        if net.raised(mo.end.seg) {
+            continue;
+        }
+        let along = norm(net.dir_from(r));
+        let (sin, cos) = (cross(along, mo.dir).abs().max(0.2), dot(along, mo.dir).abs());
+        let b = net.bez(mo.end.seg);
+        let d = ((BED + mo.half() * cos) / sin + 0.02).min(length(&b) * 0.45);
+        let t = param_at(&b, d, !mo.end.at_a);
+        let tan = tangent(&b, t);
+        (mo.trim, mo.t, mo.at, mo.along) = (d, t, eval(&b, t), if mo.end.at_a { tan } else { mul(tan, -1.0) });
+        if mo.end.at_a {
+            spans[mo.end.seg].0 = t;
+        } else {
+            spans[mo.end.seg].1 = t;
+        }
+    }
+    (js, spans)
 }
 
 /// Bridges and decks: the slab's sides and underside, railings, and piers
@@ -695,7 +874,7 @@ pub fn wear(g: &Game) -> Mesh {
     if net.segs.iter().all(|x| x.wear < 0.2) {
         return m;
     }
-    let (js, spans) = net.spans();
+    let (js, spans) = drawn_spans(net);
     let tapers = taper_ends(net, &js);
     for s in 0..net.segs.len() {
         let g0 = net.segs[s];
@@ -813,4 +992,62 @@ pub fn key(g: &Game) -> u64 {
         mixk(s.kind as u64 ^ ((s.corners[0][0].to_bits() as u64) << 16) ^ ((s.corners[0][1].to_bits() as u64) << 40));
     }
     h
+}
+
+#[cfg(test)]
+mod crossing_tests {
+    use super::*;
+
+    #[test]
+    fn a_level_crossing_is_the_roads_own_outline_with_the_rails_through_it() {
+        // Kyle: "where roads cross train tracks doesn't render right". The
+        // planks stood square to the line whatever the road's angle, out
+        // over the ballast beside an angled road and short of its corners,
+        // the rails stopped at the edge, and a street ending on the line
+        // had its dead end out on the rails.
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        assert_eq!(g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false).problem, None);
+        let (c, s) = (50f32.to_radians().cos(), 50f32.to_radians().sin());
+        let p = [x + 4.0, z];
+        assert_eq!(g.build_way(&straight([p[0] - 2.5 * c, z - 2.5 * s], [p[0] + 2.5 * c, z + 2.5 * s]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([x + 9.0, z + 3.0], [x + 9.0, z]), Way::Street, false).problem, None);
+        let node = g.net.nearest_node(p, 0.05, |_| true).expect("the crossing's node");
+        let xing = Crossing::at(&g.net, node).expect("a level crossing");
+        let m = ways(&g);
+        let ly = draw_y(g.net.node_y(&g.map, node));
+        let (mut planks, mut through) = (0, 0);
+        for (q, col) in m.positions.iter().zip(&m.colors) {
+            let flat = [q[0], q[2]];
+            if dist(flat, p) > 1.5 {
+                continue;
+            }
+            let (_, v, r) = xing.uvr(flat);
+            if *col == TIMBER {
+                planks += 1;
+                assert!(v.abs() <= BED + 1e-3 && r.abs() <= xing.half - xing.walk_w + 1e-3, "a plank at {flat:?} off the roadway ({v}, {r})");
+            }
+            if *col == STEEL {
+                let raised = q[1] > ly + 0.03;
+                // No rail stands up out of the deck; rails run flush across it.
+                if raised {
+                    assert!(!(v.abs() < BED - 1e-3 && r.abs() < xing.half - 1e-3), "a raised rail at {flat:?} on the crossing (v {v}, r {r}, y {} over the line; p {p:?})", q[1] - ly);
+                } else if r.abs() <= xing.half - xing.walk_w + 1e-3 && v.abs() < 0.1 {
+                    through += 1;
+                }
+            }
+        }
+        assert!(planks >= 16 && through >= 4, "{planks} {through}");
+        // The street ending on the line stops clear of its bed.
+        let (js, _) = drawn_spans(&g.net);
+        let end = js.iter().find(|j| j.mouths.len() == 1 && dist(g.net.nodes[j.node].p, [x + 9.0, z]) < 0.05).expect("the street's end on the line");
+        let mo = &end.mouths[0];
+        for side in [-mo.half(), mo.half()] {
+            let corner = add(mo.at, mul(left(mo.along), side));
+            assert!((corner[1] - z).abs() >= BED, "its end at {corner:?} is on the railway's bed");
+        }
+    }
 }

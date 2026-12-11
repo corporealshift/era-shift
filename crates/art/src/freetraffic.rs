@@ -870,7 +870,7 @@ impl FreeTraffic {
 
     fn rebuild(&mut self, g: &Game) {
         let net = &g.net;
-        let (_, spans) = net.spans();
+        let (_, spans) = crate::ways::drawn_spans(net);
         self.tracks = (0..net.segs.len())
             .map(|s| {
                 let bez = net.bez(s);

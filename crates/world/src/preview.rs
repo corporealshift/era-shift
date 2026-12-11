@@ -35,7 +35,7 @@ impl Loss {
         Some(if what.is_empty() { format!("Clears {n} (empty)") } else { format!("Clears {n}: {}", what.join(" and ")) })
     }
 
-    fn add(&mut self, zone: Option<Zone>, occ: u16) {
+    pub(crate) fn add(&mut self, zone: Option<Zone>, occ: u16) {
         self.buildings += 1;
         if zone == Some(Zone::Res) {
             self.residents += occ as u32;

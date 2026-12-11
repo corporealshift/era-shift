@@ -1157,23 +1157,22 @@ impl Game {
     /// on them still clear of the ways, on a street, and clear of the
     /// services.
     fn kept_plots(&self) -> Vec<Plot> {
+        self.plots.iter().filter(|p| !p.bare() && self.stays(p)).cloned().collect()
+    }
+
+    /// Whether a plot would stay as it is when plots are laid out again:
+    /// still clear of the ways, on a street, and clear of the services.
+    pub(crate) fn stays(&self, p: &Plot) -> bool {
         let net = &self.net;
-        self.plots
-            .iter()
-            .filter(|p| !p.bare())
-            .filter(|p| {
-                // The footprint a little in from its edges (its front lies on
-                // the road's edge). Measured exactly: a mask on a half-unit
-                // grid read a unit-deep plot as under its own street on
-                // about one street in four, and every new road anywhere
-                // then cleared their houses.
-                let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| !net.over_way(q, 0.05));
-                let fm = lerp(p.front[0], p.front[1], 0.5);
-                let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
-                clear && road && self.clear_of_services(&p.poly)
-            })
-            .cloned()
-            .collect()
+        // The footprint a little in from its edges (its front lies on
+        // the road's edge). Measured exactly: a mask on a half-unit
+        // grid read a unit-deep plot as under its own street on
+        // about one street in four, and every new road anywhere
+        // then cleared their houses.
+        let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| !net.over_way(q, 0.05));
+        let fm = lerp(p.front[0], p.front[1], 0.5);
+        let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
+        clear && road && self.clear_of_services(&p.poly)
     }
 
     /// The plots there would be with a planned way built (`plan_way`'s

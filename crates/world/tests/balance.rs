@@ -39,6 +39,27 @@ struct Player {
     plant_year: i32,
 }
 
+/// The road in from the edge: the most traffic on any stretch of it over
+/// what that stretch carries before it slows (by its surface, in the
+/// motor age).
+fn entry_load(g: &Game) -> f32 {
+    let road = &g.map.road;
+    let motor = g.year() >= era_world::era::SHIFT_YEAR;
+    let on = |q: P| road.windows(2).any(|w| {
+        let d = sub(w[1], w[0]);
+        let t = (dot(sub(q, w[0]), d) / dot(d, d).max(1e-6)).clamp(0.0, 1.0);
+        dist(q, add(w[0], mul(d, t))) < 0.3
+    });
+    (0..g.net.segs.len())
+        .filter(|&s| g.net.segs[s].way.is_road() && on(eval(&g.net.bez(s), 0.5)))
+        .map(|s| {
+            let sg = &g.net.segs[s];
+            let cap = era_world::route::capacity(sg.way) * if motor { era_world::modern::SURFACE_CAPACITY[sg.surface() as usize] } else { 1.0 };
+            sg.vol / cap
+        })
+        .fold(0.0, f32::max)
+}
+
 fn corner(pl: &Player, i: i32, j: i32) -> P {
     [pl.origin[0] + i as f32 * DX, pl.origin[1] + j as f32 * DZ]
 }
@@ -252,6 +273,9 @@ struct Year {
     /// Power's money over the year: sales less the plants' costs, and
     /// what was spent building plants.
     pnet: f64,
+    /// The road in: the most traffic on any stretch of it, over what it
+    /// carries before it slows.
+    entry: f32,
     events: String,
 }
 
@@ -621,6 +645,7 @@ fn balance_1885_to_2020() {
                 moves: (st.arrivals, st.departures),
                 power: g.power_share(),
                 pnet: std::mem::take(&mut pnet),
+                entry: entry_load(&g),
                 events: std::mem::take(&mut pl.events).join("; "),
             };
             years.push(y);
@@ -638,11 +663,11 @@ fn balance_1885_to_2020() {
             println!("  {} m{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.month % 12, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
     for y in &years {
         println!(
-            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0}  {}",
-            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.events
+            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1}  {}",
+            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.events
         );
     }
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.month, t0.elapsed().as_secs_f32(), g.credit.collapsed);

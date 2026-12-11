@@ -426,6 +426,7 @@ impl Game {
         self.power_month();
         self.air_month();
         self.modern_month();
+        self.county_month();
         self.civic_month();
         self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {

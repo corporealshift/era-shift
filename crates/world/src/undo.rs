@@ -89,13 +89,20 @@ fn site_key(s: &Site) -> SiteKey {
 }
 
 fn seg_key(net: &Net, s: &Seg) -> SegKey {
-    let (a, b) = (&net.nodes[s.a], &net.nodes[s.b]);
     let mut k = [0; 12];
+    k[..10].copy_from_slice(&place_key(net, s));
+    k[10] = s.way as u32;
+    k[11] = s.built as u32;
+    k
+}
+
+/// Where a way runs, whatever it is.
+fn place_key(net: &Net, s: &Seg) -> [u32; 10] {
+    let (a, b) = (&net.nodes[s.a], &net.nodes[s.b]);
+    let mut k = [0; 10];
     for (o, v) in k.iter_mut().zip(bits(&[a.p[0], a.p[1], a.elev, b.p[0], b.p[1], b.elev, s.c[0][0], s.c[0][1], s.c[1][0], s.c[1][1]])) {
         *o = v;
     }
-    k[10] = s.way as u32;
-    k[11] = s.built as u32;
     k
 }
 
@@ -154,9 +161,18 @@ impl Game {
         if let Some(mut net) = step.net {
             // Ways the build didn't change keep their wear and traffic since.
             let now: std::collections::HashMap<SegKey, &Seg> = self.net.segs.iter().map(|s| (seg_key(&self.net, s), s)).collect();
+            // And the county's road keeps what the county has done to it
+            // since (it paves and widens it in January).
+            let county: std::collections::HashMap<[u32; 10], &Seg> = self.net.segs.iter().filter(|s| s.county).map(|s| (place_key(&self.net, s), s)).collect();
             let keys: Vec<SegKey> = net.segs.iter().map(|s| seg_key(&net, s)).collect();
-            for (s, k) in net.segs.iter_mut().zip(keys) {
-                if !step.touched.contains(&k)
+            let places: Vec<[u32; 10]> = net.segs.iter().map(|s| place_key(&net, s)).collect();
+            for ((s, k), at) in net.segs.iter_mut().zip(keys).zip(places) {
+                if s.county
+                    && let Some(c) = county.get(&at)
+                {
+                    (s.way, s.built, s.paved) = (c.way, c.built, c.paved);
+                    (s.vol, s.trucks, s.riders, s.wear) = (c.vol, c.trucks, c.riders, c.wear);
+                } else if !step.touched.contains(&k)
                     && let Some(c) = now.get(&k)
                 {
                     s.vol = c.vol;

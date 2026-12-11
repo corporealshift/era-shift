@@ -131,6 +131,9 @@ impl Game {
             );
             if !g.county {
                 p += ". A wider road, another way round or a streetcar line would take the load";
+            } else if let Some((to, y)) = crate::county::next_widening(g.way) {
+                let n = to.name().to_lowercase();
+                p += &if y <= self.year() { format!(". The county widens it to {} {n} in January, if nothing stands in the way", if n.starts_with('a') { "an" } else { "a" }) } else { format!(". The county widens it to {} {n} from {y}", if n.starts_with('a') { "an" } else { "a" }) };
             }
             out.problems.push(p);
         } else if jam >= 1.05 {
@@ -165,6 +168,9 @@ impl Game {
         }
         if !g.county {
             out.lines.push(format!("${:.1} a month to keep up this stretch", self.seg_upkeep(net, s)));
+        } else {
+            let steps: Vec<String> = crate::county::WIDEST.iter().map(|(y, w)| format!("{} {} from {y}", if w.name().starts_with('A') { "an" } else { "a" }, w.name().to_lowercase())).collect();
+            out.lines.push(format!("The county keeps it up: it paves it as the eras come, and widens it when it's busy ({})", steps.join(", ")));
         }
         out
     }

@@ -630,7 +630,7 @@ impl Game {
 
 /// A new segment running alongside another way at the same level, closer
 /// than their widths allow (away from where they meet).
-pub(crate) fn too_close(net: &Net, s: usize) -> Option<String> {
+pub fn too_close(net: &Net, s: usize) -> Option<String> {
     let g = net.segs[s];
     let raised = net.raised(s);
     let b = net.bez(s);

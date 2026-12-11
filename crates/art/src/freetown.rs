@@ -460,6 +460,22 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             lay(&mut park, g, &p.foot);
             park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
             out.push(park);
+            // A deep plot: more of the park behind, square by square as
+            // far as they fit.
+            let back = mul(p.face, -1.0);
+            for j in 1..3 {
+                let sh = mul(back, j as f32);
+                let foot = p.foot.map(|q| add(q, sh));
+                let c = add(p.centre, sh);
+                if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
+                    break;
+                }
+                let more = 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8;
+                let mut park = Instance::new(Model::Park(look, more), [c[0], 0.0, c[1]], p.yaw());
+                lay(&mut park, g, &foot);
+                park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
+                out.push(park);
+            }
             continue;
         }
         let Some(m) = model(p, year) else { continue };

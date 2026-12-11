@@ -632,6 +632,8 @@ pub struct EraCity {
     /// the points of the way being drawn (its start and, with shift, a bend).
     free_way: era_world::net::Way,
     free_raised: bool,
+    /// The road tool lays deep plots (Shift+D).
+    free_deep: bool,
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
@@ -686,6 +688,7 @@ pub struct EraCity {
     landmarks_pending: u8,
     free_button_last: Option<usize>,
     free_raised_button: Option<Gd<Button>>,
+    free_deep_button: Option<Gd<Button>>,
     /// The toolbar's labels, and its labelled width while it's shown
     /// without them (too wide for the window).
     free_button_texts: Vec<String>,
@@ -696,6 +699,7 @@ pub struct EraCity {
     /// The demand meter's bars: homes, shops, mills.
     demand_fills: Vec<Gd<godot::classes::ColorRect>>,
     free_raised_last: bool,
+    free_deep_last: bool,
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
     free_last_month: Option<era_world::sim::Stats>,
@@ -826,6 +830,7 @@ impl INode3D for EraCity {
             free_ground: None,
             free_way: era_world::net::Way::Street,
             free_raised: false,
+            free_deep: false,
             free_dozer: false,
             free_tram: false,
             free_overlay: Overlay::None,
@@ -858,12 +863,14 @@ impl INode3D for EraCity {
             landmarks_pending: 0,
             free_button_last: None,
             free_raised_button: None,
+            free_deep_button: None,
             free_button_texts: Vec::new(),
             free_button_tips: Vec::new(),
             free_act_last: None,
             free_bar_full: None,
             demand_fills: Vec::new(),
             free_raised_last: false,
+            free_deep_last: false,
             free_speed_buttons: Vec::new(),
             free_speed_last: None,
             free_last_month: None,
@@ -931,6 +938,10 @@ impl INode3D for EraCity {
         }
         if args.iter().any(|a| a == "--dozer") {
             self.free_dozer = true;
+        }
+        // --deep: the road tool lays deep plots.
+        if args.iter().any(|a| a == "--deep") {
+            self.free_deep = true;
         }
         // --inspect x,z: the Info tool's card open on what stands there.
         if let Some(at) = point("--inspect") {
@@ -2667,7 +2678,7 @@ impl EraCity {
                 h = (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
             }
         }
-        Some((h ^ self.free_way as u64 ^ (self.free_raised as u64) << 8).wrapping_mul(0x100_0000_01b3))
+        Some((h ^ self.free_way as u64 ^ (self.free_raised as u64) << 8 ^ (self.free_deep as u64) << 9).wrapping_mul(0x100_0000_01b3))
     }
 
     /// Keep the plots the road being drawn would make up to date: take in
@@ -2696,7 +2707,7 @@ impl EraCity {
             return;
         }
         let (Some(g), Some(b)) = (self.free.as_ref(), self.free_curve()) else { return };
-        let (plan, net, segs) = g.plan_way(&b, self.free_way, self.free_raised);
+        let (plan, net, segs) = g.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
         if plan.problem.is_some() {
             self.free_road_plots.key = Some(key);
             self.free_road_plots.plots.clear();
@@ -2932,7 +2943,7 @@ impl EraCity {
         // built) and its points; else a small disc under the cursor.
         let mut hm = ArtMesh::new();
         if let Some(b) = self.free_curve() {
-            let (plan, _, _) = game.plan_way(&b, self.free_way, self.free_raised);
+            let (plan, _, _) = game.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
             let col = if plan.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
             let h = self.free_way.half();
             let sm = era_world::geom::samples(&b);
@@ -3232,6 +3243,10 @@ impl EraCity {
             }
             match k.get_keycode() {
                 Key::R => self.free_raised = !self.free_raised,
+                Key::D if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    self.free_deep = !self.free_deep;
+                    self.show_toast(if self.free_deep { "Deep plots: the next roads' plots run twice as deep, a yard behind each building" } else { "Shallow plots: the next roads' plots are a building deep" });
+                }
                 Key::O => {
                     // Cycle the overlays (shift: back), off between.
                     let list = Overlay::LIST;
@@ -3667,8 +3682,8 @@ impl EraCity {
             } else if mb.is_shift_pressed() && self.free_pts.len() == 1 {
                 self.free_pts.push(p);
             } else if let Some(b) = self.free_curve_to(p) {
-                let (way, raised) = (self.free_way, self.free_raised);
-                let plan = self.free.as_mut().map(|g| g.build_way(&b, way, raised)).unwrap_or_default();
+                let (way, raised, deep) = (self.free_way, self.free_raised, self.free_deep);
+                let plan = self.free.as_mut().map(|g| g.build_way_deep(&b, way, raised, deep)).unwrap_or_default();
                 match plan.problem {
                     None => {
                         self.synth.play(sound::Sfx::Build);
@@ -3914,7 +3929,7 @@ impl EraCity {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
                     format!("{what}: click a plot, drag to paint, shift-click a whole side")
                 } else {
-                    let plan = self.free_curve().map(|b| g.plan_way(&b, self.free_way, self.free_raised));
+                    let plan = self.free_curve().map(|b| g.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep));
                     let what = match plan {
                         Some((pl, net, segs)) => match pl.problem {
                             Some(why) => format!(": {why}"),
@@ -3940,7 +3955,8 @@ impl EraCity {
                         },
                         None => " (click to start, shift-click to bend)".into(),
                     };
-                    format!("{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" })
+                    let deep = self.free_deep && self.free_way.is_road() && self.free_way != era_world::net::Way::Expressway;
+                    format!("{}{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" }, if deep { ", deep plots" } else { "" })
                 };
                 // What stands here, if anything.
                 let here = if let Some(k) = g.service_at(p) {
@@ -3955,7 +3971,7 @@ impl EraCity {
                 if self.free_zone.is_none() && (drawing || !way_tool) && tool != "Bulldoze (X)" {
                     tip = tool.clone();
                 }
-                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, X bulldoze, F6/F7 tax")
+                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, X bulldoze, F6/F7 tax")
             }
             _ => String::new(),
         };

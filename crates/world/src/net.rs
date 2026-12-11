@@ -213,6 +213,10 @@ pub struct Seg {
     /// Wear, 0 (sound) to 1 (potholes and ruts).
     #[serde(default)]
     pub wear: f32,
+    /// Its plots run deep (the road tool's Deep plots): `plots::DEEP`
+    /// back from the road rather than `plots::PLOT_DEPTH`.
+    #[serde(default)]
+    pub deep: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -473,7 +477,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0 });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, county: false, tram: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false });
         Some(self.segs.len() - 1)
     }
 
@@ -657,8 +661,8 @@ impl Net {
     /// but split them (left behind when a crossing way is removed). Not
     /// where they differ in what's on or under them (streetcar track on
     /// one side of the crossing only, a sewer, the paving, the county's
-    /// lane): joined, one side's would have been lost or given to the
-    /// other.
+    /// lane, deep plots): joined, one side's would have been lost or given
+    /// to the other.
     pub fn merge_through(&mut self) {
         loop {
             let mut merged = false;
@@ -677,7 +681,7 @@ impl Net {
                     continue;
                 }
                 let (g1, g2) = (self.segs[e[0].seg], self.segs[e[1].seg]);
-                if g1.tram != g2.tram || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county {
+                if g1.tram != g2.tram || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep {
                     continue;
                 }
                 let (px, py, pn) = (self.nodes[x].p, self.nodes[y].p, self.nodes[n].p);
@@ -691,7 +695,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved, wear });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, county: g.county, tram: g.tram, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep });
                 merged = true;
                 break;
             }

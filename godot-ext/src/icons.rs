@@ -190,8 +190,9 @@ pub const LIGHTHOUSE: usize = 47;
 pub const HISTORIC: usize = 48;
 pub const LEVEL: usize = 49;
 pub const INFO: usize = 50;
+pub const DEEP: usize = 51;
 #[cfg(test)]
-pub const COUNT: usize = 51;
+pub const COUNT: usize = 52;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -695,6 +696,17 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.rect(0.36, 0.4, 0.58, 0.48, accent);
             c.rect(0.44, 0.4, 0.58, 0.72, accent);
             c.rect(0.36, 0.7, 0.66, 0.78, accent);
+        }
+        DEEP => {
+            // Two long plots back from a road, a house at the front of
+            // each and its yard behind.
+            c.rect(0.0, 0.8, 1.0, 0.96, ink);
+            for x in [0.06, 0.52] {
+                c.rect(x, 0.04, x + 0.42, 0.76, with_alpha(accent, 0.35));
+                c.rect(x + 0.08, 0.5, x + 0.34, 0.76, ink);
+                c.poly(&[(x + 0.04, 0.52), (x + 0.21, 0.36), (x + 0.38, 0.52)], ink);
+                c.circle(x + 0.21, 0.18, 0.09, accent);
+            }
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

@@ -10,7 +10,7 @@ BUILD (click, then click to end;             VIEW
   shift-click puts a bend in)                Right drag: orbit    Middle drag / arrows: pan
 1 Lane  2 Street  3 Avenue  4 Boulevard      , / .: turn    Mouse at the edge: scroll
 5 Expressway  6 Railway   R raised           Wheel: zoom    Home: reset
-                                             Tab: the side panel    H: the whole HUD
+Shift+D deep plots (a yard behind each)      Tab: the side panel    H: the whole HUD
 ZONE (click a plot; drag to paint;           Minimap: click to look there
   shift-click: a whole side of the street)   O / Shift+O: next / last overlay
 7 Homes  8 Shops  9 Mills  0 Farms           Alt+letter: one overlay (Alt+T traffic;

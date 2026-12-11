@@ -180,6 +180,11 @@ impl Game {
     /// What building `way` along curve `b` would cost and whether it can be
     /// built, and the network it would make.
     pub fn plan_way(&self, b: &Bez, way: Way, raised: bool) -> (Plan, Net, Vec<usize>) {
+        self.plan_way_deep(b, way, raised, false)
+    }
+
+    /// `plan_way`, the road's plots deep (`plots::DEEP`) if `deep`.
+    pub fn plan_way_deep(&self, b: &Bez, way: Way, raised: bool, deep: bool) -> (Plan, Net, Vec<usize>) {
         let year = self.year();
         let elev = (self.end_elev(b[0], way, raised), self.end_elev(b[3], way, raised));
         let mut plan = Plan { elev, ..Default::default() };
@@ -219,6 +224,11 @@ impl Game {
             return (fail(plan, "That runs along an existing way".into()), net, vec![]);
         }
         let segs = net.add_way(*b, way, elev, year);
+        if deep && way.is_road() {
+            for &s in &segs {
+                net.segs[s].deep = true;
+            }
+        }
         if segs.is_empty() {
             return (fail(plan, "Nothing new to build there".into()), net, segs);
         }
@@ -268,7 +278,12 @@ impl Game {
 
     /// Build a way if it can be built; the plan says what happened.
     pub fn build_way(&mut self, b: &Bez, way: Way, raised: bool) -> Plan {
-        let (plan, net, segs) = self.plan_way(b, way, raised);
+        self.build_way_deep(b, way, raised, false)
+    }
+
+    /// `build_way`, the road's plots deep if `deep`.
+    pub fn build_way_deep(&mut self, b: &Bez, way: Way, raised: bool, deep: bool) -> Plan {
+        let (plan, net, segs) = self.plan_way_deep(b, way, raised, deep);
         if plan.problem.is_none() {
             self.net = net;
             self.money -= plan.cost;

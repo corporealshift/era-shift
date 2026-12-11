@@ -300,6 +300,14 @@ impl EraCity {
                 b.set_tooltip_text("Raised (R): the next ways go up on a deck, over what's below");
                 r.add_child(&b);
                 self.free_raised_button = Some(b);
+                let mut b = toggle("Deep plots", None);
+                b.add_theme_font_size_override("font_size", 12);
+                b.set_button_icon(&tool_icon(crate::icons::DEEP));
+                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+                b.set_tooltip_text("Deep plots (Shift+D): the next roads' plots run twice as deep, a yard behind each building, for a suburban lane. Off: a building deep, for a downtown street");
+                r.add_child(&b);
+                self.free_deep_button = Some(b);
             }
             col.add_child(&r);
             row.add_child(&col);
@@ -473,6 +481,12 @@ impl EraCity {
                 b.set_text(want);
             }
         }
+        if let Some(b) = self.free_deep_button.as_mut() {
+            let want = if compact { "Deep" } else { "Deep plots" };
+            if b.get_text().to_string() != want {
+                b.set_text(want);
+            }
+        }
     }
 
     /// The Undo button: what it would take back, a few times a second.
@@ -553,6 +567,14 @@ impl EraCity {
                 b.set_pressed_no_signal(self.free_raised);
             }
             self.free_raised_last = self.free_raised;
+        }
+        if let Some(b) = self.free_deep_button.as_mut() {
+            if b.is_pressed() != self.free_deep_last {
+                self.free_deep = b.is_pressed();
+            } else if b.is_pressed() != self.free_deep {
+                b.set_pressed_no_signal(self.free_deep);
+            }
+            self.free_deep_last = self.free_deep;
         }
         let sp = self.free_speed_buttons.iter().position(|b| b.is_pressed());
         let cur = [0, 1, 3].iter().position(|&s| s == self.speed);

@@ -536,9 +536,11 @@ impl Game {
         if b.fire > 0 {
             out.problems.push("On fire".into());
         } else if b.ruin {
-            out.problems.push("Burned out: the ruin is cleared after two years".into());
+            out.problems.push("Burned out: the ruin is cleared after about six months".into());
         } else if b.abandoned {
-            out.problems.push("Abandoned: it stood empty until it fell to ruin, and it draws crime to the streets around it. Bulldoze it to clear the plot for a new building (the plot keeps its zone)".into());
+            let left = Game::pulled_down_at(k).saturating_sub(b.idle) as u32;
+            let when = if left > crate::calendar::WEEKS { format!("in about {} years", (left as f32 / crate::calendar::WEEKS as f32).round()) } else { format!("within {} weeks", left.max(1)) };
+            out.problems.push(format!("Abandoned: it stood empty until it fell to ruin, and it draws crime to the streets around it. Someone may take it on when the town wants homes, shops or work and its street is lived in; if not, it is pulled down {when}. Bulldoze it to clear the plot now (the plot keeps its zone)"));
         }
         if !s.linked {
             out.problems.push("No road from here to the way into the valley: no one can get here".into());

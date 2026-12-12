@@ -3,6 +3,7 @@
 //! building, levels, merging, the budget) on plots and the way graph.
 //! Formulas and constants follow the tile game's.
 
+use crate::calendar::weeks_in;
 use crate::era;
 use crate::game::Game;
 use crate::geom::*;
@@ -471,6 +472,7 @@ impl Game {
         self.migration(&mut st, &mut rng);
         self.growth(&mut st, &mut rng);
         self.aging();
+        self.abandoned_week(&mut rng);
         st.levelled = self.levels();
         st.merged = self.merge_plots(&mut rng);
         self.densify(&mut || rng.next());
@@ -1413,10 +1415,15 @@ impl Game {
         }
     }
 
-    /// Age wears buildings, rents keep them up, empty ones rot.
+    /// Age wears buildings, rents keep them up, empty ones rot: reckoned
+    /// a month and kept to the calendar (it was a month's wear each week,
+    /// and an empty house fell in within two and a half years). The news
+    /// says where one is abandoned (Kyle: "it's not obvious when
+    /// buildings are abandoned").
     fn aging(&mut self) {
         let era2 = self.year() >= era::SHIFT_YEAR;
-        for p in self.plots.iter_mut() {
+        let mut fell = Vec::new();
+        for (k, p) in self.plots.iter_mut().enumerate() {
             let kept = crate::civic::kept(p);
             let (desir, crime) = (p.st.desir, p.st.crime_level);
             let Some(b) = p.building.as_mut() else { continue };
@@ -1431,16 +1438,125 @@ impl Game {
             if b.rooming {
                 dc -= 0.0005;
             }
-            if b.occ == 0 && b.age_weeks > 6 {
+            if b.occ == 0 && b.age_weeks > weeks_in(6) {
                 dc -= 0.006;
             }
             if kept && dc < 0.0 {
                 dc *= 0.5; // grants keep the old buildings up
             }
-            b.condition = (b.condition + dc).clamp(0.0, 1.0);
+            b.condition = (b.condition + crate::calendar::per_week(dc)).clamp(0.0, 1.0);
             if b.condition < 0.08 && b.occ == 0 {
                 b.abandoned = true;
+                b.idle = 0;
+                fell.push(k);
             }
+        }
+        if let Some(&k) = fell.first() {
+            let b = self.plots[k].building.unwrap();
+            let at = Game::place_name(self.plots[k].centre);
+            let what = b.name().to_lowercase();
+            self.say(&if fell.len() == 1 {
+                format!("The empty {what} at {at} has been abandoned: no one has lived or worked in it for years. It stands boarded up and draws crime until someone takes it on, or it is pulled down.")
+            } else {
+                format!("{} empty buildings have been abandoned, one a {what} at {at}: they stand boarded up and draw crime until someone takes them on, or they are pulled down.", fell.len())
+            });
+        }
+    }
+
+    /// Weeks an abandoned building stands with no one to take it on
+    /// before its owner pulls it down and the lot is free to build on.
+    pub const ABANDONED_WEEKS: u16 = weeks_in(36) as u16;
+
+    /// The week of standing abandoned that plot k's building is pulled
+    /// down in: three years, and up to a year more, plot by plot (so a
+    /// town's, all counted from when an older save was loaded, don't come
+    /// down together).
+    pub fn pulled_down_at(k: usize) -> u16 {
+        Self::ABANDONED_WEEKS + (k * 37 % crate::calendar::WEEKS as usize) as u16
+    }
+
+    /// The abandoned buildings each week (Kyle: "they just sit that way
+    /// forever"). One is taken on again, at about one chance in forty a
+    /// week, where it can be reached, its street is lived in and fair (the
+    /// lived-in buildings within three units: its own plot is blighted by
+    /// standing empty), and the town wants what it is: homes for people
+    /// waiting for them, shops for a town short of them, a mill's room for
+    /// hands when people are out of work. It comes back run down, with a
+    /// few people in it. One no one takes on in three or four years is
+    /// pulled down, its lot left zoned and empty.
+    fn abandoned_week(&mut self, rng: &mut Rng) {
+        let pop = self.population() as f32;
+        let employed = self.plots.iter().map(|p| p.st.employed as f32).sum::<f32>();
+        let (mut com_cap, mut jobs) = (0.0f32, 0.0f32);
+        for b in self.plots.iter().filter_map(|p| p.building).filter(|b| !b.abandoned) {
+            match b.zone() {
+                Zone::Com => {
+                    com_cap += b.cap as f32;
+                    jobs += b.cap as f32;
+                }
+                Zone::Ind => jobs += b.cap as f32,
+                _ => {}
+            }
+        }
+        let mut shops = pop * 0.12 + self.air_shops() - com_cap;
+        let mut hands = pop - employed - (jobs - employed).max(0.0);
+        let lived: Vec<(P, f32)> = self.plots.iter().filter(|p| p.building.is_some_and(|b| !b.abandoned && b.occ > 0 && b.kind != BKind::Farmstead)).map(|p| (p.centre, p.st.desir)).collect();
+        let street = |c: P| {
+            let near: Vec<f32> = lived.iter().filter(|&&(q, _)| dist(q, c) <= 3.0).map(|&(_, d)| d).collect();
+            if near.len() < 2 { 0.0 } else { near.iter().sum::<f32>() / near.len() as f32 }
+        };
+        let (mut taken, mut pulled) = (Vec::new(), 0u32);
+        for k in 0..self.plots.len() {
+            let p = &self.plots[k];
+            let Some(b) = p.building else { continue };
+            if !b.abandoned || b.ruin || b.fire > 0 || b.kind == BKind::Farmstead {
+                continue;
+            }
+            let roll = rng.next();
+            let wanted = p.st.linked
+                && street(p.centre) >= 0.35
+                && match b.zone() {
+                    Zone::Res => self.town.housing_demand >= 1.0,
+                    Zone::Com => shops > 0.0,
+                    Zone::Ind => hands > 0.0,
+                    _ => false,
+                };
+            let b = self.plots[k].building.as_mut().unwrap();
+            if wanted && roll < 0.025 {
+                b.abandoned = false;
+                b.idle = 0;
+                b.streak = 0;
+                b.condition = 0.3;
+                b.age_weeks = b.age_weeks.max(weeks_in(6) + 1);
+                match b.zone() {
+                    Zone::Res => {
+                        b.occ = (self.town.housing_demand.ceil() as u16).clamp(1, (b.cap / 3).max(1));
+                        self.town.housing_demand = (self.town.housing_demand - b.occ as f32).max(0.0);
+                    }
+                    Zone::Com => shops -= b.cap as f32,
+                    _ => hands -= b.cap as f32,
+                }
+                taken.push(k);
+                continue;
+            }
+            b.idle = b.idle.saturating_add(1);
+            if b.idle >= Self::pulled_down_at(k) {
+                self.plots[k].building = None;
+                pulled += 1;
+            }
+        }
+        if let Some(&k) = taken.first() {
+            let b = self.plots[k].building.unwrap();
+            let at = Game::place_name(self.plots[k].centre);
+            let what = b.name().to_lowercase();
+            self.say(&if taken.len() == 1 {
+                format!("Someone has taken on the abandoned {what} at {at}: patched up and in use again, though run down.")
+            } else {
+                format!("{} abandoned buildings have been taken on again, one a {what} at {at}: patched up and in use, though run down.", taken.len())
+            });
+        }
+        if pulled > 0 {
+            self.say(&format!("{pulled} abandoned building(s) no one would take on have been pulled down: the lots are free to build on again."));
         }
     }
 
@@ -1845,6 +1961,94 @@ mod tests {
         assert!((jobless_draw(0.2) - 0.6).abs() < 1e-4);
         assert_eq!(jobless_draw(JOBLESS_NONE), 0.0);
         assert_eq!(jobless_draw(0.5), 0.0);
+    }
+
+    /// Two houses on a street, for the abandoned-building tests, and
+    /// (`lived`) the rest of the street's houses lived in.
+    fn two_houses() -> (Game, usize, usize) {
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 24.0, y]), Way::Street, false);
+        let ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].centre[0] > x + 2.0 && (g.plots[k].centre[1] - y).abs() < 2.0).collect();
+        for &k in &ks {
+            let p = &mut g.plots[k];
+            p.zone = Some(Zone::Res);
+            p.st.linked = true;
+            p.st.desir = 0.5;
+            p.st.crime_level = 0.0;
+            let mut b = Building::new(BKind::Cottage, 0);
+            b.age_weeks = 100;
+            p.building = Some(b);
+        }
+        (g, ks[0], ks[1])
+    }
+
+    /// The street's other houses lived in, on land worth `desir`.
+    fn lived(g: &mut Game, desir: f32, but: &[usize]) {
+        for (k, p) in g.plots.iter_mut().enumerate() {
+            if but.contains(&k) {
+                continue;
+            }
+            if let Some(b) = p.building.as_mut() {
+                b.occ = 4;
+                p.st.desir = desir;
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_house_takes_years_to_fall_in() {
+        // Wear keeps to the calendar: an empty house falls in after about
+        // ten years, as on the monthly clock, not two and a half; and the
+        // news says where.
+        let (mut g, a, b) = two_houses();
+        for (k, p) in g.plots.iter_mut().enumerate() {
+            if k != a && k != b {
+                p.building = None;
+            }
+        }
+        let mut weeks = 0;
+        while !g.plots[a].building.unwrap().abandoned {
+            g.plots[a].st.desir = 0.0;
+            g.aging();
+            weeks += 1;
+            assert!(weeks < 20 * crate::calendar::WEEKS, "never fell in");
+        }
+        let years = weeks as f32 / crate::calendar::WEEKS as f32;
+        assert!((8.0..13.0).contains(&years), "{years}");
+        assert!(g.log.last().unwrap().contains("abandoned") && g.log.last().unwrap().contains("cottage at"), "{:?}", g.log.last());
+    }
+
+    #[test]
+    fn abandoned_buildings_are_taken_on_or_pulled_down() {
+        // People are waiting for homes: an abandoned house on a lived-in
+        // street of fair land is taken on again, though its own plot,
+        // blighted, is worth nothing; on a poor street no one takes it on,
+        // and it is pulled down after three or four years, its lot zoned
+        // and empty.
+        for (desir, wanted) in [(0.5, true), (0.2, false)] {
+            let (mut g, a, _) = two_houses();
+            lived(&mut g, desir, &[a]);
+            let h = g.plots[a].building.as_mut().unwrap();
+            (h.abandoned, h.condition, h.occ) = (true, 0.05, 0);
+            g.plots[a].st.desir = 0.0;
+            g.town.housing_demand = 40.0;
+            let mut rng = Rng(7);
+            for _ in 0..=Game::pulled_down_at(a) {
+                g.abandoned_week(&mut rng);
+            }
+            if wanted {
+                let h = g.plots[a].building.unwrap();
+                assert!(!h.abandoned && h.occ >= 1 && h.condition >= 0.3, "{h:?}");
+                assert!(g.town.housing_demand < 40.0);
+                assert!(g.log.iter().any(|l| l.contains("taken on")));
+            } else {
+                assert!(g.plots[a].building.is_none(), "pulled down");
+                assert_eq!(g.plots[a].zone, Some(Zone::Res));
+                assert!(g.log.iter().any(|l| l.contains("pulled down")));
+            }
+        }
     }
 
     #[test]

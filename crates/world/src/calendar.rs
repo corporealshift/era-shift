@@ -29,6 +29,12 @@ pub fn weekly(x: f64) -> f64 {
     x * WEEK_PAY
 }
 
+/// A change reckoned a month, as a week makes it: a building's wear
+/// keeps to the calendar, so an empty house takes years to fall in.
+pub fn per_week(x: f32) -> f32 {
+    x * 12.0 / WEEKS as f32
+}
+
 /// Weeks in so many months of the calendar.
 pub const fn weeks_in(months: u32) -> u32 {
     months * WEEKS / 12

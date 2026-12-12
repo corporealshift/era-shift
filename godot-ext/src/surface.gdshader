@@ -865,6 +865,11 @@ void fragment() {
 			float g = look / 3.0;
 			float rot = clamp(look - 1.0, 0.0, 2.0) / 2.0;
 			c = mix(c, vec3(lum), 0.3 * g);
+			if (look > 2.5) {
+				// Abandoned: weathered grey and dark, to read at a glance
+				// (Kyle: "it's not obvious when buildings are abandoned").
+				c = mix(c, vec3(lum) * vec3(0.9, 0.88, 0.84), 0.5) * 0.72;
+			}
 			if (abs(wn.y) < 0.5) {
 				float h = wp.y - base_y;
 				float streak = smoothstep(0.45, 0.85, noise2(vec2(uv.x * 38.0, uv.y * 2.0)));
@@ -880,10 +885,15 @@ void fragment() {
 				c = mix(c, c * vec3(0.72, 0.8, 0.62), patchy * 0.8 * rot);
 			} else if (code == GRASS) {
 				float n = fbm2(xz * 9.0);
-				c = mix(c, mix(vec3(0.40, 0.36, 0.18), vec3(0.30, 0.24, 0.16), n), 0.55 * g);
+				c = mix(c, mix(vec3(0.40, 0.36, 0.18), vec3(0.30, 0.24, 0.16), n), (look > 2.5 ? 0.8 : 0.55) * g);
+				if (look > 2.5) {
+					// Grown over: clumps of weeds in the dead grass.
+					float tuft = smoothstep(0.52, 0.68, noise2(xz * 55.0)) * detail(0.02);
+					c = mix(c, vec3(0.15, 0.21, 0.07), 0.65 * tuft);
+				}
 			}
 			if (code == GLASS) {
-				float boarded = look > 2.5 ? 0.75 : (look > 1.5 ? 0.2 : 0.0);
+				float boarded = look > 2.5 ? 1.0 : (look > 1.5 ? 0.2 : 0.0);
 				if (seed < boarded) {
 					float plank = fract(uv.y / 0.018);
 					c = vec3(0.30, 0.24, 0.17) * (0.85 + 0.15 * noise2(vec2(uv.x * 30.0, floor(uv.y / 0.018))));

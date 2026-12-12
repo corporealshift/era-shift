@@ -210,6 +210,11 @@ pub enum Model {
     Flame,
     Smoke,
     ParkedCar(u8),
+    /// A marker floating over a building that wants the player's eye: a
+    /// glowing violet diamond, unlike any fire (over an abandoned one,
+    /// `freetown::buildings`).
+    /// Its tip at the origin, 0.34 tall.
+    Alert,
 }
 
 /// Number of colour/shape variants for vehicles and the like.
@@ -358,6 +363,7 @@ impl Model {
             Model::Streetcar,
             Model::Flame,
             Model::Smoke,
+            Model::Alert,
             Model::Ruin(0),
             Model::Ruin(1),
             Model::Ruin(2),
@@ -611,6 +617,13 @@ impl Model {
             Model::Locomotive(e) => motor::locomotive(&mut m, e),
             Model::Boxcar(v) => boxcar(&mut m, v),
             Model::Flame => flame(&mut m),
+            Model::Alert => {
+                // Two four-sided cones base to base: a diamond on its tip,
+                // lit from within (neon: faint by day, bright at night).
+                let c = with([0.72, 0.22, 0.95, 1.0], mat::NEON);
+                m.cone(0.0, 0.0, 0.14, 0.0, 0.11, 4, c);
+                m.cone(0.0, 0.0, 0.14, 0.34, 0.11, 4, c);
+            }
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
             Model::FireWagon => fire_wagon(&mut m),

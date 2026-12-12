@@ -570,7 +570,9 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         } else if !b.ruin && burn > 0 {
             inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
         } else if b.abandoned && !b.ruin {
+            // Sunk a little, and leaning as its frame gives.
             inst.scale[1] *= 0.92;
+            inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
         }
         // Going up: when this building appeared.
         let key = (p.centre[0].to_bits(), p.centre[1].to_bits());
@@ -614,6 +616,14 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             if !b.abandoned && b.occ > 0 {
                 chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
             }
+        }
+        // Abandoned: a marker over it, bobbing and turning, so it shows
+        // from across the town (Kyle: "it's not obvious when buildings are
+        // abandoned"). The view scales it up as it draws back.
+        if b.abandoned && !b.ruin && b.fire == 0 && age >= BUILD_SECONDS {
+            let top = y + model_box(m)[4] * sy;
+            let bob = 0.05 * (time * 2.2 + k as f32).sin();
+            out.push(Instance::new(Model::Alert, [at[0], top + 0.22 + bob, at[2]], time * 1.3 + k as f32));
         }
         // The shop's sign, once it's up.
         if age >= BUILD_SECONDS

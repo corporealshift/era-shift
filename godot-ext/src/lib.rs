@@ -628,6 +628,11 @@ pub struct EraCity {
     ui_root: Option<Gd<Control>>,
     hud: Option<Gd<Label>>,
     info: Option<Gd<Label>>,
+    /// Under the town's figures: how many buildings stand abandoned, and
+    /// a click looks at the next one (Kyle: "it's not obvious when
+    /// buildings are abandoned").
+    abandoned_button: Option<Gd<Button>>,
+    abandoned_next: usize,
     hover_info: Option<Gd<Label>>,
     log: Option<Gd<Label>>,
     budget_label: Option<Gd<Label>>,
@@ -881,6 +886,8 @@ impl INode3D for EraCity {
             ui_root: None,
             hud: None,
             info: None,
+            abandoned_button: None,
+            abandoned_next: 0,
             hover_info: None,
             log: None,
             budget_label: None,
@@ -1451,6 +1458,21 @@ impl EraCity {
         self.start_with(Game::new(seed as u64));
         self.show_toast("1885. Lay streets on from the road in (2) and zone homes (7), shops (8) and mills (9) beside them. A depot on the railway brings goods and people. Space starts time; F2 lists the keys.");
         self.set_speed(0);
+    }
+
+    /// Look at the next abandoned building, and open its card.
+    #[func]
+    pub fn show_abandoned(&mut self) {
+        let Some(g) = self.free.as_ref() else { return };
+        let all: Vec<[f32; 2]> = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.abandoned && !b.ruin)).map(|p| p.centre).collect();
+        if all.is_empty() {
+            return;
+        }
+        let at = all[self.abandoned_next % all.len()];
+        self.abandoned_next = (self.abandoned_next + 1) % all.len();
+        self.target = Vector3::new(at[0], era_art::freeworld::surface_y(&g.map, at[0], at[1]), at[1]);
+        self.dist = self.dist.min(16.0);
+        self.open_inspect(at);
     }
 
     #[func]
@@ -2149,6 +2171,16 @@ impl EraCity {
         }
         col.add_child(&files);
         col.add_child(&money_row);
+        // Abandoned buildings, when there are any: a click looks at the
+        // next one.
+        let mut ab = Button::new_alloc();
+        ab.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        ab.add_theme_font_size_override("font_size", 13);
+        ab.set_tooltip_text("Look at the next abandoned building and open its card");
+        ab.connect("pressed", &Callable::from_object_method(&self.to_gd(), "show_abandoned"));
+        ab.set_visible(false);
+        col.add_child(&ab);
+        self.abandoned_button = Some(ab);
         // The town's books and the levers to mend them.
         let mut budget_box = VBoxContainer::new_alloc();
         let mut budget = label("", 13);
@@ -3148,6 +3180,12 @@ impl EraCity {
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
         let mut town = era_art::freetown::buildings(game, self.clock, self.free_overlay, &mut self.free_rise);
+        // Markers over abandoned buildings stay big enough to see as the
+        // view draws back.
+        let grow = (self.dist / 16.0).clamp(1.0, 5.0);
+        for i in town.iter_mut().filter(|i| i.model == Model::Alert) {
+            i.scale = [grow; 3];
+        }
         // A soft chime when a building near the middle of the view finishes
         // going up, at most one a second, and only when zoomed in enough to
         // see it (the tile game's).
@@ -4143,7 +4181,7 @@ impl EraCity {
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
         let (water, sewers) = g.water_shares();
         let yf = g.year_f();
-        let abandoned = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.abandoned)).count();
+        let abandoned = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.abandoned && !b.ruin)).count();
         // Behind the times: services out of date, streets not paved to the era's surface.
         let behind = {
             let bill = g.modernise_bill();
@@ -4158,7 +4196,7 @@ impl EraCity {
         let tool = self.tool_label();
         let tool = sentence(tool.strip_prefix("the ").unwrap_or(&tool));
         let info = format!(
-            "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {abandoned}\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nServices ${:.0}/mo   Peak pop {}\nLand: {} squares bought{behind}\nTool: {tool}{}",
+            "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nServices ${:.0}/wk   Peak pop {}\nLand: {} squares bought{behind}\nTool: {tool}{}",
             sentence(era_world::era::era_name_at(g.week)),
             st.walk_trips as f32 / trips * 100.0,
             st.transit_trips as f32 / trips * 100.0,
@@ -4470,6 +4508,10 @@ impl EraCity {
         }
         if let Some(l) = self.info.as_mut() {
             l.set_text(&info);
+        }
+        if let Some(b) = self.abandoned_button.as_mut() {
+            b.set_visible(abandoned > 0);
+            b.set_text(&format!("{abandoned} building{} abandoned: show {}", if abandoned == 1 { "" } else { "s" }, if abandoned == 1 { "it" } else { "the next" }));
         }
         if let Some(l) = self.hover_info.as_mut() {
             l.set_text(&hover);

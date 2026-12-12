@@ -33,6 +33,115 @@ const APPEAL_NORM: f32 = 0.55;
 /// JOBLESS_NONE none come for the town alone (open jobs still draw them).
 /// A hamlet's few out of work count against JOBLESS_TOWN people, so a new
 /// town still fills before its mills are built.
+/// What holds a plot's desirability down, for its card (Kyle:
+/// "buildings with 0.00 desirability should say why their desirability
+/// is low"). Desirability is a sum held between 0 and 1: a 0.00 can hide
+/// a great deal below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Drag {
+    None,
+    /// Far from work (homes), customers (shops), or hands and freight (mills).
+    Reach,
+    /// Its people out of work.
+    Work,
+    /// Run down, or abandoned and falling in.
+    Repair,
+    Smoke,
+    Traffic,
+    Crime,
+    Tax,
+    School,
+    Cars,
+    Street,
+    Potholes,
+    Mall,
+    Nearby,
+    Behind,
+    Food,
+    Water,
+    Power,
+    Runway,
+    Sickness,
+    Floodplain,
+}
+
+impl Drag {
+    pub const COUNT: usize = Drag::Floodplain as usize + 1;
+    const ALL: [Drag; Drag::COUNT] = [
+        Drag::None,
+        Drag::Reach,
+        Drag::Work,
+        Drag::Repair,
+        Drag::Smoke,
+        Drag::Traffic,
+        Drag::Crime,
+        Drag::Tax,
+        Drag::School,
+        Drag::Cars,
+        Drag::Street,
+        Drag::Potholes,
+        Drag::Mall,
+        Drag::Nearby,
+        Drag::Behind,
+        Drag::Food,
+        Drag::Water,
+        Drag::Power,
+        Drag::Runway,
+        Drag::Sickness,
+        Drag::Floodplain,
+    ];
+
+    pub fn from_u8(n: u8) -> Drag {
+        Drag::ALL.get(n as usize).copied().unwrap_or(Drag::None)
+    }
+
+    /// The three biggest, biggest first (none under 0.01).
+    fn biggest(why: &[f32; Drag::COUNT]) -> [(u8, f32); 3] {
+        let mut all: Vec<(u8, f32)> = why.iter().enumerate().skip(1).filter(|&(_, &x)| x >= 0.01).map(|(k, &x)| (k as u8, x)).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut out = [(0u8, 0.0f32); 3];
+        for (o, a) in out.iter_mut().zip(all) {
+            *o = a;
+        }
+        out
+    }
+
+    /// In a few words, for a plot in `zone` (with `abandoned` for one
+    /// that has been).
+    pub fn says(self, zone: Zone, abandoned: bool) -> &'static str {
+        match self {
+            Drag::None => "",
+            Drag::Reach => match zone {
+                Zone::Res => "a long way to work",
+                Zone::Com => "few customers within reach",
+                Zone::Ind => "few hands or little freight within reach",
+                Zone::Farm => "a long way from town",
+            },
+            Drag::Work => "its people out of work",
+            Drag::Repair if abandoned => "standing abandoned and falling in",
+            Drag::Repair => "the building run down",
+            Drag::Smoke => "smoke and soot",
+            Drag::Traffic => "traffic jams out front",
+            Drag::Crime => "crime",
+            Drag::Tax => "high taxes",
+            Drag::School => "no school near",
+            Drag::Cars => "no room for cars",
+            Drag::Street => "an unpaved street",
+            Drag::Potholes => "potholes out front",
+            Drag::Mall => "a mall drawing trade away",
+            Drag::Nearby => "what stands nearby",
+            Drag::Behind => "a town behind the times",
+            Drag::Food => "dear food brought in by rail",
+            Drag::Water => "no piped water",
+            Drag::Power => "no electric power",
+            Drag::Runway => "runway noise",
+            Drag::Sickness => "sickness",
+            Drag::Floodplain => "lying on the floodplain",
+        }
+    }
+}
+
 const JOBLESS_CALM: f32 = 0.10;
 const JOBLESS_NONE: f32 = 0.35;
 const JOBLESS_TOWN: f32 = 200.0;
@@ -966,6 +1075,8 @@ impl Game {
 
     /// Access (to work, or to customers and hands), pollution, congestion
     /// and how much people want to be on each plot.
+    /// Work out each plot's desirability for the week, and what held it
+    /// down most (`PlotState::drags`).
     fn desirability(&mut self, spots: &[Option<Spot>]) {
         let yf = self.year_f();
         let cs = era::car_share(yf);
@@ -1057,19 +1168,34 @@ impl Game {
                 None => (1.0, 1.0),
             };
             let mut access = access;
+            // What holds it down (alongside the sum, which is as it was):
+            // what it lacks of the reach and repair that make up most of
+            // it, and each thing taken off.
+            let mut why = [0.0f32; Drag::COUNT];
             if zone == Zone::Res && p.building.is_some_and(|b| b.occ > 0) {
+                why[Drag::Reach as usize] += 0.175 * (1.0 - access);
+                why[Drag::Work as usize] += 0.175 * (1.0 - emp * spots[k].is_some() as u8 as f32);
                 access = 0.5 * access + 0.5 * emp * spots[k].is_some() as u8 as f32;
             }
             if zone == Zone::Ind {
                 access *= 0.3 + 0.7 * st.freight;
             }
+            if !(zone == Zone::Res && p.building.is_some_and(|b| b.occ > 0)) {
+                why[Drag::Reach as usize] += 0.35 * (1.0 - access);
+            }
             let mut d = 0.2 + 0.35 * access + 0.25 * cond - 0.6 * pollution - congestion - 0.6 * st.crime;
+            why[Drag::Repair as usize] += 0.25 * (1.0 - cond);
+            why[Drag::Smoke as usize] += if zone == Zone::Ind { 0.1 } else { 0.6 } * pollution; // a mill minds it less (below)
+            why[Drag::Traffic as usize] += congestion;
+            why[Drag::Crime as usize] += 0.6 * st.crime;
             d += 0.05 * st.police + 0.03 * st.fire + 0.12 * st.park + 0.03 * st.health + 0.08 * st.college;
             d -= TAX_DESIRABILITY * (tax - BASE_TAX_PCT);
+            why[Drag::Tax as usize] += (TAX_DESIRABILITY * (tax - BASE_TAX_PCT)).max(0.0);
             if zone == Zone::Res {
                 d += 0.10 * school_matters * st.school;
                 if p.building.is_some_and(|b| b.kind == BKind::Detached) && st.school < 0.3 {
                     d -= 0.06 * school_matters;
+                    why[Drag::School as usize] += 0.06 * school_matters;
                 }
                 let h = self.map.height(p.centre) - crate::water::SHORE;
                 d += VIEW_HILL * (h / 2.0).clamp(0.0, 1.0);
@@ -1084,13 +1210,15 @@ impl Game {
             if era2 {
                 let strength = cs / 0.7;
                 let parking = self.car_ready_plot(k, spots[k].map(|s| s.seg));
-                match p.building.map(|b| b.kind) {
-                    Some(k) if k.car_obsolete() => d -= strength * if parking { 0.04 } else { 0.22 },
-                    Some(BKind::Detached) => d += 0.05,
-                    Some(BKind::Cottage) => d += 0.03, // a yard with room for the car
-                    Some(BKind::Store) if !parking => d -= 0.1 * strength,
-                    _ => {}
-                }
+                let cars = match p.building.map(|b| b.kind) {
+                    Some(k) if k.car_obsolete() => strength * if parking { 0.04 } else { 0.22 },
+                    Some(BKind::Detached) => -0.05,
+                    Some(BKind::Cottage) => -0.03, // a yard with room for the car
+                    Some(BKind::Store) if !parking => 0.1 * strength,
+                    _ => 0.0,
+                };
+                d -= cars;
+                why[Drag::Cars as usize] += cars.max(0.0);
             }
             if zone == Zone::Ind {
                 d += 0.5 * pollution;
@@ -1100,7 +1228,9 @@ impl Game {
             if let Some(sp) = spots[k] {
                 let surf = self.net.segs[sp.seg].surface();
                 if era2 {
-                    d -= crate::modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);
+                    let x = crate::modern::SURFACE_DESIR[surf as usize] * (cs / 0.7).min(1.0);
+                    d -= x;
+                    why[Drag::Street as usize] += x;
                 } else if surf >= crate::modern::SETTS {
                     d += 0.02;
                 }
@@ -1108,14 +1238,21 @@ impl Game {
             // Potholes out front; malls drain main street, dead ones
             // blight, town centres lift.
             if let Some(sp) = spots[k] {
-                d -= crate::wear::WORN_DESIR * self.net.segs[sp.seg].wear;
+                let x = crate::wear::WORN_DESIR * self.net.segs[sp.seg].wear;
+                d -= x;
+                why[Drag::Potholes as usize] += x;
             }
-            d += self.mall_desir(p.centre, zone);
-            d += self.landmark_desir(p.centre);
-            d += self.civic_desir(p.centre, zone);
+            let mall = self.mall_desir(p.centre, zone);
+            d += mall;
+            why[Drag::Mall as usize] += (-mall).max(0.0);
+            let (landmark, civic) = (self.landmark_desir(p.centre), self.civic_desir(p.centre, zone));
+            d += landmark;
+            d += civic;
+            why[Drag::Nearby as usize] += (-(landmark + civic)).max(0.0);
             // A town that has fallen behind the times loses families and trade.
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
+                why[Drag::Behind as usize] += crate::modern::BACKWARD_DESIR * backward;
             }
             // A streetcar out front in the horse age, or a bus line out front later.
             if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
@@ -1126,33 +1263,41 @@ impl Game {
             // Food brought in dear by rail while the farms can't feed the town.
             if zone == Zone::Res {
                 d -= crate::farms::FOOD_PENALTY * (1.0 - food.1) * food.2;
+                why[Drag::Food as usize] += crate::farms::FOOD_PENALTY * (1.0 - food.1) * food.2;
             }
             // Piped water sells a house; by the motor age people expect it.
             let pst = &self.plots[k].st;
             d += 0.05 * pst.water;
             if era2 && zone == Zone::Res {
                 d -= 0.05 * (1.0 - pst.water);
+                why[Drag::Water as usize] += 0.05 * (1.0 - pst.water);
             }
             // From 1900 a building wants electric power (mills later).
             let want = power_matters[match zone { Zone::Res => 0, Zone::Com => 1, Zone::Ind => 2, Zone::Farm => 3 }];
             if want > 0.0 {
                 let cost = if zone == Zone::Ind { crate::power::UNPOWERED_DESIR_MILL } else { crate::power::UNPOWERED_DESIR };
                 d -= want * cost * (1.0 - pst.power.min(1.0));
+                why[Drag::Power as usize] += want * cost * (1.0 - pst.power.min(1.0));
             }
             // Runway noise; fly-in living by an airfield.
-            d += self.air_desir(self.plots[k].centre, zone);
+            let air = self.air_desir(self.plots[k].centre, zone);
+            d += air;
+            why[Drag::Runway as usize] += (-air).max(0.0);
             if pst.sick > 0 {
                 d -= 0.15;
+                why[Drag::Sickness as usize] += 0.15;
             }
             if plain[k] {
                 // Once the river has risen, people remember where it went.
                 d -= crate::utilities::FLOODPLAIN_PENALTY;
+                why[Drag::Floodplain as usize] += crate::utilities::FLOODPLAIN_PENALTY;
             }
             let st = &mut self.plots[k].st;
             st.access = access;
             st.pollution = pollution;
             st.congestion = congestion;
             st.desir = d.clamp(0.0, 1.0);
+            st.drags = Drag::biggest(&why);
         }
     }
 
@@ -1995,6 +2140,27 @@ mod tests {
                 p.st.desir = desir;
             }
         }
+    }
+
+    #[test]
+    fn a_card_says_what_holds_desirability_down() {
+        // The week's sums keep what held each plot down: an abandoned
+        // house is held down by its state. A card at 0.00 names the
+        // biggest drags, biggest first.
+        let (mut g, a, b) = two_houses();
+        lived(&mut g, 0.5, &[a]);
+        let h = g.plots[a].building.as_mut().unwrap();
+        (h.abandoned, h.condition, h.occ) = (true, 0.02, 0);
+        g.week_tick();
+        let drags = g.plots[a].st.drags;
+        assert!(drags.iter().any(|&(w, x)| Drag::from_u8(w) == Drag::Repair && x > 0.2), "{drags:?}");
+        assert!(drags[0].1 >= drags[1].1 && drags[1].1 >= drags[2].1);
+        g.plots[b].st.desir = 0.0;
+        g.plots[b].st.drags = [(Drag::Smoke as u8, 0.4), (Drag::Crime as u8, 0.14), (0, 0.0)];
+        let card = g.inspect_plot(b);
+        assert!(card.lines.iter().any(|l| l == "Held down most by smoke and soot (\u{2212}0.40) and crime (\u{2212}0.14)"), "{:?}", card.lines);
+        g.plots[b].st.desir = 0.6;
+        assert!(g.held_down(b).is_none(), "said only under a half");
     }
 
     #[test]

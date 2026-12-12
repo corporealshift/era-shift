@@ -513,6 +513,27 @@ impl Game {
     }
 
     /// The card for plot k.
+    /// What holds plot k's desirability down most, for its card, when it
+    /// is under a half (Kyle: "buildings with 0.00 desirability should say
+    /// why their desirability is low").
+    pub fn held_down(&self, k: usize) -> Option<String> {
+        let p = &self.plots[k];
+        let zone = p.building.map(|b| b.zone()).or(p.zone)?;
+        if p.st.desir >= 0.5 {
+            return None;
+        }
+        let abandoned = p.building.is_some_and(|b| b.abandoned);
+        let parts: Vec<String> = p.st.drags.iter().filter(|d| d.0 != 0).map(|&(w, x)| format!("{} (\u{2212}{x:.2})", crate::sim::Drag::from_u8(w).says(zone, abandoned))).collect();
+        let list = match parts.len() {
+            // A town saved before the week's sums kept them.
+            0 if p.st.drags == <[(u8, f32); 3]>::default() => return Some("What holds it down shows once a week has passed".into()),
+            0 => return None,
+            1 => parts[0].clone(),
+            n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
+        };
+        Some(format!("Held down most by {list}"))
+    }
+
     pub fn inspect_plot(&self, k: usize) -> Inspect {
         let p = &self.plots[k];
         let s = p.st;
@@ -529,6 +550,7 @@ impl Game {
             }
             if p.zone.is_some() {
                 out.lines.push(format!("Desirability {:.2}, land value {:.2}", s.desir, s.land_value));
+                out.lines.extend(self.held_down(k));
             }
             return out;
         };
@@ -591,6 +613,7 @@ impl Game {
             _ => {}
         }
         out.lines.push(format!("Desirability {:.2}, land value {:.2}, access {:.2}", s.desir, s.land_value, s.access));
+        out.lines.extend(self.held_down(k));
         out.lines.push(format!("Near: police {:.1}, fire {:.1}, school {:.1}, health {:.1}, park {:.1}", s.police, s.fire, s.school, s.health, s.park));
         let mut ills = Vec::new();
         if s.crime > 0.02 {

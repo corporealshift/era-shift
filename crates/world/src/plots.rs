@@ -324,6 +324,9 @@ impl Building {
 pub struct PlotState {
     /// Joined by road to the way into the valley.
     pub linked: bool,
+    /// What held its desirability down most this week, biggest first:
+    /// (`sim::Drag`, how much), for its card.
+    pub drags: [(u8, f32); 3],
     /// Residents with jobs, of them driving, and the average trip.
     pub employed: u16,
     pub cars: u16,

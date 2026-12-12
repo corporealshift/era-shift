@@ -9,6 +9,15 @@
 //! boulevard from 1950. What stands along a widened stretch moves back by
 //! the extra width, where there's room behind it; a building that can't is
 //! cleared, and a stretch with a service that can't stays as it is.
+//!
+//! The town may also ask the county for more roads in (Kyle: "Build it as
+//! written"): a second from 1915 once it has 1,500 people, a third from
+//! 1950 at 4,000. The player picks a point on the edge of the town's land,
+//! 15 units or more from any other road in; the county lays a lane to it
+//! straight from the map's edge across its own land (bridged over water,
+//! which costs more and takes longer), the town pays a quarter, and it
+//! opens a year on. Then the county keeps it up and widens it like the
+//! first, and lorries leave by whichever road in is quicker.
 
 use crate::game::{too_close, Game};
 use crate::geom::*;
@@ -27,6 +36,57 @@ pub const WIDEST: [(i32, Way); 3] = [(1915, Way::Street), (1925, Way::Avenue), (
 /// A stretch whose traffic is more than this share of what it carries
 /// before it slows is widened.
 pub const BUSY: f32 = 0.9;
+/// More roads in the town may ask for: from each year, once it has this
+/// many people (a second, then a third).
+pub const MORE_ROADS: [(i32, u32); 2] = [(1915, 1_500), (1950, 4_000)];
+/// How far a new road in must reach the town from any other.
+pub const ROAD_APART: f32 = 15.0;
+/// The town's share of what a new road in costs.
+pub const TOWN_SHARE: f64 = 0.25;
+/// Months the county takes to lay a new road in, and more for a bridge.
+pub const ROAD_MONTHS: u32 = 12;
+pub const BRIDGE_MONTHS: u32 = 6;
+/// How far inside the town's land a new road in ends, for a street to
+/// join it.
+const INSIDE: f32 = 0.5;
+
+/// The roads in the town has asked the county for (saved; empty in games
+/// from before them).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RoadsIn {
+    /// Where each one opened leaves the map's edge (the first road in,
+    /// `map.road`, isn't here).
+    pub open: Vec<P>,
+    /// Those the county is still laying.
+    pub asked: Vec<RoadAsked>,
+}
+
+/// A road in the county is laying.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RoadAsked {
+    /// From the map's edge to the town's land.
+    pub from: P,
+    pub to: P,
+    /// The month it opens.
+    pub opens: u32,
+    /// What the town paid toward it.
+    pub paid: f64,
+}
+
+/// A road in the county would lay: from the map's edge to `to`, the
+/// town's share, the whole cost, how long it takes, and how much bridge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadInPlan {
+    pub from: P,
+    pub to: P,
+    pub share: f64,
+    pub cost: f64,
+    pub months: u32,
+    pub bridge: f32,
+}
+
 /// The ways, narrowest first, it widens through.
 const WIDER: [Way; 4] = [Way::Lane, Way::Street, Way::Avenue, Way::Boulevard];
 
@@ -114,6 +174,141 @@ impl Game {
             msg += &format!("; with no room behind them, it {}", t.to_lowercase());
         }
         self.say(&msg);
+    }
+
+    /// Where each road in leaves the map: the first, then those the county
+    /// laid when asked.
+    pub fn ways_out(&self) -> Vec<P> {
+        self.map.road.first().copied().into_iter().chain(self.roads_in.open.iter().copied()).collect()
+    }
+
+    /// How many roads in the town may have now (`MORE_ROADS`).
+    pub fn roads_in_allowed(&self) -> usize {
+        let (year, people) = (self.year(), self.population());
+        1 + MORE_ROADS.iter().filter(|&&(y, n)| year >= y && people >= n).count()
+    }
+
+    /// Why the town can't ask the county for another road in now, if it
+    /// can't.
+    pub fn road_in_locked(&self) -> Option<String> {
+        let have = 1 + self.roads_in.open.len() + self.roads_in.asked.len();
+        if have > MORE_ROADS.len() {
+            return Some("The county has laid all the roads in it will".into());
+        }
+        if have < self.roads_in_allowed() {
+            return None;
+        }
+        let (y, n) = MORE_ROADS[have - 1];
+        let which = if have == 1 { "a second" } else { "a third" };
+        if self.year() < y {
+            Some(format!("The county lays {which} road in from {y}, once the town has {n} people"))
+        } else {
+            Some(format!("The county lays {which} road in once the town has {n} people"))
+        }
+    }
+
+    /// The road in the county would lay to the edge of the town's land
+    /// nearest p: straight in from the map's edge, square to the town's
+    /// edge, over the county's land; or why not.
+    pub fn plan_road_in(&self, p: P) -> Result<RoadInPlan, String> {
+        if let Some(why) = self.road_in_locked() {
+            return Err(why);
+        }
+        // The town's edge nearest p, where its land meets the county's,
+        // and the way out from it.
+        let mut best: Option<(f32, P, P)> = None;
+        for d in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+            let mut t = -4.0f32;
+            while t < 4.0 {
+                let (a, b) = (add(p, mul(d, t)), add(p, mul(d, t + 0.05)));
+                if self.owns(a) && !self.owns(b) && crate::land::parcel_of(b).is_some() && best.is_none_or(|x| t.abs() < x.0) {
+                    best = Some((t.abs(), add(a, mul(d, -INSIDE)), d));
+                }
+                t += 0.05;
+            }
+        }
+        let Some((_, to, d)) = best else { return Err("Click near the edge of the town's land, where it meets the county's".into()) };
+        let from = [
+            if d[0] > 0.5 { crate::SIZE[0] } else if d[0] < -0.5 { 0.0 } else { to[0] },
+            if d[1] > 0.5 { crate::SIZE[1] } else if d[1] < -0.5 { 0.0 } else { to[1] },
+        ];
+        // Over the county's land all the way (the map's far edges lie just
+        // past the last squares, which `owns` counts as the town's).
+        let n = (dist(from, to) / 0.5).ceil() as usize;
+        let town = |q: P| crate::land::parcel_of(q).is_some_and(|k| self.owns_parcel(k));
+        if (0..n.saturating_sub(2)).any(|k| town(lerp(from, to, k as f32 / n as f32))) {
+            return Err("It would cross the town's land on its way in: try another side".into());
+        }
+        if self.map.wet(to) {
+            return Err("Not in the water".into());
+        }
+        // Apart from the other roads in, and not running into them.
+        let county = |s: &crate::net::Seg| s.county && s.way.is_road();
+        if self.net.nearest_on(to, ROAD_APART, county).is_some() || self.roads_in.asked.iter().any(|a| dist(closest_on(a.from, a.to, to).0, to) < ROAD_APART) {
+            return Err(format!("At least {ROAD_APART:.0} units from the other roads in"));
+        }
+        if (0..=n).any(|k| {
+            let q = lerp(from, to, k as f32 / n as f32);
+            self.net.nearest_on(q, 3.0, county).is_some() || self.roads_in.asked.iter().any(|a| dist(closest_on(a.from, a.to, q).0, q) < 3.0)
+        }) {
+            return Err("It would run into another road in".into());
+        }
+        let (plan, _, _) = self.plan_way_by(&straight(from, to), Way::Lane, false, false, true);
+        if let Some(why) = plan.problem {
+            return Err(why);
+        }
+        let share = (plan.cost * TOWN_SHARE).round();
+        let months = ROAD_MONTHS + if plan.bridge > 0.0 { BRIDGE_MONTHS } else { 0 };
+        if share > self.money {
+            return Err(format!("Not enough money (${share:.0} needed, the town's quarter)"));
+        }
+        Ok(RoadInPlan { from, to, share, cost: plan.cost, months, bridge: plan.bridge })
+    }
+
+    /// Ask the county for the road in `plan_road_in(p)` would lay: the town
+    /// pays its share now, and the road opens when it's laid. The share.
+    pub fn ask_road_in(&mut self, p: P) -> Result<f64, String> {
+        let pl = self.plan_road_in(p)?;
+        self.money -= pl.share;
+        let opens = self.month + pl.months;
+        self.roads_in.asked.push(RoadAsked { from: pl.from, to: pl.to, opens, paid: pl.share });
+        self.say(&format!(
+            "The county will lay a new road in to {}{}, open by {}: the town pays ${:.0}, a quarter of it",
+            Game::place_name(pl.to),
+            if pl.bridge > 0.0 { ", with a bridge" } else { "" },
+            crate::finance::month_name(opens),
+            pl.share
+        ));
+        Ok(pl.share)
+    }
+
+    /// Open the roads in the county has finished laying (monthly).
+    pub(crate) fn roads_in_month(&mut self) {
+        let due: Vec<RoadAsked> = self.roads_in.asked.iter().copied().filter(|a| a.opens <= self.month).collect();
+        if due.is_empty() {
+            return;
+        }
+        self.roads_in.asked.retain(|a| a.opens > self.month);
+        let surface = PAVE.iter().rev().find(|p| self.year() >= p.0).map(|p| p.1);
+        for a in due {
+            let (plan, net, segs) = self.plan_way_by(&straight(a.from, a.to), Way::Lane, false, false, true);
+            if let Some(why) = plan.problem {
+                self.money += a.paid;
+                self.say(&format!("The county gave up the road in to {}: {why}. The town's ${:.0} is paid back", Game::place_name(a.to), a.paid));
+                continue;
+            }
+            self.net = net;
+            for &s in &segs {
+                self.net.segs[s].county = true;
+                if let Some(want) = surface {
+                    self.net.segs[s].paved = want;
+                }
+            }
+            self.settle(&segs);
+            self.roads_in.open.push(a.from);
+            self.say(&format!("The county has opened the new road in at {}: join your streets to it", Game::place_name(a.to)));
+        }
+        self.refresh_plots();
     }
 
     /// Widen stretch s of the road in to `to`, moving what stands along it
@@ -226,6 +421,74 @@ impl Game {
 mod tests {
     use super::*;
     use crate::plots::{BKind, Building, Zone};
+
+    /// A town of `people`, in `year`.
+    fn town_of(seed: u64, year: i32, people: u16) -> Game {
+        let mut g = Game::new(seed);
+        g.year_set(year);
+        g.money = 1e6;
+        let k = (0..g.plots.len()).find(|&k| g.owns(g.plots[k].centre)).unwrap();
+        let mut b = Building::new(BKind::Cottage, 0);
+        b.occ = people;
+        g.plots[k].zone = Some(Zone::Res);
+        g.plots[k].building = Some(b);
+        g
+    }
+
+    #[test]
+    fn the_town_asks_the_county_for_another_road_in() {
+        // Kyle: "Build it as written". A second road in from 1915 at 1,500
+        // people, a third from 1950 at 4,000; on the edge of the town's
+        // land, apart from the road in; the town pays a quarter and it
+        // opens a year on, the county's to keep up.
+        assert!(town_of(9, 1910, 2000).road_in_locked().unwrap().contains("1915"));
+        assert!(town_of(9, 1920, 1000).road_in_locked().unwrap().contains("1500 people"));
+        let mut g = town_of(9, 1920, 1600);
+        assert_eq!(g.road_in_locked(), None);
+        // Not near the road in; not in the middle of the town.
+        let end = *g.map.road.last().unwrap();
+        assert!(g.plan_road_in(end).is_err());
+        assert!(g.plan_road_in([64.0, 64.0]).unwrap_err().contains("edge"));
+        // North, south or east: whichever side the county can come in by.
+        let (at, pl) = [[64.0, 48.6], [64.0, 79.4], [79.4, 64.0]].into_iter().find_map(|p| g.plan_road_in(p).ok().map(|pl| (p, pl))).expect("a side for a road in");
+        assert!(g.owns(pl.to) && dist(pl.to, at) < 1.0, "{pl:?}");
+        assert!(pl.from[0] == 0.0 || pl.from[1] == 0.0 || pl.from[0] == crate::SIZE[0] || pl.from[1] == crate::SIZE[1], "from the map's edge: {pl:?}");
+        assert!((pl.share - (pl.cost * TOWN_SHARE).round()).abs() < 1.0 && pl.share > 0.0);
+        assert_eq!(pl.months, ROAD_MONTHS + if pl.bridge > 0.0 { BRIDGE_MONTHS } else { 0 });
+        let money = g.money;
+        assert_eq!(g.ask_road_in(at), Ok(pl.share));
+        assert_eq!(g.money, money - pl.share);
+        // Only the one for now (a third waits for 1950 and 4,000 people).
+        assert!(g.road_in_locked().unwrap().contains("third"));
+        // A street in from where it will end reaches nowhere yet...
+        let inward = sub([64.0, 64.0], pl.to);
+        let street = g.build_way(&straight(pl.to, add(pl.to, mul(norm(inward), 4.0))), Way::Street, false);
+        assert!(street.problem.is_none(), "{:?}", street.problem);
+        let st = g.net.nearest_on(add(pl.to, mul(norm(inward), 2.0)), 0.5, |s| s.way == Way::Street).unwrap().0;
+        assert!(!g.reach_from(false)[st]);
+        // ...until the county opens the road, when it's due.
+        g.month = g.roads_in.asked[0].opens - 1;
+        g.roads_in_month();
+        assert_eq!((g.roads_in.asked.len(), g.roads_in.open.len()), (1, 0));
+        g.month += 1;
+        g.roads_in_month();
+        assert_eq!((g.roads_in.asked.len(), g.roads_in.open.len()), (0, 1));
+        assert_eq!(g.ways_out().len(), 2);
+        let lane = g.net.nearest_on(lerp(pl.from, pl.to, 0.5), 0.5, |s| s.way.is_road()).unwrap().0;
+        assert!(g.net.segs[lane].county && g.net.segs[lane].surface() >= SETTS);
+        assert!(g.reach_from(false)[st], "the street now reaches the edge by the new road");
+        // The east and south edges are the county's too (they lie just past
+        // the last squares of land).
+        let g2 = town_of(9, 1920, 1600);
+        for p in [[64.0, 79.4], [79.4, 64.0]] {
+            if let Err(e) = g2.plan_road_in(p) {
+                assert!(!e.contains("town's land"), "{p:?}: {e}");
+            }
+        }
+        // An older save has none, and one with them keeps them.
+        let back = Game::decode(&g.encode()).unwrap();
+        assert_eq!(back.roads_in, g.roads_in);
+    }
 
     /// The county's road stretches, and the plots fronting the first.
     fn fronting(g: &Game, s: usize) -> Vec<usize> {

@@ -19,6 +19,8 @@ pub(crate) enum FreeAct {
     Levee,
     Parking,
     Land,
+    /// Ask the county for another road in (`county::Game::ask_road_in`).
+    RoadIn,
     Pave,
     Widen,
     Level,
@@ -106,6 +108,11 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 one("W Widen", FreeAct::Widen, "Widen (W) a road: a lane to a street, a street to an avenue, an avenue to a boulevard"),
                 one("J Pave", FreeAct::Pave, "Pave (J) a street to the era's surface"),
                 one("K Land", FreeAct::Land, "Buy land (K): a whole square next to the town's own"),
+                one(
+                    "Road in",
+                    FreeAct::RoadIn,
+                    "Road in: ask the county for another road in from the map's edge, a second from 1915 once the town has 1,500 people, a third from 1950 at 4,000. Click on the edge of the town's land, 15 units or more from the other roads in: the county lays a lane straight in to it, the town pays a quarter, and it opens a year on (longer with a bridge). Join your streets to it; lorries leave by whichever road in is quicker",
+                ),
                 one(
                     "= Level",
                     FreeAct::Level,
@@ -209,6 +216,7 @@ fn icon_of(act: FreeAct) -> usize {
         FreeAct::Levee => LEVEE,
         FreeAct::Parking => PARKING,
         FreeAct::Land => LAND,
+        FreeAct::RoadIn => LANE,
         FreeAct::Pave => PAVE,
         FreeAct::Widen => WIDEN,
         FreeAct::Level => LEVEL,
@@ -229,6 +237,7 @@ fn lock_of(g: &era_world::game::Game, act: FreeAct) -> Option<String> {
         FreeAct::Service(s) => g.service_locked(s),
         FreeAct::Parking if g.year() < era_world::era::SHIFT_YEAR => Some(format!("Parking lots come with the motor age ({})", era_world::era::SHIFT_YEAR)),
         FreeAct::Bus if g.year() < era_world::sim::BUS_YEAR => Some(format!("Buses come with motor streets in {}", era_world::sim::BUS_YEAR)),
+        FreeAct::RoadIn => g.road_in_locked(),
         _ => None,
     }
 }
@@ -370,7 +379,7 @@ impl EraCity {
             self.free_line
         } else if self.free_parking {
             Some(FreeAct::Parking)
-        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info)) {
+        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::RoadIn | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info)) {
             self.free_line
         } else if let Some(s) = self.free_service {
             Some(FreeAct::Service(s))
@@ -397,6 +406,7 @@ impl EraCity {
             Some(FreeAct::Sewer) => return "the sewer".into(),
             Some(FreeAct::Levee) => return "the levee".into(),
             Some(FreeAct::Land) => return "buying land".into(),
+            Some(FreeAct::RoadIn) => return "the road in".into(),
             Some(FreeAct::Pave) => return "paving".into(),
             Some(FreeAct::Widen) => return "widening".into(),
             Some(FreeAct::Level) => return "levelling".into(),
@@ -554,7 +564,7 @@ impl EraCity {
             let act = self.free_buttons[pressed.unwrap()].1;
             self.free_dozer = act == FreeAct::Dozer;
             self.free_tram = act == FreeAct::Tram;
-            self.free_line = matches!(act, FreeAct::Bus | FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info).then_some(act);
+            self.free_line = matches!(act, FreeAct::Bus | FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::RoadIn | FreeAct::Pave | FreeAct::Widen | FreeAct::Level | FreeAct::Info).then_some(act);
             self.free_parking = act == FreeAct::Parking;
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };

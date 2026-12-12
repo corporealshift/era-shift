@@ -60,6 +60,10 @@ pub struct Game {
     /// Engine sheds over the ends of railway lines (`loops`).
     #[serde(default)]
     pub sheds: Vec<crate::loops::Shed>,
+    /// The roads in the town has asked the county for, built and being
+    /// built (`county`).
+    #[serde(default)]
+    pub roads_in: crate::county::RoadsIn,
     /// A levelling drag under way (not saved).
     #[serde(skip)]
     pub drag: crate::earth::Drag,
@@ -115,7 +119,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), drag: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -188,6 +192,13 @@ impl Game {
 
     /// `plan_way`, the road's plots deep (`plots::DEEP`) if `deep`.
     pub fn plan_way_deep(&self, b: &Bez, way: Way, raised: bool, deep: bool) -> (Plan, Net, Vec<usize>) {
+        self.plan_way_by(b, way, raised, deep, false)
+    }
+
+    /// `plan_way_deep`, by the county (`county`): on its own land, and at
+    /// its own cost, so neither the town's land nor its money is asked
+    /// after (see `county::Game::plan_road_in`).
+    pub(crate) fn plan_way_by(&self, b: &Bez, way: Way, raised: bool, deep: bool, county: bool) -> (Plan, Net, Vec<usize>) {
         let year = self.year();
         let elev = (self.end_elev(b[0], way, raised), self.end_elev(b[3], way, raised));
         let mut plan = Plan { elev, ..Default::default() };
@@ -199,7 +210,7 @@ impl Game {
         if way.from_year() > year {
             return (fail(plan, format!("{}s arrive in {}", way.name(), way.from_year())), net, vec![]);
         }
-        if !self.owns_line(b) {
+        if !county && !self.owns_line(b) {
             return (fail(plan, "The town doesn't own that land (buy it with the Land tool)".into()), net, vec![]);
         }
         if b.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > SIZE[0] || q[1] > SIZE[1]) {
@@ -279,7 +290,7 @@ impl Game {
         let ground = (plan.length - plan.bridge - plan.deck) as f64;
         plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA)) * price_index(year);
         plan.cost = plan.cost.round();
-        if plan.cost > self.money {
+        if !county && plan.cost > self.money {
             let c = plan.cost;
             return (fail(plan, format!("Not enough money (${c:.0} needed)")), net, segs);
         }

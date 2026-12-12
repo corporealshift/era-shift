@@ -296,7 +296,7 @@ impl Game {
     pub(crate) fn reach_from(&self, depots: bool) -> Vec<bool> {
         let net = &self.net;
         let mut seen = vec![false; net.segs.len()];
-        let mut starts: Vec<usize> = net.nearest_on(self.map.road[0], 1.0, |g| g.way.is_road()).map(|x| x.0).into_iter().collect();
+        let mut starts: Vec<usize> = self.ways_out().into_iter().filter_map(|p| net.nearest_on(p, 1.0, |g| g.way.is_road()).map(|x| x.0)).collect();
         if depots {
             let rail = Rail::new(self);
             for (k, _, _) in rail.depots(self) {
@@ -468,6 +468,7 @@ impl Game {
         self.air_month();
         self.modern_month();
         self.county_month();
+        self.roads_in_month();
         self.civic_month();
         self.town.repairs = self.wear_month();
         for _ in 1..STEPS_PER_MONTH {
@@ -792,13 +793,15 @@ impl Game {
                 self.services[k].staff = filled;
             }
         }
-        // Trucks: works ship by road to the map's edge.
+        // Trucks: works ship by road to the map's edge, by whichever road
+        // in is quickest.
         let ts = era::truck_share(yf);
-        if ts > 0.0
-            && let Some(sp0) = route::spot_near(&self.net, self.map.road[0], 1.0)
-        {
+        let outs: Vec<Spot> = self.ways_out().into_iter().filter_map(|p| route::spot_near(&self.net, p, 1.0)).collect();
+        if ts > 0.0 && !outs.is_empty() {
             let mut seeds = Vec::new();
-            route::seeds_from(&g, sp0, &[CAR], &mut seeds);
+            for &sp in &outs {
+                route::seeds_from(&g, sp, &[CAR], &mut seeds);
+            }
             let s = Search::run(&g, &seeds, 1e6);
             for wk in &works {
                 let Some(k) = wk.plot else { continue };
@@ -813,8 +816,11 @@ impl Game {
                     };
                     load(wk.spot.seg, if at_a { wk.spot.f } else { 1.0 - wk.spot.f });
                     let (from, _) = s.trace(&g, if at_a { a } else { bn }, CAR, |x, _| load(x, 1.0));
-                    let e = sp0.seg;
-                    load(e, if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f });
+                    // The stretch to the edge it left by.
+                    if let Some(sp0) = outs.iter().find(|o| g.ends[o.seg].0 == from || g.ends[o.seg].1 == from) {
+                        let e = sp0.seg;
+                        load(e, if from == g.ends[e].0 { sp0.f } else { 1.0 - sp0.f });
+                    }
                 }
             }
         }

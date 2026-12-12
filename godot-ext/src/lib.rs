@@ -1087,6 +1087,11 @@ impl INode3D for EraCity {
             self.free_loop = true;
             self.take_loop_tool();
         }
+        // --road-in: the Road in tool (with --hover, the road the county
+        // would lay to there).
+        if args.iter().any(|a| a == "--road-in") {
+            self.free_line = Some(free_ui::FreeAct::RoadIn);
+        }
         // --shed: the rail tool builds engine sheds.
         if args.iter().any(|a| a == "--shed") {
             self.free_shed = true;
@@ -3239,6 +3244,28 @@ impl EraCity {
                 }
             }
         }
+        // A road in to ask the county for, and those it's laying: a lane's
+        // width from the map's edge to the town's land.
+        if self.free_line == Some(free_ui::FreeAct::RoadIn) {
+            let mut lanes: Vec<([f32; 2], [f32; 2], [f32; 4])> = game.roads_in.asked.iter().map(|a| (a.from, a.to, [0.45, 0.75, 1.0, 0.6])).collect();
+            if let Some(Ok(pl)) = self.free_hover.map(|p| game.plan_road_in(p)) {
+                lanes.push((pl.from, pl.to, [1.0, 0.7, 0.15, 0.7]));
+            }
+            let h = era_world::net::Way::Lane.half();
+            for (from, to, col) in lanes {
+                let n = era_world::geom::left(era_world::geom::norm(era_world::geom::sub(to, from)));
+                let steps = (era_world::geom::dist(from, to) / 0.5).ceil().max(1.0) as usize;
+                for k in 0..steps {
+                    let (a, c) = (era_world::geom::lerp(from, to, k as f32 / steps as f32), era_world::geom::lerp(from, to, (k + 1) as f32 / steps as f32));
+                    let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+                    let (ya, yc) = (era_art::freeworld::surface_y(map, a[0], a[1]) + 0.05, era_art::freeworld::surface_y(map, c[0], c[1]) + 0.05);
+                    let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
+                    hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
+                    let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
+                    hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+                }
+            }
+        }
         // An engine shed about to go up: its outline, and the doorway.
         if self.laying_shed()
             && let Some(p) = self.free_hover
@@ -3934,6 +3961,21 @@ impl EraCity {
                     }
                     return true;
                 }
+                Some(free_ui::FreeAct::RoadIn) => {
+                    match self.free.as_mut().map(|g| g.ask_road_in(p)) {
+                        Some(Ok(share)) => {
+                            self.synth.play(sound::Sfx::Build);
+                            let msg = self.free.as_ref().and_then(|g| g.log.last().cloned()).unwrap_or_else(|| format!("Asked the county for a road in, ${share:.0}"));
+                            self.show_toast(&msg);
+                        }
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
                 Some(free_ui::FreeAct::Land) => {
                     match self.free.as_mut().map(|g| g.buy_land(p)) {
                         Some(Ok(cost)) => {
@@ -4153,6 +4195,20 @@ impl EraCity {
                     };
                     let how = if self.free_level.is_some() { "" } else { "; drag to flatten the ground to this height" };
                     format!("Level (=): {what}{how}")
+                } else if self.free_line == Some(free_ui::FreeAct::RoadIn) {
+                    let what = match g.plan_road_in(p) {
+                        Ok(pl) => format!(
+                            "a lane in from the map's edge{}, ${:.0} (the town's quarter of ${:.0}), open in {} months",
+                            if pl.bridge > 0.0 { " with a bridge" } else { "" },
+                            pl.share,
+                            pl.cost,
+                            pl.months
+                        ),
+                        Err(why) => why,
+                    };
+                    let asked: Vec<String> = g.roads_in.asked.iter().map(|a| format!("one to {} opens {}", era_world::game::Game::place_name(a.to), era_world::finance::month_name(a.opens))).collect();
+                    let asked = if asked.is_empty() { String::new() } else { format!("\nBeing laid: {}", asked.join("; ")) };
+                    format!("Road in: {what}{asked}")
                 } else if self.free_line == Some(free_ui::FreeAct::Land) {
                     let what = match era_world::land::parcel_of(p).map(|k| g.land_refused(k)) {
                         Some(None) => format!("${:.0} for this square", g.land_cost()),

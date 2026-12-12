@@ -37,6 +37,53 @@ struct Player {
     widened: u32,
     /// The year the last power plant went up.
     plant_year: i32,
+    /// The roads in asked of the county: where each ends, where a street
+    /// is to join it to the town's, and the tries left to once it opens.
+    roads_in: Vec<(P, P, u32)>,
+}
+
+/// A spot on the edge of the town's land for another road in, where the
+/// county can lay one and a street can join it to the town's: the spot,
+/// and where that street goes. Those nearest the town's streets first.
+fn road_in_spot(g: &Game) -> Option<(P, P)> {
+    let mut edge: Vec<(f32, P)> = Vec::new();
+    for x in 0..128 {
+        for y in 0..128 {
+            let p = [x as f32 + 0.5, y as f32 + 0.5];
+            if !g.owns(p) || [[0.8, 0.0], [-0.8, 0.0], [0.0, 0.8], [0.0, -0.8]].iter().all(|d| g.owns(add(p, *d))) {
+                continue;
+            }
+            if g.net.nearest_on(p, era_world::county::ROAD_APART, |s| s.county && s.way.is_road()).is_some() {
+                continue;
+            }
+            if let Some((_, _, _, d)) = g.net.nearest_on(p, 10.0, |s| s.way.is_road() && !s.county) {
+                edge.push((d, p));
+            }
+        }
+    }
+    edge.sort_by(|a, b| a.0.total_cmp(&b.0));
+    edge.into_iter().take(80).find_map(|(_, p)| {
+        let to = g.plan_road_in(p).ok()?.to;
+        join_target(g, to).map(|t| (p, t))
+    })
+}
+
+/// Where a street from `to` can join the town's streets: the nearest
+/// point on them, or one of their corners near it.
+fn join_target(g: &Game, to: P) -> Option<P> {
+    let mut ts: Vec<P> = g.net.nearest_on(to, 12.0, |s| s.way.is_road() && !s.county).map(|x| x.2).into_iter().collect();
+    let mut nodes: Vec<P> = g
+        .net
+        .segs
+        .iter()
+        .filter(|s| s.way.is_road() && !s.county)
+        .flat_map(|s| [g.net.nodes[s.a].p, g.net.nodes[s.b].p])
+        .filter(|&q| dist(q, to) < 12.0 && dist(q, to) > 0.5)
+        .collect();
+    nodes.sort_by(|a, b| dist(*a, to).total_cmp(&dist(*b, to)));
+    nodes.dedup();
+    ts.extend(nodes.into_iter().take(8));
+    ts.into_iter().find(|&t| dist(t, to) > 0.5 && g.plan_way(&straight(to, t), Way::Street, false).0.problem.is_none())
 }
 
 /// The road in from the edge: the most traffic on any stretch of it over
@@ -285,7 +332,7 @@ fn balance_1885_to_2020() {
     let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut g = Game::new(seed);
     let origin = *g.map.road.last().unwrap();
-    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0 };
+    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, roads_in: Vec::new() };
     let mut years: Vec<Year> = Vec::new();
     let mut nets: Vec<f64> = Vec::new();
     let mut pnet = 0.0f64;
@@ -566,6 +613,29 @@ fn balance_1885_to_2020() {
                     if let Some(c) = pl.buy(&mut g) {
                         pl.events.push(format!("land ${c:.0}"));
                     }
+                }
+            }
+            // Another road in as soon as the county allows it, joined to
+            // the town's streets once it opens.
+            if g.month.is_multiple_of(12)
+                && g.road_in_locked().is_none()
+                && g.money > 3000.0 + RESERVE
+                && let Some((p, t)) = road_in_spot(&g)
+            {
+                let to = g.plan_road_in(p).map(|x| x.to);
+                if let (Ok(c), Ok(to)) = (g.ask_road_in(p), to) {
+                    pl.events.push(format!("road in ${c:.0}"));
+                    pl.roads_in.push((to, t, 6));
+                }
+            }
+            let asked: Vec<P> = g.roads_in.asked.iter().map(|a| a.to).collect();
+            for r in pl.roads_in.iter_mut().filter(|r| r.2 > 0 && !asked.contains(&r.0)) {
+                let t = if g.build_way(&straight(r.0, r.1), Way::Street, false).problem.is_none() { Some(r.1) } else { join_target(&g, r.0) };
+                if t.is_some_and(|t| t == r.1 || g.build_way(&straight(r.0, t), Way::Street, false).problem.is_none()) {
+                    pl.events.push("road in joined".into());
+                    r.2 = 0;
+                } else {
+                    r.2 -= 1;
                 }
             }
         }

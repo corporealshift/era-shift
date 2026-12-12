@@ -35,6 +35,7 @@ pub struct Mark {
     height: Vec<f32>,
     money: f64,
     month: u32,
+    roads_asked: Vec<crate::county::RoadAsked>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +52,9 @@ pub struct UndoStep {
     services_back: Vec<Site>,
     services_added: HashSet<SiteKey>,
     land: Option<crate::land::Land>,
+    /// Roads in it asked the county for (still being laid: they take
+    /// longer than undo lasts).
+    roads_asked: Vec<crate::county::RoadAsked>,
     levees: Option<Vec<[P; 2]>>,
     woods: Vec<(usize, f32)>,
     /// The ground a way levelled, as it was.
@@ -120,6 +124,7 @@ impl Game {
             height: self.map.ground.height.v.clone(),
             money: self.money,
             month: self.month,
+            roads_asked: self.roads_in.asked.clone(),
         }
     }
 
@@ -144,8 +149,10 @@ impl Game {
         let woods = diff(&m.woods, &self.map.ground.woods.v);
         let height = diff(&m.height, &self.map.ground.height.v);
         let cost = m.money - self.money;
-        let nothing = net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && height.is_empty() && cost == 0.0;
-        (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, levees, woods, height })
+        let roads_asked: Vec<crate::county::RoadAsked> = self.roads_in.asked.iter().filter(|a| !m.roads_asked.contains(a)).copied().collect();
+        let nothing = roads_asked.is_empty()
+            && net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && height.is_empty() && cost == 0.0;
+        (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, roads_asked, levees, woods, height })
     }
 
     /// Whether `step` can still be undone.
@@ -188,6 +195,7 @@ impl Game {
         self.plots.retain(|p| !p.bare() && !step.plots_added.contains(&plot_key(p)));
         let back: Vec<Plot> = step.plots_back.into_iter().filter(|b| !self.plots.iter().any(|p| plot_key(p) == plot_key(b))).collect();
         self.plots.extend(back);
+        self.roads_in.asked.retain(|a| !step.roads_asked.contains(a));
         if let Some(l) = step.land {
             self.land = l;
         }

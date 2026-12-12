@@ -965,19 +965,21 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
     }
     historic_edges(&mut m, g);
     // The town line: posts and a rope along the edge of its land, and a
-    // painted band just inside it, red-brown to read on grass and on snow.
+    // painted band just inside it, red-brown to read on grass and on snow;
+    // open where a road or the railway crosses it.
+    let on_way = |q: P| g.net.nearest_on(q, 1.2, |_| true).is_some_and(|(s, _, _, d)| !g.net.raised(s) && d < g.net.segs[s].way.half() + 0.1);
     for [a, b] in g.town_line() {
         let n = (dist(a, b) / 1.0).round().max(1.0) as usize;
         for k in 0..=n {
             let q = lerp(a, b, k as f32 / n as f32);
-            if g.map.wet(q) {
+            if g.map.wet(q) || on_way(q) {
                 continue;
             }
             let y = ground_y(&g.map, q[0], q[1]);
             m.block([q[0] - 0.02, y, q[1] - 0.02], [q[0] + 0.02, y + 0.16, q[1] + 0.02], TOWN_LINE);
             if k < n {
                 let r = lerp(a, b, (k as f32 + 1.0) / n as f32);
-                if !g.map.wet(r) {
+                if !g.map.wet(r) && !on_way(r) && !on_way(lerp(q, r, 0.5)) {
                     let yr = ground_y(&g.map, r[0], r[1]);
                     let d = norm(sub(r, q));
                     let s = mul(left(d), 0.006);

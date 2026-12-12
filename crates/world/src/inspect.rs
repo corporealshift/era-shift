@@ -24,6 +24,18 @@ pub struct Inspect {
     /// convex).
     pub road: Option<usize>,
     pub strip: Vec<[P; 2]>,
+    /// A service's card: bringing it up to date, for the card's button.
+    pub upgrade: Option<Upgrade>,
+}
+
+/// What a service's card offers to bring it up to date (Kyle: "you
+/// should be able to upgrade services from the info screen").
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Upgrade {
+    /// The button's words: "Upgrade to motor engines, $420".
+    pub label: String,
+    /// Why it can't be done now: the button greyed out, this its tip.
+    pub refused: Option<String>,
 }
 
 /// Who lives within a commute of a workplace, as the month's commute
@@ -74,6 +86,45 @@ impl Game {
             return Some(self.inspect_plot(k));
         }
         self.road_at(p).map(|s| self.inspect_road(s))
+    }
+
+    /// What the card's upgrade button offers for service k: a refit to
+    /// the day's technology (a dead mall: redeveloping it), or why not;
+    /// nothing for a service that never changes.
+    pub fn upgrade_offer(&self, k: usize) -> Option<Upgrade> {
+        let s = &self.services[k];
+        if s.kind == Service::Mall {
+            return Some(match self.plan_redevelop(k) {
+                Ok(c) => Upgrade { label: format!("Redevelop as a town centre, ${c:.0}"), refused: None },
+                Err(why) => Upgrade { label: "Redevelop as a town centre".into(), refused: Some(why) },
+            });
+        }
+        if s.kind.is_landmark() || !(crate::modern::modernises(s.kind) || s.kind == Service::Waterworks) {
+            return None;
+        }
+        let cost = self.modernise_cost(k);
+        // Mid-sentence: "Upgrade to filtration and chlorination plant".
+        let low = |t: &str| {
+            let mut c = t.chars();
+            c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+        };
+        let next = low(crate::modern::tech_name(s.kind, self.tech_for(s.kind)));
+        Some(match self.plan_modernise(k) {
+            Ok((c, _)) => Upgrade { label: format!("Upgrade to {next}, ${c:.0}"), refused: None },
+            Err(why) if cost > 0.0 => Upgrade { label: format!("Upgrade to {next}, ${cost:.0}"), refused: Some(why) },
+            Err(why) => Upgrade { label: why.clone(), refused: Some(why) },
+        })
+    }
+
+    /// The card's upgrade button, for the service standing at p: its
+    /// cost and what it runs now, or why not.
+    pub fn upgrade_at(&mut self, p: P) -> Result<(f64, &'static str), String> {
+        let k = self.service_at(p).ok_or("Nothing there to upgrade")?;
+        match self.upgrade_offer(k) {
+            None => Err(format!("A {} doesn't change with the times", self.services[k].kind.name().to_lowercase())),
+            Some(Upgrade { refused: Some(why), .. }) => Err(why),
+            Some(_) => self.modernise(k),
+        }
     }
 
     /// The card for engine shed k (`loops`).
@@ -429,6 +480,13 @@ impl Game {
                 out.lines.push(l);
             }
         }
+        // The card has its own button for a refit.
+        for l in out.problems.iter_mut() {
+            if l.starts_with("OUT OF DATE") {
+                *l = l.replace("its tool again refits it", "Upgrade below refits it");
+            }
+        }
+        out.upgrade = self.upgrade_offer(k);
         let need = s.staff_needed();
         if need > 0 && s.kind.hires_first() {
             out.lines.push("A town service: it hires before shops, mills and other work".into());

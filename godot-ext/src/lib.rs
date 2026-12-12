@@ -803,6 +803,8 @@ pub struct EraCity {
     inspect_panel: Option<Gd<PanelContainer>>,
     /// Its title, what's wrong, and the rest.
     inspect_labels: Vec<Gd<Label>>,
+    /// The card's button that brings a service up to date.
+    inspect_upgrade: Option<Gd<Button>>,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
     /// The kind of power plant the Power tool builds (None: the era's
@@ -995,6 +997,7 @@ impl INode3D for EraCity {
             free_inspect: None,
             inspect_panel: None,
             inspect_labels: Vec::new(),
+            inspect_upgrade: None,
             free_service: None,
             free_plant: None,
             free_bar: None,

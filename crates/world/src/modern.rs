@@ -334,6 +334,47 @@ mod tests {
     }
 
     #[test]
+    fn a_service_is_upgraded_from_its_card() {
+        // Kyle: "you should be able to upgrade services from the info
+        // screen".
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.year_set(1890);
+        g.build_way(&straight([x, y], [x + 12.0, y]), Way::Street, false);
+        let at = [x + 4.0, y + 1.5];
+        g.build_service(Service::Police, at).unwrap();
+        let k = g.services.len() - 1;
+        let p = g.services[k].centre();
+        let card = g.inspect(p).unwrap();
+        let up = card.upgrade.expect("a police station has an upgrade button");
+        assert!(up.refused.as_deref().is_some_and(|w| w.starts_with("Up to date")), "{up:?}");
+        assert!(g.upgrade_at(p).is_err());
+        g.year_set(1916);
+        let card = g.inspect(p).unwrap();
+        let up = card.upgrade.unwrap();
+        assert!(up.refused.is_none() && up.label.starts_with("Upgrade to motor"), "{up:?}");
+        assert!(card.problems.iter().any(|l| l.contains("Upgrade below")), "{:?}", card.problems);
+        // Short of money: greyed out, with the price and why.
+        let cost = g.modernise_cost(k);
+        g.money = cost - 1.0;
+        let up = g.inspect(p).unwrap().upgrade.unwrap();
+        assert!(up.refused.as_deref().is_some_and(|w| w.starts_with("Not enough money")) && up.label.contains(&format!("${cost:.0}")), "{up:?}");
+        g.money = 1e7;
+        let mark = g.undo_mark();
+        let (paid, what) = g.upgrade_at(p).unwrap();
+        assert!((paid - cost).abs() < 1e-6 && what.contains("motor") && g.motorised(k) && g.behind(k) == 0);
+        // Undone (Ctrl+Z, as the card's button does it): the money back,
+        // the old equipment again; then done once more.
+        let step = g.undo_step(mark, "upgrade").expect("an upgrade can be undone");
+        g.undo(step).unwrap();
+        assert!((g.money - 1e7).abs() < 1e-6 && g.behind(k) == 2, "money {} behind {}", g.money, g.behind(k));
+        g.upgrade_at(p).unwrap();
+        // Up to date again: greyed out.
+        assert_eq!(g.upgrade_offer(k).map(|u| u.refused.is_some()), Some(true));
+    }
+
+    #[test]
     fn services_fall_behind_and_streets_get_paved() {
         let mut g = Game::open(9);
         g.money = 1e7;

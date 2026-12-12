@@ -50,6 +50,15 @@ impl EraCity {
             self.inspect_labels.push(l);
         }
         self.inspect_labels.insert(0, title);
+        // A service's refit (Kyle: "you should be able to upgrade services
+        // from the info screen").
+        let mut up = Button::new_alloc();
+        up.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        up.set_custom_minimum_size(Vector2::new(0.0, 32.0));
+        up.connect("pressed", &Callable::from_object_method(&self.to_gd(), "inspect_upgrade"));
+        up.set_visible(false);
+        col.add_child(&up);
+        self.inspect_upgrade = Some(up);
         panel.add_child(&col);
         panel.set_visible(false);
         root.add_child(&panel);
@@ -85,6 +94,13 @@ impl EraCity {
                 None => self.free_inspect = None,
             }
         }
+        // The upgrade button follows the money as it changes (a bond sold
+        // mid-month), not just the month's card.
+        if let (Some(c), Some(g)) = (self.free_inspect.as_mut(), self.free.as_ref())
+            && c.card.upgrade.is_some()
+        {
+            c.card.upgrade = g.service_at(c.at).and_then(|k| g.upgrade_offer(k));
+        }
         let Some(mut panel) = self.inspect_panel.clone() else { return };
         let Some(c) = self.free_inspect.as_ref() else {
             panel.set_visible(false);
@@ -103,6 +119,17 @@ impl EraCity {
             l.set_text(&t);
             if k == 1 {
                 l.add_theme_color_override("font_color", pal.danger);
+            }
+        }
+        if let Some(b) = self.inspect_upgrade.as_mut() {
+            match &card.upgrade {
+                Some(u) => {
+                    b.set_text(&u.label);
+                    b.set_disabled(u.refused.is_some());
+                    b.set_tooltip_text(u.refused.as_deref().unwrap_or("Bring it up to date with the day's equipment (Ctrl+Z undoes it)"));
+                    b.set_visible(true);
+                }
+                None => b.set_visible(false),
             }
         }
         panel.set_visible(hud);
@@ -238,5 +265,29 @@ impl EraCity {
     #[func]
     pub fn close_inspect(&mut self) {
         self.free_inspect = None;
+    }
+
+    /// The card's upgrade button: refit the service it's of (undoable,
+    /// as the build tool's refit is), and show the card again.
+    #[func]
+    pub fn inspect_upgrade(&mut self) {
+        let Some(at) = self.free_inspect.as_ref().map(|c| c.at) else { return };
+        let Some(g) = self.free.as_mut() else { return };
+        self.undo_mark = Some((g.undo_mark(), "upgrade".into()));
+        match g.upgrade_at(at) {
+            Ok((cost, what)) => {
+                self.undo_commit();
+                self.synth.play(sound::Sfx::Build);
+                self.show_toast(&format!("Upgraded: {what}, ${cost:.0}"));
+            }
+            Err(why) => {
+                self.undo_mark = None;
+                self.synth.play(sound::Sfx::Denied);
+                self.show_toast(&why);
+            }
+        }
+        if let Some(c) = self.free_inspect.as_mut() {
+            c.month = u32::MAX;
+        }
     }
 }

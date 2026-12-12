@@ -30,6 +30,21 @@ pub struct Mesh {
     /// with the vertex count when it was drawn (so a part moved after
     /// drawing takes its smoke with it: `move_smoke`).
     pub smoke: Vec<(usize, V3)>,
+    /// Ground kept clear, [x0, x1, z0, z1]: the drive down the side of a
+    /// house to its garage out back (see `models::drive_side`). Whatever
+    /// would stand on it is left out, and a fence, path or bed that runs
+    /// across it is cut back to either side of it.
+    pub keep_clear: Option<[f32; 4]>,
+    /// What was left out or cut back for it: each piece's box, and whether
+    /// it was a whole box or roof (a wall, a shed) rather than a bush, a
+    /// tree, a post or what was cut off a fence or bed.
+    pub cleared: Vec<(V3, V3, bool)>,
+    /// Whether it's a house with its own place for a car: a garage, a
+    /// carport, or a drive with the car on it (so no garage out back).
+    pub own_parking: bool,
+    /// How deep in drawing one thing's parts (asked about the ground kept
+    /// clear only for the whole thing).
+    nest: u32,
 }
 
 /// A door or window on a wall: the wall (along X, in a plane of z; or
@@ -192,6 +207,23 @@ impl Mesh {
         Self::default()
     }
 
+    /// The part of the ground kept clear that a thing over `min..max`
+    /// would stand on, if any (not asked of the parts of a thing).
+    fn on_clear(&self, min: V3, max: V3) -> Option<[f32; 4]> {
+        let c = self.keep_clear?;
+        (self.nest == 0 && max[0] > c[0] && min[0] < c[1] && max[2] > c[2] && min[2] < c[3]).then_some(c)
+    }
+
+    /// Whether a thing over `min..max` stands on the ground kept clear,
+    /// and so is left out (noted in `cleared`, `solid` if a box or roof).
+    fn left_out(&mut self, min: V3, max: V3, solid: bool) -> bool {
+        let out = self.on_clear(min, max).is_some();
+        if out {
+            self.cleared.push((min, max, solid));
+        }
+        out
+    }
+
     /// Smoke comes out here (the top of a chimney or stack).
     pub fn smoke_at(&mut self, p: V3) {
         self.smoke.push((self.positions.len(), p));
@@ -303,6 +335,26 @@ impl Mesh {
 
     /// A square-section beam from a to b (struts, spokes, legs, rails).
     pub fn beam(&mut self, a: V3, b: V3, r: f32, color: Rgba) {
+        let (lo, hi) = ([a[0].min(b[0]) - r, a[1].min(b[1]) - r, a[2].min(b[2]) - r], [a[0].max(b[0]) + r, a[1].max(b[1]) + r, a[2].max(b[2]) + r]);
+        if let Some([x0, x1, ..]) = self.on_clear(lo, hi) {
+            // A rail across it is cut back to either side; anything else
+            // on it is left out.
+            let along_x = (b[0] - a[0]).abs() > 0.9 * dot(sub(b, a), sub(b, a)).sqrt();
+            self.cleared.push(([lo[0].max(x0), lo[1], lo[2]], [hi[0].min(x1), hi[1], hi[2]], false));
+            if along_x {
+                let at = |x: f32| add(a, scale(sub(b, a), (x - a[0]) / (b[0] - a[0])));
+                let (p, q) = if a[0] < b[0] { (a, b) } else { (b, a) };
+                self.nest += 1;
+                if p[0] < x0 - 0.005 {
+                    self.beam(p, at(x0), r, color);
+                }
+                if q[0] > x1 + 0.005 {
+                    self.beam(at(x1), q, r, color);
+                }
+                self.nest -= 1;
+            }
+            return;
+        }
         let d = normalize(sub(b, a));
         let up = if d[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let s1 = scale(normalize(cross(d, up)), r);
@@ -316,6 +368,19 @@ impl Mesh {
     }
 
     pub fn flat(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
+        if let Some([cx0, cx1, ..]) = self.on_clear([x0, y, z0], [x1, y, z1]) {
+            // Cut back to either side.
+            self.cleared.push(([x0.max(cx0), y, z0], [x1.min(cx1), y, z1], false));
+            self.nest += 1;
+            if x0 < cx0 - 0.005 {
+                self.flat(x0, z0, cx0, z1, y, color);
+            }
+            if x1 > cx1 + 0.005 {
+                self.flat(cx1, z0, x1, z1, y, color);
+            }
+            self.nest -= 1;
+            return;
+        }
         self.quad_out(
             [x0, y, z0],
             [x1, y, z0],
@@ -330,10 +395,30 @@ impl Mesh {
     pub fn cuboid(&mut self, min: V3, max: V3, side: Rgba, top: Rgba) {
         let [x0, y0, z0] = min;
         let [x1, y1, z1] = max;
+        if let Some([cx0, cx1, ..]) = self.on_clear(min, max) {
+            // A path, bed or step, or a fence rail running across it, is
+            // cut back to either side; anything else on it is left out.
+            if y1 - y0 <= 0.03 || z1 - z0 <= 0.03 {
+                self.cleared.push(([x0.max(cx0), y0, z0], [x1.min(cx1), y1, z1], false));
+                self.nest += 1;
+                if x0 < cx0 - 0.005 {
+                    self.cuboid(min, [cx0, y1, z1], side, top);
+                }
+                if x1 > cx1 + 0.005 {
+                    self.cuboid([cx1, y0, z0], max, side, top);
+                }
+                self.nest -= 1;
+            } else {
+                self.cleared.push((min, max, true));
+            }
+            return;
+        }
         // Tar roofs, and the plain grey flat roofs of standing buildings.
         let grey_roof = y0.abs() < 0.005 && top != side && (top[0] - top[2]).abs() < 0.04 && (top[0] - top[1]).abs() < 0.04 && (0.35..0.62).contains(&top[0]);
         if (code_of(top) == mat::TARROOF || grey_roof) && y1 - y0 >= 0.12 && x1 - x0 >= 0.14 && z1 - z0 >= 0.14 {
+            self.nest += 1;
             self.flat_roof_detail(min, max, side);
+            self.nest -= 1;
         }
         let c = scale(add(min, max), 0.5);
         self.quad_out(
@@ -385,6 +470,28 @@ impl Mesh {
     /// Gable roof over the rectangle (x0,z0)-(x1,z1) at eave height `y`,
     /// ridge running along X (or Z if `along_z`).
     pub fn gable(
+        &mut self,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+        y: f32,
+        h: f32,
+        along_z: bool,
+        roof: Rgba,
+        wall: Rgba,
+    ) {
+        let o = 0.03;
+        if self.left_out([x0 - o, 0.0, z0 - o], [x1 + o, y + h, z1 + o], true) {
+            return;
+        }
+        self.nest += 1;
+        self.gable_parts(x0, z0, x1, z1, y, h, along_z, roof, wall);
+        self.nest -= 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gable_parts(
         &mut self,
         x0: f32,
         z0: f32,
@@ -470,6 +577,9 @@ impl Mesh {
 
     /// Hip roof: four slopes up to a short ridge.
     pub fn hip(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, h: f32, roof: Rgba) {
+        if self.left_out([x0 - 0.02, y, z0 - 0.02], [x1 + 0.02, y + h, z1 + 0.02], true) {
+            return;
+        }
         let (dx, dz) = (x1 - x0, z1 - z0);
         let inside = [0.5 * (x0 + x1), y + h * 0.3, 0.5 * (z0 + z1)];
         if dx < 1.2 && dz < 1.2 && h > 0.02 {
@@ -511,6 +621,9 @@ impl Mesh {
         side: Rgba,
         cap: Rgba,
     ) {
+        if self.left_out([cx - r, y0.min(y1), cz - r], [cx + r, y0.max(y1), cz + r], false) {
+            return;
+        }
         let inside = [cx, 0.5 * (y0 + y1), cz];
         let pt = |k: usize, y: f32| {
             let a = k as f32 / segs as f32 * std::f32::consts::TAU;
@@ -547,6 +660,9 @@ impl Mesh {
         side: Rgba,
         cap: Rgba,
     ) {
+        if self.left_out([x0.min(x1), cy - r, cz - r], [x0.max(x1), cy + r, cz + r], false) {
+            return;
+        }
         let pt = |k: usize, x: f32| {
             let a = k as f32 / segs as f32 * std::f32::consts::TAU;
             [x, cy + r * a.cos(), cz + r * a.sin()]
@@ -579,6 +695,9 @@ impl Mesh {
     }
 
     pub fn cone(&mut self, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, segs: usize, color: Rgba) {
+        if self.left_out([cx - r, y0.min(y1), cz - r], [cx + r, y0.max(y1), cz + r], false) {
+            return;
+        }
         let inside = [cx, y0 + 0.25 * (y1 - y0), cz];
         let apex = [cx, y1, cz];
         for k in 0..segs {
@@ -597,6 +716,10 @@ impl Mesh {
     /// Low-poly blob (octahedron stretched), for tree crowns, smoke and flames.
     /// Low-poly ellipsoid: `rings` latitude bands of `seg` facets.
     pub fn sphere(&mut self, c: V3, r: [f32; 3], color: Rgba, seg: usize, rings: usize) {
+        let e = [1.0 * r[0], 1.0 * r[1], 1.0 * r[2]];
+        if self.left_out(sub(c, e), add(c, e), false) {
+            return;
+        }
         let pt = |i: usize, j: usize| -> V3 {
             let th = std::f32::consts::PI * j as f32 / rings as f32;
             let ph = std::f32::consts::TAU * i as f32 / seg as f32;
@@ -625,6 +748,10 @@ impl Mesh {
     /// 7 x 4 facets with each vertex pushed in or out a little by `seed`,
     /// lit from above (the underside darker).
     pub fn lump(&mut self, c: V3, r: [f32; 3], seed: u32, color: Rgba) {
+        let e = [1.3 * r[0], 1.3 * r[1], 1.3 * r[2]];
+        if self.left_out(sub(c, e), add(c, e), false) {
+            return;
+        }
         const LON: usize = 9;
         const LAT: usize = 5;
         let jit = |k: u32| {
@@ -684,6 +811,10 @@ impl Mesh {
     }
 
     pub fn blob(&mut self, c: V3, r: [f32; 3], color: Rgba) {
+        let e = [1.0 * r[0], 1.0 * r[1], 1.0 * r[2]];
+        if self.left_out(sub(c, e), add(c, e), false) {
+            return;
+        }
         let p = [
             [c[0] + r[0], c[1], c[2]],
             [c[0], c[1], c[2] + r[2]],
@@ -729,6 +860,9 @@ impl Mesh {
     /// its edge carried `skirt` down below it.
     #[allow(clippy::too_many_arguments)]
     pub fn sheet(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, n: usize, skirt: f32, color: Rgba) {
+        if self.left_out([x0.min(x1), y - skirt, z0.min(z1)], [x0.max(x1), y, z0.max(z1)], false) {
+            return;
+        }
         let at = |i: usize, j: usize| -> (f32, f32) { (x0 + (x1 - x0) * i as f32 / n as f32, z0 + (z1 - z0) * j as f32 / n as f32) };
         for i in 0..n {
             for j in 0..n {
@@ -842,6 +976,19 @@ impl Mesh {
 
     /// Append another mesh, rotated by `yaw` and moved by `offset`.
     pub fn append(&mut self, other: &Mesh, yaw: f32, offset: V3) {
+        if self.keep_clear.is_some() && !other.positions.is_empty() {
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in &other.positions {
+                let q = add(rot_y(*p, yaw), offset);
+                for k in 0..3 {
+                    lo[k] = lo[k].min(q[k]);
+                    hi[k] = hi[k].max(q[k]);
+                }
+            }
+            if self.left_out(lo, hi, false) {
+                return;
+            }
+        }
         let base = self.positions.len() as u32;
         for (p, n) in other.positions.iter().zip(&other.normals) {
             self.positions.push(add(rot_y(*p, yaw), offset));

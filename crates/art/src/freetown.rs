@@ -339,7 +339,7 @@ fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, ou
     {
         out.push(Instance::new(Model::Boathouse((b.style >= 2) as u8), at, yaw));
     }
-    out_back(g, k, &b, base, out);
+    out_back(g, k, &b, m, base, out);
     if look != 4 {
         return;
     }
@@ -375,37 +375,56 @@ fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, ou
 
 /// A home on a deep plot in the motor age, with its own room for cars
 /// behind it (`Game::home_garage`): a house's garage at the back, its
-/// drive beside the house (to one side or the other, by its look), or a
-/// car park behind flats.
-fn out_back(g: &Game, k: usize, b: &era_world::plots::Building, base: &Instance, out: &mut Vec<Instance>) {
+/// drive down beside the house (`garage_drive`), or a car park behind
+/// flats.
+fn out_back(g: &Game, k: usize, b: &era_world::plots::Building, m: Model, base: &Instance, out: &mut Vec<Instance>) {
     if g.year() < era_world::era::SHIFT_YEAR || !g.home_garage(k) {
         return;
     }
     let p = &g.plots[k];
-    let back = mul(p.face, -1.0);
-    let wide = dist(p.foot[0], p.foot[1]);
+    let local = |lx: f32, lz: f32| {
+        let o = rot_y([lx, 0.0, lz], p.yaw());
+        [p.centre[0] + o[0], p.centre[1] + o[2]]
+    };
     if matches!(b.kind, BKind::Cottage | BKind::Detached) {
+        let Some((_, x)) = garage_drive(g, k, b, m) else { return };
         let era = (b.style >= 2) as u8;
-        let hw = if era == 0 { 0.09 } else { 0.16 };
-        let side = if b.variant.is_multiple_of(2) { 1.0 } else { -1.0 };
-        let x = side * (0.5 * wide - hw - 0.08);
-        let local = |lx: f32, lz: f32| {
-            let o = rot_y([lx, 0.0, lz], p.yaw());
-            [p.centre[0] + o[0], p.centre[1] + o[2]]
-        };
-        let at = local(x, -1.25);
-        let outline = [local(x - hw, -1.38), local(x + hw, -1.38), local(x + hw, -1.25 + 0.13 + crate::models::GARAGE_DRIVE), local(x - hw, -1.25 + 0.13 + crate::models::GARAGE_DRIVE)];
+        let hw = crate::models::GARAGE_HALF[era as usize];
+        // The garage keeps to its plot, the drive meeting its apron.
+        let gx = x.signum() * x.abs().min(0.49 - hw);
+        let (back, door) = (-1.38, -1.12 + crate::models::GARAGE_APRON);
+        let at = local(gx, -1.25);
         let mut gi = Instance::new(Model::BackGarage(era), [at[0], 0.0, at[1]], p.yaw());
-        stand(&mut gi, g, &outline);
+        stand(&mut gi, g, &[local(gx - hw, back), local(gx + hw, back), local(gx + hw, door), local(gx - hw, door)]);
         gi.tint = base.tint;
         out.push(gi);
+        // The drive, from the apron to the front of the plot.
+        let (z0, z1) = (door - 0.02, 0.48);
+        let at = local(x, 0.5 * (z0 + z1));
+        let mut di = Instance::new(Model::Drive(era), [at[0], 0.0, at[1]], p.yaw());
+        di.scale[2] = z1 - z0;
+        let dw = crate::models::DRIVE_HALF[era as usize];
+        lay(&mut di, g, &[local(x - dw, z0), local(x + dw, z0), local(x + dw, z1), local(x - dw, z1)]);
+        out.push(di);
     } else {
-        let c = add(p.centre, back);
+        let c = add(p.centre, mul(p.face, -1.0));
         let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [c[0], 0.0, c[1]], p.yaw());
-        lot.scale[0] = wide;
+        lot.scale[0] = dist(p.foot[0], p.foot[1]);
         drape(&mut lot, g);
         out.push(lot);
     }
+}
+
+/// A house on plot `k` drawn as `m` with a garage out back: the house,
+/// to be drawn with its side yard kept clear (`Model::Driven`), and where
+/// its drive runs down beside it (`models::drive_x`). None for anything
+/// else, and for a house with no room down either side for a drive.
+fn garage_drive(g: &Game, k: usize, b: &era_world::plots::Building, m: Model) -> Option<(crate::models::Home, f32)> {
+    if g.year() < era_world::era::SHIFT_YEAR || !matches!(b.kind, BKind::Cottage | BKind::Detached) || !g.home_garage(k) {
+        return None;
+    }
+    let h = crate::models::Home::of(m)?;
+    Some((h, crate::models::drive_x(h)?))
 }
 
 /// A model's box: x and z extents and its top (measured once).
@@ -524,7 +543,10 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         // half as deep again, its front where it was.
         let deep = if b.roomy_now() { ROOMY_DEPTH } else { 1.0 };
         let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
-        let mut inst = Instance::new(m, [c[0], 0.0, c[1]], p.yaw());
+        // A house with a garage out back: its side yard kept clear for the
+        // drive (see `out_back`).
+        let drawn = garage_drive(g, k, &b, m).map_or(m, |(h, _)| Model::Driven(h));
+        let mut inst = Instance::new(drawn, [c[0], 0.0, c[1]], p.yaw());
         inst.scale[2] *= deep;
         if deep > 1.0 {
             let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);

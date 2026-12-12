@@ -10,7 +10,7 @@ pub(crate) mod amenity;
 mod campus;
 pub(crate) mod civic;
 mod homes;
-pub use homes::{GARAGE_DRIVE, HOME_LOOKS};
+pub use homes::{drive_down, drive_strip, drive_x, Home, DRIVE_HALF, DRIVE_X, GARAGE_APRON, GARAGE_HALF, HOME_LOOKS};
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod cycle;
 mod motor;
@@ -100,6 +100,11 @@ pub enum Model {
     Boathouse(u8),
     /// A garage at the back of a deep plot, with its drive (0 motor age, 1 postwar on).
     BackGarage(u8),
+    /// A house with its side yard kept clear for the drive to a garage
+    /// out back (where `drive_x` puts it).
+    Driven(Home),
+    /// A garage's drive, one long (0 cinder, 1 concrete).
+    Drive(u8),
     Mansion(u8, u8, u8),
     MillHouse(u8, u8, u8),
     Porch(u8),
@@ -290,7 +295,7 @@ impl Model {
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
         parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::HistoricMarker]);
-        parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1), Model::BackGarage(0), Model::BackGarage(1)]);
+        parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1), Model::BackGarage(0), Model::BackGarage(1), Model::Drive(0), Model::Drive(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
                 parks.extend([Model::Plane(e, part, false), Model::Plane(e, part, true)]);
@@ -409,6 +414,8 @@ impl Model {
         v.extend((0..TRUCK_ERAS).map(Model::Truck));
         v.extend((0..LOCO_ERAS).map(Model::Locomotive));
         v.append(&mut parks);
+        let driven: Vec<Model> = v.iter().filter_map(|&m| Home::of(m)).map(Model::Driven).collect();
+        v.extend(driven);
         v
     }
 
@@ -418,7 +425,17 @@ impl Model {
     }
 
     pub fn build(self) -> Mesh {
+        self.build_clear(None)
+    }
+
+    /// Its mesh, with the ground `clear` ([x0, x1, z0, z1]) kept clear
+    /// (see `Mesh::keep_clear`).
+    pub fn build_clear(self, clear: Option<[f32; 4]>) -> Mesh {
+        if let Model::Driven(h) = self {
+            return h.model().build_clear(drive_x(h).map(drive_strip));
+        }
         let mut m = Mesh::new();
+        m.keep_clear = clear;
         // Houses: trim paint and shutters vary by variant.
         let house = match self {
             Model::Detached(v, _) | Model::Cottage(v, _) | Model::Rowhouse(v, _) => Some((v, 0u8)),
@@ -505,6 +522,8 @@ impl Model {
             Model::Cabin(e, v, l) => homes::cabin(&mut m, e, v, l),
             Model::Boathouse(e) => homes::boathouse(&mut m, e),
             Model::BackGarage(e) => homes::back_garage(&mut m, e),
+            Model::Driven(_) => unreachable!("built above"),
+            Model::Drive(e) => homes::drive(&mut m, e),
             Model::Mansion(e, v, l) => homes::mansion(&mut m, e, v, l),
             Model::MillHouse(k, v, l) => homes::mill_house(&mut m, k, v, l),
             Model::Porch(k) => homes::porch(&mut m, k),
@@ -595,6 +614,7 @@ impl Model {
         if let Model::House(st, v, l) = self {
             back_yard(&mut m, st, v, l);
         }
+        m.keep_clear = None;
         m
     }
 }
@@ -1435,6 +1455,7 @@ fn detached(m: &mut Mesh, var: u8, lvl: u8) {
     m.block(v(-0.21, 0.15, z1), v(0.05, 0.165, z1 + 0.11), roof);
     door(m, -0.08, z1, 0.05, 0.13, MOTOR_TEAL);
     let drive = rgb(0.62, 0.60, 0.56);
+    m.own_parking = true;
     if lvl == 1 {
         // Gravel drive, no garage yet: the car sits outside.
         m.block(
@@ -1552,6 +1573,7 @@ fn bungalow(m: &mut Mesh, var: u8, lvl: u8) {
             BRICKS[(var as usize) % 4],
         );
         if lvl == 2 {
+            m.own_parking = true;
             let garage = mix(wall, TRIM, 0.2);
             m.cuboid(v(0.22, 0.0, -0.12), v(0.42, 0.13, 0.14), garage, garage);
             m.gable(0.21, -0.13, 0.43, 0.15, 0.13, 0.06, true, roof, garage);
@@ -4223,6 +4245,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_garage_drive_runs_down_a_clear_side_yard() {
+        // Kyle: "some of the homes with garages the garage has the garden
+        // right on the garage. looks like maybe a bush as well". A house
+        // with a garage out back is drawn with nothing standing where its
+        // drive runs (a fence or bed across it cut back to either side),
+        // and none of the house itself taken for it.
+        let (mut with, mut own) = (0, 0);
+        for m in Model::all() {
+            let Some(h) = Home::of(m) else { continue };
+            let Some(x) = drive_x(h) else {
+                own += h.model().build().own_parking as usize;
+                continue;
+            };
+            with += 1;
+            assert!((DRIVE_X[0]..=DRIVE_X[1]).contains(&x.abs()), "{h:?}: {x}");
+            let mesh = Model::Driven(h).build();
+            let dw = DRIVE_HALF[1] + 0.005;
+            for t in mesh.indices.chunks(3) {
+                let p: Vec<V3> = t.iter().map(|&i| mesh.positions[i as usize]).collect();
+                let (lo, hi) = (p.iter().map(|q| q[0]).fold(9.0, f32::min), p.iter().map(|q| q[0]).fold(-9.0, f32::max));
+                let top = p.iter().map(|q| q[1]).fold(0.0, f32::max);
+                let z = p.iter().map(|q| q[2]).sum::<f32>() / 3.0;
+                assert!(!(hi > x - dw && lo < x + dw && z > -0.5 && z < 0.5 && top > 0.003), "{h:?}: something stands on its drive at {x}: {p:?}");
+            }
+            // None of the house: no wall or roof left out, and its
+            // chimneys where they were.
+            assert!(!mesh.cleared.iter().any(homes::is_house), "{h:?}: {:?}", mesh.cleared);
+            let whole = h.model().build();
+            assert_eq!(mesh.smoke.iter().map(|s| s.1).collect::<Vec<_>>(), whole.smoke.iter().map(|s| s.1).collect::<Vec<_>>(), "{h:?}");
+        }
+        // Every rail-era cottage and streetcar-suburb house has room, and
+        // those that don't are mostly houses with their own garage, carport
+        // or drive.
+        for v in 0..BUILDING_VARIANTS {
+            for l in 1..=3 {
+                assert!(drive_x(Home::Cottage(v, l)).is_some() && drive_x(Home::Suburban(v, l)).is_some());
+            }
+        }
+        assert!(with >= 90 && own >= 90, "{with} with a drive, {own} with their own parking");
+    }
+
+    #[test]
     fn works_smoke_from_the_top_of_a_stack() {
         for model in Model::all() {
             let works = matches!(model, Model::Mill(..) | Model::Factory(..) | Model::Wide(2 | 3, ..) | Model::SteelWorks);
@@ -4273,7 +4337,6 @@ mod tests {
             let reach = match model {
                 Model::Port => 0.8, // the crane's jib over the quay
                 Model::Jetty => 1.05,
-                Model::BackGarage(_) => 0.14 + GARAGE_DRIVE, // its drive, on past the house
                 _ => 0.5,
             };
             // A merged building spans two lots along X.
@@ -4416,6 +4479,7 @@ const LAWN: Rgba = with([0.30, 0.52, 0.26, 1.0], mat::GRASS);
 const LOT: Rgba = with([0.30, 0.30, 0.31, 1.0], mat::ASPHALT);
 
 fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
+    m.own_parking = true;
     let paint = CAR_PAINT[k as usize % 4];
     let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
     m.block(v(x - hx, 0.01, z - hz), v(x + hx, 0.045, z + hz), paint);

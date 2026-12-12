@@ -726,20 +726,137 @@ pub(super) fn awning(m: &mut Mesh, k: u8) {
 
 // ------------------------------------------------------------ garages
 
-/// How far a back garage's drive runs on toward the street from its doors.
-pub const GARAGE_DRIVE: f32 = 1.6;
+/// A house that can have a garage out back, its drive down one side
+/// (`Model::Driven`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Home {
+    Cottage(u8, u8),
+    Detached(u8, u8),
+    Suburban(u8, u8),
+    House(u8, u8, u8),
+    Cabin(u8, u8, u8),
+    Mansion(u8, u8, u8),
+    MillHouse(u8, u8),
+}
 
-/// A garage at the back of a deep plot, its doors toward the street and a
-/// drive running on from them beside the house (`GARAGE_DRIVE`): 0 a
-/// frame garage for one car under a gable, with hinged doors and a cinder
-/// drive (the motor age); 1 a two-car garage under a low roof with an
-/// up-and-over door and a concrete drive (postwar on).
+impl Home {
+    /// The house drawn as `m`, if it's one.
+    pub fn of(m: Model) -> Option<Home> {
+        Some(match m {
+            Model::Cottage(v, l) => Home::Cottage(v, l),
+            Model::Detached(v, l) => Home::Detached(v, l),
+            Model::Suburban(v, l) => Home::Suburban(v, l),
+            Model::House(s, v, l) => Home::House(s, v, l),
+            Model::Cabin(e, v, l) => Home::Cabin(e, v, l),
+            Model::Mansion(e, v, l) => Home::Mansion(e, v, l),
+            Model::MillHouse(0, v, l) => Home::MillHouse(v, l),
+            _ => return None,
+        })
+    }
+
+    pub fn model(self) -> Model {
+        match self {
+            Home::Cottage(v, l) => Model::Cottage(v, l),
+            Home::Detached(v, l) => Model::Detached(v, l),
+            Home::Suburban(v, l) => Model::Suburban(v, l),
+            Home::House(s, v, l) => Model::House(s, v, l),
+            Home::Cabin(e, v, l) => Model::Cabin(e, v, l),
+            Home::Mansion(e, v, l) => Model::Mansion(e, v, l),
+            Home::MillHouse(v, l) => Model::MillHouse(0, v, l),
+        }
+    }
+}
+
+/// The least and the most a drive runs down beside a house out from the
+/// middle of its plot (in the house's model, which spans its unit).
+pub const DRIVE_X: [f32; 2] = [0.30, 0.42];
+
+/// Half a drive's width: cinder (the motor age), then concrete.
+pub const DRIVE_HALF: [f32; 2] = [0.06, 0.07];
+
+/// Half a back garage's width: one car, then two (postwar on).
+pub const GARAGE_HALF: [f32; 2] = [0.09, 0.16];
+
+/// How far either side of a drive's middle the ground is kept clear.
+const DRIVE_CLEAR: f32 = 0.085;
+
+/// The ground kept clear for a drive down a house's model at `x` (out
+/// from its middle, + or -), [x0, x1, z0, z1].
+pub fn drive_strip(x: f32) -> [f32; 4] {
+    [x - DRIVE_CLEAR, x + DRIVE_CLEAR, -0.6, 0.6]
+}
+
+/// Where house `h`'s drive to a garage out back runs down beside it, out
+/// from the middle of its model (+ or -): down the side where the least
+/// of its yard has to go to keep it clear, far enough out to keep off the
+/// house (`DRIVE_X`). None for a house with its own garage, carport or
+/// drive (`Mesh::own_parking`), and one with no room down either side.
+pub fn drive_x(h: Home) -> Option<f32> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static AT: OnceLock<Mutex<HashMap<Home, Option<f32>>>> = OnceLock::new();
+    let at = AT.get_or_init(Default::default);
+    if let Some(&x) = at.lock().unwrap().get(&h) {
+        return x;
+    }
+    let x = match (drive_down(h, 1.0), drive_down(h, -1.0)) {
+        _ if h.model().build().own_parking => None,
+        (Some(a), Some(b)) => Some(if b.1 < a.1 { b.0 } else { a.0 }),
+        (a, b) => a.or(b).map(|d| d.0),
+    };
+    at.lock().unwrap().insert(h, x);
+    x
+}
+
+/// A drive down side `side` (+1: +x) of house `h`: where it runs, and how
+/// much of the yard has to go to keep it clear (the volume of what's left
+/// out or cut back); None if the house leaves no room that side.
+pub fn drive_down(h: Home, side: f32) -> Option<(f32, f32)> {
+    // How far out the house itself comes that side.
+    let half = if side > 0.0 { [0.0, 0.6, -0.6, 0.6] } else { [-0.6, 0.0, -0.6, 0.6] };
+    let edge = h.model().build_clear(Some(half)).cleared.iter().filter(|c| is_house(c)).map(|&(lo, hi, _)| if side > 0.0 { hi[0] } else { -lo[0] }).fold(0.0, f32::max);
+    let x = (edge + DRIVE_CLEAR).max(DRIVE_X[0]);
+    if x > DRIVE_X[1] {
+        return None;
+    }
+    let m = h.model().build_clear(Some(drive_strip(side * x)));
+    if m.cleared.iter().any(is_house) {
+        return None;
+    }
+    Some((side * x, m.cleared.iter().map(|&(lo, hi, _)| (hi[0] - lo[0]) * (hi[2] - lo[2]) * (hi[1] - lo[1]).max(0.005)).sum()))
+}
+
+/// Whether something left out to keep a drive clear (see
+/// `Mesh::cleared`) is part of the house: a box or roof, big and tall
+/// (not a shed or a privy).
+pub(super) fn is_house(&(lo, hi, solid): &(V3, V3, bool)) -> bool {
+    solid && hi[1] > 0.1 && hi[1] - lo[1] > 0.06 && (hi[0] - lo[0]) * (hi[2] - lo[2]) > 0.012
+}
+
+/// A drive (0 cinder, 1 concrete), one long along Z (stretched to its
+/// length), its middle at the origin.
+pub(super) fn drive(m: &mut Mesh, era: u8) {
+    let dw = DRIVE_HALF[era as usize];
+    m.block(v(-dw, 0.0, -0.5), v(dw, 0.004, 0.5), if era == 0 { CINDER } else { CONCRETE });
+}
+
+/// The cinder of a motor-age drive.
+const CINDER: Rgba = [0.46, 0.44, 0.42, 1.0];
+
+/// How far a back garage's apron runs out in front of its doors (its
+/// drive, a `Model::Drive`, runs on from there to the street).
+pub const GARAGE_APRON: f32 = 0.12;
+
+/// A garage at the back of a deep plot, its doors toward the street and an
+/// apron in front of them (`GARAGE_APRON`): 0 a frame garage for one car
+/// under a gable, with hinged doors and cinders (the motor age); 1 a
+/// two-car garage under a low roof with an up-and-over door and concrete
+/// (postwar on).
 pub(super) fn back_garage(m: &mut Mesh, era: u8) {
     let (z0, z1, h) = (-0.13, 0.13, 0.1);
-    let (hw, wall, roof, pitch) = if era == 0 { (0.09, with([0.78, 0.72, 0.60, 1.0], mat::SIDING), HOUSE_ROOFS[1], 0.06) } else { (0.16, with([0.90, 0.89, 0.85, 1.0], mat::SIDING), HOUSE_ROOFS[3], 0.035) };
-    let drive = if era == 0 { [0.46, 0.44, 0.42, 1.0] } else { CONCRETE };
-    let dw = if era == 0 { 0.06 } else { 0.1 };
-    m.block(v(-dw, 0.0, z1), v(dw, 0.004, z1 + GARAGE_DRIVE), drive);
+    let hw = GARAGE_HALF[era as usize];
+    let (wall, roof, pitch) = if era == 0 { (with([0.78, 0.72, 0.60, 1.0], mat::SIDING), HOUSE_ROOFS[1], 0.06) } else { (with([0.90, 0.89, 0.85, 1.0], mat::SIDING), HOUSE_ROOFS[3], 0.035) };
+    m.block(v(-hw, 0.0, z1), v(hw, 0.004, z1 + GARAGE_APRON), if era == 0 { CINDER } else { CONCRETE });
     m.cuboid(v(-hw, 0.0, z0), v(hw, h, z1), wall, wall);
     m.gable(-hw - 0.012, z0 - 0.01, hw + 0.012, z1 + 0.014, h, pitch, true, roof, wall);
     if era == 0 {
@@ -756,6 +873,5 @@ pub(super) fn back_garage(m: &mut Mesh, era: u8) {
         for r in 1..4 {
             m.block(v(-0.135, 0.021 * r as f32, z1 + 0.005), v(0.135, 0.021 * r as f32 + 0.003, z1 + 0.007), [0.80, 0.80, 0.78, 1.0]);
         }
-        m.block(v(-hw, 0.0, z1), v(hw, 0.004, z1 + 0.12), drive);
     }
 }

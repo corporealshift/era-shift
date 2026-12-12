@@ -37,8 +37,11 @@ pub const ASPHALT: u8 = 2;
 pub const SURFACE_NAMES: [&str; 3] = ["dirt", "setts and macadam", "asphalt"];
 /// Paving a unit of street to each surface.
 pub const PAVE_COST: [f64; 3] = [0.0, 60.0, 90.0];
-/// Upkeep a month per unit of street by surface.
-pub const ROAD_UPKEEP: [f64; 3] = [0.4, 0.7, 0.8];
+/// Upkeep a month per unit of street by surface, at full wages
+/// (`Game::seg_upkeep` scales it by them). Paved streets were 0.7 and
+/// 0.8: a 1932 town spent 40-45% of its income on them (Kyle chose
+/// "both balance fixes on the budget": this and the wages).
+pub const ROAD_UPKEEP: [f64; 3] = [0.4, 0.5, 0.55];
 /// Motor age: road capacity and car speed by surface.
 pub const SURFACE_CAPACITY: [f32; 3] = [0.7, 0.9, 1.0];
 pub const SURFACE_CAR_COST: [f32; 3] = [1.4, 1.1, 1.0];

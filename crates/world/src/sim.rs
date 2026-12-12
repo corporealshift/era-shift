@@ -16,8 +16,12 @@ use crate::water::wet;
 pub const BASE_TAX_PCT: f32 = 10.0;
 pub const MIN_TAX_PCT: f32 = 5.0;
 pub const MAX_TAX_PCT: f32 = 16.0;
-const TAX_DESIRABILITY: f32 = 0.03;
-const TAX_LEAVE_PER_PT: f32 = 0.0025;
+/// Desirability lost per point of tax over the base. It was twice this,
+/// and each point also sent 0.25% of a town's people away a month, so a
+/// small rise emptied homes (Kyle: "if I raise taxes the population
+/// tanks"); now a high tax works through fewer newcomers and homes a
+/// little less wanted.
+const TAX_DESIRABILITY: f32 = 0.015;
 const TAX_ARRIVALS_PER_PT: f32 = 0.05;
 const TAX_FELT_RATE: f32 = 0.15;
 const APPEAL_NORM: f32 = 0.55;
@@ -1209,10 +1213,9 @@ impl Game {
         self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.zone(), Zone::Res | Zone::Farm) && !b.abandoned).map(|b| b.occ as u32).sum()
     }
 
-    /// People leave (out of work, unhappy homes, high taxes) and move up
-    /// within town; then newcomers.
+    /// People leave (out of work, unhappy homes) and move up within
+    /// town; then newcomers.
     fn migration(&mut self, st: &mut Stats, rng: &mut Rng) {
-        let tax_leave = (self.town.tax_felt - BASE_TAX_PCT).max(0.0) * TAX_LEAVE_PER_PT;
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
@@ -1221,7 +1224,7 @@ impl Game {
             }
             let unemployed = (b.occ - p.st.employed.min(b.occ)) as f32;
             let leave = if p.st.desir < 0.3 { (0.3 - p.st.desir) * 0.5 } else { 0.0 };
-            let x = unemployed * 0.06 + b.occ as f32 * (leave + tax_leave);
+            let x = unemployed * 0.06 + b.occ as f32 * leave;
             let n = rng.round(x).min(b.occ as u32) as u16;
             self.plots[k].building.as_mut().unwrap().occ -= n;
             st.departures += n as u32;
@@ -1612,10 +1615,16 @@ impl Game {
         done as u32
     }
 
+    /// What wages run at this year, 1 in good times (less in a slump):
+    /// what homes pay in tax, and the street crews' pay, go by it.
+    pub fn wages(&self) -> f64 {
+        0.4 + 0.6 * era::economy(self.year_f()) as f64
+    }
+
     /// Taxes in; streets, the railway and services out.
     fn budget(&mut self, st: &mut Stats) {
         let yf = self.year_f();
-        let wages = 0.4 + 0.6 * era::economy(yf) as f64;
+        let wages = self.wages();
         let rate = (self.town.tax_pct / BASE_TAX_PCT) as f64 * era::prosperity(yf) as f64;
         let mut l = crate::records::Ledger::default();
         for p in &self.plots {

@@ -51,7 +51,10 @@ fn dist_to(net: &Net, s: usize, p: P) -> f32 {
 
 impl Game {
     /// A month's upkeep of segment s of `net` (the sim's rates: the
-    /// surface for lanes and streets, a deck or bridge by its age).
+    /// surface for lanes and streets, a deck or bridge by its age), paid
+    /// at the year's wages: a slump that cuts what homes pay in tax cuts
+    /// what the street crews cost too (Kyle's 1932 town: streets flat
+    /// while home taxes fell 22%).
     pub fn seg_upkeep(&self, net: &Net, s: usize) -> f64 {
         let g = net.segs[s];
         let len = length(&net.bez(s)) as f64;
@@ -71,7 +74,7 @@ impl Game {
             let over: f32 = pr.windows(2).filter(|w| w[0].bed != Bed::Ground).map(|w| w[1].s - w[0].s).sum();
             c += over as f64 * deck;
         }
-        c
+        c * self.wages()
     }
 
     /// The upkeep a planned way's new segments would add (none for what

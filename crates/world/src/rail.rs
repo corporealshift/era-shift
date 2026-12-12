@@ -183,7 +183,7 @@ mod tests {
                 }
             }
             for _ in 0..48 {
-                g.month_tick();
+                g.week_tick();
             }
             let mills = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.kind.zone() == Zone::Ind)).count();
             let rail_vol: f32 = g.net.segs.iter().filter(|s| s.way == Way::Rail).map(|s| s.vol).fold(0.0, f32::max);

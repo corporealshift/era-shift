@@ -44,8 +44,8 @@ pub const ROAD_APART: f32 = 15.0;
 /// The town's share of what a new road in costs.
 pub const TOWN_SHARE: f64 = 0.25;
 /// Months the county takes to lay a new road in, and more for a bridge.
-pub const ROAD_MONTHS: u32 = 12;
-pub const BRIDGE_MONTHS: u32 = 6;
+pub const ROAD_WEEKS: u32 = 12;
+pub const BRIDGE_WEEKS: u32 = 6;
 /// How far inside the town's land a new road in ends, for a street to
 /// join it.
 const INSIDE: f32 = 0.5;
@@ -69,7 +69,7 @@ pub struct RoadAsked {
     /// From the map's edge to the town's land.
     pub from: P,
     pub to: P,
-    /// The month it opens.
+    /// The week it opens.
     pub opens: u32,
     /// What the town paid toward it.
     pub paid: f64,
@@ -83,7 +83,7 @@ pub struct RoadInPlan {
     pub to: P,
     pub share: f64,
     pub cost: f64,
-    pub months: u32,
+    pub weeks: u32,
     pub bridge: f32,
 }
 
@@ -126,8 +126,8 @@ impl Game {
     }
 
     /// The county's work on the road in, each January (see the module).
-    pub(crate) fn county_month(&mut self) {
-        if !self.month.is_multiple_of(12) {
+    pub(crate) fn county_week(&mut self) {
+        if !self.new_year() {
             return;
         }
         let year = self.year();
@@ -258,11 +258,11 @@ impl Game {
             return Err(why);
         }
         let share = (plan.cost * TOWN_SHARE).round();
-        let months = ROAD_MONTHS + if plan.bridge > 0.0 { BRIDGE_MONTHS } else { 0 };
+        let weeks = ROAD_WEEKS + if plan.bridge > 0.0 { BRIDGE_WEEKS } else { 0 };
         if share > self.money {
             return Err(format!("Not enough money (${share:.0} needed, the town's quarter)"));
         }
-        Ok(RoadInPlan { from, to, share, cost: plan.cost, months, bridge: plan.bridge })
+        Ok(RoadInPlan { from, to, share, cost: plan.cost, weeks, bridge: plan.bridge })
     }
 
     /// Ask the county for the road in `plan_road_in(p)` would lay: the town
@@ -270,7 +270,7 @@ impl Game {
     pub fn ask_road_in(&mut self, p: P) -> Result<f64, String> {
         let pl = self.plan_road_in(p)?;
         self.money -= pl.share;
-        let opens = self.month + pl.months;
+        let opens = self.week + pl.weeks;
         self.roads_in.asked.push(RoadAsked { from: pl.from, to: pl.to, opens, paid: pl.share });
         self.say(&format!(
             "The county will lay a new road in to {}{}, open by {}: the town pays ${:.0}, a quarter of it",
@@ -282,13 +282,13 @@ impl Game {
         Ok(pl.share)
     }
 
-    /// Open the roads in the county has finished laying (monthly).
-    pub(crate) fn roads_in_month(&mut self) {
-        let due: Vec<RoadAsked> = self.roads_in.asked.iter().copied().filter(|a| a.opens <= self.month).collect();
+    /// Open the roads in the county has finished laying (weekly).
+    pub(crate) fn roads_in_week(&mut self) {
+        let due: Vec<RoadAsked> = self.roads_in.asked.iter().copied().filter(|a| a.opens <= self.week).collect();
         if due.is_empty() {
             return;
         }
-        self.roads_in.asked.retain(|a| a.opens > self.month);
+        self.roads_in.asked.retain(|a| a.opens > self.week);
         let surface = PAVE.iter().rev().find(|p| self.year() >= p.0).map(|p| p.1);
         for a in due {
             let (plan, net, segs) = self.plan_way_by(&straight(a.from, a.to), Way::Lane, false, false, true);
@@ -454,7 +454,7 @@ mod tests {
         assert!(g.owns(pl.to) && dist(pl.to, at) < 1.0, "{pl:?}");
         assert!(pl.from[0] == 0.0 || pl.from[1] == 0.0 || pl.from[0] == crate::SIZE[0] || pl.from[1] == crate::SIZE[1], "from the map's edge: {pl:?}");
         assert!((pl.share - (pl.cost * TOWN_SHARE).round()).abs() < 1.0 && pl.share > 0.0);
-        assert_eq!(pl.months, ROAD_MONTHS + if pl.bridge > 0.0 { BRIDGE_MONTHS } else { 0 });
+        assert_eq!(pl.weeks, ROAD_WEEKS + if pl.bridge > 0.0 { BRIDGE_WEEKS } else { 0 });
         let money = g.money;
         assert_eq!(g.ask_road_in(at), Ok(pl.share));
         assert_eq!(g.money, money - pl.share);
@@ -467,11 +467,11 @@ mod tests {
         let st = g.net.nearest_on(add(pl.to, mul(norm(inward), 2.0)), 0.5, |s| s.way == Way::Street).unwrap().0;
         assert!(!g.reach_from(false)[st]);
         // ...until the county opens the road, when it's due.
-        g.month = g.roads_in.asked[0].opens - 1;
-        g.roads_in_month();
+        g.week = g.roads_in.asked[0].opens - 1;
+        g.roads_in_week();
         assert_eq!((g.roads_in.asked.len(), g.roads_in.open.len()), (1, 0));
-        g.month += 1;
-        g.roads_in_month();
+        g.week += 1;
+        g.roads_in_week();
         assert_eq!((g.roads_in.asked.len(), g.roads_in.open.len()), (0, 1));
         assert_eq!(g.ways_out().len(), 2);
         let lane = g.net.nearest_on(lerp(pl.from, pl.to, 0.5), 0.5, |s| s.way.is_road()).unwrap().0;
@@ -525,10 +525,10 @@ mod tests {
         // Before the motor age the county leaves it be.
         g.year_set(1910);
         g.net.segs[s].vol = 200.0;
-        g.county_month();
+        g.county_week();
         assert_eq!((g.net.segs[s].way, g.net.segs[s].surface()), (Way::Lane, crate::modern::DIRT));
         g.year_set(1926);
-        g.county_month();
+        g.county_week();
         let sg = g.net.segs[s];
         assert_eq!((sg.way, sg.surface(), sg.county), (Way::Street, ASPHALT, true));
         assert_eq!(g.plots.iter().filter(|p| p.building.is_some()).count(), houses, "the houses moved back");
@@ -537,24 +537,24 @@ mod tests {
         // Still busy a year on: an avenue (from 1925).
         g.net.segs[s].vol = 200.0;
         g.year_set(1927);
-        g.county_month();
+        g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Avenue);
         assert_eq!(fronting(&g, s).iter().filter(|&&k| g.plots[k].building.is_some()).count(), along.len());
         // Not a boulevard until 1950.
         g.net.segs[s].vol = 400.0;
         g.year_set(1940);
-        g.county_month();
+        g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Avenue);
         g.year_set(1950);
-        g.county_month();
+        g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Boulevard);
         // A quiet road in is paved but stays a lane.
         let mut q = Game::open(9);
         q.year_set(1916);
-        q.county_month();
+        q.county_week();
         assert_eq!((q.net.segs[s].way, q.net.segs[s].surface()), (Way::Lane, SETTS));
         q.year_set(1925);
-        q.county_month();
+        q.county_week();
         assert_eq!((q.net.segs[s].way, q.net.segs[s].surface()), (Way::Lane, ASPHALT));
     }
 

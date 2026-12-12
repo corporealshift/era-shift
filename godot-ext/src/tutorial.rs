@@ -91,7 +91,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "Start the clock",
-        text: "Press Space to start time ([ for 1x, ] for 3x, or the buttons at the right of the toolbar). A month passes every four and a half seconds at 1x.",
+        text: "Press Space to start time ([ for 1x, ] for 3x, or the buttons at the right of the toolbar). A week passes every four and a half seconds at 1x.",
         tool: None,
         done: |c, _| c.speed > 0,
     },
@@ -109,7 +109,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "The books",
-        text: "Money is the town's limit. Streets, rail and services cost upkeep every month; taxes bring it in. Press F1 for the town reports: what's going well, what needs seeing to, the budget, and the town decade by decade. F6 and F7 lower and raise the tax.",
+        text: "Money is the town's limit. Streets, rail and services cost upkeep every week; taxes bring it in. Press F1 for the town reports: what's going well, what needs seeing to, the budget, and the town decade by decade. F6 and F7 lower and raise the tax.",
         tool: None,
         done: |c, _| c.reports_open(),
     },
@@ -285,12 +285,12 @@ impl EraCity {
             66 => {
                 self.push_key(Key::SPACE);
                 let g = self.free.as_mut().unwrap();
-                let mut months = 0;
-                while g.population() < 40 && months < 240 {
-                    g.month_tick();
-                    months += 1;
+                let mut weeks = 0;
+                while g.population() < 40 && weeks < 240 {
+                    g.week_tick();
+                    weeks += 1;
                 }
-                godot_print!("[tutorial-run] {} people after {months} months ({})", g.population(), era_world::finance::month_name(g.month));
+                godot_print!("[tutorial-run] {} people after {weeks} weeks ({})", g.population(), era_world::finance::month_name(g.week));
             }
             72 => at(self, 7),
             74 => self.push_key(Key::O),

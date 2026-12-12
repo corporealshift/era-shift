@@ -47,7 +47,7 @@ impl EraCity {
 
     fn save_into(&mut self, slot: Slot) {
         let Some(g) = self.free.as_ref() else { return };
-        let (date, month) = (era_world::finance::month_name(g.month), g.month);
+        let (date, month) = (era_world::finance::month_name(g.week), g.week);
         match g.save_slot(slot) {
             Ok(()) => {
                 self.slot = Some(slot);
@@ -65,13 +65,13 @@ impl EraCity {
 
     /// Put a loaded town in play.
     fn adopt(&mut self, g: Game, slot: Slot) {
-        let date = era_world::finance::month_name(g.month);
+        let date = era_world::finance::month_name(g.week);
         self.start_with(g);
         self.set_speed(0);
         self.end_tutorial();
         self.in_game = true;
         self.slot = matches!(slot, Slot::Manual(_)).then_some(slot);
-        self.saved_month = self.free.as_ref().map(|g| g.month);
+        self.saved_month = self.free.as_ref().map(|g| g.week);
         self.show_saves(false);
         self.show_toast(&format!("Loaded {date} from {}. Paused.", slot.name()));
     }
@@ -86,8 +86,8 @@ impl EraCity {
     /// Whether loading or starting afresh would lose anything.
     pub(crate) fn town_at_stake(&self) -> bool {
         self.in_game
-            && self.free.as_ref().is_some_and(|g| (g.month > 0 || !g.net.segs.iter().all(|s| s.county)) && g.credit.collapsed.is_none())
-            && self.saved_month != self.free.as_ref().map(|g| g.month)
+            && self.free.as_ref().is_some_and(|g| (g.week > 0 || !g.net.segs.iter().all(|s| s.county)) && g.credit.collapsed.is_none())
+            && self.saved_month != self.free.as_ref().map(|g| g.week)
     }
 
     /// The game over card, once a town is finished (Kyle: "there should be
@@ -126,13 +126,13 @@ impl EraCity {
     /// How much of this town a load or a new game would lose.
     fn unsaved_text(&self) -> String {
         let Some(g) = self.free.as_ref() else { return String::new() };
-        let date = era_world::finance::month_name(g.month);
+        let date = era_world::finance::month_name(g.week);
         match self.saved_month {
-            Some(m) if m == g.month => "Your town is saved as it stands.".into(),
+            Some(m) if m == g.week => "Your town is saved as it stands.".into(),
             Some(m) => {
-                let n = g.month.saturating_sub(m);
-                let months = if n == 1 { "a month ago; that month".to_string() } else { format!("{n} months ago; those months") };
-                format!("Your town ({date}) was last saved {months} will be lost.")
+                let n = g.week.saturating_sub(m);
+                let weeks = if n == 1 { "a week ago; that week".to_string() } else { format!("{n} weeks ago; those weeks") };
+                format!("Your town ({date}) was last saved {weeks} will be lost.")
             }
             None => format!("Your town ({date}) has never been saved and will be lost."),
         }
@@ -273,7 +273,7 @@ impl EraCity {
         let slot = saves::next_autosave();
         let (meta, json) = g.save_parts();
         let date = meta.date.clone();
-        self.saved_month = Some(g.month);
+        self.saved_month = Some(g.week);
         self.autosave_job = Some(std::thread::spawn(move || {
             saves::write_bytes(slot, &era_world::save::pack(&meta, &json))?;
             Ok(format!("{date} to {}", slot.name()))
@@ -299,7 +299,7 @@ impl EraCity {
         let tick = |me: &mut Self, n: u32| {
             if let Some(g) = me.free.as_mut() {
                 for _ in 0..n {
-                    g.month_tick();
+                    g.week_tick();
                 }
             }
         };
@@ -330,7 +330,7 @@ impl EraCity {
                 let mut other = Game::new(99);
                 other.town_id = 77;
                 for _ in 0..7 {
-                    other.month_tick();
+                    other.week_tick();
                 }
                 let _ = other.save_slot(Slot::Manual(2));
                 self.slot_save(2);
@@ -368,7 +368,7 @@ impl EraCity {
             }
             37 => {
                 let g = self.free.as_ref();
-                check("Enter loads the other town, paused", g.is_some_and(|g| g.town_id == 77 && g.month == 7) && self.speed == 0 && !self.saves_open() && self.slot == Some(Slot::Manual(2)));
+                check("Enter loads the other town, paused", g.is_some_and(|g| g.town_id == 77 && g.week == 7) && self.speed == 0 && !self.saves_open() && self.slot == Some(Slot::Manual(2)));
                 self.push_key(Key::F9);
             }
             40 => {
@@ -603,7 +603,7 @@ fn game_over_text(g: &Game, why: &str) -> String {
     let peak = g.history.records.iter().max_by_key(|r| r.pop);
     let mut t = format!("{why}\n\n{} lasted {years} year{}, {start} to {}.", g.town_name(), if years == 1 { "" } else { "s" }, g.year());
     match peak.filter(|r| r.pop > g.population()) {
-        Some(r) => t += &format!(" At its height, in {}, it was home to {} people; at the end, {}.", 1885 + (r.month / 12) as i32, people(r.pop), people(g.population())),
+        Some(r) => t += &format!(" At its height, in {}, it was home to {} people; at the end, {}.", 1885 + (r.week / era_world::calendar::WEEKS) as i32, people(r.pop), people(g.population())),
         None => t += &format!(" At the end it was home to {} people.", people(g.population())),
     }
     let (debt, over) = (g.debt(), -g.money);

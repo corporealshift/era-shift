@@ -195,7 +195,7 @@ pub struct Seg {
     pub way: Way,
     /// The year it was built (its surface and bridge style go by it).
     pub built: i32,
-    /// Car trips along it a month (commuters and trucks), smoothed.
+    /// Car trips along it a week (commuters and trucks), smoothed.
     #[serde(default)]
     pub vol: f32,
     /// Of those, the trucks (goods carts before the motor age), smoothed
@@ -206,7 +206,7 @@ pub struct Seg {
     /// and the railway company, not the town.
     #[serde(default)]
     pub county: bool,
-    /// Streetcar track laid along it, and how many ride it a month.
+    /// Streetcar track laid along it, and how many ride it a week.
     #[serde(default)]
     pub tram: bool,
     /// Bus line running along it.

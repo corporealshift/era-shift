@@ -15,18 +15,19 @@ use crate::geom::*;
 
 /// Running the town (lighting, sanitation, the town hall), per resident.
 pub const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
-/// One issue of bonds, and its term.
+/// One issue of bonds, and its term: as long in ticks as half a month's
+/// payment takes to pay back what a month's did in 120.
 pub const BOND_SIZE: f64 = 5_000.0;
-pub const BOND_MONTHS: u32 = 120;
-/// The town can owe at most this many months of its income in bonds (but
-/// always at least BOND_FLOOR).
-pub const CREDIT_MONTHS: f64 = 30.0;
+pub const BOND_WEEKS: u32 = 240;
+/// The town can owe at most this many weeks of its income in bonds (but
+/// always at least BOND_FLOOR): as much money as 30 months' did.
+pub const CREDIT_WEEKS: f64 = 60.0;
 pub const BOND_FLOOR: f64 = 10_000.0;
-/// Interest on an overdraft, a month.
+/// Interest on an overdraft, a week.
 pub const OVERDRAFT_RATE: f64 = 0.01;
 /// Owing more than this starts the creditors' notice; it runs this long.
 pub const INSOLVENT_AT: f64 = -5_000.0;
-pub const GRACE_MONTHS: u32 = 12;
+pub const GRACE_WEEKS: u32 = 12;
 /// Owing this much ends the town at once: the debt ceiling.
 pub const RUIN_AT: f64 = 3.0 * INSOLVENT_AT;
 /// Service budget levels (share of full funding).
@@ -36,18 +37,19 @@ pub const FARE: f64 = 0.01;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bond {
-    /// Principal still owed, the monthly payment and interest rate.
+    /// Principal still owed, the payment and interest rate each week.
     pub owed: f64,
     pub payment: f64,
     pub rate: f64,
-    pub months_left: u32,
+    #[serde(alias = "months_left")]
+    pub weeks_left: u32,
 }
 
 /// The town's credit and standing.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Credit {
     pub bonds: Vec<Bond>,
-    /// The last twelve months' net.
+    /// The last twelve weeks' net.
     pub net_history: Vec<f64>,
     pub notice_until: Option<u32>,
     /// The worst warning said (0 fine, 1 falling, 2 in the red, 3 notice).
@@ -73,9 +75,10 @@ pub fn bond_rate(year_f: f32) -> f64 {
     }
 }
 
-pub fn month_name(month: u32) -> String {
+/// The month and year week w falls in: "Jan 1885".
+pub fn month_name(w: u32) -> String {
     const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{} {}", M[(month % 12) as usize], 1885 + (month / 12) as i32)
+    format!("{} {}", M[crate::calendar::month_of(w) as usize], crate::game::START_YEAR + (w / crate::calendar::WEEKS) as i32)
 }
 
 impl Game {
@@ -93,7 +96,7 @@ impl Game {
     }
 
     pub fn credit_limit(&self) -> f64 {
-        (self.town.stats.income * CREDIT_MONTHS).max(BOND_FLOOR)
+        (self.town.stats.income * CREDIT_WEEKS).max(BOND_FLOOR)
     }
 
     pub fn bond_refused(&self) -> Option<String> {
@@ -104,14 +107,14 @@ impl Game {
             return Some("In receivership: the creditors sell no more bonds".into());
         }
         if self.debt() + BOND_SIZE > self.credit_limit() + 1.0 {
-            return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a month of income", self.debt(), self.town.stats.income));
+            return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a week of income", self.debt(), self.town.stats.income));
         }
         None
     }
 
     pub fn bond_payment(&self) -> f64 {
-        let r = bond_rate(self.year_f()) / 12.0;
-        BOND_SIZE * r / (1.0 - (1.0 + r).powi(-(BOND_MONTHS as i32)))
+        let r = crate::calendar::weekly(bond_rate(self.year_f()) / 12.0);
+        BOND_SIZE * r / (1.0 - (1.0 + r).powi(-(BOND_WEEKS as i32)))
     }
 
     /// Sell an issue of bonds; a message for the player.
@@ -121,9 +124,9 @@ impl Game {
         }
         let r = bond_rate(self.year_f());
         let payment = self.bond_payment();
-        self.credit.bonds.push(Bond { owed: BOND_SIZE, payment, rate: r / 12.0, months_left: BOND_MONTHS });
+        self.credit.bonds.push(Bond { owed: BOND_SIZE, payment, rate: crate::calendar::weekly(r / 12.0), weeks_left: BOND_WEEKS });
         self.money += BOND_SIZE;
-        let msg = format!("The town sells ${BOND_SIZE:.0} of bonds at {:.1}%: ${payment:.0} a month for {} years. Owed on bonds: ${:.0}.", r * 100.0, BOND_MONTHS / 12, self.debt());
+        let msg = format!("The town sells ${BOND_SIZE:.0} of bonds at {:.1}%: ${payment:.0} a week for {BOND_WEEKS} weeks. Owed on bonds: ${:.0}.", r * 100.0, self.debt());
         self.say(&msg);
         msg
     }
@@ -157,7 +160,7 @@ impl Game {
         self.town.service_budget
     }
 
-    /// The month's fares, and the costs of running the town and of
+    /// The week's fares, and the costs of running the town and of
     /// credit: (fares, town hall, bonds, overdraft).
     pub(crate) fn credit_lines(&self) -> (f64, f64, f64, f64) {
         let fares: f64 = if self.offers.franchise {
@@ -171,7 +174,7 @@ impl Game {
         (fares, municipal, bonds, overdraft)
     }
 
-    /// The average monthly net over the last six months.
+    /// The average weekly net over the last six weeks.
     pub fn trend(&self) -> f64 {
         let h = &self.credit.net_history;
         let n = h.len().min(6);
@@ -187,7 +190,7 @@ impl Game {
     }
 
     pub fn notice_left(&self) -> Option<u32> {
-        self.credit.notice_until.map(|m| m.saturating_sub(self.month))
+        self.credit.notice_until.map(|m| m.saturating_sub(self.week))
     }
 
     fn alarm(&self) -> u8 {
@@ -211,23 +214,23 @@ impl Game {
         } else if self.money < 0.0 {
             ", overdrawn".into()
         } else if let Some(m) = self.months_to_broke().filter(|&m| m < 36.0) {
-            format!(", broke in {:.0} mo", m.ceil())
+            format!(", broke in {:.0} wk", m.ceil())
         } else {
             String::new()
         }
     }
 
-    /// Monthly, after the budget: bond payments, the outlook, the
+    /// Weekly, after the budget: bond payments, the outlook, the
     /// creditors, and whether the town is finished.
-    pub(crate) fn finance_month(&mut self) {
+    pub(crate) fn finance_week(&mut self) {
         let c = &mut self.credit;
         for b in c.bonds.iter_mut() {
             let interest = b.owed * b.rate;
             b.owed = (b.owed - (b.payment - interest)).max(0.0);
-            b.months_left = b.months_left.saturating_sub(1);
+            b.weeks_left = b.weeks_left.saturating_sub(1);
         }
-        let paid = c.bonds.iter().filter(|b| b.months_left == 0).count();
-        c.bonds.retain(|b| b.months_left > 0);
+        let paid = c.bonds.iter().filter(|b| b.weeks_left == 0).count();
+        c.bonds.retain(|b| b.weeks_left > 0);
         if paid > 0 {
             self.say("A bond issue is paid off.");
         }
@@ -239,12 +242,12 @@ impl Game {
         }
         let (insolvent, ruin) = (self.insolvent_at(), self.ruin_at());
         if self.money < insolvent && self.credit.notice_until.is_none() && !self.credit.receivership {
-            self.credit.notice_until = Some(self.month + GRACE_MONTHS);
+            self.credit.notice_until = Some(self.week + GRACE_WEEKS);
             let msg = format!(
                 "CREDITORS' NOTICE: the town owes ${:.0}. Get the balance back above -${:.0} by {} or the creditors take over the books. Raise taxes, cut the services' budget, sell bonds, bulldoze what costs more than it brings in.",
                 -self.money,
                 -insolvent,
-                month_name(self.month + GRACE_MONTHS)
+                month_name(self.week + GRACE_WEEKS)
             );
             self.say(&msg);
         } else if self.money >= insolvent && (self.credit.notice_until.is_some() || self.credit.receivership) {
@@ -255,7 +258,7 @@ impl Game {
             }
             self.credit.notice_until = None;
             self.credit.receivership = false;
-        } else if self.credit.notice_until.is_some_and(|m| self.month >= m) && !self.credit.receivership {
+        } else if self.credit.notice_until.is_some_and(|m| self.week >= m) && !self.credit.receivership {
             // The notice ran out: the creditors take over the books.
             self.credit.notice_until = None;
             self.credit.receivership = true;
@@ -266,16 +269,16 @@ impl Game {
                 -insolvent, -ruin
             ));
         } else if self.notice_left() == Some(3) {
-            self.say("Three months left on the creditors' notice.");
+            self.say("Three weeks left on the creditors' notice.");
         }
         let alarm = self.alarm();
         if alarm > self.credit.alarm_said {
             match alarm {
                 1 => {
                     let m = self.months_to_broke().unwrap_or(0.0);
-                    self.say(&format!("The treasurer warns: the town is losing ${:.0} a month. At this rate the money runs out in about {:.0} months.", -self.trend(), m.ceil()));
+                    self.say(&format!("The treasurer warns: the town is losing ${:.0} a week. At this rate the money runs out in about {:.0} weeks.", -self.trend(), m.ceil()));
                 }
-                2 => self.say(&format!("The town is overdrawn. The bank charges {:.0}% a month on what's owed; at -${:.0} the creditors step in.", OVERDRAFT_RATE * 100.0, -self.insolvent_at())),
+                2 => self.say(&format!("The town is overdrawn. The bank charges {:.1}% a week on what's owed; at -${:.0} the creditors step in.", crate::calendar::weekly(OVERDRAFT_RATE) * 100.0, -self.insolvent_at())),
                 _ => {}
             }
         }
@@ -289,14 +292,14 @@ impl Game {
 
     fn check_collapse(&mut self) {
         let pop = self.town.stats.pop;
-        let founded = *self.credit.founded.get_or_insert(self.month);
+        let founded = *self.credit.founded.get_or_insert(self.week);
         self.credit.peak_pop = self.credit.peak_pop.max(pop);
         let peak = self.credit.peak_pop;
         let reason = if self.money < self.ruin_at() {
             Some(format!("Ruined: the town owes {}, past its debt ceiling of {}. The creditors take it over.", crate::records::dollars(-self.money), crate::records::dollars(-self.ruin_at())))
         } else if peak >= 400 && (pop as f32) < peak as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {peak}."))
-        } else if self.month >= founded + 120 && pop < 50 {
+        } else if self.week >= founded + 120 && pop < 50 {
             Some(format!("Ghost town: only {pop} residents in {}.", self.year()))
         } else {
             None
@@ -322,18 +325,18 @@ mod tests {
         assert!(g.debt() > 0.0);
         g.issue_bond();
         assert!(g.bond_refused().is_some(), "two issues is the floor's worth");
-        for _ in 0..BOND_MONTHS {
-            g.finance_month();
+        for _ in 0..BOND_WEEKS {
+            g.finance_week();
         }
         assert!(g.credit.bonds.is_empty(), "paid off in ten years");
         let mut g = Game::open(9);
         g.money = 1.5 * g.insolvent_at();
         g.town.stats.pop = 500;
-        g.finance_month();
+        g.finance_week();
         assert!(g.credit.notice_until.is_some());
-        for _ in 0..GRACE_MONTHS {
-            g.month += 1;
-            g.finance_month();
+        for _ in 0..GRACE_WEEKS {
+            g.week += 1;
+            g.finance_week();
         }
         // The notice ran out: receivership, not the end.
         assert!(g.credit.collapsed.is_none() && g.credit.receivership);
@@ -345,13 +348,13 @@ mod tests {
         assert!(g.bond_refused().is_some());
         // Back above the line: the books come back.
         g.money = 0.0;
-        g.finance_month();
+        g.finance_week();
         assert!(!g.credit.receivership);
         g.adjust_tax(-1.0);
         assert!(g.town.tax_pct < tax);
         // Past the ceiling: the end.
         g.money = g.ruin_at() - 1.0;
-        g.finance_month();
+        g.finance_week();
         assert!(g.credit.collapsed.as_deref().is_some_and(|r| r.starts_with("Ruined")), "{:?}", g.credit.collapsed);
     }
 }

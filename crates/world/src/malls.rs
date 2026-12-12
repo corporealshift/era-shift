@@ -58,7 +58,7 @@ impl Game {
         if s == Service::Mall { (s.staff() as f32 * self.mall_pull()).round() as u16 } else { self.services[k].staff_needed() }
     }
 
-    /// What the malls and town centres lease for a month.
+    /// What the malls and town centres lease for a week.
     pub fn mall_income(&self) -> f64 {
         self.services
             .iter()

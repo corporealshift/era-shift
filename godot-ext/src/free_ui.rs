@@ -351,7 +351,7 @@ impl EraCity {
         col.add_child(&cap);
         let mut r = HBoxContainer::new_alloc();
         let sg = ButtonGroup::new_gd();
-        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "A month in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
+        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "A week in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
             let mut b = toggle(t, Some(&sg));
             b.set_tooltip_text(tip);
             r.add_child(&b);
@@ -452,7 +452,7 @@ impl EraCity {
         }
     }
 
-    /// The demand meter: what the town wants zoned next, from last month.
+    /// The demand meter: what the town wants zoned next, from last week.
     fn show_demand(&mut self) {
         let d = self.free.as_ref().map(|g| g.town.stats.demand).unwrap_or_default();
         for (fill, v) in self.demand_fills.iter_mut().zip(d) {
@@ -540,7 +540,7 @@ impl EraCity {
             b.set_disabled(ready.is_none());
             b.set_tooltip_text(&match ready {
                 Some(w) => format!("Undo {w}"),
-                None => format!("Nothing to undo (builds can be undone for {} months)", era_world::undo::UNDO_MONTHS),
+                None => format!("Nothing to undo (builds can be undone for {} weeks)", era_world::undo::UNDO_WEEKS),
             });
         }
     }
@@ -665,17 +665,18 @@ impl EraCity {
         let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
         let vacant = if st.housing > 0 { 100.0 * (1.0 - st.pop.min(st.housing) as f32 / st.housing as f32) } else { 0.0 };
         if let Some(why) = &g.credit.collapsed {
-            return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[(g.month % 12) as usize], g.year()));
+            return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[g.month_of_year() as usize], g.year()));
         }
         let debt = if g.debt() > 0.0 { format!(", bonds ${:.0}", g.debt()) } else { String::new() };
         let budget = if g.town.service_budget < 0.99 { format!("    Services {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
         let mut top = format!(
-            "{} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
-            MONTHS[(g.month % 12) as usize],
+            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/wk{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
+            era_world::calendar::day_of(g.week),
+            MONTHS[g.month_of_year() as usize],
             g.year(),
             self.tod as u32,
             (self.tod.fract() * 60.0) as u32 / 10 * 10,
-            sentence(era_world::era::era_name_at(g.month)),
+            sentence(era_world::era::era_name_at(g.week)),
             st.pop,
             g.money,
             net,
@@ -850,7 +851,7 @@ impl EraCity {
     pub fn undo_last(&mut self) {
         let Some(step) = self.undo.pop() else {
             self.synth.play(sound::Sfx::Denied);
-            self.show_toast(&format!("Nothing to undo (builds can be undone for {} months)", era_world::undo::UNDO_MONTHS));
+            self.show_toast(&format!("Nothing to undo (builds can be undone for {} weeks)", era_world::undo::UNDO_WEEKS));
             return;
         };
         let Some(g) = self.free.as_mut() else { return };

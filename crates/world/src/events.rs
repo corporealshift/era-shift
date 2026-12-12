@@ -29,13 +29,14 @@ pub enum OfferKind {
 }
 
 /// An offer on the table: what, where (a landmark's site, or the
-/// highway's line), and the month it was made.
+/// highway's line), and the week it was made.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub kind: OfferKind,
     pub site: Option<Site>,
     pub line: Option<[P; 2]>,
-    pub month: u32,
+    #[serde(alias = "month")]
+    pub week: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -53,24 +54,26 @@ pub struct Offers {
     pub transit_revival_until: Option<u32>,
 }
 
-/// Months an unanswered offer stays open; a world's fair runs; the
-/// fairground's cleanup.
-pub const OFFER_MONTHS: u32 = 6;
-pub const FAIR_MONTHS: u32 = 18;
+/// Weeks an unanswered offer stays open (ticks, as it was months); a
+/// world's fair runs (eighteen months of the calendar); the fairground's
+/// cleanup.
+pub const OFFER_WEEKS: u32 = 6;
+pub const FAIR_WEEKS: u32 = crate::calendar::weeks_in(18);
 pub const FAIR_CLEANUP: f64 = 4000.0;
-/// Federal relief: jobs for the jobless, the months it runs, the grant a
-/// month and what the town puts up.
+/// Federal relief: jobs for the jobless, the weeks it runs (three years:
+/// it lasts its part of the Depression however long a tick is), the grant
+/// a week and what the town puts up.
 pub const RELIEF_JOBS: u32 = 150;
-pub const RELIEF_MONTHS: u32 = 36;
+pub const RELIEF_WEEKS: u32 = crate::calendar::weeks_in(36);
 pub const RELIEF_GRANT: f64 = 150.0;
 pub const RELIEF_STAKE: f64 = 1500.0;
 /// Streetcar track a franchise lays (units).
 pub const FRANCHISE_TRACK: f32 = 40.0;
-/// Mid/late-era special offers.
-pub const OFFICE_PARK_MONTHS: u32 = 120;
+/// Mid/late-era special offers: ten years of the calendar each.
+pub const OFFICE_PARK_WEEKS: u32 = crate::calendar::weeks_in(120);
 pub const OFFICE_PARK_INCOME: f64 = 220.0;
 pub const OFFICE_PARK_COST: f64 = 1800.0;
-pub const TRANSIT_REVIVAL_MONTHS: u32 = 120;
+pub const TRANSIT_REVIVAL_WEEKS: u32 = crate::calendar::weeks_in(120);
 pub const TRANSIT_REVIVAL_COST: f64 = 1200.0;
 pub const URBAN_RENEWAL_GRANT: f64 = 2500.0;
 pub const HISTORIC_GRANT_BONUS: f64 = 1500.0;
@@ -122,16 +125,16 @@ impl OfferKind {
                 "The company keeps the fares. When cars come it goes bust, and from 1916 the town pays to keep the track.",
             ),
             OfferKind::WorldsFair => (
-                "18 months of visitors: $450 a month, new residents, and a lift in desirability for 6 units around.",
+                "Eighteen months of visitors: $225 a week, new residents, and a lift in desirability for 6 units around.",
                 "A $4,000 cleanup bill when it closes, and a derelict fairground that blights its block until you clear it.",
             ),
-            OfferKind::Asylum => ("50 steady state jobs and $160 a month from the state, for ever.", "Nobody wants to live next to it: land within 4 units loses a lot of desirability."),
+            OfferKind::Asylum => ("50 steady state jobs and $80 a week from the state, for ever.", "Nobody wants to live next to it: land within 4 units loses a lot of desirability."),
             OfferKind::Highway => (
                 "A federal highway across the whole map: a wide, fast road, paid for by the state.",
                 "It goes straight through: every building in its path is demolished and its people displaced.",
             ),
             OfferKind::PublicWorks => (
-                "For three years federal money employs up to 150 of the town's jobless and pays the town $150 a month.",
+                "For three years federal money employs up to 150 of the town's jobless and pays the town $75 a week.",
                 "The town must put up $1,500 now, and when the programme ends the jobs go with it.",
             ),
             OfferKind::PowerFranchise => (
@@ -147,7 +150,7 @@ impl OfferKind {
                 "Existing non-historic dilapidated buildings on those blocks are demolished right away.",
             ),
             OfferKind::OfficePark => (
-                "Local development deal brings $220 a month in commercial revenue for ten years.",
+                "Local development deal brings $110 a week in commercial revenue for ten years.",
                 "Costs $1,800 up front for municipal infrastructure hookups.",
             ),
             OfferKind::HistoricGrant => (
@@ -243,7 +246,7 @@ impl Game {
                 site(nearest(sites, false))
             }
             OfferKind::UrbanRenewal if (1955..1972).contains(&y) && pop >= 800 => {
-                let aged = self.plots.iter().enumerate().filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_months >= 300 && (b.abandoned || b.condition < 0.45))).count();
+                let aged = self.plots.iter().enumerate().filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= 300 && (b.abandoned || b.condition < 0.45))).count();
                 (aged >= 3).then_some((None, None))
             }
             OfferKind::OfficePark if (1975..2000).contains(&y) && pop >= 1200 => Some((None, None)),
@@ -290,28 +293,28 @@ impl Game {
         rows.into_iter().take(8).map(|(_, l)| l).find(|l| g.plan_way(&straight(l[0], l[1]), Way::Boulevard, false).0.problem.is_none())
     }
 
-    /// Monthly: the news of the crash, offers lapsing and coming, the fair
+    /// Weekly: the news of the crash, offers lapsing and coming, the fair
     /// closing, the franchise failing.
-    pub(crate) fn offers_month(&mut self) {
-        if self.month == ((era::CRASH_YEAR - 1885.0) * 12.0).round() as u32 {
+    pub(crate) fn offers_week(&mut self) {
+        if self.week == crate::calendar::week_at(era::CRASH_YEAR) {
             self.say("October 1929: the stock market has crashed. Orders dry up, mills cut shifts and fewer families move to town. The Depression has begun.");
         }
-        if self.month == (1933 - 1885) * 12 {
+        if self.new_year() && self.year() == 1933 {
             self.say("1933: the bottom of the Depression. Recovery will be slow; keep costs down and people employed.");
         }
-        if self.offers.relief_until == Some(self.month) {
+        if self.offers.relief_until == Some(self.week) {
             self.say("The federal relief programme has ended; its jobs are gone.");
         }
-        if self.offers.office_park_until == Some(self.month) {
+        if self.offers.office_park_until == Some(self.week) {
             self.offers.office_park_until = None;
             self.say("The regional office park tax incentive period has ended.");
         }
-        if self.offers.transit_revival_until == Some(self.month) {
+        if self.offers.transit_revival_until == Some(self.week) {
             self.offers.transit_revival_until = None;
             self.say("The state transit modernisation grant has ended.");
         }
         if let Some(end) = self.offers.fair_until
-            && self.month >= end
+            && self.week >= end
         {
             self.offers.fair_until = None;
             self.money -= FAIR_CLEANUP;
@@ -322,14 +325,14 @@ impl Game {
             self.say("The streetcar company has gone bankrupt. The town inherits its track: fares are yours again, and so is the upkeep.");
         }
         if let Some(o) = &self.offers.open {
-            if self.month >= o.month + OFFER_MONTHS {
+            if self.week >= o.week + OFFER_WEEKS {
                 let t = o.kind.title();
                 self.say(&format!("Offer lapsed: {t}."));
                 self.offers.open = None;
             }
             return;
         }
-        if self.month % 3 != 0 {
+        if self.week % 3 != 0 {
             return;
         }
         for k in OfferKind::ALL {
@@ -338,7 +341,7 @@ impl Game {
             }
             if let Some((site, line)) = self.offer_site(k) {
                 self.offers.made.push(k);
-                self.offers.open = Some(Offer { kind: k, site, line, month: self.month });
+                self.offers.open = Some(Offer { kind: k, site, line, week: self.week });
                 self.say(&format!("OFFER: {}. Accept or decline.", k.title()));
                 return;
             }
@@ -383,7 +386,7 @@ impl Game {
             }
             OfferKind::WorldsFair => {
                 place(self, o.site);
-                self.offers.fair_until = Some(self.month + FAIR_MONTHS);
+                self.offers.fair_until = Some(self.week + FAIR_WEEKS);
                 self.town.housing_demand += 120.0;
             }
             OfferKind::StreetcarFranchise => {
@@ -394,7 +397,7 @@ impl Game {
             OfferKind::AirportGrant => self.town.air_grant = true,
             OfferKind::PublicWorks => {
                 self.money -= RELIEF_STAKE;
-                self.offers.relief_until = Some(self.month + RELIEF_MONTHS);
+                self.offers.relief_until = Some(self.week + RELIEF_WEEKS);
             }
             OfferKind::Highway => {
                 let Some(l) = o.line else { return };
@@ -417,7 +420,7 @@ impl Game {
                     .plots
                     .iter()
                     .enumerate()
-                    .filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_months >= 300 && (b.abandoned || b.condition < 0.45)))
+                    .filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= 300 && (b.abandoned || b.condition < 0.45)))
                     .map(|(k, p)| {
                         let b = p.building.unwrap();
                         let score = if b.abandoned { -1.0 } else { b.condition };
@@ -435,7 +438,7 @@ impl Game {
             }
             OfferKind::OfficePark => {
                 self.money -= OFFICE_PARK_COST;
-                self.offers.office_park_until = Some(self.month + OFFICE_PARK_MONTHS);
+                self.offers.office_park_until = Some(self.week + OFFICE_PARK_WEEKS);
             }
             OfferKind::HistoricGrant => {
                 self.money += HISTORIC_GRANT_BONUS;
@@ -450,7 +453,7 @@ impl Game {
             }
             OfferKind::TransitRevival => {
                 self.money -= TRANSIT_REVIVAL_COST;
-                self.offers.transit_revival_until = Some(self.month + TRANSIT_REVIVAL_MONTHS);
+                self.offers.transit_revival_until = Some(self.week + TRANSIT_REVIVAL_WEEKS);
             }
         }
         self.say(&format!("Accepted: {}.", o.kind.title()));
@@ -491,14 +494,14 @@ impl Game {
         laid
     }
 
-    /// What the landmarks earn the town a month.
+    /// What the landmarks earn the town a week.
     pub fn relief_grant(&self) -> f64 {
-        if self.offers.relief_until.is_some_and(|m| self.month < m) { RELIEF_GRANT } else { 0.0 }
+        if self.offers.relief_until.is_some_and(|m| self.week < m) { RELIEF_GRANT } else { 0.0 }
     }
 
     pub fn landmark_income(&self) -> f64 {
         self.relief_grant()
-            + if self.offers.office_park_until.is_some_and(|m| self.month < m) { OFFICE_PARK_INCOME } else { 0.0 }
+            + if self.offers.office_park_until.is_some_and(|m| self.week < m) { OFFICE_PARK_INCOME } else { 0.0 }
             + self
                 .services
                 .iter()
@@ -536,7 +539,7 @@ impl Game {
     /// Relief work: up to 150 of the jobless (most first) on public works
     /// while the programme runs. Returns how many.
     pub(crate) fn relief_jobs(&mut self) -> u32 {
-        if !self.offers.relief_until.is_some_and(|m| self.month < m) {
+        if !self.offers.relief_until.is_some_and(|m| self.week < m) {
             return 0;
         }
         let mut left = RELIEF_JOBS;
@@ -562,6 +565,19 @@ mod tests {
     use crate::plots::{BKind, Building};
 
     #[test]
+    fn offers_say_what_a_week_pays() {
+        use crate::calendar::weekly;
+        let says = |k: OfferKind, x: f64| {
+            let (good, _) = k.terms();
+            assert!(good.contains(&format!("${:.0} a week", weekly(x))), "{k:?}: {good}");
+        };
+        says(OfferKind::WorldsFair, 450.0);
+        says(OfferKind::Asylum, 160.0);
+        says(OfferKind::PublicWorks, RELIEF_GRANT);
+        says(OfferKind::OfficePark, OFFICE_PARK_INCOME);
+    }
+
+    #[test]
     fn an_asylum_offer_brings_state_money_and_blight() {
         let mut g = Game::open(9);
         g.money = 1e6;
@@ -576,7 +592,7 @@ mod tests {
         }
         g.town.stats.pop = 800;
         let (site, _) = g.offer_site(OfferKind::Asylum).expect("an asylum site");
-        g.offers.open = Some(Offer { kind: OfferKind::Asylum, site, line: None, month: g.month });
+        g.offers.open = Some(Offer { kind: OfferKind::Asylum, site, line: None, week: g.week });
         let before = g.landmark_income();
         g.accept_offer();
         assert!(g.services.iter().any(|s| s.kind == Service::Asylum));
@@ -599,7 +615,7 @@ mod tests {
         g.year_set(1925);
         let line = g.highway_line(g.town_centre().unwrap()).expect("a line");
         let money = g.money;
-        g.offers.open = Some(Offer { kind: OfferKind::Highway, site: None, line: Some(line), month: g.month });
+        g.offers.open = Some(Offer { kind: OfferKind::Highway, site: None, line: Some(line), week: g.week });
         g.accept_offer();
         assert_eq!(g.money, money, "the state pays");
         assert!(g.net.segs.iter().filter(|s| s.way == Way::Boulevard).map(|s| (g.net.nodes[s.a].p[0] - g.net.nodes[s.b].p[0]).abs()).sum::<f32>() > 100.0);
@@ -641,7 +657,7 @@ mod tests {
         let house_idx = (0..g.plots.len()).find(|&j| j != k && g.owns(g.plots[j].centre)).unwrap();
         let mut h = Building::new(BKind::Detached, 0);
         h.occ = 4;
-        h.age_months = 150;
+        h.age_weeks = 150;
         g.plots[house_idx].building = Some(h);
         g.plots[house_idx].st.desir = 0.15;
 
@@ -672,7 +688,7 @@ mod tests {
         g.plots[k].building = Some(old);
 
         assert!(g.offer_site(OfferKind::HistoricGrant).is_some());
-        g.offers.open = Some(Offer { kind: OfferKind::HistoricGrant, site: None, line: None, month: g.month });
+        g.offers.open = Some(Offer { kind: OfferKind::HistoricGrant, site: None, line: None, week: g.week });
         let before_money = g.money;
         g.accept_offer();
         assert!(g.money > before_money);

@@ -1,7 +1,7 @@
 //! The Info tool's card: click a building and a panel by it says what it
 //! is, how it's doing and what's wrong with it (Kyle: "it was hard for me
 //! to see at first why my power plant had no workers"). It's worked out
-//! again each month while it's open, and its building is outlined on the
+//! again each week while it's open, and its building is outlined on the
 //! map. Click a road for its traffic, speed and what's queuing on it, the
 //! last as it goes by on the screen.
 
@@ -15,7 +15,7 @@ pub(crate) struct InspectCard {
     pub at: [f32; 2],
     /// The month it was worked out in (`u32::MAX`: not yet), and the
     /// network then (a road's segment numbers change with it).
-    pub month: u32,
+    pub week: u32,
     pub net: u64,
     pub card: Inspect,
 }
@@ -71,7 +71,7 @@ impl EraCity {
         let Some(g) = self.free.as_ref() else { return };
         match g.inspect(p) {
             Some(card) => {
-                self.free_inspect = Some(InspectCard { at: p, month: g.month, net: era_art::ways::key(g), card });
+                self.free_inspect = Some(InspectCard { at: p, week: g.week, net: era_art::ways::key(g), card });
                 self.synth.play(sound::Sfx::Click);
             }
             None => {
@@ -81,15 +81,15 @@ impl EraCity {
         }
     }
 
-    /// Keep the card up to date (once a month: staff, jobs and the rest
+    /// Keep the card up to date (once a week: staff, jobs and the rest
     /// change then) and placed. Each frame.
     pub(crate) fn update_inspect(&mut self) {
         let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
         if let (Some(c), Some(g)) = (self.free_inspect.as_mut(), self.free.as_ref())
-            && (c.month != g.month || c.card.road.is_some() && c.net != era_art::ways::key(g))
+            && (c.week != g.week || c.card.road.is_some() && c.net != era_art::ways::key(g))
         {
             match g.inspect(c.at) {
-                Some(card) => (c.card, c.month, c.net) = (card, g.month, era_art::ways::key(g)),
+                Some(card) => (c.card, c.week, c.net) = (card, g.week, era_art::ways::key(g)),
                 // Bulldozed, or burned and cleared: nothing to show.
                 None => self.free_inspect = None,
             }
@@ -287,7 +287,7 @@ impl EraCity {
             }
         }
         if let Some(c) = self.free_inspect.as_mut() {
-            c.month = u32::MAX;
+            c.week = u32::MAX;
         }
     }
 }

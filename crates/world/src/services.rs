@@ -81,7 +81,7 @@ impl Service {
         Service::Mall,
     ];
     /// The town's public services and utilities: they hire before
-    /// anyone else each month (Kyle: "Services hire first"), so one out
+    /// anyone else each week (Kyle: "Services hire first"), so one out
     /// past the town's other jobs isn't left with whoever's over. Shops,
     /// the mall, the works that come by offer, the port and airports and
     /// the landmarks hire as other jobs do.
@@ -240,7 +240,7 @@ pub struct Site {
     pub corners: [P; 4],
     /// Toward the road (unit).
     pub face: P,
-    /// Staff who came to work last month.
+    /// Staff who came to work last week.
     #[serde(default)]
     pub staff: u16,
     /// A waterworks' technology (0..2), and months it stays foul after a
@@ -263,7 +263,7 @@ pub struct Site {
     #[serde(default)]
     pub sanatorium: bool,
     /// A stadium's game-day crowd that the roads can bring (0..1), worked
-    /// out each month.
+    /// out each week.
     #[serde(skip)]
     pub access: f32,
 }
@@ -328,7 +328,7 @@ pub const COLLEGE_POP: u32 = 500;
 /// ...with crime below this...
 pub const COLLEGE_MAX_CRIME: f32 = 0.06;
 /// ...for this many months running.
-pub const COLLEGE_MONTHS: u32 = 24;
+pub const COLLEGE_WEEKS: u32 = 24;
 /// How far (units) a college lifts the streets around it.
 pub const COLLEGE_RADIUS: f32 = 7.0;
 /// Staff a college needs at each technology. The campus grows at each
@@ -561,7 +561,7 @@ impl Game {
         self.services.iter().filter(|s| s.kind == Service::College && s.staff > 0).count()
     }
 
-    /// Track the college endowment, with each month's numbers.
+    /// Track the college endowment, with each week's numbers.
     pub(crate) fn college_progress(&mut self) {
         if self.town.college_unlocked {
             return;
@@ -572,7 +572,7 @@ impl Game {
         } else {
             self.town.college_streak = 0;
         }
-        if self.town.college_streak >= COLLEGE_MONTHS {
+        if self.town.college_streak >= COLLEGE_WEEKS {
             self.town.college_unlocked = true;
             self.say("A wealthy benefactor, impressed by this orderly, prosperous town, offers to endow a college. College unlocked (V).");
         }

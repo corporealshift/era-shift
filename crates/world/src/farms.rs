@@ -81,7 +81,7 @@ pub fn farm_price(y: f32) -> f32 {
     }
 }
 
-/// The farms' monthly numbers (not saved).
+/// The farms' weekly numbers (not saved).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FarmBook {
@@ -117,14 +117,14 @@ impl Game {
     }
 
     pub fn drought(&self) -> bool {
-        DROUGHT_YEARS.contains(&self.year()) && (4..=8).contains(&(self.month % 12))
+        DROUGHT_YEARS.contains(&self.year()) && (4..=8).contains(&self.month_of_year())
     }
 
     pub fn farm_price(&self) -> f32 {
         farm_price(self.year_f())
     }
 
-    /// People farm plot k feeds a month (0 idle or abandoned).
+    /// People farm plot k feeds a week (0 idle or abandoned).
     pub fn farm_output(&self, k: usize) -> f32 {
         let p = &self.plots[k];
         let Some(b) = p.building else { return 0.0 };
@@ -144,7 +144,7 @@ impl Game {
         if self.crop(k) == Crop::Farmstead { FARM_FAMILY } else { self.farm_hands() }
     }
 
-    /// Food grown a month, the share of the town it feeds, and how much
+    /// Food grown a week, the share of the town it feeds, and how much
     /// food matters to homes this year.
     pub fn food(&self) -> (f32, f32, f32) {
         let grown: f32 = (0..self.plots.len()).map(|k| self.farm_output(k)).sum();
@@ -179,7 +179,7 @@ impl Game {
             .collect()
     }
 
-    /// Federal farm payments this month (the AAA years).
+    /// Federal farm payments this week (the AAA years).
     pub fn farm_aid(&self) -> f64 {
         let y = self.year();
         if y >= AAA_YEARS.0 && y < AAA_YEARS.1 { AAA_PER_FIELD * self.farm_plots(Some(false)).len() as f64 } else { 0.0 }
@@ -196,9 +196,9 @@ impl Game {
             .sum()
     }
 
-    /// Monthly: farms fill with families and hands and let go those
+    /// Weekly: farms fill with families and hands and let go those
     /// machines replace; sell their produce; the harvest in September.
-    pub(crate) fn farm_month(&mut self) {
+    pub(crate) fn farm_week(&mut self) {
         let mut released = 0u32;
         for k in 0..self.plots.len() {
             let cap = self.farm_cap(k);
@@ -241,8 +241,8 @@ impl Game {
         let surplus = (grown - local).max(0.0);
         let shipped = if can_ship > 0.0 { value * (surplus / can_ship).min(1.0) as f64 } else { 0.0 };
         self.farm_book.food_income = local as f64 * FOOD_PRICE_LOCAL * self.farm_price() as f64 + shipped;
-        let m = self.month % 12;
-        if m == 8 && grown > 0.0 {
+        let m = self.month_begins();
+        if m == Some(8) && grown > 0.0 {
             let farms = self.farm_plots(Some(true)).len();
             let fields = self.farm_plots(Some(false)).len();
             let lost = self.plots.iter().filter(|p| p.st.crop_lost).count();
@@ -255,12 +255,12 @@ impl Game {
             }
             self.say(&msg);
         }
-        if m == 10 {
+        if m == Some(10) {
             for p in self.plots.iter_mut() {
                 p.st.crop_lost = false; // next year's sowing
             }
         }
-        if m == 0 {
+        if m == Some(0) {
             match self.year() {
                 1900 => self.say("1900: steel ploughs, reapers and better seed. Farms grow more and need fewer hands; the rest drift into town."),
                 1915 => self.say("1915: tractors come to the farms. A field needs one hand; the farmhands move to town looking for work. Refrigerated railcars and trucks bring food from afar."),
@@ -274,8 +274,8 @@ impl Game {
     /// that can't pay (poor land, no elevator to hold the grain); when
     /// prices come back, families take up the empty farms.
     pub(crate) fn farm_crisis(&mut self, rand: &mut dyn FnMut() -> f32) {
-        let (m, y) = (self.month % 12, self.year());
-        if m == 0 {
+        let (m, y) = (self.month_begins(), self.year());
+        if m == Some(0) {
             match y {
                 1921 => self.say("1921: the wartime boom in grain is over and farm prices fall by a third. Farms near a grain elevator can store the harvest and sell when prices are better."),
                 1930 => self.say("1930: with the crash, farm prices are collapsing. Farmers who can't meet their mortgage will lose their farms to the bank."),
@@ -285,7 +285,7 @@ impl Game {
                 _ => {}
             }
         }
-        if m != 2 {
+        if m != Some(2) {
             return;
         }
         let price = self.farm_price();
@@ -364,14 +364,14 @@ mod tests {
     fn farms_feed_the_town_and_machines_send_hands_to_it() {
         let (mut g, _) = farm_town(9);
         for _ in 0..36 {
-            g.month_tick();
+            g.week_tick();
         }
         let (grown, _, _) = g.food();
         assert!(grown > 0.0, "the farms grow food");
         let fields = g.farm_plots(Some(false));
         assert!(!fields.is_empty() && fields.iter().all(|&k| g.plots[k].building.unwrap().cap == 3), "three hands a field in the 1880s");
         g.year_set(1916);
-        g.month_tick();
+        g.week_tick();
         assert!(fields.iter().all(|&k| g.plots[k].building.unwrap().occ <= 1), "one hand a field with tractors");
         assert!(g.farm_book.released > 0, "the rest went to town");
     }
@@ -381,10 +381,10 @@ mod tests {
         assert!(farm_price(1918.0) > 1.2 && farm_price(1932.6) < 0.45 && farm_price(1950.0) == 1.0);
         let (mut g, _) = farm_town(9);
         for _ in 0..24 {
-            g.month_tick();
+            g.week_tick();
         }
         g.year_set(1932);
-        g.month = (g.month / 12) * 12 + 2;
+        g.date_set(g.year(), 2);
         let before = g.farm_plots(Some(true)).len();
         let mut r = 0.0f32;
         for _ in 0..5 {

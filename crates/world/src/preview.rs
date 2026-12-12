@@ -77,10 +77,10 @@ impl Game {
         c * self.wages()
     }
 
-    /// The upkeep a planned way's new segments would add (none for what
-    /// the county keeps).
+    /// The upkeep a week a planned way's new segments would add (none for
+    /// what the county keeps).
     pub fn plan_upkeep(&self, net: &Net, segs: &[usize]) -> f64 {
-        segs.iter().filter(|&&s| s < net.segs.len() && self.town_pays(eval(&net.bez(s), 0.5))).map(|&s| self.seg_upkeep(net, s)).sum()
+        crate::calendar::weekly(segs.iter().filter(|&&s| s < net.segs.len() && self.town_pays(eval(&net.bez(s), 0.5))).map(|&s| self.seg_upkeep(net, s)).sum())
     }
 
     /// The buildings a planned way's new segments would run over (as
@@ -198,7 +198,7 @@ mod tests {
             g.zone_plot(k, Some(Zone::Com));
         }
         for _ in 0..60 {
-            g.month_tick();
+            g.week_tick();
         }
         let people: u32 = g.plots.iter().filter_map(|p| p.building.filter(|_| p.zone == Some(Zone::Res)).map(|b| b.occ as u32)).sum();
         assert!(people > 0);

@@ -10,9 +10,9 @@ use crate::net::{price_index, Way};
 
 /// Months for a quiet street to wear out unrepaired, by surface (busy ones
 /// up to twice as fast); and for a public building.
-pub const ROAD_LIFE_MONTHS: [f32; 3] = [120.0, 300.0, 360.0];
-pub const SERVICE_LIFE_MONTHS: f32 = 360.0;
-/// Repairs a month at full budget, as a share of the month's wear.
+pub const ROAD_LIFE_WEEKS: [f32; 3] = [120.0, 300.0, 360.0];
+pub const SERVICE_LIFE_WEEKS: f32 = 360.0;
+/// Repairs a week at full budget, as a share of the week's wear.
 pub const REPAIR_PACE: f32 = 1.25;
 /// Undoing a unit of street's wear in full, by surface.
 pub const ROAD_REPAIR_COST: [f64; 3] = [15.0, 40.0, 55.0];
@@ -26,9 +26,9 @@ pub const WORN_DESIR: f32 = 0.08;
 pub const WORN_SERVICE: f32 = 0.5;
 
 impl Game {
-    /// Monthly: everything wears; the crews repair what the budget allows.
+    /// Weekly: everything wears; the crews repair what the budget allows.
     /// Returns what the repairs cost.
-    pub(crate) fn wear_month(&mut self) -> f64 {
+    pub(crate) fn wear_week(&mut self) -> f64 {
         let before = self.worn_share();
         let pace = REPAIR_PACE * self.town.service_budget;
         let pi = price_index(self.year());
@@ -44,7 +44,7 @@ impl Game {
             }
             let surf = g.surface() as usize;
             let busy = (g.vol / crate::route::capacity(g.way)).clamp(0.0, 1.0);
-            let dw = (1.0 + busy) / ROAD_LIFE_MONTHS[surf];
+            let dw = (1.0 + busy) / ROAD_LIFE_WEEKS[surf];
             let fixed = (g.wear + dw).min(dw * pace);
             let lanes = match g.way {
                 Way::Avenue => 1.5,
@@ -57,7 +57,7 @@ impl Game {
         }
         // (The electric company keeps up its own plant.)
         for site in self.services.iter_mut().filter(|s| !s.private) {
-            let dw = 1.0 / SERVICE_LIFE_MONTHS;
+            let dw = 1.0 / SERVICE_LIFE_WEEKS;
             let fixed = (site.wear + dw).min(dw * pace);
             cost += fixed as f64 * site.cost() * SERVICE_REPAIR_SHARE * pi;
             site.wear = (site.wear + dw - fixed).clamp(0.0, 1.0);
@@ -100,7 +100,7 @@ mod tests {
             g.town.service_budget = budget;
             let mut cost = 0.0;
             for _ in 0..120 {
-                cost += g.wear_month();
+                cost += g.wear_week();
             }
             (g.worn_share(), cost)
         };

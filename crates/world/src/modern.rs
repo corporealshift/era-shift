@@ -260,8 +260,8 @@ impl Game {
     }
 
     /// January news: new technology, and what has fallen behind.
-    pub(crate) fn modern_month(&mut self) {
-        if self.month % 12 != 0 {
+    pub(crate) fn modern_week(&mut self) {
+        if !self.new_year() {
             return;
         }
         let y = self.year();

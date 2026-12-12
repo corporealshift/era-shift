@@ -8,11 +8,11 @@ pub const MODERN_YEAR: i32 = 1970;
 pub const EDGE_YEAR: i32 = 1985;
 pub const RETURN_YEAR: i32 = 2000;
 
-/// The era's name at month m (from January 1885).
-pub fn era_name_at(month: u32) -> &'static str {
+/// The era's name in week w (from January 1885).
+pub fn era_name_at(w: u32) -> &'static str {
     let start = crate::game::START_YEAR;
-    let year_f = start as f32 + month as f32 / 12.0;
-    let year = start + (month / 12) as i32;
+    let year_f = start as f32 + w as f32 / crate::calendar::WEEKS as f32;
+    let year = start + (w / crate::calendar::WEEKS) as i32;
     if year_f >= 2008.0 && year < 2011 {
         "GREAT RECESSION"
     } else if year >= RETURN_YEAR {

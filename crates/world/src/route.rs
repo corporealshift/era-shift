@@ -35,7 +35,7 @@ pub fn car_factor(w: Way) -> f32 {
     }
 }
 
-/// Car trips a month a segment carries before it slows. (Town roads
+/// Car trips a week a segment carries before it slows. (Town roads
 /// were tripled in 2026-12: at a third of this every road in a well-run
 /// town jammed in the motor age and it went broke by about 1940; see
 /// DESIGN-free-world.md.)

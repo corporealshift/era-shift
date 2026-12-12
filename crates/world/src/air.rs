@@ -18,21 +18,21 @@ pub const GRANT_YEAR: i32 = 1946;
 pub const GRANT_END: i32 = 1970;
 /// Landing fees a passenger (times the era's prosperity).
 pub const FEE: f64 = 0.25;
-/// Shop capacity a monthly passenger brings (visitors and business).
+/// Shop capacity a weekly passenger brings (visitors and business).
 pub const AIR_SHOPS: f32 = 0.1;
 /// Most appeal a home right beside a runway loses (shops half that).
 pub const NOISE_DESIR: f32 = 0.12;
 /// Fly-in living: homes near an airfield gain this, within its reach.
 pub const FLYIN_DESIR: f32 = 0.03;
 pub const FLYIN_REACH: f32 = 4.0;
-/// Trips an airfield sees a resident a month.
+/// Trips an airfield sees a resident a week.
 pub const AIRFIELD_TRIPS: f32 = 0.006;
 /// How far an airport's ground eases back to its own slope, and the most
 /// its site may rise or fall before it's too much to level.
 const FIELD_BANK: f32 = 0.6;
 pub const FIELD_RELIEF: f32 = 0.6;
 
-/// Passengers a resident (or shop worker) makes a month in year y: the
+/// Passengers a resident (or shop worker) makes a week in year y: the
 /// airlines' growth from mail planes to jets.
 pub fn air_trips(y: f32) -> f32 {
     const PTS: [(f32, f32); 6] = [(1928.0, 0.005), (1945.0, 0.02), (1960.0, 0.05), (1980.0, 0.08), (2000.0, 0.10), (2020.0, 0.11)];
@@ -78,7 +78,7 @@ pub fn airline_name(id: u8, y: i32) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirBook {
-    /// Last month: passengers through the airports, and the fees.
+    /// Last week: passengers through the airports, and the fees.
     pub passengers: f32,
     pub fees: f64,
     /// The airlines flying from the town now.
@@ -99,7 +99,7 @@ impl Game {
         self.services.iter().enumerate().filter(|(_, s)| s.kind == Service::Airport && s.staff > 0)
     }
 
-    /// Passengers airport k carries a month.
+    /// Passengers airport k carries a week.
     pub fn airport_passengers(&self, k: usize) -> f32 {
         let s = &self.services[k];
         if s.kind != Service::Airport {
@@ -143,8 +143,8 @@ impl Game {
         d
     }
 
-    /// The month's flying: passengers, fees, which airlines fly.
-    pub fn air_month(&mut self) {
+    /// The week's flying: passengers, fees, which airlines fly.
+    pub fn air_week(&mut self) {
         let y = self.year();
         if self.town.air_grant && y >= GRANT_END {
             self.town.air_grant = false;
@@ -196,9 +196,9 @@ impl Game {
             return t;
         }
         let pax = self.airport_passengers(k);
-        let fees = FEE * pax as f64 * crate::era::prosperity(self.year_f()) as f64;
-        let upkeep = s.kind.upkeep() * crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64;
-        t += &format!("; {:.0} passengers a month, ${fees:.0} in landing fees against ${upkeep:.0} upkeep", pax);
+        let fees = crate::calendar::weekly(FEE * pax as f64 * crate::era::prosperity(self.year_f()) as f64);
+        let upkeep = crate::calendar::weekly(s.kind.upkeep() * crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64);
+        t += &format!("; {:.0} passengers a week, ${fees:.0} in landing fees against ${upkeep:.0} upkeep", pax);
         if !self.air.carriers.is_empty() {
             let names: Vec<String> = self.air.carriers.iter().map(|&id| airline_name(id, self.year())).collect();
             t += &format!("; flights by {}", names.join(", "));
@@ -255,7 +255,7 @@ mod tests {
     fn street(year: i32) -> (Game, P) {
         let mut g = Game::open(9);
         g.money = 1e7;
-        g.month = ((year - 1885) * 12) as u32;
+        g.year_set(year);
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
         for p in g.plots.iter_mut() {
@@ -284,7 +284,7 @@ mod tests {
         let (mut g, [x, y]) = street(1927);
         let at = [x + 15.0, y + 1.5];
         assert!(build(&mut g, Service::Airport, at).unwrap_err().contains("1928"));
-        g.month = (1930 - 1885) * 12;
+        g.year_set(1930);
         let k = build(&mut g, Service::Airport, at).unwrap();
         let s = g.services[k].clone();
         assert_eq!(s.kind.width(), 8.0);
@@ -298,10 +298,10 @@ mod tests {
         let early = g.airport_passengers(k);
         assert!(early > 0.0);
         g.services[k].tech = crate::modern::tech_in(1975);
-        g.month = (1975 - 1885) * 12;
+        g.year_set(1975);
         let jets = g.airport_passengers(k);
         assert!(jets > 5.0 * early, "{early} {jets}");
-        g.air_month();
+        g.air_week();
         assert!(g.air.fees > 0.0 && !g.air.carriers.is_empty());
         assert!(g.air_info(k).contains(&airline_name(g.air.carriers[0], 1975)));
         // Passengers want shops.
@@ -336,7 +336,8 @@ mod tests {
         let (mut g, [x, y]) = street(1950);
         g.town.stats.pop = 2000;
         g.offers.made = OfferKind::ALL.iter().copied().filter(|&k| k != OfferKind::AirportGrant).collect();
-        g.offers_month();
+        g.week = g.week.next_multiple_of(3); // offers come every third week
+        g.offers_week();
         assert_eq!(g.offers.open.as_ref().map(|o| o.kind), Some(OfferKind::AirportGrant));
         g.accept_offer();
         assert!(g.town.air_grant);
@@ -355,8 +356,8 @@ mod tests {
         assert!(!g.town.air_grant, "spent");
         // It lapses in 1970.
         g.town.air_grant = true;
-        g.month = (1970 - 1885) * 12;
-        g.air_month();
+        g.year_set(1970);
+        g.air_week();
         assert!(!g.town.air_grant);
     }
 }

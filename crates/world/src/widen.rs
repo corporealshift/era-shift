@@ -138,7 +138,7 @@ mod tests {
         let a = g.plot_at([x + 5.5, y + 0.9]).or(g.plot_at([x + 5.5, y - 0.9])).unwrap();
         g.zone_side(a, Some(Zone::Res));
         for _ in 0..36 {
-            g.month_tick();
+            g.week_tick();
         }
         let mid = [x + 8.0, y];
         // 1888: no avenues yet.

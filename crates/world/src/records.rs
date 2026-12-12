@@ -7,7 +7,7 @@ use crate::geom::*;
 use crate::plots::Zone;
 use crate::services::Service;
 
-/// The month's accounts, by line (as the tile game's Ledger).
+/// The week's accounts, by line (as the tile game's Ledger).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ledger {
     pub homes: f64,
@@ -68,6 +68,31 @@ impl Ledger {
         .collect()
     }
 
+    /// The lines reckoned a month as a week pays them (`calendar::WEEK_PAY`),
+    /// all but the bond payments: those are set a week when bonds are sold.
+    pub fn weekly(self) -> Ledger {
+        let w = crate::calendar::weekly;
+        Ledger {
+            homes: w(self.homes),
+            business: w(self.business),
+            produce: w(self.produce),
+            fares: w(self.fares),
+            enterprise: w(self.enterprise),
+            grants: w(self.grants),
+            streets: w(self.streets),
+            railway: w(self.railway),
+            tramways: w(self.tramways),
+            services: w(self.services),
+            repairs: w(self.repairs),
+            municipal: w(self.municipal),
+            bonds: self.bonds,
+            overdraft: w(self.overdraft),
+            power: w(self.power),
+            plants: w(self.plants),
+            fees: w(self.fees),
+        }
+    }
+
     pub fn add(&mut self, o: &Ledger) {
         self.homes += o.homes;
         self.business += o.business;
@@ -89,10 +114,12 @@ impl Ledger {
     }
 }
 
-/// One month of the town's numbers (as the tile game's Record).
+/// The town's numbers in a week, kept at the start of each month (as the
+/// tile game's monthly Record): twelve to a year, as before weeks.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
-    pub month: u32,
+    #[serde(alias = "month")]
+    pub week: u32,
     pub pop: u32,
     pub jobs: u32,
     pub housing: u32,
@@ -182,7 +209,8 @@ pub struct History {
 /// The valley's picture (SNAP_PX square, RGB) at the start of a decade.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
-    pub month: u32,
+    #[serde(alias = "month")]
+    pub week: u32,
     pub pop: u32,
     pub rgb: Vec<u8>,
 }
@@ -354,17 +382,12 @@ impl Game {
         svc + bad as f64 * crate::modern::PAVE_COST[want as usize] * crate::net::price_index(self.year())
     }
 
-    /// Monthly, after the budget: add the month to the records and books.
-    pub(crate) fn record_month(&mut self) {
-        // As each decade begins, a picture of the valley for the timeline.
-        if self.month % 120 == (1900 - crate::game::START_YEAR) as u32 * 12 % 120 && self.month > 0 {
-            let snap = Snapshot { month: self.month, pop: self.town.stats.pop, rgb: self.valley_pixels(SNAP_PX) };
-            self.history.timeline.push(snap);
-        }
+    /// The town's numbers this week, for the records.
+    fn record(&self) -> Record {
         let st = &self.town.stats;
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
-        let r = Record {
-            month: self.month,
+        Record {
+            week: self.week,
             pop: st.pop,
             jobs: st.jobs,
             housing: st.housing,
@@ -382,14 +405,29 @@ impl Game {
             backlog: self.wear_backlog() as f32,
             behind: self.modernise_bill() as f32,
             debt: self.debt() as f32,
-        };
-        let h = &mut self.history;
-        if h.records.last().is_some_and(|l| l.month >= r.month) {
-            h.records.clear();
-            h.books.clear();
         }
-        h.records.push(r);
-        let year = (self.month / 12) as usize;
+    }
+
+    /// Each week, after the budget: the week's accounts into the year's
+    /// books, and as each week begins the town's numbers into the records
+    /// (twelve a year, as when a tick was a month).
+    pub(crate) fn record_week(&mut self) {
+        // As each decade begins, a picture of the valley for the timeline.
+        if self.new_year() && self.year() % 10 == 0 && self.week > 0 {
+            let snap = Snapshot { week: self.week, pop: self.town.stats.pop, rgb: self.valley_pixels(SNAP_PX) };
+            self.history.timeline.push(snap);
+        }
+        // Time run back (a test, a reload into the same history): start again.
+        if self.history.records.last().is_some_and(|l| l.week >= self.week) {
+            self.history.records.clear();
+            self.history.books.clear();
+        }
+        if self.month_begins().is_some() {
+            let r = self.record();
+            self.history.records.push(r);
+        }
+        let h = &mut self.history;
+        let year = (self.week / crate::calendar::WEEKS) as usize;
         if h.books.len() <= year {
             h.books.resize(year + 1, Ledger::default());
         }
@@ -481,19 +519,19 @@ impl Game {
         rows.iter().zip(got.into_iter().zip(strength)).map(|((n, _), (g, s))| (*n, if all > 0.0 { g / all } else { 0.0 }, if g > 0.0 { s / g } else { 0.0 })).collect()
     }
 
-    /// The month's report card: what's going well and what needs seeing to.
+    /// The week's report card: what's going well and what needs seeing to.
     pub fn report_card(&self) -> Vec<(Mark, String)> {
         let st = &self.town.stats;
         let mut out = Vec::new();
         let trend = self.trend();
         out.push(if self.money < 0.0 {
             (2, format!("Overdrawn by ${:.0}, and the bank charges interest on it.", -self.money))
-        } else if trend < 0.0 && self.money + trend * 24.0 < 0.0 {
-            (2, format!("Losing ${:.0} a month: the money runs out within two years.", -trend))
+        } else if trend < 0.0 && self.money + trend * 26.0 < 0.0 {
+            (2, format!("Losing ${:.0} a week: the money runs out within six months.", -trend))
         } else if trend < 0.0 {
-            (1, format!("Losing ${:.0} a month (${:.0} in hand).", -trend, self.money))
+            (1, format!("Losing ${:.0} a week (${:.0} in hand).", -trend, self.money))
         } else {
-            (0, format!("The books balance: ${:+.0} a month.", trend))
+            (0, format!("The books balance: ${:+.0} a week.", trend))
         });
         if let Some(y) = self.history.records.iter().rev().nth(12) {
             let d = st.pop as i64 - y.pop as i64;

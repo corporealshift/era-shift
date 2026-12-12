@@ -2,6 +2,7 @@
 //! money and the date. (Plots, buildings and the sim join it in later
 //! milestones.)
 
+use crate::calendar::WEEKS;
 use crate::geom::*;
 use crate::ground::Field;
 use crate::net::*;
@@ -16,8 +17,10 @@ pub struct Game {
     pub map: Map,
     pub net: Net,
     pub money: f64,
-    /// Months since January of `START_YEAR`.
-    pub month: u32,
+    /// Weeks since January of `START_YEAR`: a tick each (see `calendar`).
+    /// Saves before weeks counted months here (`months_to_weeks`).
+    #[serde(alias = "month")]
+    pub week: u32,
     #[serde(default)]
     pub plots: Vec<crate::plots::Plot>,
     #[serde(default)]
@@ -41,7 +44,7 @@ pub struct Game {
     /// Special offers made, taken and running.
     #[serde(default)]
     pub offers: crate::events::Offers,
-    /// Monthly records and yearly books.
+    /// Weekly records and yearly books.
     #[serde(default)]
     pub history: crate::records::History,
     /// The town's own number, so a save slot can tell whether it holds this
@@ -52,7 +55,7 @@ pub struct Game {
     /// what's new when they load: ports' quays).
     #[serde(default)]
     pub ground_laid: u8,
-    /// Last month's grid: load, capacity, each plant's output, the money.
+    /// Last week's grid: load, capacity, each plant's output, the money.
     #[serde(default)]
     pub power: crate::power::PowerBook,
     #[serde(default)]
@@ -119,7 +122,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, week: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -150,17 +153,43 @@ impl Game {
     }
 
     pub fn year(&self) -> i32 {
-        START_YEAR + (self.month / 12) as i32
+        START_YEAR + (self.week / WEEKS) as i32
     }
 
-    /// The year with the months as a fraction.
+    /// The year with the weeks as a fraction.
     pub fn year_f(&self) -> f32 {
-        START_YEAR as f32 + self.month as f32 / 12.0
+        START_YEAR as f32 + self.week as f32 / WEEKS as f32
     }
 
-    /// Set the date to January of a year (for tests and screenshots).
+    /// Set the date to the first week of a year (for tests and screenshots).
     pub fn year_set(&mut self, y: i32) {
-        self.month = ((y - START_YEAR).max(0) * 12) as u32;
+        self.week = (y - START_YEAR).max(0) as u32 * WEEKS;
+    }
+
+    /// Set the date to the first week of month m (0 = January) of year y.
+    pub fn date_set(&mut self, y: i32, m: u32) {
+        self.week = crate::calendar::week_of_month((y - START_YEAR).max(0) as u32 * 12 + m.min(11));
+    }
+
+    /// The month of the year, 0 (January) to 11.
+    pub fn month_of_year(&self) -> u32 {
+        crate::calendar::month_of(self.week)
+    }
+
+    /// In the first week of a month, which month of the year (0 = January):
+    /// for what happens once a month or once a year, now a tick is a week.
+    pub fn month_begins(&self) -> Option<u32> {
+        crate::calendar::month_begins(self.week).then(|| self.month_of_year())
+    }
+
+    /// The first week of the year.
+    pub fn new_year(&self) -> bool {
+        self.week.is_multiple_of(WEEKS)
+    }
+
+    /// The month of the year with its fraction (0..12), for the seasons.
+    pub fn season(&self) -> f32 {
+        crate::calendar::season(self.week)
     }
 
     /// The ways buildable now.
@@ -889,7 +918,7 @@ mod tests {
         assert!(g.plan_way(&along, Way::Street, false).0.problem.unwrap().contains("close"));
         // Prices rise with the years.
         let c0 = g.plan_way(&straight([x, y + 5.0], [x + 10.0, y + 5.0]), Way::Street, false).0.cost;
-        g.month = 12 * 40;
+        g.year_set(1925);
         let c1 = g.plan_way(&straight([x, y + 5.0], [x + 10.0, y + 5.0]), Way::Street, false).0.cost;
         assert!(c1 > c0 * 1.4, "{c0} {c1}");
     }

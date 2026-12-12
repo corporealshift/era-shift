@@ -129,7 +129,10 @@ pub struct Building {
     pub kind: BKind,
     /// 1 to 3.
     pub level: u8,
-    pub age_months: u32,
+    /// Weeks since it was built (months in saves before weeks: see
+    /// `Game::months_to_weeks`).
+    #[serde(alias = "age_months")]
+    pub age_weeks: u32,
     /// Which of the kind's looks.
     pub variant: u8,
     /// How many plots it stands across (2 once merged).
@@ -260,7 +263,7 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false }
+        Building { kind, level: 1, age_weeks: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false }
     }
     /// Effective zone of the standing building (brick lofts act as housing).
     pub fn zone(&self) -> Zone {
@@ -311,7 +314,7 @@ impl Building {
     }
 }
 
-/// What the month's sums found for a plot (kept with the save).
+/// What the week's sums found for a plot (kept with the save).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PlotState {
@@ -352,7 +355,7 @@ pub struct PlotState {
     pub flooded: u8,
     /// A flood ruined this season's crop.
     pub crop_lost: bool,
-    /// A shop's or mill's jobs this month, as the commute offered them.
+    /// A shop's or mill's jobs this week, as the commute offered them.
     pub jobs: u16,
 }
 

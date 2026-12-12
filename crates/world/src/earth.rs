@@ -249,7 +249,7 @@ mod tests {
         assert!(more < spent / 5.0, "{more} more after {spent}");
         // Dearer in a later era.
         let mut late = hillside().0;
-        late.month = 12 * (1960 - crate::game::START_YEAR) as u32;
+        late.year_set(1960);
         let early = g.plan_level([c[0] + 3.0, c[1] + 3.0], y).unwrap().cost;
         let later = late.plan_level([c[0] + 3.0, c[1] + 3.0], y).unwrap().cost;
         assert!(later > early * 1.8, "{early} then {later}");

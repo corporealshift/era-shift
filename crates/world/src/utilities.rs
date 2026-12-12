@@ -33,7 +33,9 @@ pub const WATER_REACH: [f32; 3] = [10.0, 14.0, 18.0];
 pub const WATER_CAPACITY: [f32; 3] = [2000.0, 3500.0, 6000.0];
 pub const WATER_UPKEEP_EXTRA: [f64; 3] = [0.0, 8.0, 16.0];
 /// Months wells (and an open reservoir) stay foul after a flood.
-pub const FOUL_MONTHS: u8 = 6;
+pub const FOUL_WEEKS: u8 = crate::calendar::weeks_in(6) as u8;
+/// Floodwater lies through April and May, gone when June comes.
+pub const FLOOD_WEEKS: u8 = 9;
 /// The part of the epidemic risk clean water can't remove.
 pub const NOT_WATERBORNE: f32 = 0.35;
 
@@ -109,8 +111,9 @@ pub struct Floodwater {
     pub level: f32,
     /// How far from a river's banks it reaches.
     pub reach: f32,
-    /// How many more months it lies (as plots' `flooded`).
-    pub months: u8,
+    /// How many more weeks it lies (as plots' `flooded`).
+    #[serde(alias = "months")]
+    pub weeks: u8,
 }
 
 /// The nearest water within r of p: which body, and the nearest point of
@@ -563,9 +566,9 @@ impl Game {
             return self.utilities.flood;
         }
         let wet: Vec<&crate::plots::Plot> = self.plots.iter().filter(|p| p.st.flooded > 0).collect();
-        let months = wet.iter().map(|p| p.st.flooded).max()?;
+        let weeks = wet.iter().map(|p| p.st.flooded).max()?;
         let great = wet.iter().any(|p| self.map.height(p.centre) >= FLOOD_H);
-        Some(if great { Floodwater { level: FLOOD_H + 0.25, reach: FLOOD_REACH + 2.0, months } } else { Floodwater { level: FLOOD_H, reach: FLOOD_REACH, months } })
+        Some(if great { Floodwater { level: FLOOD_H + 0.25, reach: FLOOD_REACH + 2.0, weeks } } else { Floodwater { level: FLOOD_H, reach: FLOOD_REACH, weeks } })
     }
 
     /// Whether floodwater reaches `p`, whatever the ground's height there:
@@ -587,12 +590,12 @@ impl Game {
             p.st.flooded = p.st.flooded.saturating_sub(1);
         }
         if let Some(f) = self.utilities.flood.as_mut() {
-            f.months = f.months.saturating_sub(1);
-            if f.months == 0 {
+            f.weeks = f.weeks.saturating_sub(1);
+            if f.weeks == 0 {
                 self.utilities.flood = None;
             }
         }
-        if self.month % 12 != 3 || self.map.water.rivers.is_empty() || self.year() < crate::game::START_YEAR + 2 {
+        if self.month_begins() != Some(3) || self.map.water.rivers.is_empty() || self.year() < crate::game::START_YEAR + 2 {
             return;
         }
         if rand() >= FLOOD_CHANCE {
@@ -608,7 +611,7 @@ impl Game {
     pub fn flood_now(&mut self, severe: bool, rand: &mut dyn FnMut() -> f32) {
         let (reach, rise) = if severe { (FLOOD_REACH + 2.0, 0.25) } else { (FLOOD_REACH, 0.0) };
         let plain = self.floodplain(reach, rise);
-        self.utilities.flood = Some(Floodwater { level: FLOOD_H + rise, reach, months: 2 });
+        self.utilities.flood = Some(Floodwater { level: FLOOD_H + rise, reach, weeks: FLOOD_WEEKS });
         let wet: Vec<P> = (0..self.plots.len()).filter(|&k| plain[k]).map(|k| self.plots[k].centre).collect();
         let near1 = crate::hazards::neighbours(self, 1.2);
         let (mut damaged, mut displaced) = (0u32, 0u32);
@@ -618,11 +621,11 @@ impl Game {
             }
             for &(j, _) in &near1[k] {
                 let f = &mut self.plots[j].st.fouled;
-                *f = (*f).max(FOUL_MONTHS - 2);
+                *f = (*f).max(FOUL_WEEKS - FLOOD_WEEKS);
             }
             let p = &mut self.plots[k];
-            p.st.fouled = FOUL_MONTHS;
-            p.st.flooded = 2;
+            p.st.fouled = FOUL_WEEKS;
+            p.st.flooded = FLOOD_WEEKS;
             if p.building.is_some_and(|b| b.kind == BKind::Farmstead) {
                 p.st.crop_lost = true;
             }
@@ -637,7 +640,7 @@ impl Game {
         // A park takes the water and is none the worse for it.
         for s in self.services.iter_mut().filter(|s| s.kind != Service::Park) {
             if wet.iter().any(|&q| dist(q, s.centre()) < 1.5) {
-                s.fouled = FOUL_MONTHS;
+                s.fouled = FOUL_WEEKS;
             }
         }
         // Old timber over the river goes with the ice and the current.
@@ -679,7 +682,7 @@ impl Game {
 
     /// Each July: timber trestles past their life may be closed as unsafe.
     pub(crate) fn bridges_age(&mut self, rand: &mut dyn FnMut() -> f32) {
-        if self.month % 12 != 6 {
+        if self.month_begins() != Some(6) {
             return;
         }
         let year = self.year();
@@ -697,9 +700,9 @@ impl Game {
         }
     }
 
-    /// Monthly: foul water drains away; news of new water technology and
+    /// Weekly: foul water drains away; news of new water technology and
     /// of sewage reaching an intake.
-    pub(crate) fn water_month(&mut self) {
+    pub(crate) fn water_week(&mut self) {
         for p in self.plots.iter_mut() {
             p.st.fouled = p.st.fouled.saturating_sub(1);
         }
@@ -707,7 +710,7 @@ impl Game {
             s.fouled = s.fouled.saturating_sub(1);
         }
         let tech = self.water_tech();
-        if self.month % 12 == 0 && tech > 0 && self.year() == WATER_TECH_YEARS[tech as usize] {
+        if self.new_year() && tech > 0 && self.year() == WATER_TECH_YEARS[tech as usize] {
             let behind = self.services.iter().any(|s| s.kind == Service::Waterworks && s.tech < tech);
             let what = if tech == 1 { "Slow sand filters and iron water towers: cleaner water, pushed higher up the hills." } else { "Chlorination: filtered, treated water all but ends typhoid." };
             let hint = if behind { " Click your waterworks with the Waterworks tool to upgrade it." } else { "" };
@@ -727,7 +730,7 @@ impl Game {
         }
     }
 
-    /// Monthly upkeep of sewers, levees and modern waterworks.
+    /// Upkeep of sewers, levees and modern waterworks, reckoned a month.
     pub fn utilities_upkeep(&self) -> f64 {
         let sewers: f64 = self.net.segs.iter().enumerate().filter(|(_, s)| s.sewer).map(|(s, _)| length(&self.net.bez(s)) as f64 * SEWER_UPKEEP).sum();
         let levees: f64 = self.utilities.levees.iter().map(|l| dist(l[0], l[1]) as f64 * LEVEE_UPKEEP).sum();
@@ -783,7 +786,7 @@ mod tests {
         let side = if g.service_at([x + 2.0, y + 1.2]).is_none() && crate::services::place(&g, Service::Waterworks, [x + 2.0, y + 1.2]).is_ok() { 1.2 } else { -1.2 };
         g.build_service(Service::Waterworks, [x + 2.0, y + side]).unwrap();
         for _ in 0..36 {
-            g.month_tick();
+            g.week_tick();
         }
         let piped = |near: bool| g.plots.iter().filter(|p| p.building.is_some() && ((p.centre[0] - x) < 8.0) == near && (p.centre[0] - x > 20.0 || near)).map(|p| p.st.water).fold(0.0, f32::max);
         assert!(piped(true) > 0.3, "near the works: {}", piped(true));
@@ -896,7 +899,7 @@ mod tests {
         };
         g.flood_now(false, &mut rand);
         let fw = g.floodwater().unwrap();
-        assert_eq!((fw.level, fw.reach, fw.months), (FLOOD_H, FLOOD_REACH, 2));
+        assert_eq!((fw.level, fw.reach, fw.weeks), (FLOOD_H, FLOOD_REACH, FLOOD_WEEKS));
         // It reaches out from the river, past where any plot is.
         let rv = g.map.water.rivers[0].clone();
         let (p0, p1) = (rv.line[50], rv.line[60]);
@@ -910,12 +913,18 @@ mod tests {
         g.build_levee(sub(add(p0, mul(n, lv)), mul(norm(sub(p1, p0)), 2.0)), add(add(p0, mul(n, lv)), mul(norm(sub(p1, p0)), 2.0))).unwrap();
         assert!(!g.flood_reaches(&fw, near));
         // It lies through April and May, gone in June, with the plots'.
-        g.month = 12 * 5 + 4;
-        g.floods(&mut || 0.99);
-        assert_eq!(g.floodwater().map(|f| f.months), Some(1));
-        g.month += 1;
+        // (Risen in April's first week, as floods do.)
+        g.date_set(1890, 3);
+        for _ in 1..FLOOD_WEEKS {
+            g.week += 1;
+            g.floods(&mut || 0.99);
+        }
+        assert_eq!(g.floodwater().map(|f| f.weeks), Some(1));
+        assert_eq!(g.month_of_year(), 4, "still lying in the last week of May");
+        g.week += 1;
         g.floods(&mut || 0.99);
         assert_eq!(g.floodwater(), None);
+        assert_eq!(g.month_of_year(), 5);
         assert!(g.plots.iter().all(|p| p.st.flooded == 0));
     }
 
@@ -925,6 +934,6 @@ mod tests {
         assert!(!g.plots.is_empty());
         let k = (0..g.plots.len()).min_by(|&a, &b| g.map.height(g.plots[a].centre).total_cmp(&g.map.height(g.plots[b].centre))).unwrap();
         g.plots[k].st.flooded = 1;
-        assert_eq!(g.floodwater().map(|f| (f.level, f.months)), Some((if g.map.height(g.plots[k].centre) >= FLOOD_H { FLOOD_H + 0.25 } else { FLOOD_H }, 1)));
+        assert_eq!(g.floodwater().map(|f| (f.level, f.weeks)), Some((if g.map.height(g.plots[k].centre) >= FLOOD_H { FLOOD_H + 0.25 } else { FLOOD_H }, 1)));
     }
 }

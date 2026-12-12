@@ -111,7 +111,7 @@ pub fn draw_of(zone: Zone) -> f32 {
     }
 }
 
-/// The month's grid, kept with the save (for the reports and the plant's
+/// The week's grid, kept with the save (for the reports and the plant's
 /// panel): what was drawn, what the plants could make, what they did
 /// make, each plant's output (by service index), the money, and the last
 /// year brownouts were reported.
@@ -246,7 +246,7 @@ impl Game {
     }
 
     /// Which buildings each plant reaches, the grids they make, and how
-    /// well each building is powered; the month's sales and costs.
+    /// well each building is powered; the week's sales and costs.
     pub(crate) fn compute_power(&mut self, spots: &[Option<Spot>], site_spots: &[Option<Spot>]) {
         for p in self.plots.iter_mut() {
             p.st.power = 0.0;
@@ -343,7 +343,7 @@ impl Game {
         self.power = book;
     }
 
-    /// Work out the grid now, without a month passing (for a picture, or
+    /// Work out the grid now, without a week passing (for a picture, or
     /// a test).
     pub fn refresh_power(&mut self) {
         let reach = self.reachable();
@@ -362,12 +362,12 @@ impl Game {
             .collect()
     }
 
-    /// Monthly news: power coming, mattering, new kinds of plant, lines
+    /// Weekly news: power coming, mattering, new kinds of plant, lines
     /// going underground, brownouts.
-    pub(crate) fn power_month(&mut self) {
+    pub(crate) fn power_week(&mut self) {
         let y = self.year();
         let have = self.services.iter().any(|s| s.kind == Service::Power);
-        if self.month % 12 == 0 {
+        if self.new_year() {
             if y == POWER_YEAR {
                 self.say("1895: Electric power. A coal-fired power station (E) lights the buildings its lines reach and pays its way in rates. Within a few years a house without electric light will seem old-fashioned.");
             }
@@ -420,7 +420,7 @@ impl Game {
         if all > 0.0 { on / all } else { 0.0 }
     }
 
-    /// What the town makes or loses on its power a month.
+    /// What the town makes or loses on its power a week.
     pub fn power_net(&self) -> f64 {
         self.power.sales - self.power.costs
     }
@@ -442,8 +442,8 @@ impl Game {
                 Err(_) => t += &format!("; the electric company's (it keeps the rates): buying it out costs ${:.0}", (s.cost() * BUYOUT_SHARE * crate::net::price_index(self.year())).round()),
             }
         } else {
-            let net = POWER_RATE * out as f64 - kind.fixed - kind.fuel * out as f64;
-            t += &format!("; ${net:+.0} a month");
+            let net = crate::calendar::weekly(POWER_RATE * out as f64 - kind.fixed - kind.fuel * out as f64);
+            t += &format!("; ${net:+.0} a week");
         }
         if !s.private && s.staffing() < SHORT_STAFFED {
             t += &format!("\n{}", short_of_staff(s));
@@ -466,7 +466,7 @@ mod tests {
     fn street(year: i32) -> (Game, P) {
         let mut g = Game::open(9);
         g.money = 1e7;
-        g.month = ((year - 1885) * 12) as u32;
+        g.year_set(year);
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
         for p in g.plots.iter_mut() {
@@ -535,7 +535,7 @@ mod tests {
     fn a_hydro_plant_goes_on_a_street_along_a_river() {
         let mut g = Game::open(1);
         g.money = 1e7;
-        g.month = (1912 - 1885) * 12;
+        g.year_set(1912);
         let (at, e0, e1) = river_street(&mut g).expect("a riverbank street");
         eprintln!("hydro at {:?} on the street {:?}..{:?} (valley)", sub(at, [crate::OX, crate::OY]), sub(e0, [crate::OX, crate::OY]), sub(e1, [crate::OX, crate::OY]));
         let money = g.money;
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(g.plant_kinds(), vec![COAL]);
         // Before 1895 there's nothing to build.
         let mut early = g.clone();
-        early.month = 0;
+        early.week = 0;
         assert!(early.service_locked(Service::Power).is_some());
         let before = g.money;
         let cost = plant(&mut g, COAL, [x + 1.5, y + 1.0]).unwrap();
@@ -573,7 +573,7 @@ mod tests {
         assert!(g.power.sales > 0.0 && g.power.costs > g.power.sales, "a coal plant for a few houses loses money");
         // By 1940 the lines carry the length of the street, and the
         // houses draw more than one coal plant makes: they brown out.
-        g.month = (1940 - 1885) * 12;
+        g.year_set(1940);
         for b in g.plots.iter_mut().filter_map(|p| p.building.as_mut()) {
             b.occ = 40;
         }
@@ -581,7 +581,7 @@ mod tests {
         let lit: Vec<f32> = g.plots.iter().filter(|p| p.building.is_some()).map(|p| p.st.power).collect();
         assert!(lit.iter().all(|&v| v > 0.0 && v < 0.99), "{lit:?}");
         assert!(g.power.load > g.power.capacity);
-        g.power_month();
+        g.power_week();
         assert!(g.log.last().unwrap().starts_with("Brownouts"));
         // A second plant joins the grid: the two share the load.
         plant(&mut g, COAL, [x + 20.0, y + 1.0]).unwrap();
@@ -596,15 +596,15 @@ mod tests {
     fn going_without_power_matters_from_1900_and_to_mills_later() {
         let (mut g, _) = street(1899);
         assert_eq!(g.power_matters(Zone::Res), 0.0);
-        let at = |y: f32| ((y - 1885.0) * 12.0).round() as u32;
-        g.month = at(POWER_MATTERS + POWER_RAMP / 2.0);
+        let at = crate::calendar::week_at;
+        g.week = at(POWER_MATTERS + POWER_RAMP / 2.0);
         assert!((g.power_matters(Zone::Res) - 0.5).abs() < 0.01);
         assert_eq!(g.power_matters(Zone::Farm), 0.0);
-        g.month = at(POWER_MATTERS + MILLS_LATER - 1.0);
+        g.week = at(POWER_MATTERS + MILLS_LATER - 1.0);
         assert_eq!(g.power_matters(Zone::Ind), 0.0);
-        g.month = at(POWER_MATTERS + MILLS_LATER + POWER_RAMP / 2.0);
+        g.week = at(POWER_MATTERS + MILLS_LATER + POWER_RAMP / 2.0);
         assert!((g.power_matters(Zone::Ind) - 0.5).abs() < 0.01);
-        g.month = (1930 - 1885) * 12;
+        g.year_set(1930);
         assert_eq!(g.power_matters(Zone::Com), 1.0);
         // A save from before power came gets its years to catch up.
         g.town.power_from = 1930.0;
@@ -616,7 +616,7 @@ mod tests {
         let (mut g, [x, y]) = street(1955);
         assert_eq!(g.plant_kinds(), vec![COAL, HYDRO, OIL]);
         assert_eq!(g.plant_now(), OIL);
-        g.month = (2005 - 1885) * 12;
+        g.year_set(2005);
         assert_eq!(g.plant_now(), WIND);
         let err = plant(&mut g, HYDRO, [x + 1.5, y + 1.0]).unwrap_err();
         assert!(err.contains("river"), "{err}");
@@ -642,8 +642,8 @@ mod tests {
         g.money = 0.0; // the company pays
         assert!(g.offer_site(OfferKind::PowerFranchise).is_some_and(|s| s.0.is_some()));
         g.offers.made = OfferKind::ALL.iter().copied().filter(|&k| k != OfferKind::PowerFranchise).collect();
-        g.month = (1896 - 1885) * 12 + 3;
-        g.offers_month();
+        g.date_set(1896, 3);
+        g.offers_week();
         assert_eq!(g.offers.open.as_ref().map(|o| o.kind), Some(OfferKind::PowerFranchise));
         g.accept_offer();
         let s = g.services.last().unwrap();
@@ -674,8 +674,8 @@ mod tests {
         assert_eq!(g.power.out[k], 0.0);
         assert!(g.plant_info(k).contains("Short of staff"), "{}", g.plant_info(k));
         let n = g.log.len();
-        g.power_month();
-        g.power_month();
+        g.power_week();
+        g.power_week();
         assert_eq!(g.log.len(), n + 1);
         assert!(g.log[n].contains("Short of staff"), "{}", g.log[n]);
         // Staffed, it's quiet.

@@ -38,7 +38,7 @@ pub struct Upgrade {
     pub refused: Option<String>,
 }
 
-/// Who lives within a commute of a workplace, as the month's commute
+/// Who lives within a commute of a workplace, as the week's commute
 /// would find them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reach {
@@ -64,8 +64,8 @@ fn lines_of(text: &str) -> Vec<String> {
         .filter(|l| !l.is_empty())
         .map(|l| {
             // "$+40 a month", "$-14 a month": in words.
-            if let Some(n) = l.strip_prefix("$+").or(l.strip_prefix("$-")).and_then(|r| r.strip_suffix(" a month")) {
-                return format!("{} ${n} a month", if l.starts_with("$+") { "Makes" } else { "Loses" });
+            if let Some(n) = l.strip_prefix("$+").or(l.strip_prefix("$-")).and_then(|r| r.strip_suffix(" a week")) {
+                return format!("{} ${n} a week", if l.starts_with("$+") { "Makes" } else { "Loses" });
             }
             sentence(l)
         })
@@ -133,7 +133,7 @@ impl Game {
         let mut out = Inspect { title: "Engine shed".into(), outline: shed.outline().to_vec(), ..Default::default() };
         out.lines.push("A train runs in to the end of the line and the doors close behind it".into());
         out.lines.push("Inside, its engine is turned and put on the other end of the train; the doors open and it comes out engine first".into());
-        out.lines.push(format!("Built {}; upkeep ${:.0} a month (railway)", shed.built, crate::loops::SHED_UPKEEP));
+        out.lines.push(format!("Built {}; upkeep ${:.0} a week (railway)", shed.built, crate::calendar::weekly(crate::loops::SHED_UPKEEP)));
         out
     }
 
@@ -179,9 +179,9 @@ impl Game {
         if !motor {
             out.lines.push(format!("No motor traffic yet (cars and lorries come from {}): people walk to work or ride the streetcar, and goods go by rail", crate::era::SHIFT_YEAR));
         } else if g.vol < 0.5 {
-            out.lines.push(format!("Hardly any traffic: no one drives to work this way and no lorry comes through (it carries {cap:.0} car trips a month before it slows)"));
+            out.lines.push(format!("Hardly any traffic: no one drives to work this way and no lorry comes through (it carries {cap:.0} car trips a week before it slows)"));
         } else {
-            let mut l = format!("{:.0} car trips a month", g.vol);
+            let mut l = format!("{:.0} car trips a week", g.vol);
             if g.trucks >= 0.5 {
                 l += &format!(" ({:.0} of them lorries)", g.trucks);
             }
@@ -220,11 +220,11 @@ impl Game {
             out.lines.push(format!("Speed: {speed:.0}% of its full speed, for {}", join_and(&why)));
         }
         if g.tram && g.bus {
-            out.lines.push(format!("A streetcar and bus line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A streetcar and bus line: {:.0} rides along it a week{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         } else if g.tram {
-            out.lines.push(format!("A streetcar line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A streetcar line: {:.0} rides along it a week{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         } else if g.bus {
-            out.lines.push(format!("A bus line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A bus line: {:.0} rides along it a week{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         }
         if g.way != Way::Expressway && !raised {
             out.lines.push(sentence(&format!("{} surface{}", crate::modern::SURFACE_NAMES[surf], if g.sewer { ", a sewer under it" } else { "" })));
@@ -235,7 +235,7 @@ impl Game {
             out.lines.push(format!("Wear {:.0}% (repairs in the budget keep it up)", g.wear * 100.0));
         }
         if !g.county {
-            out.lines.push(format!("${:.1} a month to keep up this stretch", self.seg_upkeep(net, s)));
+            out.lines.push(format!("${:.1} a week to keep up this stretch", crate::calendar::weekly(self.seg_upkeep(net, s))));
         } else {
             let steps: Vec<String> = crate::county::WIDEST.iter().map(|(y, w)| format!("{} {} from {y}", if w.name().starts_with('A') { "an" } else { "a" }, w.name().to_lowercase())).collect();
             out.lines.push(format!("The county keeps it up: it paves it as the eras come, and widens it when it's busy ({})", steps.join(", ")));
@@ -285,12 +285,12 @@ impl Game {
         }
     }
 
-    /// What service k costs the town a month to keep up (at the services
-    /// budget), as the month's books have it.
+    /// What service k costs the town a week to keep up (at the services
+    /// budget), as the week's books have it.
     pub fn site_upkeep(&self, k: usize) -> f64 {
         let s = &self.services[k];
         let f = if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) };
-        s.kind.upkeep() * f * self.town.service_budget as f64
+        crate::calendar::weekly(s.kind.upkeep() * f * self.town.service_budget as f64)
     }
 
     /// Who lives within a commute of a workplace whose front is at
@@ -383,7 +383,7 @@ impl Game {
             )
         };
         if r.jobless >= 0.5 {
-            let mut t = format!("{:.0} people out of work live within a commute of it: people look for work at the start of each month, and they may start here then.", r.jobless);
+            let mut t = format!("{:.0} people out of work live within a commute of it: people look for work at the start of each week, and they may start here then.", r.jobless);
             if r.jobless < short as f32 {
                 t += &format!(" The rest of the {:.0} within a commute of it {taken}: {how}.", r.workers - r.jobless);
             }
@@ -392,7 +392,7 @@ impl Game {
         format!("The {:.0} people who live within a commute of it all {taken}: {how}.", r.workers)
     }
 
-    /// What a shop or mill (plot k) has to offer this month, as the
+    /// What a shop or mill (plot k) has to offer this week, as the
     /// month's commute counts it.
     pub(crate) fn offer_of(&self, k: usize) -> Option<crate::sim::Offer> {
         let p = &self.plots[k];
@@ -409,7 +409,7 @@ impl Game {
         Some(self.offer(k, spot, &t, &near))
     }
 
-    /// A shop's or mill's jobs: how many there are this month, what holds
+    /// A shop's or mill's jobs: how many there are this week, what holds
     /// them back, and why they aren't filled.
     fn work_card(&self, k: usize, out: &mut Inspect) {
         let p = &self.plots[k];
@@ -418,7 +418,7 @@ impl Game {
         // The month's jobs (worked out afresh in a town saved before they
         // were kept).
         let jobs = if p.st.jobs > 0 || b.occ == 0 { p.st.jobs } else { (o.jobs.round() as u16).clamp(b.occ, b.cap) };
-        out.lines.push(format!("{jobs} jobs this month (room for {}), {} of them filled", b.cap, b.occ));
+        out.lines.push(format!("{jobs} jobs this week (room for {}), {} of them filled", b.cap, b.occ));
         if (jobs as f32) < 0.8 * b.cap as f32 {
             let mut why = Vec::new();
             if b.zone() == Zone::Ind {
@@ -502,8 +502,8 @@ impl Game {
         }
         if s.kind != Service::Power && !s.private {
             let up = self.site_upkeep(k);
-            if up > 0.5 && !out.lines.iter().any(|l| l.contains("a month")) {
-                out.lines.push(format!("${up:.0} a month to keep up"));
+            if up > 0.5 && !out.lines.iter().any(|l| l.contains("a week")) {
+                out.lines.push(format!("${up:.0} a week to keep up"));
             }
         }
         if s.wear > 0.1 {
@@ -564,7 +564,7 @@ impl Game {
             let idle = b.occ.saturating_sub(s.employed);
             if idle > 0 {
                 out.problems.push(format!(
-                    "{idle} out of work: no open job within a commute ({:.0} minutes), or newly moved in (people look for work at the start of each month)",
+                    "{idle} out of work: no open job within a commute ({:.0} minutes), or newly moved in (people look for work at the start of each week)",
                     COMMUTE_BUDGET
                 ));
             }
@@ -574,13 +574,13 @@ impl Game {
         }
         if b.kind == crate::plots::BKind::Farmstead {
             let crop = format!("{:?}", self.crop(k)).to_lowercase();
-            out.lines.push(format!("A {crop} plot: feeds {:.0} people a month (soil {:.2})", self.farm_output(k), self.soil(p.centre)));
+            out.lines.push(format!("A {crop} plot: feeds {:.0} people a week (soil {:.2})", self.farm_output(k), self.soil(p.centre)));
             if s.crop_lost {
                 out.problems.push("The flood ruined this year's crop".into());
             }
         }
         match self.level_blocker(k) {
-            None if b.level < 3 => out.lines.push(format!("Improving: {}/{} months to the next level", b.streak, crate::sim::LEVEL_MONTHS[(b.level - 1) as usize])),
+            None if b.level < 3 => out.lines.push(format!("Improving: {}/{} weeks to the next level", b.streak, crate::sim::LEVEL_WEEKS[(b.level - 1) as usize])),
             Some("needs more residents" | "needs more workers") => {
                 let who = if res { "people living" } else { "people working" };
                 out.problems.push(format!("Next level: needs more {who} here (it's {:.0}% full)", b.occupancy() * 100.0));
@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn lines_part_on_semicolons_and_start_with_capitals() {
-        assert_eq!(lines_of("a: b; c d\ne; $-14 a month\nShort of staff: x; y"), vec!["A: b", "C d", "E", "Loses $14 a month"]);
+        assert_eq!(lines_of("a: b; c d\ne; $-14 a week\nShort of staff: x; y"), vec!["A: b", "C d", "E", "Loses $14 a week"]);
     }
 
     #[test]
@@ -687,7 +687,7 @@ mod tests {
         let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();
         g.zone_side(b, Some(Zone::Ind));
         for _ in 0..60 {
-            g.month_tick();
+            g.week_tick();
         }
         // Clicked on the street: its card, outlined along it.
         let mid = [x + 15.0, y];
@@ -699,9 +699,9 @@ mod tests {
         assert_eq!(card.outline.len(), 26);
         let sg = g.net.segs[s];
         assert!(sg.vol > 1.0, "{}", sg.vol);
-        assert!(card.lines[0].starts_with(&format!("{:.0} car trips a month", sg.vol)), "{card:?}");
+        assert!(card.lines[0].starts_with(&format!("{:.0} car trips a week", sg.vol)), "{card:?}");
         assert!(card.lines.iter().any(|l| l.starts_with("Speed: ")), "{card:?}");
-        assert!(card.lines.iter().any(|l| l.contains("a month to keep up")), "{card:?}");
+        assert!(card.lines.iter().any(|l| l.contains("a week to keep up")), "{card:?}");
         // Lorries are counted apart: some of the traffic, never more.
         assert!(g.net.segs.iter().all(|x| x.trucks <= x.vol + 1e-3));
         assert!(g.net.segs.iter().any(|x| x.trucks > 0.1), "no lorries");
@@ -737,7 +737,7 @@ mod tests {
         }
         let mut seen = 0;
         for _ in 0..48 {
-            g.month_tick();
+            g.week_tick();
             for k in 0..g.plots.len() {
                 let Some(b) = g.plots[k].building else { continue };
                 if matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned {
@@ -756,7 +756,7 @@ mod tests {
         let k = (0..g.plots.len()).find(|&k| g.plots[k].building.is_some_and(|b| matches!(b.kind.zone(), Zone::Com | Zone::Ind))).unwrap();
         let card = g.inspect_plot(k);
         println!("{card:#?}");
-        assert!(card.lines.iter().any(|l| l.contains("jobs this month")), "{card:?}");
+        assert!(card.lines.iter().any(|l| l.contains("jobs this week")), "{card:?}");
     }
 
     #[test]
@@ -774,11 +774,11 @@ mod tests {
             }
         }
         for _ in 0..24 {
-            g.month_tick();
+            g.week_tick();
         }
         let side = if g.service_at([x + 56.0, y + 1.5]).is_none() && g.plot_at([x + 56.0, y + 1.5]).is_some() { 1.5 } else { -1.5 };
         g.build_service(Service::Power, [x + 56.0, y + side]).unwrap();
-        g.month_tick();
+        g.week_tick();
         let k = g.services.iter().position(|s| s.kind == Service::Power).unwrap();
         let card = g.inspect(g.services[k].centre()).unwrap();
         println!("{card:#?}");

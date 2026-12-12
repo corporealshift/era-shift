@@ -18,7 +18,7 @@ impl EraCity {
         if let Some(spec) = arg("--ways") {
             map.money = map.money.max(1e6);
             if let Some(y) = arg("--year").and_then(|y| y.parse::<i32>().ok()) {
-                map.month = ((y - era_world::game::START_YEAR).max(0) * 12) as u32;
+                map.year_set(y);
             }
             for part in spec.split(';') {
                 let Some((w, rest)) = part.split_once(':') else { continue };
@@ -82,8 +82,8 @@ impl EraCity {
         // --parking "x,z;x,z": parking lots on the plots at each point
         // (shots may lay them before the motor age).
         if let Some(spec) = arg("--parking") {
-            let y = map.month;
-            map.month = map.month.max(((era_world::era::SHIFT_YEAR - era_world::game::START_YEAR) * 12) as u32);
+            let y = map.week;
+            map.week = map.week.max((era_world::era::SHIFT_YEAR - era_world::game::START_YEAR) as u32 * era_world::calendar::WEEKS);
             let mut laid = 0;
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -94,7 +94,7 @@ impl EraCity {
                     laid += 1;
                 }
             }
-            map.month = y;
+            map.week = y;
             godot_print!("[free] laid {laid} parking lots");
         }
         // --condition "x,z,r,cond[,value]": every building within r of
@@ -147,8 +147,8 @@ impl EraCity {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 3 {
                     let kind = n[0] as u8;
-                    let (y, money) = (map.month, map.money);
-                    map.month = map.month.max(((era_world::power::PLANTS[kind as usize].year - 1885) * 12) as u32);
+                    let (y, money) = (map.week, map.money);
+                    map.week = map.week.max((era_world::power::PLANTS[kind as usize].year - 1885) as u32 * era_world::calendar::WEEKS);
                     map.money = 1e9;
                     // The nearest spot it can go to the point given.
                     let c = [n[1] + OX as f32, n[2] + OY as f32];
@@ -165,7 +165,7 @@ impl EraCity {
                         Some((_, Err(why))) => godot_print!("[free] plant {part}: {why}"),
                         None => godot_print!("[free] plant {part}: nowhere near"),
                     }
-                    (map.month, map.money) = (y, money);
+                    (map.week, map.money) = (y, money);
                 }
             }
             godot_print!("[free] laid {laid} power plants");
@@ -224,8 +224,8 @@ impl EraCity {
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
                     // (Shots may place what the date hasn't unlocked yet.)
-                    let (y, fire, college) = (map.month, map.town.fire_unlocked, map.town.college_unlocked);
-                    map.month = map.month.max(15 * 12);
+                    let (y, fire, college) = (map.week, map.town.fire_unlocked, map.town.college_unlocked);
+                    map.week = map.week.max(15 * era_world::calendar::WEEKS);
                     map.town.fire_unlocked = true;
                     map.town.college_unlocked = true;
                     let at = [n[0] + OX as f32, n[1] + OY as f32];
@@ -234,7 +234,7 @@ impl EraCity {
                         map.year_set(map.year().max(era_world::civic::HISTORIC_YEAR));
                         let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| era_world::geom::dist(map.plots[k].centre, at) <= 4.5).collect();
                         let n = ks.into_iter().filter(|&k| map.paint_historic(k, true).is_ok()).count();
-                        (map.month, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
+                        (map.week, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
                         godot_print!("[free] historic district at {at:?}: {n} plots");
                         continue;
                     }
@@ -246,13 +246,13 @@ impl EraCity {
                             r = map.build_service(kind, at);
                         }
                     }
-                    (map.month, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
+                    (map.week, map.town.fire_unlocked, map.town.college_unlocked) = (y, fire, college);
                     godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
                 }
             }
             // What the date does to them (a sanatorium after 1950 is the
             // hospital; the fair and the drive-in are gone in their years).
-            map.civic_month();
+            map.civic_week();
         }
         if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
             // --keep-up Y: from year Y, pave every street with the best
@@ -296,7 +296,7 @@ impl EraCity {
                 });
                 if let Some(ky) = keep_up
                     && map.year() >= ky
-                    && map.month % 12 == 0
+                    && map.new_year()
                 {
                     let want = era_world::modern::surface_in(map.year());
                     let fix: Vec<era_world::geom::P> = (0..map.net.segs.len())
@@ -310,7 +310,7 @@ impl EraCity {
                         let _ = map.modernise(k);
                     }
                 }
-                self.free_last_month = Some(map.month_tick());
+                self.free_last_month = Some(map.week_tick());
             }
             let (h, j) = map.census();
             let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
@@ -360,7 +360,7 @@ impl EraCity {
                 s.staff = s.staff_needed();
             }
             map.refresh_power();
-            map.air_month();
+            map.air_week();
         }
         if let Some(path) = arg("--save-free") {
             match std::fs::write(&path, map.encode()) {
@@ -373,7 +373,7 @@ impl EraCity {
             map.year_set(y);
         }
         if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
-            map.month = map.month / 12 * 12 + m.clamp(1, 12) - 1;
+            map.date_set(map.year(), m.clamp(1, 12) - 1);
         }
         godot_print!("[free] seed {}: {:?}; rail at z {:.1}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary, map.map.rail[0][1] - OY as f32, map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
         map

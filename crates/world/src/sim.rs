@@ -17,7 +17,7 @@ pub const BASE_TAX_PCT: f32 = 10.0;
 pub const MIN_TAX_PCT: f32 = 5.0;
 pub const MAX_TAX_PCT: f32 = 16.0;
 /// Desirability lost per point of tax over the base. It was twice this,
-/// and each point also sent 0.25% of a town's people away a month, so a
+/// and each point also sent 0.25% of a town's people away a week, so a
 /// small rise emptied homes (Kyle: "if I raise taxes the population
 /// tanks"); now a high tax works through fewer newcomers and homes a
 /// little less wanted.
@@ -25,9 +25,26 @@ const TAX_DESIRABILITY: f32 = 0.015;
 const TAX_ARRIVALS_PER_PT: f32 = 0.05;
 const TAX_FELT_RATE: f32 = 0.15;
 const APPEAL_NORM: f32 = 0.55;
-/// Rounds of newcomers and building a month (the tile game's steps).
-const STEPS_PER_MONTH: u32 = 3;
-pub(crate) const LEVEL_MONTHS: [u32; 2] = [8, 14];
+/// Newcomers come for work: a town where many are already out of work
+/// draws fewer (Kyle: "people should'nt want to move in if there are
+/// already a bunch of unemployed people in the town"). With up to
+/// JOBLESS_CALM of its people out of work they come as ever; at
+/// JOBLESS_NONE none come for the town alone (open jobs still draw them).
+/// A hamlet's few out of work count against JOBLESS_TOWN people, so a new
+/// town still fills before its mills are built.
+const JOBLESS_CALM: f32 = 0.10;
+const JOBLESS_NONE: f32 = 0.35;
+const JOBLESS_TOWN: f32 = 200.0;
+
+/// The share of the usual newcomers who come, with `jobless` of the town
+/// out of work.
+fn jobless_draw(jobless: f32) -> f32 {
+    (1.0 - (jobless - JOBLESS_CALM) / (JOBLESS_NONE - JOBLESS_CALM)).clamp(0.0, 1.0)
+}
+
+/// Rounds of newcomers and building a week (the tile game's steps).
+const STEPS_PER_WEEK: u32 = 3;
+pub(crate) const LEVEL_WEEKS: [u32; 2] = [8, 14];
 use crate::hazards::SCHOOL_YEAR;
 const POLICE_CAPACITY: f32 = 1000.0;
 const SCHOOL_CAPACITY: f32 = 300.0;
@@ -46,7 +63,7 @@ pub const SUBURB_YEAR: i32 = 1888;
 pub const SUBURB_CAP: u16 = 8;
 pub const SUBURB_FROM_DEPOT: f32 = 10.0;
 pub const SUBURB_TAX: f64 = 1.35;
-/// Infill: chance a month a qualifying home is replaced, the most a
+/// Infill: chance a week a qualifying home is replaced, the most a
 /// month, and the months a home stands first.
 const INFILL_P: f32 = 0.06;
 const INFILL_MAX: u32 = 4;
@@ -92,7 +109,7 @@ pub struct Town {
     pub fires_total: u32,
     #[serde(default)]
     pub burned_total: u32,
-    /// What the repair crews cost last month.
+    /// What the repair crews cost last week.
     #[serde(default)]
     pub repairs: f64,
     /// A benefactor has endowed a college (it can be built), and the
@@ -116,7 +133,7 @@ impl Default for Town {
     }
 }
 
-/// What last month came to.
+/// What last week came to.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub pop: u32,
@@ -158,7 +175,7 @@ struct Work {
     parking: bool,
 }
 
-/// What the town's trade this month is set by, for `Game::offer`: the
+/// What the town's trade this week is set by, for `Game::offer`: the
 /// live depots and ports, the segments joined by road to the way in, the
 /// times, and how much freight goes by lorry.
 pub(crate) struct Trade<'a> {
@@ -169,7 +186,7 @@ pub(crate) struct Trade<'a> {
     pub ts: f32,
 }
 
-/// What a shop's or mill's jobs this month come from (`Game::offer`).
+/// What a shop's or mill's jobs this week come from (`Game::offer`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Offer {
     pub jobs: f32,
@@ -418,14 +435,14 @@ impl Game {
         self.town.tax_pct = (self.town.tax_pct + d).clamp(MIN_TAX_PCT, MAX_TAX_PCT);
     }
 
-    /// One month passes.
-    pub fn month_tick(&mut self) -> Stats {
+    /// One week passes.
+    pub fn week_tick(&mut self) -> Stats {
         // A town in its creditors' hands, or emptied, is finished.
         if self.credit.collapsed.is_some() {
             return self.town.stats.clone();
         }
-        self.month += 1;
-        let mut rng = Rng(self.map.seed ^ (self.month as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
+        self.week += 1;
+        let mut rng = Rng(self.map.seed ^ (self.week as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut st = Stats::default();
         let reach = self.reachable();
         // Where everything meets the roads.
@@ -459,7 +476,7 @@ impl Game {
         self.densify(&mut || rng.next());
         self.renewal(&mut || rng.next());
         self.adaptive_reuse();
-        self.farm_month();
+        self.farm_week();
         self.farm_crisis(&mut || rng.next());
         self.fires(&mut st, &mut || rng.next());
         st.epidemics = self.epidemics(&mut || rng.next());
@@ -467,15 +484,15 @@ impl Game {
         self.floods(&mut || rng.next());
         st.floods = self.utilities.floods_total - floods;
         self.bridges_age(&mut || rng.next());
-        self.water_month();
-        self.power_month();
-        self.air_month();
-        self.modern_month();
-        self.county_month();
-        self.roads_in_month();
-        self.civic_month();
-        self.town.repairs = self.wear_month();
-        for _ in 1..STEPS_PER_MONTH {
+        self.water_week();
+        self.power_week();
+        self.air_week();
+        self.modern_week();
+        self.county_week();
+        self.roads_in_week();
+        self.civic_week();
+        self.town.repairs = self.wear_week();
+        for _ in 1..STEPS_PER_WEEK {
             self.arrivals(&mut st, &mut rng);
             self.growth(&mut st, &mut rng);
         }
@@ -483,14 +500,14 @@ impl Game {
         self.finish(&mut st);
         self.town.stats = st.clone();
         self.college_progress();
-        self.finance_month();
-        self.record_month();
+        self.finance_week();
+        self.record_week();
         self.check_milestones();
-        self.offers_month();
+        self.offers_week();
         st
     }
 
-    /// Places to work and how many they can employ this month, as the
+    /// Places to work and how many they can employ this week, as the
     /// tile game: mills as their goods can be shipped (rail from a depot
     /// within reach, lorries out by road once trucks come), shops as they
     /// have customers near.
@@ -533,7 +550,7 @@ impl Game {
         works
     }
 
-    /// The jobs a shop or mill (plot k, on `spot`) has this month, and
+    /// The jobs a shop or mill (plot k, on `spot`) has this week, and
     /// what sets them: for a mill how its goods get away, for a shop its
     /// customers near it (within 8, `near`) against the shops they share.
     pub(crate) fn offer(&self, k: usize, spot: Spot, t: &Trade, near: &[(usize, f32)]) -> Offer {
@@ -1279,9 +1296,10 @@ impl Game {
             }
         }
         let appeal = if homes > 0.0 { (desir / homes / APPEAL_NORM).clamp(0.3, 1.5) } else { 1.0 } * self.civic_appeal();
-        let scaled = pop * era::town_growth_rate(yf) * appeal * econ / (12.0 * (STEPS_PER_MONTH - 1) as f32);
+        let scaled = pop * era::town_growth_rate(yf) * appeal * econ / (12.0 * (STEPS_PER_WEEK - 1) as f32);
         let draw = (1.0 - (self.town.tax_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT).clamp(0.5, 1.25);
-        let mut n = rng.round((base + scaled + pull) * draw);
+        let work = jobless_draw(unemployed.max(0.0) / pop.max(JOBLESS_TOWN));
+        let mut n = rng.round(((base + scaled) * work + pull) * draw);
         st.arrivals += n;
         for (j, _) in vac {
             if n == 0 {
@@ -1405,7 +1423,7 @@ impl Game {
             if b.abandoned {
                 continue;
             }
-            b.age_months += 1;
+            b.age_weeks += 1;
             let mut dc = -0.0012 + 0.0016 * b.occupancy() * (0.4 + desir) - 0.003 * crime; // vandalism
             if era2 && !b.loft && matches!(b.kind, BKind::Cottage | BKind::Rowhouse | BKind::Tenement | BKind::Shop | BKind::Mill) {
                 dc -= 0.0006;
@@ -1413,7 +1431,7 @@ impl Game {
             if b.rooming {
                 dc -= 0.0005;
             }
-            if b.occ == 0 && b.age_months > 6 {
+            if b.occ == 0 && b.age_weeks > 6 {
                 dc -= 0.006;
             }
             if kept && dc < 0.0 {
@@ -1510,7 +1528,7 @@ impl Game {
                 continue;
             }
             b.streak += 1;
-            if b.streak >= LEVEL_MONTHS[(b.level - 1) as usize] {
+            if b.streak >= LEVEL_WEEKS[(b.level - 1) as usize] {
                 b.level += 1;
                 b.streak = 0;
                 b.cap = b.level_cap();
@@ -1526,7 +1544,7 @@ impl Game {
     fn ready_to_merge(&self, k: usize) -> Option<BKind> {
         let p = &self.plots[k];
         let b = p.building?;
-        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && !b.loft && b.wide == 1 && !b.abandoned && b.age_months >= MERGE_AGE && b.condition >= 0.6 && p.st.linked && !self.kept_as_built(k);
+        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && !b.loft && b.wide == 1 && !b.abandoned && b.age_weeks >= MERGE_AGE && b.condition >= 0.6 && p.st.linked && !self.kept_as_built(k);
         if !sound {
             return None;
         }
@@ -1662,7 +1680,7 @@ impl Game {
         // Streetcar track and bus lines, wherever they run.
         let tram_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         let bus_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.bus).map(|(s, _)| length(&self.net.bez(s)) as f64 * BUS_UPKEEP).sum::<f64>();
-        let transit_scale = if self.offers.transit_revival_until.is_some_and(|m| self.month < m) { 0.5 } else { 1.0 };
+        let transit_scale = if self.offers.transit_revival_until.is_some_and(|m| self.week < m) { 0.5 } else { 1.0 };
         l.tramways = (tram_cost + bus_cost) * transit_scale;
         l.services += self
             .services
@@ -1674,6 +1692,7 @@ impl Game {
         l.services += self.plots.iter().filter(|p| crate::civic::kept(p)).count() as f64 * crate::civic::HISTORIC_GRANT * self.town.service_budget as f64;
         let green: f32 = self.plots.iter().filter(|p| p.green).map(|p| p.area()).sum();
         l.services += green as f64 * crate::plots::GREEN_UPKEEP * crate::modern::TECH_UPKEEP[self.tech_for(Service::Park).min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64;
+        let l = l.weekly();
         let (income, out) = (l.income(), l.expenses());
         self.money += income - out;
         st.income = income;
@@ -1731,7 +1750,7 @@ impl Game {
                     l += ", abandoned";
                 }
                 match self.level_blocker(k) {
-                    None if b.level < 3 => l += &format!("\nImproving: {}/{} months", b.streak, LEVEL_MONTHS[(b.level - 1) as usize]),
+                    None if b.level < 3 => l += &format!("\nImproving: {}/{} weeks", b.streak, LEVEL_WEEKS[(b.level - 1) as usize]),
                     Some(why) if why != "top level" => l += &format!("\nNext level: {why}"),
                     _ => {}
                 }
@@ -1751,7 +1770,7 @@ impl Game {
         };
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead) {
             let crop = format!("{:?}", self.crop(k)).to_lowercase();
-            out += &format!("\nA {crop} plot: feeds {:.0} people a month (soil {:.2}){}", self.farm_output(k), self.soil(p.centre), if s.crop_lost { "; the flood ruined this year's crop" } else { "" });
+            out += &format!("\nA {crop} plot: feeds {:.0} people a week (soil {:.2}){}", self.farm_output(k), self.soil(p.centre), if s.crop_lost { "; the flood ruined this year's crop" } else { "" });
         }
         if p.zone.is_some() || p.building.is_some() {
             out += &format!(
@@ -1818,6 +1837,17 @@ mod tests {
     }
 
     #[test]
+    fn newcomers_stay_away_from_a_town_out_of_work() {
+        // As ever up to a tenth out of work, fewer past it, none for the
+        // town alone once a third and more are.
+        assert_eq!(jobless_draw(0.0), 1.0);
+        assert_eq!(jobless_draw(JOBLESS_CALM), 1.0);
+        assert!((jobless_draw(0.2) - 0.6).abs() < 1e-4);
+        assert_eq!(jobless_draw(JOBLESS_NONE), 0.0);
+        assert_eq!(jobless_draw(0.5), 0.0);
+    }
+
+    #[test]
     fn the_towns_services_hire_before_nearer_work() {
         // Two houses of ten at the start of a street; an opera house (it
         // hires as other work does) beside them and a police station
@@ -1847,7 +1877,7 @@ mod tests {
         g.build_service(Service::Police, far).unwrap();
         let (kn, kf) = (g.service_at(near).unwrap(), g.service_at(far).unwrap());
         g.services[kn].kind = Service::OperaHouse;
-        g.month_tick();
+        g.week_tick();
         assert_eq!((g.services[kf].staff, g.services[kn].staff), (8, 12), "police, opera house");
         // The police station's card says so.
         let card = g.inspect_site(kf);
@@ -1876,7 +1906,7 @@ mod tests {
         let start = g.money;
         let mut last = Stats::default();
         for _ in 0..12 * 10 {
-            last = g.month_tick();
+            last = g.week_tick();
         }
         assert!(last.pop > 60, "{last:?}");
         // (The mills across the street need a depot since step 2: the work
@@ -1916,7 +1946,7 @@ mod tests {
         g.zone_side(b, Some(Zone::Ind));
         let mut last = Stats::default();
         for _ in 0..60 {
-            last = g.month_tick();
+            last = g.week_tick();
         }
         assert!(last.car_trips > 0, "{last:?}");
         assert!(g.net.segs.iter().any(|s| s.vol > 1.0));
@@ -1946,7 +1976,7 @@ mod tests {
             }
             let mut last = Stats::default();
             for _ in 0..60 {
-                last = g.month_tick();
+                last = g.week_tick();
             }
             (last, g.net.segs.iter().map(|s| s.riders).fold(0.0, f32::max))
         };
@@ -2122,7 +2152,7 @@ mod tests {
         assert!(!g.plots[k].green && g.plots[k].bare());
         // They cost upkeep, as the services' budget allows.
         let before = g.history.ledger.services;
-        g.month_tick();
+        g.week_tick();
         assert!(g.history.ledger.services > before, "{} vs {before}", g.history.ledger.services);
     }
 
@@ -2138,7 +2168,7 @@ mod tests {
             let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();
             g.zone_side(b, Some(Zone::Com));
             for _ in 0..12 * 6 {
-                g.month_tick();
+                g.week_tick();
             }
             g.town.stats.pop
         };
@@ -2245,12 +2275,12 @@ mod tests {
 
     #[test]
     fn a_college_is_earned_by_a_large_orderly_town_and_lifts_the_streets_around_it() {
-        use crate::services::{COLLEGE_MONTHS, COLLEGE_RADIUS};
+        use crate::services::{COLLEGE_WEEKS, COLLEGE_RADIUS};
         let (mut g, [x, y]) = town(9);
         assert!(g.service_locked(Service::College).is_some(), "a college must be earned");
         assert!(g.build_service(Service::College, [x + 8.0, y + 1.6]).is_err());
         (g.town.stats.pop, g.town.stats.crime) = (600, 0.02);
-        for _ in 0..COLLEGE_MONTHS - 1 {
+        for _ in 0..COLLEGE_WEEKS - 1 {
             g.college_progress();
         }
         assert!(!g.town.college_unlocked);
@@ -2258,7 +2288,7 @@ mod tests {
         g.college_progress();
         assert_eq!(g.town.college_streak, 0, "a bad month starts the count again");
         g.town.stats.crime = 0.02;
-        for _ in 0..COLLEGE_MONTHS {
+        for _ in 0..COLLEGE_WEEKS {
             g.college_progress();
         }
         assert!(g.town.college_unlocked && g.service_locked(Service::College).is_none());
@@ -2402,7 +2432,7 @@ impl Game {
             if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || b.kind.big() {
                 continue;
             }
-            if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
+            if b.age_weeks < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
                 continue;
             }
             let wide = b.wide > 1;
@@ -2462,7 +2492,7 @@ mod density_tests {
             p.zone = Some(Zone::Res);
             let mut b = Building::new(BKind::Cottage, 0);
             b.occ = b.cap;
-            b.age_months = 60;
+            b.age_weeks = 60;
             p.building = Some(b);
             p.st.land_value = 0.7;
             p.st.desir = 0.6;
@@ -2639,7 +2669,7 @@ impl Game {
             let mut convert: Option<(usize, P)> = None;
             for (k, p) in self.plots.iter().enumerate() {
                 let Some(b) = p.building else { continue };
-                if matches!(b.kind, BKind::Mill | BKind::Factory) && !b.loft && !b.ruin && b.fire == 0 && (b.occ == 0 || b.abandoned) && (b.style == 0 || b.age_months >= 480) && p.st.linked && p.st.desir >= 0.52 {
+                if matches!(b.kind, BKind::Mill | BKind::Factory) && !b.loft && !b.ruin && b.fire == 0 && (b.occ == 0 || b.abandoned) && (b.style == 0 || b.age_weeks >= 480) && p.st.linked && p.st.desir >= 0.52 {
                     convert = Some((k, p.centre));
                     break;
                 }
@@ -2667,7 +2697,7 @@ impl Game {
             if !matches!(b.kind, BKind::Detached | BKind::Cottage) || b.suburb || b.loft || b.abandoned || b.ruin || b.fire > 0 {
                 continue;
             }
-            if !b.rooming && desir < 0.25 && b.occ > 0 && b.age_months >= 120 {
+            if !b.rooming && desir < 0.25 && b.occ > 0 && b.age_weeks >= 120 {
                 b.rooming = true;
                 b.cap = b.level_cap();
             } else if b.rooming && desir >= 0.45 && b.condition >= 0.65 {

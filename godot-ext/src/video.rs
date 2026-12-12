@@ -64,7 +64,7 @@ enum Act {
     /// Choose a service and click it in.
     Service(Service, P),
     Zone(Zone, Vec<usize>),
-    /// Let the years go by until this month, playing as they pass.
+    /// Let the years go by until this week, playing as they pass.
     Grow(u32),
     Quit,
 }
@@ -189,8 +189,8 @@ impl EraCity {
         let _ = zoned;
         // Room to grow: the next street every fifteen months or so, if it
         // can be paid for.
-        if g.month >= 60 && g.month >= vd.last_street + 15 && g.money > 3000.0 {
-            vd.last_street = g.month;
+        if g.week >= 60 && g.week >= vd.last_street + 15 && g.money > 3000.0 {
+            vd.last_street = g.week;
             while let Some(s) = STREETS.get(vd.next_street) {
                 vd.next_street += 1;
                 let (a, b) = (v([s[0], s[1]]), v([s[2], s[3]]));
@@ -229,7 +229,7 @@ impl EraCity {
             v = self.video.take().unwrap();
         }
         // The camera: over the town, circling slowly once time runs.
-        let growing = self.free.as_ref().is_some_and(|g| g.month > 0);
+        let growing = self.free.as_ref().is_some_and(|g| g.week > 0);
         let centre = [34.0 + OX, 37.0 + OY];
         let y = self.free.as_ref().map(|g| era_art::freeworld::surface_y(&g.map, centre[0], centre[1])).unwrap_or(0.0);
         self.target = Vector3::new(centre[0], y, centre[1]);
@@ -343,12 +343,12 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 if t % 108 == 0 {
                     let l = &g.history.ledger;
-                    godot_print!("[play-video] {}: {} people, {} jobs, ${:.0} (in {:.0} out {:.0}), {} segs, {} services, {} zoned, {} built", era_world::finance::month_name(g.month), g.population(), g.town.stats.jobs, g.money, l.income(), l.expenses(), g.net.segs.len(), g.services.len(), g.plots.iter().filter(|p| p.zone.is_some()).count(), g.plots.iter().filter(|p| p.building.is_some()).count());
+                    godot_print!("[play-video] {}: {} people, {} jobs, ${:.0} (in {:.0} out {:.0}), {} segs, {} services, {} zoned, {} built", era_world::finance::month_name(g.week), g.population(), g.town.stats.jobs, g.money, l.income(), l.expenses(), g.net.segs.len(), g.services.len(), g.plots.iter().filter(|p| p.zone.is_some()).count(), g.plots.iter().filter(|p| p.building.is_some()).count());
                 }
                 // A month every 9 frames (0.3 s at 30 fps), on through
                 // the pauses an offer or a warning brings.
                 self.speed = 5;
-                if g.month >= m || g.credit.collapsed.is_some() {
+                if g.week >= m || g.credit.collapsed.is_some() {
                     self.speed = 0;
                     true
                 } else {
@@ -357,7 +357,7 @@ impl EraCity {
             }
             Act::Quit => {
                 if let Some(g) = self.free.as_ref() {
-                    godot_print!("[play-video] {} at {}: {} people, ${:.0}", era_world::finance::month_name(g.month), f, g.population(), g.money);
+                    godot_print!("[play-video] {} at {}: {} people, ${:.0}", era_world::finance::month_name(g.week), f, g.population(), g.money);
                     // --video-save FILE: the town it ends with, for screenshots.
                     let args: Vec<String> = std::env::args().collect();
                     if let Some(path) = args.iter().position(|a| a == "--video-save").and_then(|i| args.get(i + 1)) {

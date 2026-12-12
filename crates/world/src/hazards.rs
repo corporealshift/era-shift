@@ -1,5 +1,5 @@
 //! Crime and fires on the free world, as in the tile game (services.rs
-//! update_crime, ignition, fires, fire_month, dispatch), with distances
+//! update_crime, ignition, fires, fire_week, dispatch), with distances
 //! between plot centres standing in for tile steps.
 
 use crate::era;
@@ -89,7 +89,7 @@ pub fn winter_fire_factor(month: u32) -> f32 {
 struct FireReport {
     ruined: u32,
     displaced: u32,
-    /// (plot, saved?) for fires that ended this month.
+    /// (plot, saved?) for fires that ended this week.
     ended: Vec<(usize, bool)>,
 }
 
@@ -108,10 +108,10 @@ impl Game {
             Service::TownCentre => Some("Redevelop a dead mall to make a town centre (the Mall tool on it)".into()),
             s if s.is_landmark() => self.landmark_locked(s),
             Service::College if !self.town.college_unlocked => {
-                use crate::services::{COLLEGE_MAX_CRIME, COLLEGE_MONTHS, COLLEGE_POP};
+                use crate::services::{COLLEGE_MAX_CRIME, COLLEGE_WEEKS, COLLEGE_POP};
                 let st = &self.town.stats;
                 Some(format!(
-                    "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_MONTHS} months (now {} residents, {:.0}% crime, {}/{COLLEGE_MONTHS} months)",
+                    "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_WEEKS} weeks (now {} residents, {:.0}% crime, {}/{COLLEGE_WEEKS} weeks)",
                     COLLEGE_MAX_CRIME * 100.0,
                     st.pop,
                     st.crime * 100.0,
@@ -179,7 +179,7 @@ impl Game {
         }
     }
 
-    /// Monthly chance of a fire starting in the building on plot k.
+    /// Weekly chance of a fire starting in the building on plot k.
     fn ignition(&self, k: usize, near4: &[(usize, f32)]) -> f32 {
         let p = &self.plots[k];
         let Some(b) = p.building else { return 0.0 };
@@ -271,7 +271,7 @@ impl Game {
 
     /// One month of every fire in town: the people inside flee, the fire
     /// does its damage and may spread, the crews may put it out.
-    fn fire_month(&mut self, rng: &mut impl FnMut() -> f32) -> FireReport {
+    fn fire_week(&mut self, rng: &mut impl FnMut() -> f32) -> FireReport {
         let mut r = FireReport::default();
         let burning: Vec<usize> = self.burning().collect();
         if burning.is_empty() {
@@ -347,7 +347,7 @@ impl Game {
             }
             p.st.burn = p.st.burn.saturating_sub(1);
         }
-        let report = self.fire_month(rng);
+        let report = self.fire_week(rng);
         st.burned += report.ruined;
         self.town.burned_total += report.ruined;
         for (k, saved) in report.ended {
@@ -359,7 +359,7 @@ impl Game {
             self.town.fire_unlocked = true;
             self.say("After the blaze the council can fund fire stations.");
         }
-        let season = winter_fire_factor(self.month);
+        let season = winter_fire_factor(self.month_of_year());
         let near4 = neighbours(self, 4.0);
         for k in 0..self.plots.len() {
             let p = self.ignition(k, &near4[k]) * season;
@@ -398,7 +398,7 @@ impl Game {
             if self.burning().next().is_none() {
                 break;
             }
-            let r = self.fire_month(&mut rng);
+            let r = self.fire_week(&mut rng);
             lost += r.ruined;
             displaced += r.displaced;
         }

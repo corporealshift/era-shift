@@ -478,7 +478,7 @@ type Ident = (BKind, u8, u8, u8, u8);
 #[derive(Default)]
 pub struct Rise {
     seen: HashMap<(u32, u32), (Ident, f32)>,
-    month: Option<u32>,
+    week: Option<u32>,
     last: f32,
     /// Where buildings finished going up in the last call.
     pub finished: Vec<P>,
@@ -498,8 +498,8 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
     let mut out = Vec::new();
     // Only a month's step on counts as building: a load, an undo or a
     // jump leaves what's there standing.
-    let live = rise.month.is_some_and(|m| g.month == m || g.month == m + 1);
-    rise.month = Some(g.month);
+    let live = rise.week.is_some_and(|m| g.week == m || g.week == m + 1);
+    rise.week = Some(g.week);
     rise.finished.clear();
     let mut seen = HashMap::with_capacity(rise.seen.len());
     let parks = park_layouts(g);
@@ -578,7 +578,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         let born = match rise.seen.get(&key) {
             Some(&(id0, t0)) if id0 == id => t0,
             Some(_) if live && !b.ruin => time,
-            None if live && !b.ruin && b.age_months == 0 => time,
+            None if live && !b.ruin && b.age_weeks == 0 => time,
             _ => -100.0,
         };
         seen.insert(key, (id, born));
@@ -816,7 +816,7 @@ const BARE_IN_SNOW: Rgba = [0.24, 0.27, 0.32, 1.0];
 /// Whether snow lies thick enough (December to March) for bare plots'
 /// outlines to be drawn dark.
 fn snowy(g: &Game) -> bool {
-    crate::snow_cover((g.month % 12) as f32) >= 0.4
+    crate::snow_cover(g.season()) >= 0.4
 }
 
 /// Names a movie palace may have.
@@ -1478,7 +1478,7 @@ fn chimney_smoke(g: &Game, p: &Plot, b: &era_world::plots::Building, m: Model, i
     let y = g.year_f();
     let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
     let works = !b.loft && matches!(b.kind, BKind::Mill | BKind::Factory);
-    let lit = hearths(y, (g.month % 12) as f32);
+    let lit = hearths(y, g.season());
     let (n, rate, size, grey, alpha, rise, drift): (usize, f32, (f32, f32), f32, f32, f32, f32) = if works {
         let (heavy, grey) = works_smoke(y, p.st.power > 0.0, false);
         // The busier, the more of it.
@@ -1659,7 +1659,7 @@ fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
         let q = [c[0] + cs * x + sn * z, c[1] - sn * x + cs * z];
         [q[0], ground_y(&g.map, q[0], q[1]), q[1]]
     };
-    let month = (g.month % 12) as f32 + 0.5;
+    let month = g.season() + 6.0 / era_world::calendar::WEEKS as f32;
     let lost = p.st.crop_lost;
     let crop = g.crop(k);
     match crop {
@@ -1957,8 +1957,7 @@ mod tests {
         let paint = mat::alpha(mat::PAINT);
         let lum = |c: &Rgba| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
         for (month, light) in [(6, true), (0, false)] {
-            g.year_set(1900);
-            g.month += month;
+            g.date_set(1900, month);
             let m = plots(&g, true);
             assert!(!m.colors.is_empty());
             // The outlines, zoned and bare, are painted (and nothing
@@ -1982,8 +1981,8 @@ mod tests {
         let out = buildings(&g, 0.0, Overlay::None, &mut rise);
         assert!((drawn(&out, &g, 0).scale[1] - 1.0).abs() < 0.2);
         assert!(!out.iter().any(|i| i.model == Model::Smoke));
-        // A month on, a new one goes up: low at first, in dust.
-        g.month += 1;
+        // A week on, a new one goes up: low at first, in dust.
+        g.week += 1;
         g.plots[2].building = Some(Building::new(BKind::Cottage, 0));
         let out = buildings(&g, 10.0, Overlay::None, &mut rise);
         assert!(drawn(&out, &g, 2).scale[1] < 0.1);
@@ -1998,7 +1997,7 @@ mod tests {
         buildings(&g, 11.7, Overlay::None, &mut rise);
         assert!(rise.finished.is_empty());
         // A jump in time (a load, an undo) doesn't raise anything.
-        g.month += 12;
+        g.week += 12;
         g.plots[4].building = Some(Building::new(BKind::Cottage, 0));
         if let Some(b) = g.plots[0].building.as_mut() {
             b.level = 2;

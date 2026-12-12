@@ -5,7 +5,7 @@
 //! the ways as they were, the plots and services the build took away or
 //! changed (as they were), where the ones it added stand, the land and
 //! levees if it changed them, the woods it cleared, and what it cost.
-//! `Game::undo` puts them back, refunding the cost, for up to `UNDO_MONTHS`
+//! `Game::undo` puts them back, refunding the cost, for up to `UNDO_WEEKS`
 //! after the build. The town's growth since is left alone: plots and
 //! services the build didn't touch keep what happened to them, and the ways
 //! it didn't touch keep their wear and traffic. Undo isn't saved with the
@@ -19,7 +19,7 @@ use crate::services::Site;
 use std::collections::HashSet;
 
 /// How long after a build it can still be undone.
-pub const UNDO_MONTHS: u32 = 6;
+pub const UNDO_WEEKS: u32 = 6;
 /// How many builds are kept.
 pub const UNDO_DEPTH: usize = 20;
 
@@ -34,14 +34,14 @@ pub struct Mark {
     woods: Vec<f32>,
     height: Vec<f32>,
     money: f64,
-    month: u32,
+    week: u32,
     roads_asked: Vec<crate::county::RoadAsked>,
 }
 
 #[derive(Clone, Debug)]
 pub struct UndoStep {
     pub what: String,
-    pub month: u32,
+    pub week: u32,
     /// What the build cost (less any salvage).
     pub cost: f64,
     net: Option<Net>,
@@ -123,7 +123,7 @@ impl Game {
             woods: self.map.ground.woods.v.clone(),
             height: self.map.ground.height.v.clone(),
             money: self.money,
-            month: self.month,
+            week: self.week,
             roads_asked: self.roads_in.asked.clone(),
         }
     }
@@ -152,18 +152,18 @@ impl Game {
         let roads_asked: Vec<crate::county::RoadAsked> = self.roads_in.asked.iter().filter(|a| !m.roads_asked.contains(a)).copied().collect();
         let nothing = roads_asked.is_empty()
             && net.is_none() && plots_back.is_empty() && plots_added.is_empty() && services_back.is_empty() && services_added.is_empty() && land.is_none() && levees.is_none() && woods.is_empty() && height.is_empty() && cost == 0.0;
-        (!nothing).then(|| UndoStep { what: what.to_string(), month: m.month, cost, net, touched, plots_back, plots_added, services_back, services_added, land, roads_asked, levees, woods, height })
+        (!nothing).then(|| UndoStep { what: what.to_string(), week: m.week, cost, net, touched, plots_back, plots_added, services_back, services_added, land, roads_asked, levees, woods, height })
     }
 
     /// Whether `step` can still be undone.
     pub fn undo_ready(&self, step: &UndoStep) -> bool {
-        self.month <= step.month + UNDO_MONTHS
+        self.week <= step.week + UNDO_WEEKS
     }
 
     /// Take back a build: what it changed as it was, its cost refunded.
     pub fn undo(&mut self, step: UndoStep) -> Result<String, String> {
         if !self.undo_ready(&step) {
-            return Err(format!("Too long ago to undo (builds can be undone for {UNDO_MONTHS} months)"));
+            return Err(format!("Too long ago to undo (builds can be undone for {UNDO_WEEKS} weeks)"));
         }
         if let Some(mut net) = step.net {
             // Ways the build didn't change keep their wear and traffic since.
@@ -303,7 +303,7 @@ mod tests {
         let m = g.undo_mark();
         assert!(g.undo_step(m, "nothing").is_none());
         let step = street(&mut g);
-        g.month += UNDO_MONTHS + 1;
+        g.week += UNDO_WEEKS + 1;
         assert!(!g.undo_ready(&step));
         assert!(g.undo(step).unwrap_err().contains("Too long ago"));
     }
@@ -323,7 +323,7 @@ mod tests {
             g.zone_plot(k, Some(Zone::Com));
         }
         for _ in 0..60 {
-            g.month_tick();
+            g.week_tick();
         }
         let built = |g: &Game| g.plots.iter().filter(|p| p.building.is_some()).count();
         let homes = built(&g);
@@ -335,7 +335,7 @@ mod tests {
         let step = g.undo_step(m, "Street").unwrap();
         assert!(built(&g) < homes, "the street cleared some");
         for _ in 0..3 {
-            g.month_tick();
+            g.week_tick();
         }
         let (worn, k0) = (g.net.segs.iter().map(|s| s.wear).sum::<f32>(), g.money);
         g.undo(step).unwrap();

@@ -10,6 +10,7 @@
 //! BALANCE_SEED picks the valley (default 1); BALANCE_CSV writes the yearly
 //! figures; BALANCE_SAVE writes the town at the end.
 
+use era_world::calendar::WEEKS;
 use era_world::game::Game;
 use era_world::geom::*;
 use era_world::land::{parcel_box, PH, PW};
@@ -352,7 +353,7 @@ fn balance_1885_to_2020() {
         if year > 2020 || g.credit.collapsed.is_some() {
             break;
         }
-        if g.month % 3 == 0 {
+        if g.week % 3 == 0 {
             if no_power && g.offers.open.as_ref().is_some_and(|o| o.kind == era_world::events::OfferKind::PowerFranchise) {
                 g.decline_offer();
             } else if g.offers.open.is_some() {
@@ -617,7 +618,7 @@ fn balance_1885_to_2020() {
             }
             // Another road in as soon as the county allows it, joined to
             // the town's streets once it opens.
-            if g.month.is_multiple_of(12)
+            if g.week.is_multiple_of(12)
                 && g.road_in_locked().is_none()
                 && g.money > 3000.0 + RESERVE
                 && let Some((p, t)) = road_in_spot(&g)
@@ -641,8 +642,8 @@ fn balance_1885_to_2020() {
         }
         // Each January: tax by the year's books, and bring everything up
         // to date if it can be paid for.
-        if g.month % 12 == 0 && g.month > 0 {
-            let year_net: f64 = nets.iter().rev().take(12).sum();
+        if g.new_year() && g.week > 0 {
+            let year_net: f64 = nets.iter().rev().take(WEEKS as usize).sum();
             // Tax up a point only when the books are short and the money's
             // low; back down when it's plentiful.
             if year_net < 0.0 && g.money < 5000.0 && g.town.tax_pct < 12.0 {
@@ -679,7 +680,7 @@ fn balance_1885_to_2020() {
                 jobless: if st.pop > 0 { 1.0 - st.employed as f32 / st.pop.max(1) as f32 } else { 0.0 },
                 vacant: if st.housing > 0 { 1.0 - st.pop as f32 / st.housing as f32 } else { 0.0 },
                 money: g.money,
-                net: nets.iter().rev().take(12).sum::<f64>() / 12.0,
+                net: nets.iter().rev().take(WEEKS as usize).sum::<f64>() / WEEKS as f64,
                 tax: g.town.tax_pct,
                 demand: st.demand,
                 buildings: g.plots.iter().filter(|p| p.building.is_some()).count(),
@@ -720,27 +721,27 @@ fn balance_1885_to_2020() {
             };
             years.push(y);
         }
-        if g.month % 12 == 0 && std::env::var("BALANCE_SAVE_AT").is_ok_and(|ys| ys.split(',').any(|y| y.trim().parse::<i32>() == Ok(g.year()))) {
+        if g.new_year() && std::env::var("BALANCE_SAVE_AT").is_ok_and(|ys| ys.split(',').any(|y| y.trim().parse::<i32>() == Ok(g.year()))) {
             std::fs::write(format!("{}-{}.sav", std::env::var("BALANCE_SAVE").unwrap_or("balance".into()), g.year()), g.encode()).unwrap();
         }
         let before = g.money;
         let (logn, nb) = (g.log.len(), g.plots.iter().filter(|p| p.building.is_some()).count());
-        let st = g.month_tick();
+        let st = g.week_tick();
         pnet += g.power_net();
         nets.push(g.money - before);
         let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
         if trace {
-            println!("  {} m{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.month % 12, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
+            println!("  {} w{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.week % WEEKS, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/mo", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/wk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
     for y in &years {
         println!(
             "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1}  {}",
             y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.events
         );
     }
-    println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.month, t0.elapsed().as_secs_f32(), g.credit.collapsed);
+    println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.week, t0.elapsed().as_secs_f32(), g.credit.collapsed);
     if let Ok(path) = std::env::var("BALANCE_CSV") {
         let mut out = String::from("year,pop,housing,jobs,jobless,vacant,money,net,tax,demand_h,demand_s,demand_m,buildings,plots,streets,land,services,behind,unpaved,worn,bonds,crime,commute,car,events\n");
         for y in &years {

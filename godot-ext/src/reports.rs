@@ -1,5 +1,5 @@
 //! The reports window (F1): the town's report card, its budget over time,
-//! its people and its services. Rebuilt once a month while it is open.
+//! its people and its services. Rebuilt once a week while it is open.
 
 use super::*;
 use era_world::era::era_name_at;
@@ -26,12 +26,12 @@ struct Data {
 
 impl Data {
     fn of(g: &Game) -> Data {
-        let y = (g.month / 12) as usize;
+        let y = (g.week / era_world::calendar::WEEKS) as usize;
         let book = |k: Option<usize>| k.and_then(|k| g.history.books.get(k)).cloned().unwrap_or_default();
         Data {
             card: g.report_card(),
             year: g.year(),
-            months_in: g.month % 12 + 1,
+            months_in: g.month_of_year() + 1,
             last: book(y.checked_sub(1)),
             this: book(Some(y)),
             tax_pct: g.town.tax_pct,
@@ -164,7 +164,7 @@ fn chart(title: &str, lines: &[Line], recs: &[Record], fmt: fn(f32) -> String, w
     let n = recs.len();
     let xof = |k: usize| if n > 1 { (k as f32 / (n - 1) as f32 * (w - 1) as f32) as i64 } else { 0 };
     for (k, r) in recs.iter().enumerate() {
-        if r.month % 120 == 0 {
+        if r.week.is_multiple_of(10 * era_world::calendar::WEEKS) {
             for y in 0..h as i64 {
                 put(&mut px, xof(k), y, [58, 64, 76, 255]);
             }
@@ -194,7 +194,7 @@ fn chart(title: &str, lines: &[Line], recs: &[Record], fmt: fn(f32) -> String, w
     // The years.
     let mut years = HBoxContainer::new_alloc();
     let year = |m: u32| format!("{}", START_YEAR + (m / 12) as i32);
-    let (a, b) = (recs.first().map(|r| r.month).unwrap_or(0), recs.last().map(|r| r.month).unwrap_or(0));
+    let (a, b) = (recs.first().map(|r| r.week).unwrap_or(0), recs.last().map(|r| r.week).unwrap_or(0));
     let mut spacer = Control::new_alloc();
     spacer.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
     years.add_child(&label(&year(a), 11));
@@ -315,20 +315,20 @@ impl EraCity {
         }
     }
 
-    /// Each frame: rebuild the pages when a month has passed or the range changed.
+    /// Each frame: rebuild the pages when a week has passed or the range changed.
     pub(crate) fn update_reports(&mut self) {
         if !self.reports_open() {
             return;
         }
         let all = self.report_range.get(1).is_some_and(|b| b.is_pressed());
         let Some(g) = self.free.as_ref() else { return };
-        let key = (g.month, all, g.history.records.len());
+        let key = (g.week, all, g.history.records.len());
         if self.report_key == Some(key) {
             return;
         }
         self.report_key = Some(key);
         let data = Data::of(g);
-        let title = format!("Town reports: {}, {}", era_world::finance::month_name(g.month), era_name_at(g.month));
+        let title = format!("Town reports: {}, {}", era_world::finance::month_name(g.week), era_name_at(g.week));
         let records = &g.history.records;
         let recs: &[Record] = &records[if all { 0 } else { records.len().saturating_sub(120) }..];
         let tl = timeline(g);
@@ -398,13 +398,13 @@ fn timeline(g: &Game) -> Vec<Gd<Control>> {
     grid.add_theme_constant_override("v_separation", 14);
     let mut prev: Option<u32> = None;
     for s in tl {
-        let year = (START_YEAR + (s.month / 12) as i32).to_string();
-        grid.add_child(&decade_card(&s.rgb, SNAP_PX, &year, era_name_at(s.month), s.pop, prev.map(|p| s.pop as i64 - p as i64)));
+        let year = (START_YEAR + (s.week / era_world::calendar::WEEKS) as i32).to_string();
+        grid.add_child(&decade_card(&s.rgb, SNAP_PX, &year, era_name_at(s.week), s.pop, prev.map(|p| s.pop as i64 - p as i64)));
         prev = Some(s.pop);
     }
     let pop = g.town.stats.pop;
-    let now = format!("Now ({})", era_world::finance::month_name(g.month));
-    grid.add_child(&decade_card(&g.valley_pixels(SNAP_PX), SNAP_PX, &now, era_name_at(g.month), pop, prev.map(|p| pop as i64 - p as i64)));
+    let now = format!("Now ({})", era_world::finance::month_name(g.week));
+    grid.add_child(&decade_card(&g.valley_pixels(SNAP_PX), SNAP_PX, &now, era_name_at(g.week), pop, prev.map(|p| pop as i64 - p as i64)));
     out.push(grid.upcast());
     if !g.history.milestones.is_empty() {
         out.push(heading("Milestones reached").upcast());
@@ -453,7 +453,7 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
 
 fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
-    out.push(chart("Each month", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
+    out.push(chart("Each week (one a month shown)", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
     out.push(chart("The town's money", &[line("in hand", GREEN, recs, |r| r.money), line("bonds owed", RED, recs, |r| r.debt)], recs, money, W_FULL, 120));
     // The books: last year in full, this year so far.
     let (this, last) = (&w.this, &w.last);

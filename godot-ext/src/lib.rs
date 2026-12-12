@@ -1109,7 +1109,7 @@ impl INode3D for EraCity {
         }
         // --inspect x,z: the Info tool's card open on what stands there.
         if let Some(at) = point("--inspect") {
-            self.free_inspect = Some(inspect_ui::InspectCard { at, month: u32::MAX, net: 0, card: Default::default() });
+            self.free_inspect = Some(inspect_ui::InspectCard { at, week: u32::MAX, net: 0, card: Default::default() });
         }
         // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B, E).
         // `--speed N`: start the clock (screenshots of a town at work).
@@ -1544,7 +1544,7 @@ impl EraCity {
 
     #[func]
     pub fn date(&self) -> GString {
-        GString::from(self.free.as_ref().map(|g| era_world::finance::month_name(g.month)).unwrap_or_default().as_str())
+        GString::from(self.free.as_ref().map(|g| era_world::finance::month_name(g.week)).unwrap_or_default().as_str())
     }
 }
 
@@ -1552,7 +1552,7 @@ impl EraCity {
     /// Play `g`: forget what was drawn for the last town.
     pub(crate) fn start_with(&mut self, mut g: Game) {
         if g.town_id == 0 {
-            g.town_id = saves_ui::fresh_town_id(g.map.seed ^ g.month as u64);
+            g.town_id = saves_ui::fresh_town_id(g.map.seed ^ g.week as u64);
         }
         self.slot = None;
         self.saved_month = None;
@@ -1670,7 +1670,7 @@ impl EraCity {
             height: ((self.dist - 8.0) / 50.0).clamp(0.0, 1.0),
             paused: self.speed == 0,
             night: self.lamps_on,
-            winter: era_art::snow_cover((g.month % 12) as f32 + self.month_frac()),
+            winter: era_art::snow_cover(g.season() + self.season_frac()),
             hour: self.tod,
             year,
             rain: weather.rain,
@@ -1978,7 +1978,7 @@ impl EraCity {
         if !self.settings.weather || self.free.is_none() {
             return era_art::Weather::default();
         }
-        let month = self.free.as_ref().map(|g| (g.month % 12) as f32).unwrap_or(6.0) + self.month_frac();
+        let month = self.free.as_ref().map(|g| g.season()).unwrap_or(6.0) + self.season_frac();
         era_art::weather(month, self.clock + self.weather_seed)
     }
 
@@ -2311,7 +2311,7 @@ impl EraCity {
     /// Redraw the minimap: the town when it changes, the view outline always.
     fn update_minimap(&mut self) {
         let Some(g) = self.free.as_ref() else { return };
-        let key = (g.month, g.plots.len() + 1000 * g.net.segs.len() + 100_000 * g.land.bought as usize + 7 * g.services.len());
+        let key = (g.week, g.plots.len() + 1000 * g.net.segs.len() + 100_000 * g.land.bought as usize + 7 * g.services.len());
         if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
             self.minimap_key = Some(key);
             self.minimap_base = g.map_pixels(MINIMAP_PX).chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect();
@@ -2636,11 +2636,13 @@ impl EraCity {
     // ------------------------------------------------------------ sim
 
     /// How far through the calendar month play is (0..1), for the seasons.
-    fn month_frac(&self) -> f32 {
-        (self.acc / 3.0).clamp(0.0, 0.999)
+    /// How far through this week the clock is, as a share of a week (the
+    /// seasons ease from one week to the next).
+    fn season_frac(&self) -> f32 {
+        (self.acc / 3.0).clamp(0.0, 0.999) * 12.0 / era_world::calendar::WEEKS as f32
     }
 
-    /// Time passes: a month every 4.5 s at 1x (1.5 s at 3x). A new era
+    /// Time passes: a week every 4.5 s at 1x (1.5 s at 3x). A new era
     /// brings its card, an offer or a money warning pauses, a fire rings
     /// the bell.
     fn step(&mut self, dt: f32) {
@@ -2669,7 +2671,7 @@ impl EraCity {
         let Some(g) = self.free.as_mut() else { return };
         let era_before = ui_era(g.year());
         let ms_before = g.history.milestones.len();
-        self.free_last_month = Some(g.month_tick());
+        self.free_last_month = Some(g.week_tick());
         let (era_now, milestone) = {
             let g = self.free.as_ref().unwrap();
             (ui_era(g.year()), g.history.milestones.get(ms_before).copied())
@@ -2704,7 +2706,7 @@ impl EraCity {
         if alarm > self.alarm_before && self.shot.is_none() {
             self.synth.play(sound::Sfx::Offer);
             self.set_speed(0);
-            let msg = if alarm == 2 { "Overdrawn: the bank charges 1% a month. Paused. Raise taxes (F7), cut services (F3) or sell bonds (F10)." } else { "The creditors are at the door: see the News. Paused." };
+            let msg = if alarm == 2 { "Overdrawn: the bank charges interest every week. Paused. Raise taxes (F7), cut services (F3) or sell bonds (F10)." } else { "The creditors are at the door: see the News. Paused." };
             self.show_toast(msg);
         }
         self.alarm_before = alarm;
@@ -2727,7 +2729,7 @@ impl EraCity {
             return;
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let name = format!("{}-{stamp}.png", self.free.as_ref().map(|g| era_world::finance::month_name(g.month)).unwrap_or_default().replace(' ', "-"));
+        let name = format!("{}-{stamp}.png", self.free.as_ref().map(|g| era_world::finance::month_name(g.week)).unwrap_or_default().replace(' ', "-"));
         if let Some(r) = self.ui_root.as_mut() {
             r.set_visible(false);
         }
@@ -2928,7 +2930,7 @@ impl EraCity {
 
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
-        let month = self.free.as_ref().map(|g| (g.month % 12) as f32).unwrap_or(6.0) + self.month_frac();
+        let month = self.free.as_ref().map(|g| g.season()).unwrap_or(6.0) + self.season_frac();
         let snow = era_art::snow_cover(month);
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("snow", &snow.to_variant());
@@ -3123,7 +3125,7 @@ impl EraCity {
             self.free_plots_key = Some(pk);
         }
         // The overlay's layer, redrawn monthly and when it changes.
-        let ok = (self.free_overlay, self.free.as_ref().unwrap().month, pk);
+        let ok = (self.free_overlay, self.free.as_ref().unwrap().week, pk);
         if self.free_overlay_key != Some(ok) {
             self.free_overlay_key = Some(ok);
             let mesh = to_array_mesh(&era_art::freeoverlay::mesh(self.free.as_ref().unwrap(), self.free_overlay));
@@ -3183,7 +3185,7 @@ impl EraCity {
         }
         // The map of night light: when the lamps change, and every six
         // months as buildings fill, empty and get power.
-        if self.free_glow_key != Some((pk, game.month / 6)) {
+        if self.free_glow_key != Some((pk, game.week / 6)) {
             let (nx, ny, data) = era_art::lamplight::glow(game, &self.free_poles);
             if let (Some(m), Some(img)) = (self.material.as_mut(), godot::classes::Image::create_from_data(nx as i32, ny as i32, false, godot::classes::image::Format::RG8, &PackedByteArray::from(data.as_slice())))
                 && let Some(t) = godot::classes::ImageTexture::create_from_image(&img)
@@ -3191,7 +3193,7 @@ impl EraCity {
                 m.set_shader_parameter("glow", &t.to_variant());
                 m.set_shader_parameter("glow_step", &era_art::lamplight::GLOW_STEP.to_variant());
             }
-            self.free_glow_key = Some((pk, game.month / 6));
+            self.free_glow_key = Some((pk, game.week / 6));
         }
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
@@ -3916,7 +3918,7 @@ impl EraCity {
                         match self.free.as_mut().map(|g| g.dig_sewer(p)) {
                             Some(Ok(saved)) => {
                                 self.synth.play(sound::Sfx::Bulldoze);
-                                self.show_toast(&format!("Sewer dug up: ${saved:.0} a month less upkeep"));
+                                self.show_toast(&format!("Sewer dug up: ${:.0} a week less upkeep", era_world::calendar::weekly(saved)));
                             }
                             Some(Err(why)) => {
                                 self.synth.play(sound::Sfx::Denied);
@@ -4157,7 +4159,7 @@ impl EraCity {
         let tool = sentence(tool.strip_prefix("the ").unwrap_or(&tool));
         let info = format!(
             "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%   Abandoned {abandoned}\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nServices ${:.0}/mo   Peak pop {}\nLand: {} squares bought{behind}\nTool: {tool}{}",
-            sentence(era_world::era::era_name_at(g.month)),
+            sentence(era_world::era::era_name_at(g.week)),
             st.walk_trips as f32 / trips * 100.0,
             st.transit_trips as f32 / trips * 100.0,
             st.car_trips as f32 / trips * 100.0,
@@ -4224,11 +4226,11 @@ impl EraCity {
                 } else if self.free_line == Some(free_ui::FreeAct::RoadIn) {
                     let what = match g.plan_road_in(p) {
                         Ok(pl) => format!(
-                            "a lane in from the map's edge{}, ${:.0} (the town's quarter of ${:.0}), open in {} months",
+                            "a lane in from the map's edge{}, ${:.0} (the town's quarter of ${:.0}), open in {} weeks",
                             if pl.bridge > 0.0 { " with a bridge" } else { "" },
                             pl.share,
                             pl.cost,
-                            pl.months
+                            pl.weeks
                         ),
                         Err(why) => why,
                     };
@@ -4249,7 +4251,7 @@ impl EraCity {
                 } else if self.free_line == Some(free_ui::FreeAct::Widen) {
                     let what = match g.plan_widen(p) {
                         Ok(w) => {
-                            let mut t = format!("{} to {}, ${:.0}, ${:.0} a month more", w.from.name(), w.to.name().to_lowercase(), w.cost, w.upkeep);
+                            let mut t = format!("{} to {}, ${:.0}, ${:.0} a week more", w.from.name(), w.to.name().to_lowercase(), w.cost, era_world::calendar::weekly(w.upkeep));
                             if let Some(l) = w.loss.text() {
                                 t += &format!("\n{l}");
                             }
@@ -4269,7 +4271,7 @@ impl EraCity {
                     let what = match g.plan_bus(p) {
                         Ok((s, lay, cost)) => {
                             let r = g.net.segs[s].riders;
-                            if lay { format!("start bus route here, ${cost:.0}") } else { format!("{r:.0} ride here a month; end bus route, ${cost:.0}") }
+                            if lay { format!("start bus route here, ${cost:.0}") } else { format!("{r:.0} ride here a week; end bus route, ${cost:.0}") }
                         }
                         Err(why) => why,
                     };
@@ -4277,12 +4279,12 @@ impl EraCity {
                 } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
                     let what = if g.sewer_at(p).is_some() {
                         match g.plan_dig_sewer(p) {
-                            Ok((_, saved)) => format!("click to dig up the sewer here (${saved:.0} a month less upkeep)"),
+                            Ok((_, saved)) => format!("click to dig up the sewer here (${:.0} a week less upkeep)", era_world::calendar::weekly(saved)),
                             Err(why) => why,
                         }
                     } else {
                         match g.plan_sewer(p) {
-                            Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a month", era_world::utilities::SEWER_UPKEEP),
+                            Ok((_, cost)) => format!("${cost:.0}, ${:.2} a unit a week", era_world::calendar::weekly(era_world::utilities::SEWER_UPKEEP)),
                             Err(why) => why,
                         }
                     };
@@ -4301,7 +4303,7 @@ impl EraCity {
                     let what = match pl.problem {
                         Some(why) => why,
                         None => {
-                            let mut x = format!("${:.0}, ${:.0} a month: a train stops short of it, and its engine runs round", pl.cost, g.plan_upkeep(&pl.net, &pl.segs));
+                            let mut x = format!("${:.0}, ${:.0} a week: a train stops short of it, and its engine runs round", pl.cost, g.plan_upkeep(&pl.net, &pl.segs));
                             if let Some(l) = pl.loss.text() {
                                 x += &format!("\n{l}");
                             }
@@ -4313,12 +4315,12 @@ impl EraCity {
                     let pl = g.plan_shed(p);
                     let what = match pl.problem {
                         Some(why) => why,
-                        None => format!("${:.0}, ${:.0} a month: a train runs in, is turned while the doors are shut, and comes out engine first", pl.cost, era_world::loops::SHED_UPKEEP),
+                        None => format!("${:.0}, ${:.0} a week: a train runs in, is turned while the doors are shut, and comes out engine first", pl.cost, era_world::calendar::weekly(era_world::loops::SHED_UPKEEP)),
                     };
                     format!("Engine shed (Shift+E): {what}")
                 } else if self.free_parking {
                     let what = match g.plot_at(p).ok_or("Parking lots go on plots".to_string()).and_then(|k| g.plan_parking(k)) {
-                        Ok(cost) => format!("${cost:.0}, ${:.1} a month; serves workplaces within {:.0} units", era_world::plots::PARKING_UPKEEP, era_world::plots::PARKING_REACH),
+                        Ok(cost) => format!("${cost:.0}, ${:.1} a week; serves workplaces within {:.0} units", era_world::calendar::weekly(era_world::plots::PARKING_UPKEEP), era_world::plots::PARKING_REACH),
                         Err(why) => why,
                     };
                     format!("Parking lot (P): {what}")
@@ -4326,7 +4328,7 @@ impl EraCity {
                     let what = match g.plan_tram(p) {
                         Ok((s, lay, cost)) => {
                             let r = g.net.segs[s].riders;
-                            if lay { format!("lay track here, ${cost:.0}") } else { format!("{r:.0} ride here a month; take the track up, ${cost:.0}") }
+                            if lay { format!("lay track here, ${cost:.0}") } else { format!("{r:.0} ride here a week; take the track up, ${cost:.0}") }
                         }
                         Err(why) => why,
                     };
@@ -4338,8 +4340,8 @@ impl EraCity {
                             let on = !pk.historic;
                             let age = match pk.building {
                                 Some(b) if b.ruin => "a ruin".to_string(),
-                                Some(b) if b.age_months >= era_world::civic::HISTORIC_AGE => format!("built {} years ago: it would be kept", b.age_months / 12),
-                                Some(b) => format!("built {} years ago: kept once it's {}", b.age_months / 12, era_world::civic::HISTORIC_AGE / 12),
+                                Some(b) if b.age_weeks >= era_world::civic::HISTORIC_AGE => format!("built {} years ago: it would be kept", b.age_weeks / era_world::calendar::WEEKS),
+                                Some(b) => format!("built {} years ago: kept once it's {}", b.age_weeks / era_world::calendar::WEEKS, era_world::civic::HISTORIC_AGE / era_world::calendar::WEEKS),
                                 None => "nothing built".to_string(),
                             };
                             match g.plan_historic(k, on) {
@@ -4350,13 +4352,13 @@ impl EraCity {
                         }
                         None => "Historic districts are painted over plots".into(),
                     };
-                    format!("Historic district: {what}; {} old buildings kept, ${:.0} a month in grants", g.historic_kept(), g.historic_kept() as f64 * era_world::civic::HISTORIC_GRANT)
+                    format!("Historic district: {what}; {} old buildings kept, ${:.0} a week in grants", g.historic_kept(), era_world::calendar::weekly(g.historic_kept() as f64 * era_world::civic::HISTORIC_GRANT))
                 } else if self.free_service == Some(era_world::services::Service::Park) && g.service_at(p).is_none() {
                     let what = match g.plot_at(p).ok_or("Parks go on plots".to_string()).and_then(|k| g.plan_green(k).map(|c| (k, c))) {
                         Ok((k, cost)) => {
                             let a = g.plots[k].area() as f64;
-                            let up = a * era_world::plots::GREEN_UPKEEP * era_world::modern::TECH_UPKEEP[g.tech_for(era_world::services::Service::Park).min(era_world::modern::TOP_TECH) as usize];
-                            format!("${cost:.0}, ${up:.1} a month; lifts the plots within {:.0} units, and further with parks beside it. Drag to paint, shift-click a whole side", era_world::plots::green_reach(a as f32))
+                            let up = era_world::calendar::weekly(a * era_world::plots::GREEN_UPKEEP * era_world::modern::TECH_UPKEEP[g.tech_for(era_world::services::Service::Park).min(era_world::modern::TOP_TECH) as usize]);
+                            format!("${cost:.0}, ${up:.1} a week; lifts the plots within {:.0} units, and further with parks beside it. Drag to paint, shift-click a whole side", era_world::plots::green_reach(a as f32))
                         }
                         Err(why) => why,
                     };
@@ -4374,7 +4376,7 @@ impl EraCity {
                         None => match era_world::services::place_as(g, era_world::services::Service::Power, kind, p) {
                             Ok((_, cost)) => {
                                 let smoke = if pk.smoke > 0.3 { "; smoky" } else if pk.smoke > 0.0 { "; a little smoke" } else { "" };
-                                format!("${cost:.0}; makes {:.0} units (the town draws {:.0} now); ${:.0} a month and fuel, paid back in power sold{smoke}", pk.capacity, g.power.load, pk.fixed)
+                                format!("${cost:.0}; makes {:.0} units (the town draws {:.0} now); ${:.0} a week and fuel, paid back in power sold{smoke}", pk.capacity, g.power.load, era_world::calendar::weekly(pk.fixed))
                             }
                             Err(why) => why,
                         },
@@ -4383,7 +4385,7 @@ impl EraCity {
                     format!("{} (E{more}): {what}", pk.name)
                 } else if let Some(kind) = self.free_service {
                     let what = match era_world::services::place(g, kind, p) {
-                        Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),
+                        Ok((_, cost)) => format!("${cost:.0}, ${:.0} a week", era_world::calendar::weekly(kind.upkeep())),
                         Err(why) => why,
                     };
                     format!("{} (B for the next): {what}", kind.name())
@@ -4396,7 +4398,7 @@ impl EraCity {
                         Some((pl, net, segs)) => match pl.problem {
                             Some(why) => format!(": {why}"),
                             None => {
-                                let mut x = format!(": {:.1} long, ${:.0}, ${:.0} a month", pl.length, pl.cost, g.plan_upkeep(&net, &segs));
+                                let mut x = format!(": {:.1} long, ${:.0}, ${:.0} a week", pl.length, pl.cost, g.plan_upkeep(&net, &segs));
                                 // The plots it would make (shown on the map).
                                 match self.free_road_plots.plots.len() {
                                     0 => {}
@@ -4571,12 +4573,12 @@ fn sentence(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// The side panel's budget: last month's books by line, the debt, and
+/// The side panel's budget: last week's books by line, the debt, and
 /// where the town stands with its creditors.
 fn budget_text(g: &Game) -> String {
     use era_world::records::dollars;
     let l = &g.history.ledger;
-    let mut s = format!("{} in, {} out a month (trend {:+.0})\n", dollars(l.income()), dollars(l.expenses()), g.trend());
+    let mut s = format!("{} in, {} out a week (trend {:+.0})\n", dollars(l.income()), dollars(l.expenses()), g.trend());
     for (name, v) in l.lines() {
         s += &format!("  {name}: {}\n", dollars(v));
     }
@@ -4585,9 +4587,9 @@ fn budget_text(g: &Game) -> String {
     if g.credit.receivership {
         s += &format!("\nIN RECEIVERSHIP: the creditors hold the books until the town owes less than {}; owing {} ends it.", dollars(-g.insolvent_at()), dollars(-g.ruin_at()));
     } else if let Some(m) = g.notice_left() {
-        s += &format!("\nCREDITORS' NOTICE: {m} months to get above {}", dollars(g.insolvent_at()));
+        s += &format!("\nCREDITORS' NOTICE: {m} weeks to get above {}", dollars(g.insolvent_at()));
     } else if g.money < 0.0 {
-        s += &format!("\nOverdrawn: 1% a month interest; notice at {}", dollars(g.insolvent_at()));
+        s += &format!("\nOverdrawn: {:.1}% a week interest; notice at {}", era_world::calendar::weekly(era_world::finance::OVERDRAFT_RATE) * 100.0, dollars(g.insolvent_at()));
     }
     s
 }

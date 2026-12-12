@@ -70,7 +70,7 @@ pub struct PadFront {
 
 /// The first year movie palaces are built.
 pub const MOVIE_YEAR: i32 = 1915;
-/// Newcomers a month-step a grand station brings while the railway is the
+/// Newcomers a week-step a grand station brings while the railway is the
 /// way to travel (the town's base is 3).
 pub const STATION_ARRIVALS: f32 = 1.2;
 /// How much more a water tower with the town's name on it makes the town
@@ -117,7 +117,7 @@ pub const LIGHTHOUSE_APPEAL: f32 = 0.02;
 /// Painting a plot in costs HISTORIC_COST (1885 dollars); taking it out
 /// is free.
 pub const HISTORIC_YEAR: i32 = 1966;
-pub const HISTORIC_AGE: u32 = 50 * 12;
+pub const HISTORIC_AGE: u32 = 50 * crate::calendar::WEEKS;
 pub const HISTORIC_VALUE: f32 = 0.05;
 pub const HISTORIC_APPEAL: f32 = 0.02;
 pub const HISTORIC_FULL: usize = 20;
@@ -286,7 +286,7 @@ impl Game {
         v
     }
 
-    /// How strongly landmark s draws this month: its draw, or for a
+    /// How strongly landmark s draws this week: its draw, or for a
     /// stadium, how much of its crowd the roads bring.
     fn pull_of(&self, s: &crate::services::Site) -> f32 {
         if s.kind == Service::Stadium { s.access } else { self.draw_of(s.kind) }
@@ -294,10 +294,10 @@ impl Game {
 
     /// Whether this is the fair month (August).
     pub fn fair_month(&self) -> bool {
-        self.month % 12 == 7
+        self.month_of_year() == 7
     }
 
-    /// What landmark s takes this month.
+    /// What landmark s takes this week.
     fn takings_of(&self, s: &crate::services::Site) -> f64 {
         let at = match s.kind {
             Service::CountyFair if self.fair_month() => FAIR_GATE,
@@ -306,7 +306,7 @@ impl Game {
         at * self.pull_of(s) as f64 * s.staffing() as f64
     }
 
-    /// What the landmarks take at the door a month.
+    /// What the landmarks take at the door a week.
     pub fn civic_income(&self) -> f64 {
         self.services.iter().filter(|s| s.kind.is_landmark()).map(|s| self.takings_of(s)).sum()
     }
@@ -333,7 +333,7 @@ impl Game {
     /// The landmarks' month: the stadiums' game-day access; the sanatorium
     /// becomes the hospital, and the fair and the drive-in close, in their
     /// years (the land is free again).
-    pub fn civic_month(&mut self) {
+    pub fn civic_week(&mut self) {
         let y = self.year();
         for k in 0..self.services.len() {
             if self.services[k].kind == Service::Stadium {
@@ -369,7 +369,7 @@ impl Game {
         if kind.is_landmark() { upkeep_factor(kind, self.draw_of(kind)) } else { 1.0 }
     }
 
-    /// Newcomers a month-step the grand station brings.
+    /// Newcomers a week-step the grand station brings.
     pub fn civic_arrivals(&self) -> f32 {
         let best = self.services.iter().filter(|s| s.kind == Service::GrandStation).map(|s| s.staffing()).fold(0.0f32, f32::max);
         STATION_ARRIVALS * best * self.draw_of(Service::GrandStation)
@@ -395,7 +395,7 @@ impl Game {
     }
 
     /// What a landmark's panel says: its staff, how it draws, what it
-    /// costs and takes a month, and what it does.
+    /// costs and takes a week, and what it does.
     pub fn landmark_info(&self, k: usize) -> String {
         let s = &self.services[k];
         let d = self.draw_of(s.kind);
@@ -425,19 +425,20 @@ impl Game {
             _ => "",
         };
         let staff = if s.kind.staff() > 0 { format!(", {}/{} staff", s.staff, s.kind.staff()) } else { String::new() };
-        let upkeep = s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64;
-        let take = self.takings_of(s);
+        let w = crate::calendar::weekly;
+        let upkeep = w(s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64);
+        let take = w(self.takings_of(s));
         let from = match s.kind {
             Service::Courthouse => "from the county",
             Service::Sanatorium => "from patients' fees",
             _ => "at the door",
         };
         let money = if s.kind == Service::CountyFair {
-            format!("; ${upkeep:.0} a month to keep, ${:.0} at the gate each August", FAIR_GATE * d as f64 * s.staffing() as f64)
+            format!("; ${upkeep:.0} a week to keep, ${:.0} a week at the gate each August", w(FAIR_GATE * d as f64 * s.staffing() as f64))
         } else if take > 0.0 {
-            format!("; ${upkeep:.0} a month to keep, ${take:.0} {from}")
+            format!("; ${upkeep:.0} a week to keep, ${take:.0} {from}")
         } else {
-            format!("; ${upkeep:.0} a month to keep")
+            format!("; ${upkeep:.0} a week to keep")
         };
         let name = if s.kind == Service::WaterTower { format!("{} water tower", self.town_name()) } else { s.kind.name().to_string() };
         let pull = match s.kind {
@@ -665,7 +666,7 @@ impl Game {
 /// Whether a plot is in a historic district and its building is old
 /// enough to keep.
 pub fn kept(p: &crate::plots::Plot) -> bool {
-    p.historic && p.building.is_some_and(|b| !b.ruin && b.age_months >= HISTORIC_AGE)
+    p.historic && p.building.is_some_and(|b| !b.ruin && b.age_weeks >= HISTORIC_AGE)
 }
 
 /// What the landmarks' menu says about one.
@@ -686,10 +687,11 @@ pub fn blurb(s: Service) -> String {
     };
     if s == Service::HistoricDistrict {
         return format!(
-            "Historic district (${HISTORIC_COST:.0} a plot in 1885 money, ${HISTORIC_GRANT:.2} a month for each old building it keeps): from 1966, paint it over the old streets. On its plots, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Their land is worth more and visitors come, but the old streets get no denser. Drag to paint, shift-click a whole side of a street; start on a painted plot to take plots out"
+            "Historic district (${HISTORIC_COST:.0} a plot in 1885 money, ${:.2} a week for each old building it keeps): from 1966, paint it over the old streets. On its plots, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Their land is worth more and visitors come, but the old streets get no denser. Drag to paint, shift-click a whole side of a street; start on a painted plot to take plots out",
+            crate::calendar::weekly(HISTORIC_GRANT)
         );
     }
-    format!("{} (${:.0} to build in 1885 money, ${:.0} a month): {what}", s.name(), s.cost(), s.upkeep())
+    format!("{} (${:.0} to build in 1885 money, ${:.0} a week): {what}", s.name(), s.cost(), crate::calendar::weekly(s.upkeep()))
 }
 
 /// A made-up town name for a valley's seed.
@@ -767,7 +769,7 @@ mod tests {
         assert!(homes.len() >= 4);
         for &k in &homes {
             let mut b = Building::new(BKind::Rowhouse, 0);
-            b.age_months = 70 * 12;
+            b.age_weeks = 70 * crate::calendar::WEEKS;
             b.condition = 0.4;
             g.plots[k].building = Some(b);
         }
@@ -789,9 +791,9 @@ mod tests {
         assert_ne!(g.renewal_blocker(far), Some(kept));
         g.renewal(&mut || 0.0);
         assert_eq!(g.plots[near].building.unwrap().kind, BKind::Rowhouse);
-        g.plots[near].building.as_mut().unwrap().age_months = 12;
+        g.plots[near].building.as_mut().unwrap().age_weeks = crate::calendar::WEEKS;
         assert!(!g.kept_as_built(near), "a young building isn't historic");
-        g.plots[near].building.as_mut().unwrap().age_months = 70 * 12;
+        g.plots[near].building.as_mut().unwrap().age_weeks = 70 * crate::calendar::WEEKS;
         // Its land is worth more, and the town appeals a little more.
         g.land_value();
         // (Clamped at nothing in this bare test town, so only "more".)
@@ -923,16 +925,17 @@ mod tests {
         staff(&mut g, Service::CountyFair);
         assert!(g.plots.len() < plots);
         // Gate money comes in August, and the town appeals more then.
-        g.month = (1900 - crate::game::START_YEAR) as u32 * 12 + 6;
+        g.date_set(1900, 7);
+        g.week -= 1;
         let (july, calm) = (g.civic_income(), g.civic_appeal());
-        g.month += 1;
+        g.week += 1;
         assert!(g.fair_month() && g.civic_income() > july + 300.0 && g.civic_appeal() > calm + 0.05);
         g.year_set(1955);
-        g.civic_month();
+        g.civic_week();
         assert!(g.services.iter().any(|s| s.kind == Service::CountyFair));
         assert!(g.landmark_locked(Service::CountyFair).is_some());
         g.year_set(FAIR_CLOSES);
-        g.civic_month();
+        g.civic_week();
         assert!(g.services.is_empty() && g.plots.len() == plots, "{} plots, {plots} before", g.plots.len());
         assert!(g.log.last().unwrap().contains("free to build on"));
         // The drive-in, in its years, on the same land.
@@ -943,7 +946,7 @@ mod tests {
         g.year_set(1981);
         assert!(g.landmark_locked(Service::DriveIn).is_some());
         g.year_set(DRIVE_IN_CLOSES);
-        g.civic_month();
+        g.civic_week();
         assert!(g.services.is_empty() && g.plots.len() == plots);
     }
 
@@ -956,10 +959,10 @@ mod tests {
         g.year_set(1946);
         assert!(g.landmark_locked(Service::Sanatorium).is_some());
         g.year_set(HOSPITAL_YEAR - 1);
-        g.civic_month();
+        g.civic_week();
         assert_eq!(g.services[0].kind, Service::Sanatorium);
         g.year_set(HOSPITAL_YEAR);
-        g.civic_month();
+        g.civic_week();
         let s = &g.services[0];
         assert!(s.kind == Service::Hospital && s.sanatorium && g.behind(0) == 0);
         assert!(g.log.last().unwrap().contains("hospital"));
@@ -975,13 +978,13 @@ mod tests {
         staff(&mut g, Service::Stadium);
         let c = g.services[0].centre();
         let one_street = g.stadium_access(c);
-        g.civic_month();
+        g.civic_week();
         let thin = g.civic_income();
         assert!(one_street < 0.3, "{one_street}");
         // A boulevard behind it brings the crowd, and the gate money.
         g.build_way(&straight([20.0, c[1] + 2.6], [36.0, c[1] + 2.6]), crate::net::Way::Boulevard, false);
         let wide = g.stadium_access(c);
-        g.civic_month();
+        g.civic_week();
         assert!(wide > 2.0 * one_street && g.civic_income() > 2.0 * thin, "{one_street} {wide}");
         // Before the motor age the crowd walks or takes the streetcar.
         g.year_set(1912);

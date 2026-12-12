@@ -286,11 +286,15 @@ mod tests {
         let second = g.undo_step(m, "Homes").unwrap();
         let money = g.money;
         g.undo(second).unwrap();
-        assert!(g.money > money);
+        assert_eq!(g.money, money, "zoning is free, so there's nothing to refund");
         assert!(g.plots.iter().any(|p| plot_key(p) == kept && p.zone == Some(Zone::Res)), "the first zoning stays");
         assert!(!g.plots.iter().any(|p| plot_key(p) == other && p.zone.is_some()), "the second is gone");
         g.undo(first).unwrap();
         assert!(g.plots.iter().all(|p| p.zone.is_none()));
+        // A town in the red may still zone, to grow its way out.
+        g.money = -2000.0;
+        assert_eq!(g.zone_plot(k1, Some(Zone::Res)), Some(0.0));
+        assert_eq!(g.money, -2000.0);
     }
 
     #[test]

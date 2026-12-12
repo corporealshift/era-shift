@@ -85,7 +85,42 @@ impl EraCity {
 
     /// Whether loading or starting afresh would lose anything.
     pub(crate) fn town_at_stake(&self) -> bool {
-        self.in_game && self.free.as_ref().is_some_and(|g| g.month > 0 || !g.net.segs.iter().all(|s| s.county)) && self.saved_month != self.free.as_ref().map(|g| g.month)
+        self.in_game
+            && self.free.as_ref().is_some_and(|g| (g.month > 0 || !g.net.segs.iter().all(|s| s.county)) && g.credit.collapsed.is_none())
+            && self.saved_month != self.free.as_ref().map(|g| g.month)
+    }
+
+    /// The game over card, once a town is finished (Kyle: "there should be
+    /// a "game over" screen too"): what happened, how the town did, and a
+    /// save to load or a new valley. Shown once for each town; checked
+    /// every frame, so a finished town loaded from a save shows it too.
+    pub(crate) fn show_game_over(&mut self) {
+        let Some(g) = self.free.as_ref() else { return };
+        let Some(why) = g.credit.collapsed.clone() else {
+            // Going on (or back to a save from before the end): if it
+            // fails again, the card comes up again.
+            self.gameover_town = None;
+            if let Some(p) = self.gameover_panel.as_mut().filter(|p| p.is_visible()) {
+                p.set_visible(false);
+            }
+            return;
+        };
+        if self.gameover_town == Some(g.town_id) || !self.in_game {
+            return;
+        }
+        self.gameover_town = Some(g.town_id);
+        let text = game_over_text(g, &why);
+        if let Some(l) = self.gameover_label.as_mut() {
+            l.set_text(&text);
+        }
+        if let Some(p) = self.gameover_panel.as_mut() {
+            p.set_visible(true);
+        }
+        self.synth.play(sound::Sfx::Denied);
+    }
+
+    pub(crate) fn game_over_open(&self) -> bool {
+        self.gameover_panel.as_ref().is_some_and(|p| p.is_visible())
     }
 
     /// How much of this town a load or a new game would lose.
@@ -402,6 +437,35 @@ impl EraCity {
         self.confirm_panel = Some(confirm);
         self.confirm_label = Some(l);
         self.confirm_yes_button = Some(yes);
+
+        let mut over = PanelContainer::new_alloc();
+        menu::centre(&mut over);
+        let mut ocol = VBoxContainer::new_alloc();
+        ocol.add_theme_constant_override("separation", 12);
+        let mut t = label("The town is finished", 28);
+        t.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+        ocol.add_child(&t);
+        let mut ol = label("", 16);
+        ol.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        ol.set_custom_minimum_size(Vector2::new(540.0, 0.0));
+        ocol.add_child(&ol);
+        let mut buttons = HBoxContainer::new_alloc();
+        buttons.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        buttons.add_theme_constant_override("separation", 8);
+        for (text, call) in [("Load a save  (F9)", "gameover_load"), ("New valley  (Enter)", "gameover_new"), ("Look around  (Esc)", "gameover_close")] {
+            let mut b = Button::new_alloc();
+            b.set_text(text);
+            b.set_custom_minimum_size(Vector2::new(170.0, 36.0));
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.connect("pressed", &Callable::from_object_method(&me, call));
+            buttons.add_child(&b);
+        }
+        ocol.add_child(&buttons);
+        over.add_child(&ocol);
+        over.set_visible(false);
+        root.add_child(&over);
+        self.gameover_panel = Some(over);
+        self.gameover_label = Some(ol);
     }
 }
 
@@ -448,6 +512,31 @@ impl EraCity {
             self.ask(Pending::Load(slot));
         } else {
             self.load_from(slot);
+        }
+    }
+
+    /// The game over card's buttons.
+    #[func]
+    pub fn gameover_load(&mut self) {
+        if let Some(p) = self.gameover_panel.as_mut() {
+            p.set_visible(false);
+        }
+        self.show_saves(true);
+    }
+
+    #[func]
+    pub fn gameover_new(&mut self) {
+        if let Some(p) = self.gameover_panel.as_mut() {
+            p.set_visible(false);
+        }
+        let seed = self.free.as_ref().map(|g| g.map.seed as i64 + 1).unwrap_or(1);
+        self.new_game(seed);
+    }
+
+    #[func]
+    pub fn gameover_close(&mut self) {
+        if let Some(p) = self.gameover_panel.as_mut() {
+            p.set_visible(false);
         }
     }
 
@@ -501,4 +590,29 @@ fn money_text(v: f64) -> String {
     let a = v.abs();
     let s = if a >= 1e6 { format!("${:.1}M", a / 1e6) } else if a >= 1e4 { format!("${:.0}k", a / 1e3) } else { format!("${a:.0}") };
     if v < 0.0 { format!("−{s}") } else { s }
+}
+
+/// What the game over card says: why, and how the town did.
+fn game_over_text(g: &Game, why: &str) -> String {
+    use era_world::records::dollars;
+    // People, with thousands marked: "2,871".
+    let people = |n: u32| dollars(n as f64).trim_start_matches('$').to_string();
+    let founded = g.credit.founded.unwrap_or(0);
+    let start = 1885 + (founded / 12) as i32;
+    let years = g.year() - start;
+    let peak = g.history.records.iter().max_by_key(|r| r.pop);
+    let mut t = format!("{why}\n\n{} lasted {years} year{}, {start} to {}.", g.town_name(), if years == 1 { "" } else { "s" }, g.year());
+    match peak.filter(|r| r.pop > g.population()) {
+        Some(r) => t += &format!(" At its height, in {}, it was home to {} people; at the end, {}.", 1885 + (r.month / 12) as i32, people(r.pop), people(g.population())),
+        None => t += &format!(" At the end it was home to {} people.", people(g.population())),
+    }
+    let (debt, over) = (g.debt(), -g.money);
+    match (debt >= 0.5, over >= 0.5) {
+        (true, true) => t += &format!(" It owed {} on bonds and was {} overdrawn.", dollars(debt), dollars(over)),
+        (true, false) => t += &format!(" It owed {} on bonds.", dollars(debt)),
+        (false, true) => t += &format!(" It was {} overdrawn.", dollars(over)),
+        (false, false) => {}
+    }
+    t += "\n\nLoad a save to go back to before it went wrong, start a new valley, or look around the town as it was left.";
+    t
 }

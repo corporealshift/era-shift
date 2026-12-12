@@ -293,7 +293,7 @@ impl Game {
         self.credit.peak_pop = self.credit.peak_pop.max(pop);
         let peak = self.credit.peak_pop;
         let reason = if self.money < self.ruin_at() {
-            Some(format!("Ruined: the town owes ${:.0}, past its debt ceiling of ${:.0}. The creditors take it over.", -self.money, -self.ruin_at()))
+            Some(format!("Ruined: the town owes {}, past its debt ceiling of {}. The creditors take it over.", crate::records::dollars(-self.money), crate::records::dollars(-self.ruin_at())))
         } else if peak >= 400 && (pop as f32) < peak as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {peak}."))
         } else if self.month >= founded + 120 && pop < 50 {

@@ -1260,16 +1260,13 @@ impl Game {
     }
 
     /// Zone (or with None, unzone) a plot; an empty one only. Returns the
-    /// cost, or None if nothing changed.
+    /// cost (nothing: see `ZONE_COST`), or None if nothing changed.
     pub fn zone_plot(&mut self, k: usize, zone: Option<Zone>) -> Option<f64> {
         let p = self.plots.get(k)?;
         if (p.zone == zone && !p.parking && !p.green) || p.building.is_some() || (zone.is_some() && !self.owns(p.centre)) {
             return None;
         }
         let cost = if zone.is_some() { ZONE_COST * crate::net::price_index(self.year()) } else { 0.0 };
-        if cost > self.money {
-            return None;
-        }
         self.money -= cost;
         self.plots[k].zone = zone;
         self.plots[k].parking = false;
@@ -1298,8 +1295,11 @@ impl Game {
     }
 }
 
-/// Price of zoning a plot, in 1885 dollars.
-pub const ZONE_COST: f64 = 5.0;
+/// Price of zoning a plot, in 1885 dollars: nothing, and a town in the
+/// red may still zone, so it can grow its way out (Kyle: "it shouldn't
+/// cost to place zones I think. I can't place homes because I'm negative
+/// money, so I can't get more property to get more taxes").
+pub const ZONE_COST: f64 = 0.0;
 /// A parking lot: to lay, to keep a month, and how far it serves.
 pub const PARKING_COST: f64 = 250.0;
 pub const PARKING_UPKEEP: f64 = 0.5;

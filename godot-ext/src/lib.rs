@@ -682,6 +682,10 @@ pub struct EraCity {
     confirm_panel: Option<Gd<PanelContainer>>,
     confirm_label: Option<Gd<Label>>,
     confirm_yes_button: Option<Gd<Button>>,
+    /// The game over card, its text, and the town it was last shown for.
+    gameover_panel: Option<Gd<PanelContainer>>,
+    gameover_label: Option<Gd<Label>>,
+    gameover_town: Option<u64>,
     /// What the confirm box will do on yes.
     confirm: Option<saves_ui::Pending>,
     /// The Saves window (F9) and its rows.
@@ -917,6 +921,9 @@ impl INode3D for EraCity {
             confirm_panel: None,
             confirm_label: None,
             confirm_yes_button: None,
+            gameover_panel: None,
+            gameover_label: None,
+            gameover_town: None,
             confirm: None,
             saves_panel: None,
             saves_rows: None,
@@ -1289,7 +1296,11 @@ impl INode3D for EraCity {
         self.place_camera(dt);
         self.step(dt);
         if let Some(g) = &self.free {
-            self.free_traffic.update(g, dt);
+            // Paused, the traffic stands still too (Kyle: "pause doesn't
+            // appear to pause the simulation"); it still follows changes
+            // to the ways. Screenshots, taken paused, keep it moving.
+            let still = self.speed == 0 && self.shot.is_none();
+            self.free_traffic.update(g, if still { 0.0 } else { dt });
             // --follow-train: keep the first train in view (screenshots).
             static FOLLOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-train"));
             if *FOLLOW && let Some(p) = self.free_traffic.train_at() {
@@ -1347,7 +1358,7 @@ impl INode3D for EraCity {
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         // The menu, the controls sheet and the start-over box hold the keys.
-        let boxed = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open();
+        let boxed = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open() || self.game_over_open();
         if !boxed {
             // A click that builds can be undone: the town as it found it.
             let press = event.clone().try_cast::<InputEventMouseButton>().is_ok_and(|mb| mb.is_pressed() && mb.get_button_index() == MouseButton::LEFT);
@@ -2419,6 +2430,17 @@ impl EraCity {
             }
             return;
         }
+        // The game over card: Enter a new valley, F9 the saves, Esc a
+        // look around; it holds the other keys.
+        if self.game_over_open() {
+            match key {
+                Key::ENTER | Key::KP_ENTER => self.gameover_new(),
+                Key::F9 => self.gameover_load(),
+                Key::ESCAPE => self.gameover_close(),
+                _ => {}
+            }
+            return;
+        }
         if key == Key::F2 || (key == Key::ESCAPE && self.help_open()) {
             self.toggle_help();
             if !self.help_open() && !self.in_game {
@@ -2683,9 +2705,9 @@ impl EraCity {
             self.show_toast(msg);
         }
         self.alarm_before = alarm;
-        if let Some(why) = collapsed {
+        if collapsed.is_some() {
             self.set_speed(0);
-            self.show_toast(&format!("The town is finished: {why} Enter starts a new valley."));
+            self.show_game_over();
         }
     }
 
@@ -3858,7 +3880,7 @@ impl EraCity {
                         let sfx = if zone == Some(era_world::plots::Zone::Farm) { sound::Sfx::Plant } else { sound::Sfx::Build };
                         self.synth.play(if n > 0 { sfx } else { sound::Sfx::Denied });
                         if n > 0 {
-                            self.show_toast(&format!("{n} plots, ${cost:.0}"));
+                            self.show_toast(&if cost > 0.0 { format!("{n} plots, ${cost:.0}") } else { format!("{n} plots") });
                         }
                     }
                     Some(k) => {
@@ -4106,6 +4128,7 @@ impl EraCity {
     }
 
     fn update_ui(&mut self, dt: f32) {
+        self.show_game_over();
         let Some(g) = self.free.as_ref() else { return };
         // A new era: the title card comes up and the UI changes its skin.
         if ui_era(g.year()) != self.ui_era && self.era_card_t.is_none() {

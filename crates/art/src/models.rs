@@ -10,7 +10,7 @@ pub(crate) mod amenity;
 mod campus;
 pub(crate) mod civic;
 mod homes;
-pub use homes::HOME_LOOKS;
+pub use homes::{GARAGE_DRIVE, HOME_LOOKS};
 pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod cycle;
 mod motor;
@@ -98,6 +98,8 @@ pub enum Model {
     DriveIn(u8),
     Cabin(u8, u8, u8),
     Boathouse(u8),
+    /// A garage at the back of a deep plot, with its drive (0 motor age, 1 postwar on).
+    BackGarage(u8),
     Mansion(u8, u8, u8),
     MillHouse(u8, u8, u8),
     Porch(u8),
@@ -288,7 +290,7 @@ impl Model {
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
         parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::HistoricMarker]);
-        parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1)]);
+        parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1), Model::BackGarage(0), Model::BackGarage(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
                 parks.extend([Model::Plane(e, part, false), Model::Plane(e, part, true)]);
@@ -502,6 +504,7 @@ impl Model {
             Model::DriveIn(v) => homes::drive_in(&mut m, v),
             Model::Cabin(e, v, l) => homes::cabin(&mut m, e, v, l),
             Model::Boathouse(e) => homes::boathouse(&mut m, e),
+            Model::BackGarage(e) => homes::back_garage(&mut m, e),
             Model::Mansion(e, v, l) => homes::mansion(&mut m, e, v, l),
             Model::MillHouse(k, v, l) => homes::mill_house(&mut m, k, v, l),
             Model::Porch(k) => homes::porch(&mut m, k),
@@ -4270,6 +4273,7 @@ mod tests {
             let reach = match model {
                 Model::Port => 0.8, // the crane's jib over the quay
                 Model::Jetty => 1.05,
+                Model::BackGarage(_) => 0.14 + GARAGE_DRIVE, // its drive, on past the house
                 _ => 0.5,
             };
             // A merged building spans two lots along X.

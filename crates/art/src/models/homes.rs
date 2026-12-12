@@ -723,3 +723,39 @@ pub(super) fn awning(m: &mut Mesh, k: u8) {
         m.lump(v(x + 0.025, 0.045, 0.05), [0.03, 0.025, 0.02], 500 + (x * 50.0) as u32, HEDGE);
     }
 }
+
+// ------------------------------------------------------------ garages
+
+/// How far a back garage's drive runs on toward the street from its doors.
+pub const GARAGE_DRIVE: f32 = 1.6;
+
+/// A garage at the back of a deep plot, its doors toward the street and a
+/// drive running on from them beside the house (`GARAGE_DRIVE`): 0 a
+/// frame garage for one car under a gable, with hinged doors and a cinder
+/// drive (the motor age); 1 a two-car garage under a low roof with an
+/// up-and-over door and a concrete drive (postwar on).
+pub(super) fn back_garage(m: &mut Mesh, era: u8) {
+    let (z0, z1, h) = (-0.13, 0.13, 0.1);
+    let (hw, wall, roof, pitch) = if era == 0 { (0.09, with([0.78, 0.72, 0.60, 1.0], mat::SIDING), HOUSE_ROOFS[1], 0.06) } else { (0.16, with([0.90, 0.89, 0.85, 1.0], mat::SIDING), HOUSE_ROOFS[3], 0.035) };
+    let drive = if era == 0 { [0.46, 0.44, 0.42, 1.0] } else { CONCRETE };
+    let dw = if era == 0 { 0.06 } else { 0.1 };
+    m.block(v(-dw, 0.0, z1), v(dw, 0.004, z1 + GARAGE_DRIVE), drive);
+    m.cuboid(v(-hw, 0.0, z0), v(hw, h, z1), wall, wall);
+    m.gable(-hw - 0.012, z0 - 0.01, hw + 0.012, z1 + 0.014, h, pitch, true, roof, wall);
+    if era == 0 {
+        // Two doors on strap hinges, a little window in the side.
+        for (a, b) in [(-0.072, -0.003), (0.003, 0.072)] {
+            m.block(v(a, 0.0, z1), v(b, 0.082, z1 + 0.004), DOORS[2]);
+            for y in [0.018, 0.064] {
+                m.block(v(a + 0.006, y, z1 + 0.004), v(b - 0.006, y + 0.005, z1 + 0.006), IRON);
+            }
+        }
+        side_pane(m, hw, -0.06, 0.02, 0.045, 0.08, 1.0);
+    } else {
+        m.block(v(-0.135, 0.0, z1), v(0.135, 0.084, z1 + 0.005), [0.94, 0.94, 0.92, 1.0]);
+        for r in 1..4 {
+            m.block(v(-0.135, 0.021 * r as f32, z1 + 0.005), v(0.135, 0.021 * r as f32 + 0.003, z1 + 0.007), [0.80, 0.80, 0.78, 1.0]);
+        }
+        m.block(v(-hw, 0.0, z1), v(hw, 0.004, z1 + 0.12), drive);
+    }
+}

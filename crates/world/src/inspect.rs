@@ -479,6 +479,10 @@ impl Game {
         if b.roomy_now() {
             out.lines.push("Roomy: on its deep plot it runs on back into the yard, with a third more room".into());
         }
+        if res && self.year() >= crate::era::SHIFT_YEAR && self.home_garage(k) {
+            let flats = matches!(b.kind, crate::plots::BKind::Tenement | crate::plots::BKind::Apartment | crate::plots::BKind::Garden | crate::plots::BKind::Tower);
+            out.lines.push(format!("{} on its deep plot: it suits cars", if flats { "A car park behind" } else { "A garage out back" }));
+        }
         if res && b.occ > 0 {
             out.lines.push(format!("{} working ({} drive), {:.0} minutes to work", s.employed, s.cars, s.commute));
             let idle = b.occ.saturating_sub(s.employed);

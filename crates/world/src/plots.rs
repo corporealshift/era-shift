@@ -169,7 +169,7 @@ pub struct Building {
     #[serde(default = "unset")]
     pub setting: u8,
     /// A home on a deep plot, built on back into its yard: roomier, with
-    /// a third more room (`ROOMY`; see `Plot::room_behind`).
+    /// a third more room (`ROOMY`; see `Plot::builds_back`).
     #[serde(default)]
     pub roomy: bool,
 }
@@ -379,12 +379,29 @@ impl Plot {
         area(&self.poly).abs()
     }
     /// Whether the plot runs a unit on behind its building (a deep plot's
-    /// back half): room for a home to build on back into its yard
-    /// (`Building::roomy`).
+    /// back half). Its home either builds on back into the yard
+    /// (`Plot::builds_back`), or keeps the yard for a garage once cars come
+    /// (a car park behind flats): half and half, by the plot, for variety.
     pub fn room_behind(&self) -> bool {
         let sh = mul(self.face, -FOOT);
         let c = add(self.centre, sh);
         self.foot.iter().all(|&q| inside(&self.poly, lerp(add(q, sh), c, 0.08)))
+    }
+    /// A deep plot whose home keeps its yard: a garage out back once
+    /// cars come (Kyle: "let's keep home garages for variety").
+    pub fn keeps_yard(&self) -> bool {
+        self.room_behind() && self.yard_lot()
+    }
+    /// A deep plot whose home builds on back into its yard: roomy
+    /// (`Building::roomy`; Kyle: "and also do roomier homes").
+    pub fn builds_back(&self) -> bool {
+        self.room_behind() && !self.yard_lot()
+    }
+    /// Which half of the deep plots this one falls in (by where it is, so
+    /// it stays put while the plot does).
+    fn yard_lot(&self) -> bool {
+        let h = (self.centre[0].to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.centre[1].to_bits() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        (h >> 33) & 1 == 0
     }
     /// Whether the plot is just laid out: nothing zoned, built or
     /// painted on.
@@ -1397,6 +1414,21 @@ impl Game {
     pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
         front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
             || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
+    }
+
+    /// Whether plot k works in the motor age: as `car_ready_at`, or a home
+    /// with room behind it on a deep plot (a garage out back, or a car park
+    /// behind flats).
+    pub fn car_ready_plot(&self, k: usize, front: Option<usize>) -> bool {
+        let p = &self.plots[k];
+        self.home_garage(k) || self.car_ready_at(p.centre, front)
+    }
+
+    /// Whether plot k is a home on a deep plot that keeps its yard, for
+    /// its own cars (see `Plot::keeps_yard`).
+    pub fn home_garage(&self, k: usize) -> bool {
+        let p = &self.plots[k];
+        p.zone == Some(Zone::Res) && p.keeps_yard()
     }
 }
 

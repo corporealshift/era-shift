@@ -13,8 +13,8 @@ varying flat float seed;
 varying flat float seed_tree;
 /// Height of the instance's origin: the ground a building stands on.
 varying flat float base_y;
-/// Distance below `base_y` on a hillside building's stretched foundation skirt.
-varying float below_base;
+/// Whether this instance is a building (1.0) or not (0.0).
+varying flat float is_bldg;
 /// A building's wear (`freetown::wear_look`): 0 as built, 1 shabby, 2 run
 /// down, 3 empty and boarded up, 4 spruced up.
 varying flat float look;
@@ -175,7 +175,7 @@ void vertex() {
 	seed = fract(UV.x + inst);
 	seed_tree = 0.02 + 0.96 * inst;
 	base_y = MODEL_MATRIX[3].y;
-	below_base = is_building ? max(base_y - wpos.y, 0.0) : 0.0;
+	is_bldg = is_building ? 1.0 : 0.0;
 }
 
 float hash2(vec2 p) {
@@ -837,6 +837,7 @@ void fragment() {
 
 	// Hillside retaining foundations: any wall skirt stretched below `base_y`
 	// turns into coursed stone masonry with a crisp water-table coping ledge.
+	float below_base = is_bldg > 0.5 ? (base_y - wp.y) : 0.0;
 	if (below_base > 0.014 && abs(wn.y) < 0.5 && code != GLASS && code != BARK && code != LEAVES && code != FOLIAGE) {
 		vec2 fuv = wall_uv();
 		vec4 fb = bond_relief(fuv, vec2(0.095, 0.046), 0.005);

@@ -587,7 +587,7 @@ impl Game {
 
     /// Whether a footprint polygon is clear of every service.
     pub fn clear_of_services(&self, poly: &[P]) -> bool {
-        self.services.iter().all(|s| shared(&s.corners, poly) <= 0.05)
+        self.services.iter().all(|s| shared(&s.corners, poly) <= 0.05) && self.sheds.iter().all(|s| shared(&s.outline(), poly) <= 0.05)
     }
 }
 

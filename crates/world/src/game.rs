@@ -57,6 +57,9 @@ pub struct Game {
     pub power: crate::power::PowerBook,
     #[serde(default)]
     pub air: crate::air::AirBook,
+    /// Engine sheds over the ends of railway lines (`loops`).
+    #[serde(default)]
+    pub sheds: Vec<crate::loops::Shed>,
     /// A levelling drag under way (not saved).
     #[serde(skip)]
     pub drag: crate::earth::Drag,
@@ -112,7 +115,7 @@ impl Game {
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
         let map = Map::new(seed);
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), drag: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, month: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), drag: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -264,6 +267,13 @@ impl Game {
                 if hit {
                     return (fail(plan, "A service stands in the way (bulldoze it first)".into()), net, segs);
                 }
+                let shed = pr.iter().any(|x| {
+                    let d = norm(tangent(&net.bez(s), x.t));
+                    [0.0, h, -h].iter().any(|&o| self.shed_at(add(x.p, mul(left(d), o))).is_some())
+                });
+                if shed {
+                    return (fail(plan, "An engine shed stands in the way (bulldoze it first)".into()), net, segs);
+                }
             }
         }
         let ground = (plan.length - plan.bridge - plan.deck) as f64;
@@ -300,6 +310,13 @@ impl Game {
         if !self.owns(p) {
             return None;
         }
+        // An engine shed goes before the line under it (a quarter back).
+        if let Some(k) = self.shed_at(p) {
+            self.money += self.shed_salvage(k);
+            self.sheds.remove(k);
+            self.refresh_plots();
+            return None;
+        }
         // A service or a building there goes first (a quarter back for a
         // service; the plot keeps its zone).
         let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
@@ -332,6 +349,7 @@ impl Game {
         let l = length(&self.net.bez(s)) as f64;
         self.money += 0.25 * l * way.cost();
         self.net.remove_seg(s);
+        self.prune_sheds();
         self.refresh_plots();
         Some(way)
     }

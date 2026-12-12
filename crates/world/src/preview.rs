@@ -122,6 +122,9 @@ impl Game {
         if !self.owns(p) {
             return None;
         }
+        if let Some(k) = self.shed_at(p) {
+            return Some(("the engine shed".into(), self.shed_salvage(k), Loss::default()));
+        }
         let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
         if !on_way {
             if let Some(k) = self.service_at(p) {

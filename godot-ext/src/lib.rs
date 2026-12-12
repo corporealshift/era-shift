@@ -636,6 +636,8 @@ pub struct EraCity {
     free_deep: bool,
     /// The rail tool lays run-round loops at the ends of lines (Shift+L).
     free_loop: bool,
+    /// The rail tool builds engine sheds over the ends of lines (`free_ui`'s Shed).
+    free_shed: bool,
     free_dozer: bool,
     /// The streetcar tool: click a road to lay track (or take it up).
     free_tram: bool,
@@ -692,6 +694,7 @@ pub struct EraCity {
     free_raised_button: Option<Gd<Button>>,
     free_deep_button: Option<Gd<Button>>,
     free_loop_button: Option<Gd<Button>>,
+    free_shed_button: Option<Gd<Button>>,
     /// The toolbar's labels, and its labelled width while it's shown
     /// without them (too wide for the window).
     free_button_texts: Vec<String>,
@@ -704,6 +707,7 @@ pub struct EraCity {
     free_raised_last: bool,
     free_deep_last: bool,
     free_loop_last: bool,
+    free_shed_last: bool,
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
     free_last_month: Option<era_world::sim::Stats>,
@@ -836,6 +840,7 @@ impl INode3D for EraCity {
             free_raised: false,
             free_deep: false,
             free_loop: false,
+            free_shed: false,
             free_dozer: false,
             free_tram: false,
             free_overlay: Overlay::None,
@@ -870,6 +875,7 @@ impl INode3D for EraCity {
             free_raised_button: None,
             free_deep_button: None,
             free_loop_button: None,
+            free_shed_button: None,
             free_button_texts: Vec::new(),
             free_button_tips: Vec::new(),
             free_act_last: None,
@@ -878,6 +884,7 @@ impl INode3D for EraCity {
             free_raised_last: false,
             free_deep_last: false,
             free_loop_last: false,
+            free_shed_last: false,
             free_speed_buttons: Vec::new(),
             free_speed_last: None,
             free_last_month: None,
@@ -954,6 +961,11 @@ impl INode3D for EraCity {
         // shot of one about to be laid).
         if args.iter().any(|a| a == "--loop") {
             self.free_loop = true;
+            self.take_loop_tool();
+        }
+        // --shed: the rail tool builds engine sheds.
+        if args.iter().any(|a| a == "--shed") {
+            self.free_shed = true;
             self.take_loop_tool();
         }
         // --inspect x,z: the Info tool's card open on what stands there.
@@ -3002,6 +3014,25 @@ impl EraCity {
                 }
             }
         }
+        // An engine shed about to go up: its outline, and the doorway.
+        if self.laying_shed()
+            && let Some(p) = self.free_hover
+        {
+            let pl = game.plan_shed(p);
+            if let Some(sh) = pl.shed {
+                let col = if pl.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
+                let o = sh.outline();
+                let y = |q: [f32; 2]| era_art::freeworld::surface_y(map, q[0], q[1]) + 0.06;
+                hm.quad_out([o[0][0], y(o[0]), o[0][1]], [o[1][0], y(o[1]), o[1][1]], [o[2][0], y(o[2]), o[2][1]], [o[3][0], y(o[3]), o[3][1]], [col[0], col[1], col[2], 0.35], [sh.end[0], y(sh.end) - 1.0, sh.end[1]]);
+                for i in 0..4 {
+                    let (a, c) = (o[i], o[(i + 1) % 4]);
+                    let n = era_world::geom::left(era_world::geom::norm(era_world::geom::sub(c, a)));
+                    let q = |p: [f32; 2], d: f32| [p[0] + n[0] * d, p[1] + n[1] * d];
+                    let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
+                    hm.quad_out([r0[0], y(a) + 0.005, r0[1]], [r1[0], y(a) + 0.005, r1[1]], [r2[0], y(c) + 0.005, r2[1]], [r3[0], y(c) + 0.005, r3[1]], col, [a[0], y(a) - 1.0, a[1]]);
+                }
+            }
+        }
         // The building the Info card is of.
         self.inspect_outline(&mut hm, map);
         // Levelling: the ground flattened so far, as a plate at its
@@ -3249,6 +3280,7 @@ impl EraCity {
                 self.free_way = w;
                 if w != Way::Rail {
                     self.free_loop = false;
+                    self.free_shed = false;
                 }
                 self.free_dozer = false;
                 self.free_tram = false;
@@ -3287,8 +3319,17 @@ impl EraCity {
                 Key::L if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
                     self.free_loop = !self.free_loop;
                     if self.free_loop {
+                        self.free_shed = false;
                         self.take_loop_tool();
                         self.show_toast("Run-round loop: click near the end of a railway line, on the side the loop should go");
+                    }
+                }
+                Key::E if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    self.free_shed = !self.free_shed;
+                    if self.free_shed {
+                        self.free_loop = false;
+                        self.take_loop_tool();
+                        self.show_toast("Engine shed: click near the end of a railway line to build one over it");
                     }
                 }
                 Key::O => {
@@ -3684,6 +3725,17 @@ impl EraCity {
                 }
                 _ => {}
             }
+            if self.laying_shed() {
+                match self.free.as_mut().map(|g| g.build_shed(p)) {
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Err(why)) => {
+                        self.synth.play(sound::Sfx::Denied);
+                        self.show_toast(&why);
+                    }
+                    None => {}
+                }
+                return true;
+            }
             if self.laying_loop() {
                 match self.free.as_mut().map(|g| g.build_loop(p)) {
                     Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
@@ -3923,6 +3975,13 @@ impl EraCity {
                         }
                     };
                     format!("Run-round loop (Shift+L): {what}")
+                } else if self.laying_shed() {
+                    let pl = g.plan_shed(p);
+                    let what = match pl.problem {
+                        Some(why) => why,
+                        None => format!("${:.0}, ${:.0} a month: a train runs in, is turned while the doors are shut, and comes out engine first", pl.cost, era_world::loops::SHED_UPKEEP),
+                    };
+                    format!("Engine shed (Shift+E): {what}")
                 } else if self.free_parking {
                     let what = match g.plot_at(p).ok_or("Parking lots go on plots".to_string()).and_then(|k| g.plan_parking(k)) {
                         Ok(cost) => format!("${cost:.0}, ${:.1} a month; serves workplaces within {:.0} units", era_world::plots::PARKING_UPKEEP, era_world::plots::PARKING_REACH),
@@ -4036,11 +4095,11 @@ impl EraCity {
                     place
                 };
                 let drawing = !self.free_pts.is_empty();
-                let way_tool = self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer && !self.laying_loop();
+                let way_tool = self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer && !self.laying_loop() && !self.laying_shed();
                 if self.free_zone.is_none() && (drawing || !way_tool) && tool != "Bulldoze (X)" {
                     tip = tool.clone();
                 }
-                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, Shift+L rail loop, X bulldoze, F6/F7 tax")
+                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, Shift+L rail loop, Shift+E engine shed, X bulldoze, F6/F7 tax")
             }
             _ => String::new(),
         };

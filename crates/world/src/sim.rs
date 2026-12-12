@@ -1589,6 +1589,7 @@ impl Game {
             *line += self.seg_upkeep(&self.net, s);
         }
         l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
+        l.railway += self.sheds.len() as f64 * crate::loops::SHED_UPKEEP;
         l.services = self.utilities_upkeep();
         (l.power, l.plants) = (self.power.sales, self.power.costs);
         l.fees = self.air.fees;

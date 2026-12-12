@@ -192,8 +192,9 @@ pub const LEVEL: usize = 49;
 pub const INFO: usize = 50;
 pub const DEEP: usize = 51;
 pub const LOOP: usize = 52;
+pub const SHED: usize = 53;
 #[cfg(test)]
-pub const COUNT: usize = 53;
+pub const COUNT: usize = 54;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -720,6 +721,17 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             for x in [0.08, 0.3, 0.52, 0.74] {
                 c.rect(x, 0.62, x + 0.04, 0.78, soft);
             }
+        }
+        SHED => {
+            // An engine shed end on: its gable, the smoke vent on the
+            // ridge, and the line running in at its open doorway.
+            c.poly(&[(0.1, 0.4), (0.5, 0.14), (0.9, 0.4)], ink);
+            c.rect(0.16, 0.38, 0.84, 0.86, ink);
+            c.rect(0.42, 0.06, 0.58, 0.2, ink);
+            c.rect(0.33, 0.5, 0.67, 0.86, accent);
+            c.line((0.0, 0.9), (1.0, 0.9), 0.07, ink);
+            c.line((0.44, 0.86), (0.44, 0.6), 0.04, soft);
+            c.line((0.56, 0.86), (0.56, 0.6), 0.04, soft);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

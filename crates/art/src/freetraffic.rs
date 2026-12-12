@@ -20,6 +20,7 @@ use crate::Model;
 use crate::models::CAR_BODIES;
 use era_world::game::Game;
 use era_world::geom::*;
+use era_world::loops::SHED_LEN;
 use era_world::net::{End, Link, Turn, Way};
 use std::collections::HashMap;
 
@@ -180,6 +181,42 @@ const TRAIL_STEP: f32 = 0.05;
 /// this share of its speed.
 const LOOP_CLEAR: f32 = 0.32;
 const SHUNT: f32 = 0.45;
+
+/// A train in an engine shed (`era_world::loops`), in seconds from when
+/// it stops at the end of the line: its doors swing shut behind it, it is
+/// turned (its engine on the far end, chimney first), the doors swing
+/// open, and it pulls out.
+const SHED_SHUT: (f32, f32) = (0.6, 1.8);
+const SHED_TURN: f32 = 3.4;
+const SHED_OPEN: (f32, f32) = (5.0, 6.2);
+const SHED_LEAVE: f32 = 6.6;
+
+/// An engine shed as drawn, and its look.
+#[derive(Clone, Debug)]
+struct RunShed {
+    body: Instance,
+    era: u8,
+}
+
+/// A train in engine shed `at` (`FreeTraffic::shed_step`).
+#[derive(Clone, Copy, Debug)]
+struct InShed {
+    at: usize,
+    t: f32,
+    turned: bool,
+}
+
+/// How far open an engine shed's doors are (0 shut, 1 open) for a train
+/// `t` seconds in.
+fn shed_doors(t: f32) -> f32 {
+    let ramp = |(a, b): (f32, f32)| smoothstep((t - a) / (b - a));
+    if t < SHED_OPEN.0 { 1.0 - ramp(SHED_SHUT) } else { ramp(SHED_OPEN) }
+}
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
 
 /// A polyline as (distance along it, point as drawn).
 type Line = Vec<(f32, [f32; 3])>;
@@ -484,11 +521,13 @@ struct Vehicle {
     tender_first: bool,
     flipped: bool,
     runround: Option<Box<RunRound>>,
+    /// A train: in an engine shed now.
+    in_shed: Option<InShed>,
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None }
     }
 
     /// Cars, lorries and carts: they ease in and out of their speed.
@@ -554,6 +593,12 @@ pub struct FreeTraffic {
     /// the way given) is coming in to.
     loops: Vec<RunLoop>,
     loop_of: HashMap<(usize, bool), usize>,
+    /// The engine sheds (as the game's list), which one a train on a
+    /// stretch (going the way given) is coming in to, and what they were
+    /// found from.
+    sheds: Vec<RunShed>,
+    shed_of: HashMap<(usize, bool), usize>,
+    shed_key: u64,
 }
 
 impl FreeTraffic {
@@ -572,8 +617,10 @@ impl FreeTraffic {
     /// on it (more on longer networks); then move them on by dt seconds.
     pub fn update(&mut self, g: &Game, dt: f32) {
         let key = crate::ways::key(g);
-        if key != self.key || self.tracks.len() != g.net.segs.len() {
+        let shed_key = g.sheds.iter().fold(g.sheds.len() as u64, |h, s| h.wrapping_mul(0x100_0000_01b3) ^ ((s.end[0].to_bits() as u64) << 32 | s.end[1].to_bits() as u64));
+        if key != self.key || self.tracks.len() != g.net.segs.len() || shed_key != self.shed_key {
             self.key = key;
+            self.shed_key = shed_key;
             self.rebuild(g);
         }
         // Enough vehicles for the roads there are.
@@ -685,6 +732,10 @@ impl FreeTraffic {
             v.moving = false;
             if v.runround.is_some() {
                 self.run_round_step(k, dt);
+                continue;
+            }
+            if v.in_shed.is_some() {
+                self.shed_step(k, dt);
                 continue;
             }
             if gated[k] || room[k] <= 0.0 {
@@ -1168,8 +1219,65 @@ impl FreeTraffic {
             // is back on its train.)
             v.came.clear();
             v.runround = None;
+            v.in_shed = None;
         }
         self.find_loops(g);
+        self.find_sheds(g);
+    }
+
+    /// The engine sheds: each as drawn, and the way in to it where the
+    /// end of its line is still there.
+    fn find_sheds(&mut self, g: &Game) {
+        self.sheds.clear();
+        self.shed_of.clear();
+        let net = &g.net;
+        for (i, sh) in g.sheds.iter().enumerate() {
+            let way_in = (0..net.nodes.len()).find(|&n| dist(net.nodes[n].p, sh.end) < 0.05 && net.ends(n).len() == 1 && net.segs[net.ends(n)[0].seg].way == Way::Rail).map(|n| {
+                let seg = net.ends(n)[0].seg;
+                (seg, net.segs[seg].a != n)
+            });
+            if let Some(k) = way_in {
+                self.shed_of.insert(k, i);
+            }
+            let d = sh.door();
+            let mut body = Instance::new(Model::EngineShed((sh.built >= 1935) as u8), [d[0], 0.0, d[1]], sh.dir[0].atan2(sh.dir[1]));
+            crate::freetown::stand(&mut body, g, &sh.outline());
+            self.sheds.push(RunShed { body, era: (sh.built >= 1935) as u8 });
+        }
+    }
+
+    /// Train k in an engine shed moves on by dt seconds (see `SHED_TURN`).
+    /// Turned, it leaves as it would turn back at the end of a line, but
+    /// with its engine at the front (chimney first): one that came in
+    /// pulling has its cars the other way round from the engine now.
+    fn shed_step(&mut self, k: usize, dt: f32) {
+        let v = &mut self.vehicles[k];
+        let Some(mut st) = v.in_shed else { return };
+        st.t += dt;
+        v.moving = false;
+        if !st.turned && st.t >= SHED_TURN {
+            st.turned = true;
+            let pulled = !v.pushed;
+            if self.reverse_train(k) {
+                let v = &mut self.vehicles[k];
+                if pulled {
+                    v.flipped = !v.flipped;
+                }
+            } else {
+                // (One that has only just come on, its back not known:
+                // it heads out from where its engine stands, its cars
+                // coming on behind it as it goes, out of sight.)
+                let v = &mut self.vehicles[k];
+                v.fwd = !v.fwd;
+                v.s = self.tracks[v.seg].len() - v.s;
+                v.trail.clear();
+            }
+            let v = &mut self.vehicles[k];
+            (v.pushed, v.tender_first) = (false, false);
+        }
+        let v = &mut self.vehicles[k];
+        v.in_shed = (st.t < SHED_LEAVE).then_some(st);
+        v.wait = 0.0;
     }
 
     /// The run-round loops at the ends of lines: a line's last stretch
@@ -1341,6 +1449,10 @@ impl FreeTraffic {
             Kind::Tram => tr.way.speed() * 0.6 * 0.7,
             _ => tr.way.speed() * 0.7,
         };
+        // A train slows to run into an engine shed, and out of it.
+        let shed_in = matches!(v.kind, Kind::Train(_)) && self.shed_of.contains_key(&(v.seg, v.fwd)) && tr.len() - v.s < SHED_LEN + 1.0;
+        let shed_out = matches!(v.kind, Kind::Train(_)) && self.shed_of.contains_key(&(v.seg, !v.fwd)) && v.s < SHED_LEN + 0.5;
+        let top = if shed_in || shed_out { top * SHUNT } else { top };
         // (Never past its room: up to the one ahead and no further.)
         let go = (top * v.speed * dt * if v.eases() { v.vel } else { 1.0 }).min(room.max(0.0)).min(cap);
         // The ways on, if it reaches the end of its stretch this time.
@@ -1366,6 +1478,15 @@ impl FreeTraffic {
         }
         v.s += go;
         if v.s < tr.len() {
+            return;
+        }
+        // At the end of the line in an engine shed: in it a while.
+        if matches!(v.kind, Kind::Train(_))
+            && let Some(&at) = self.shed_of.get(&(v.seg, v.fwd))
+        {
+            v.s = tr.len();
+            v.moving = false;
+            v.in_shed = Some(InShed { at, t: 0.0, turned: false });
             return;
         }
         // At the end of the stretch: on through the junction.
@@ -1635,9 +1756,25 @@ impl FreeTraffic {
         Some([p[0], y, p[1]])
     }
 
-    /// Where every vehicle is, to draw.
+    /// Where every vehicle is, to draw; and the engine sheds, their doors
+    /// shut while a train in one is turned.
     pub fn instances(&self) -> Vec<Instance> {
         let mut out = Vec::new();
+        for (i, sh) in self.sheds.iter().enumerate() {
+            out.push(sh.body);
+            let open = self.vehicles.iter().filter_map(|v| v.in_shed.filter(|st| st.at == i)).map(|st| shed_doors(st.t)).fold(1.0f32, f32::min);
+            let b = &sh.body;
+            for side in [-1.0f32, 1.0] {
+                // Hinged at the doorway's sides, swinging out.
+                let hinge = crate::mesh::rot_y([side * crate::models::SHED_DOOR_HALF, 0.0, 0.012], b.yaw);
+                let at = [b.pos[0] + hinge[0], b.pos[1], b.pos[2] + hinge[2]];
+                let swing = if side < 0.0 { -std::f32::consts::FRAC_PI_2 * open } else { std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * open };
+                let mut d = Instance::new(Model::ShedDoor(sh.era), at, b.yaw + swing);
+                d.ground = b.ground;
+                d.ground[2] += b.ground[0] * (at[0] - b.pos[0]) + b.ground[1] * (at[2] - b.pos[2]);
+                out.push(d);
+            }
+        }
         for v in &self.vehicles {
             let (p, d, y, climb) = self.place(v);
             let model = match v.kind {
@@ -1897,6 +2034,85 @@ mod tests {
         }
         assert!(off_line > 0.5, "the engine went round on the loop ({off_line:.2} off the line)");
         assert!(done.is_some(), "the engine coupled on at the far end");
+    }
+
+    #[test]
+    fn a_train_is_turned_in_an_engine_shed_and_comes_out_engine_first() {
+        // Kyle: "oh I meant garages for trains". A train runs into the shed
+        // at the end of its line and the doors shut behind it; it is turned
+        // while they're shut (nothing jumps where it can be seen); they open
+        // and it comes out with its engine in front, chimney first.
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
+        g.net = Default::default();
+        g.plots.clear();
+        g.services.clear();
+        g.money = 1e6;
+        let (x, z) = (era_world::OX + 6.0, era_world::OY + 8.0);
+        assert!(g.build_way(&straight([x, z], [x + 16.0, z]), Way::Rail, false).problem.is_none());
+        g.build_shed([x + 15.5, z]).unwrap();
+        let shed = g.sheds[0];
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        assert_eq!((t.sheds.len(), t.shed_of.len()), (1, 1));
+        let first = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail).unwrap();
+        let fwd = g.net.nodes[g.net.segs[first].a].p[0] < x + 1.0;
+        let s0 = if fwd { 3.0 } else { t.tracks[first].len() - 3.0 };
+        let mut v = Vehicle::new(Kind::Train(0), first, fwd, 0, s0, 1.0);
+        v.trail = laid_trail(&t.tracks[first], fwd, s0);
+        t.vehicles.push(v);
+        let dt = 1.0 / 60.0;
+        let step = Way::Rail.speed() * 0.7 * dt + 0.01;
+        let d2 = |a: &Instance, b: &Instance| ((a.pos[0] - b.pos[0]).powi(2) + (a.pos[2] - b.pos[2]).powi(2)).sqrt();
+        let mut last: Option<Vec<Instance>> = None;
+        let (mut went_in, mut shut, mut out_at) = (false, false, None);
+        for i in 0..3000 {
+            t.advance(&g, dt);
+            let all = t.instances();
+            let mut train: Vec<Instance> = all.iter().copied().filter(|i| matches!(i.model, Model::Boxcar(_) | Model::Locomotive(_))).collect();
+            train.sort_by_key(|i| match i.model {
+                Model::Boxcar(c) => c as usize,
+                _ => 9,
+            });
+            assert_eq!(train.len(), 5, "frame {i}");
+            let doors: Vec<Instance> = all.iter().copied().filter(|i| matches!(i.model, Model::ShedDoor(_))).collect();
+            assert_eq!(doors.len(), 2);
+            let body = all.iter().find(|i| matches!(i.model, Model::EngineShed(_))).unwrap();
+            let closed = doors.iter().all(|d| (d.yaw - body.yaw).rem_euclid(std::f32::consts::PI) < 1e-3 || (d.yaw - body.yaw).rem_euclid(std::f32::consts::PI) > std::f32::consts::PI - 1e-3);
+            let v = &t.vehicles[0];
+            if let Some(st) = v.in_shed {
+                went_in = true;
+                shut |= closed;
+                for c in &train {
+                    assert!(shed.contains([c.pos[0], c.pos[2]]), "frame {i}: {:?} outside the shed at {:.2} (t {:.2})", c.model, c.pos[0], st.t);
+                }
+            }
+            if let Some(prev) = &last {
+                for (a, b) in prev.iter().zip(&train) {
+                    let d = d2(a, b);
+                    assert!(d <= step || closed, "frame {i}: {:?} jumped {d:.3} with the doors open", b.model);
+                }
+            }
+            last = Some(train.clone());
+            if went_in && v.in_shed.is_none() && out_at.is_none() {
+                out_at = Some(i);
+                assert!(!v.pushed && !v.tender_first, "out with its engine leading, chimney first");
+            }
+            if let Some(o) = out_at
+                && i == o + 400
+            {
+                let eng = train[4];
+                assert!(eng.pos[0] < shed.door()[0] - 0.5, "out of the shed ({:.2})", eng.pos[0] - shed.door()[0]);
+                assert!(train[..4].iter().all(|c| c.pos[0] > eng.pos[0]), "its cars behind it");
+                assert!(eng.yaw.sin() < -0.99, "facing the way it goes (west): yaw {:.2}", eng.yaw);
+                assert!(!closed, "the doors open again");
+                eprintln!("in the shed from about frame {}, out at {o}", o - (SHED_LEAVE / dt) as usize);
+                return;
+            }
+        }
+        panic!("into the shed ({went_in}), its doors shut ({shut}), out at {out_at:?}");
     }
 
     #[test]

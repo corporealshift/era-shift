@@ -140,6 +140,10 @@ pub enum Model {
     Hospital,
     SteelWorks,
     RailYard,
+    /// An engine shed over the end of a line (0 brick, steam age; 1
+    /// concrete), and one of its doors (`shed_door`).
+    EngineShed(u8),
+    ShedDoor(u8),
     Fairground,
     Asylum,
     /// Waterworks by technology: 0 pumping station and reservoir (1885),
@@ -302,6 +306,10 @@ impl Model {
             Model::Hospital,
             Model::SteelWorks,
             Model::RailYard,
+            Model::EngineShed(0),
+            Model::EngineShed(1),
+            Model::ShedDoor(0),
+            Model::ShedDoor(1),
             Model::Fairground,
             Model::Asylum,
             Model::Waterworks(0),
@@ -513,6 +521,8 @@ impl Model {
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
             Model::RailYard => rail_yard(&mut m),
+            Model::EngineShed(e) => engine_shed(&mut m, e),
+            Model::ShedDoor(e) => shed_door(&mut m, e),
             Model::Fairground => fairground(&mut m),
             Model::Asylum => asylum(&mut m),
             Model::Waterworks(t) => waterworks(&mut m, t),
@@ -2507,6 +2517,108 @@ pub const STEEL_STACKS: [[f32; 4]; 3] = [
     [-0.04, 1.15, -0.38, 0.0],
 ];
 
+/// An engine shed's doorway: half its width, and its height (a steam
+/// engine's chimney goes in under it).
+pub const SHED_DOOR_HALF: f32 = 0.17;
+pub const SHED_DOOR_HIGH: f32 = 0.38;
+
+/// An engine shed over the end of a line (`era_world::loops::Shed`), the
+/// middle of its doorway at the origin and +Z out through it, the line
+/// running in along -Z. 0: brick under a slate roof, tall windows down
+/// its sides and a smoke vent along the ridge (the steam age); 1: concrete
+/// under a low roof of sheeting, a band of windows high up (from the
+/// thirties). Its doors are drawn apart (`shed_door`): they open and shut.
+fn engine_shed(m: &mut Mesh, era: u8) {
+    use era_world::loops::{SHED_LEN, SHED_PAST, SHED_WIDE};
+    let (x1, z0, z1) = (0.5 * SHED_WIDE, -(SHED_LEN + SHED_PAST), 0.0);
+    let x0 = -x1;
+    let t = 0.035;
+    let h = 0.44;
+    let (dw, dh) = (SHED_DOOR_HALF, SHED_DOOR_HIGH);
+    let (wall, roof, pitch) = if era == 0 { (BRICKS[1], SLATE, 0.2) } else { (with([0.80, 0.79, 0.75, 1.0], mat::CONCRETE), with([0.46, 0.48, 0.50, 1.0], mat::METAL), 0.08) };
+    let soot = with(rgb(0.09, 0.09, 0.09), mat::PAINT);
+    // The walls: down each side, across the back, and round the doorway.
+    m.cuboid(v(x0, 0.0, z0), v(x0 + t, h, z1), wall, wall);
+    m.cuboid(v(x1 - t, 0.0, z0), v(x1, h, z1), wall, wall);
+    m.cuboid(v(x0 + t, 0.0, z0), v(x1 - t, h, z0 + t), wall, wall);
+    m.cuboid(v(x0 + t, 0.0, z1 - t), v(-dw, h, z1), wall, wall);
+    m.cuboid(v(dw, 0.0, z1 - t), v(x1 - t, h, z1), wall, wall);
+    m.cuboid(v(-dw, dh, z1 - t), v(dw, h, z1), wall, wall);
+    // Sooted black inside.
+    let inside = v(0.0, 0.2, 0.5 * (z0 + z1));
+    for (a, b) in [(x0 + t + 0.002, x0 + t + 0.002), (x1 - t - 0.002, x1 - t - 0.002)] {
+        m.quad_out(v(a, 0.0, z0 + t), v(b, 0.0, z1 - t), v(b, h, z1 - t), v(a, h, z0 + t), soot, inside);
+    }
+    m.quad_out(v(x0 + t, 0.0, z0 + t + 0.002), v(x1 - t, 0.0, z0 + t + 0.002), v(x1 - t, h, z0 + t + 0.002), v(x0 + t, h, z0 + t + 0.002), soot, inside);
+    m.quad_out(v(-dw, dh - 0.002, z1 - t), v(dw, dh - 0.002, z1 - t), v(dw, dh - 0.002, z1), v(-dw, dh - 0.002, z1), soot, v(0.0, dh + 0.1, z1 - 0.5 * t));
+    m.gable(x0 - 0.03, z0 - 0.02, x1 + 0.03, z1 + 0.02, h, pitch, true, roof, wall);
+    let bays = 7;
+    let bay = (z1 - z0) / bays as f32;
+    if era == 0 {
+        // Pilasters between tall windows, a stone sill under each.
+        let pier = darken(wall, 0.85);
+        for i in 0..=bays {
+            let z = z0 + i as f32 * bay;
+            for x in [x0 - 0.012, x1] {
+                m.block(v(x, 0.0, (z - 0.025).max(z0)), v(x + 0.012, h, (z + 0.025).min(z1)), pier);
+            }
+        }
+        for i in 0..bays {
+            let zc = z0 + (i as f32 + 0.5) * bay;
+            for (x, o) in [(x0, -0.004), (x1, 0.004)] {
+                let (a, b) = if o < 0.0 { (x + o, x) } else { (x, x + o) };
+                m.block(v(a, 0.1, zc - 0.11), v(b, 0.33, zc + 0.11), WINDOW);
+                m.block(v(a - o.abs(), 0.09, zc - 0.125), v(b + o.abs(), 0.1, zc + 0.125), STONE);
+            }
+        }
+        // A stone arch-band over the doorway; a smoke vent along the ridge.
+        m.block(v(-dw - 0.04, dh, z1), v(dw + 0.04, dh + 0.04, z1 + 0.01), STONE);
+        let ridge = h + pitch;
+        m.cuboid(v(-0.05, ridge - 0.04, z0 + 0.25), v(0.05, ridge + 0.055, z1 - 0.25), soot, soot);
+        m.gable(-0.075, z0 + 0.23, 0.075, z1 - 0.23, ridge + 0.055, 0.035, true, darken(roof, 0.6), soot);
+    } else {
+        // A band of windows high up each side; vents on the roof.
+        for i in 0..bays {
+            let zc = z0 + (i as f32 + 0.5) * bay;
+            for (a, b) in [(x0 - 0.004, x0), (x1, x1 + 0.004)] {
+                m.block(v(a, 0.27, zc - 0.17), v(b, 0.39, zc + 0.17), GLASS);
+            }
+        }
+        m.block(v(-dw - 0.03, dh, z1), v(dw + 0.03, dh + 0.025, z1 + 0.008), darken(wall, 0.8));
+        for i in 0..3 {
+            let zc = z0 + (i as f32 + 0.5) * (z1 - z0) / 3.0;
+            m.cuboid(v(-0.04, h + pitch - 0.01, zc - 0.04), v(0.04, h + pitch + 0.05, zc + 0.04), IRON, IRON);
+        }
+    }
+}
+
+/// One of an engine shed's doors, its hinge at the origin and the door
+/// along +X across half the doorway: 0 planked, painted red-brown, braced;
+/// 1 green-painted steel with panes along the top.
+fn shed_door(m: &mut Mesh, era: u8) {
+    let (w, h, t) = (SHED_DOOR_HALF - 0.004, SHED_DOOR_HIGH - 0.006, 0.008);
+    if era == 0 {
+        let paint = with(rgb(0.42, 0.16, 0.12), mat::PLANKS);
+        m.block(v(0.0, 0.0, -t), v(w, h, t), paint);
+        let brace = darken(paint, 0.75);
+        for s in [-1.0f32, 1.0] {
+            let z = s * (t + 0.002);
+            for y in [0.03, 0.5 * h, h - 0.03] {
+                m.block(v(0.01, y - 0.008, z - 0.002), v(w - 0.01, y + 0.008, z + 0.002), brace);
+            }
+            m.beam(v(0.015, 0.04, z), v(w - 0.015, 0.5 * h - 0.01, z), 0.006, brace);
+            m.beam(v(0.015, 0.5 * h + 0.01, z), v(w - 0.015, h - 0.04, z), 0.006, brace);
+        }
+    } else {
+        let paint = with(rgb(0.22, 0.36, 0.28), mat::METAL);
+        m.block(v(0.0, 0.0, -t), v(w, h, t), paint);
+        for s in [-1.0f32, 1.0] {
+            let z = s * (t + 0.001);
+            m.block(v(0.02, h - 0.1, z - 0.001), v(w - 0.02, h - 0.03, z + 0.001), GLASS);
+        }
+    }
+}
+
 fn rail_yard(m: &mut Mesh) {
     let ballast = rgb(0.46, 0.42, 0.38);
     m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.015, 0.5), ballast);
@@ -4152,8 +4264,8 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship | Model::Plane(..)) {
-                continue; // a vessel, not a building on a lot
+            if matches!(model, Model::Ship | Model::Plane(..) | Model::EngineShed(_)) {
+                continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {
                 Model::Port => 0.8, // the crane's jib over the quay

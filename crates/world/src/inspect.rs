@@ -64,6 +64,9 @@ impl Game {
     /// The card for whatever stands at p: a service, or a plot (built
     /// on, zoned or bare).
     pub fn inspect(&self, p: P) -> Option<Inspect> {
+        if let Some(k) = self.shed_at(p) {
+            return Some(self.inspect_shed(k));
+        }
         if let Some(k) = self.service_at(p) {
             return Some(self.inspect_site(k));
         }
@@ -71,6 +74,16 @@ impl Game {
             return Some(self.inspect_plot(k));
         }
         self.road_at(p).map(|s| self.inspect_road(s))
+    }
+
+    /// The card for engine shed k (`loops`).
+    pub fn inspect_shed(&self, k: usize) -> Inspect {
+        let shed = self.sheds[k];
+        let mut out = Inspect { title: "Engine shed".into(), outline: shed.outline().to_vec(), ..Default::default() };
+        out.lines.push("A train runs in to the end of the line and the doors close behind it".into());
+        out.lines.push("Inside, its engine is turned and put on the other end of the train; the doors open and it comes out engine first".into());
+        out.lines.push(format!("Built {}; upkeep ${:.0} a month (railway)", shed.built, crate::loops::SHED_UPKEEP));
+        out
     }
 
     /// The road segment at p (over it, or its sidewalk).

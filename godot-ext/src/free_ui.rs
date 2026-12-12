@@ -316,6 +316,14 @@ impl EraCity {
                 b.set_tooltip_text(&format!("Run-round loop (Shift+L): click near the end of a railway line, on the side it should go, to lay a second track beside its last {:.0} units. A train stops with its cars clear of it, and its engine runs round them on the loop and pulls them back out", era_world::loops::loop_length()));
                 r.add_child(&b);
                 self.free_loop_button = Some(b);
+                let mut b = toggle("Shed", None);
+                b.add_theme_font_size_override("font_size", 12);
+                b.set_button_icon(&tool_icon(crate::icons::SHED));
+                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+                b.set_tooltip_text(&format!("Engine shed (Shift+E): click near the end of a railway line to build one over its last {:.0} units. A train runs in and the doors shut behind it; inside, its engine is turned and put on the other end, and it comes out engine first", era_world::loops::SHED_LEN));
+                r.add_child(&b);
+                self.free_shed_button = Some(b);
             }
             col.add_child(&r);
             row.add_child(&col);
@@ -547,9 +555,10 @@ impl EraCity {
             if let FreeAct::Way(w) = act {
                 self.free_way = w;
             }
-            // (Loops are laid with the railway in hand.)
+            // (Loops and sheds are laid with the railway in hand.)
             if act != FreeAct::Way(era_world::net::Way::Rail) {
                 self.free_loop = false;
+                self.free_shed = false;
             }
             self.free_pts.clear();
         }
@@ -598,7 +607,24 @@ impl EraCity {
             }
             self.free_loop_last = self.free_loop;
         }
+        let mut shed_on = false;
+        if let Some(b) = self.free_shed_button.as_mut() {
+            if b.is_pressed() != self.free_shed_last {
+                self.free_shed = b.is_pressed();
+                shed_on = self.free_shed;
+            } else if b.is_pressed() != self.free_shed {
+                b.set_pressed_no_signal(self.free_shed);
+            }
+            self.free_shed_last = self.free_shed;
+        }
+        // (One end-of-line tool at a time: the other's button goes up
+        // next time round.)
         if loop_on {
+            self.free_shed = false;
+            self.take_loop_tool();
+        }
+        if shed_on {
+            self.free_loop = false;
             self.take_loop_tool();
         }
         let sp = self.free_speed_buttons.iter().position(|b| b.is_pressed());
@@ -770,6 +796,12 @@ impl EraCity {
     /// the railway is in hand.
     pub(crate) fn laying_loop(&self) -> bool {
         self.free_loop && self.free_way == era_world::net::Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
+    }
+
+    /// Whether a click builds an engine shed: the Shed toggle is on and
+    /// the railway is in hand.
+    pub(crate) fn laying_shed(&self) -> bool {
+        self.free_shed && self.free_way == era_world::net::Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
     }
 
     /// Take a landmark's tool in hand.

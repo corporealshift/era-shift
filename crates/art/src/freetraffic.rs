@@ -30,6 +30,7 @@ struct Track {
     bez: Bez,
     way: Way,
     tram: bool,
+    bus: bool,
     /// (t, distance from the start of the stretch, drawn height) along it.
     table: Vec<(f32, f32, f32)>,
 }
@@ -127,6 +128,7 @@ enum Kind {
     Wagon,
     Train(u8),
     Tram,
+    Bus(u8),
     /// Someone on foot, and their look (see `Model::Pedestrian`).
     Walker(u8),
     /// Someone on a bicycle, and their look (see `Model::Cyclist`).
@@ -149,6 +151,7 @@ impl Kind {
             Kind::Wagon => Model::Wagon(crate::models::HORSE_FRAMES),
             Kind::Train(e) => Model::Locomotive(e),
             Kind::Tram => Model::Streetcar,
+            Kind::Bus(e) => Model::Bus(e),
             Kind::Walker(_) | Kind::Cyclist(_) => return (0.05, 0.05),
         };
         let (back, front, _) = crate::models::extent(m);
@@ -530,9 +533,9 @@ impl Vehicle {
         Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None }
     }
 
-    /// Cars, lorries and carts: they ease in and out of their speed.
+    /// Cars, lorries, buses and carts: they ease in and out of their speed.
     fn eases(&self) -> bool {
-        matches!(self.kind, Kind::Car(_) | Kind::Truck(_) | Kind::Wagon)
+        matches!(self.kind, Kind::Car(_) | Kind::Truck(_) | Kind::Wagon | Kind::Bus(_))
     }
 
     /// How far along its lane it is: going through a junction, on the way
@@ -651,10 +654,38 @@ impl FreeTraffic {
             self.vehicles.swap_remove(k);
         }
         let year = g.year();
+        // Buses: along paved bus routes from 1925, scaled with route length and ridership.
+        let bus_segs: Vec<usize> = (0..self.tracks.len()).filter(|&s| self.tracks[s].bus && self.tracks[s].len() > 0.3).collect();
+        let bus_len: f32 = bus_segs.iter().map(|&s| self.tracks[s].len()).sum();
+        let bus_riders: f32 = bus_segs.iter().map(|&s| g.net.segs[s].riders).fold(0.0, f32::max);
+        let want_buses = if bus_len > 0.0 { ((bus_len / 12.0) * (1.0 + bus_riders / 70.0).min(2.0)).ceil() as usize } else { 0 };
+        let buses = self.vehicles.iter().filter(|v| matches!(v.kind, Kind::Bus(_))).count();
+        if buses < want_buses {
+            let seg = bus_segs[(self.rand() * bus_segs.len() as f32) as usize % bus_segs.len()];
+            let s = self.rand() * self.tracks[seg].len();
+            let fwd = self.rand() < 0.5;
+            let lane = self.tracks[seg].way.lanes() - 1;
+            let kind = Kind::Bus(crate::models::bus_era(year));
+            let (back, front) = kind.reach();
+            let free = self.vehicles.iter().filter(|o| !o.kind.afoot() && o.seg == seg && o.fwd == fwd && o.lane == lane).all(|o| {
+                let (ob, of) = o.kind.reach();
+                let d = o.along() - s;
+                d > front + ob + CLEAR + FOLLOW || -d > back + of + CLEAR + FOLLOW
+            });
+            if free {
+                let mut v = Vehicle::new(kind, seg, fwd, lane, s, 0.85);
+                v.blink = (self.rand() * 16.0) as u8 % 16;
+                self.vehicles.push(v);
+            }
+        } else if buses > want_buses
+            && let Some(k) = self.vehicles.iter().position(|v| matches!(v.kind, Kind::Bus(_)))
+        {
+            self.vehicles.swap_remove(k);
+        }
         self.walkers(g, dt);
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
             Kind::Train(_) => (c, t + 1),
-            Kind::Tram | Kind::Walker(_) | Kind::Cyclist(_) => (c, t),
+            Kind::Tram | Kind::Bus(_) | Kind::Walker(_) | Kind::Cyclist(_) => (c, t),
             _ => (c + 1, t),
         });
         if cars < want_cars || trains < want_trains {
@@ -710,7 +741,7 @@ impl FreeTraffic {
                 }
             }
         } else if cars > want_cars + 2 {
-            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram) && !v.kind.afoot()) {
+            if let Some(k) = self.vehicles.iter().position(|v| !matches!(v.kind, Kind::Train(_) | Kind::Tram | Kind::Bus(_)) && !v.kind.afoot()) {
                 self.vehicles.swap_remove(k);
             }
         } else if let Some(k) = self.vehicles.iter().position(|v| v.turning.is_none() && stale(v.kind, year)) {
@@ -1200,12 +1231,12 @@ impl FreeTraffic {
                     let kk = pr.partition_point(|q| q.t < t).min(pr.len() - 1);
                     table.push((t, acc, draw_y(pr[kk].y)));
                 }
-                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, table }
+                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table }
             })
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!v.kind.afoot() || walkable(self.tracks[v.seg].way)));
+        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Bus(_)) || self.tracks[v.seg].bus) && (!v.kind.afoot() || walkable(self.tracks[v.seg].way)));
         for v in self.vehicles.iter_mut() {
             v.turning = None;
             v.via = None;
@@ -1404,6 +1435,8 @@ impl FreeTraffic {
         let mut links = g.net.links_from(End { seg: v.seg, at_a: !v.fwd });
         if v.kind == Kind::Tram {
             links.retain(|l| self.tracks[l.to.seg].tram);
+        } else if matches!(v.kind, Kind::Bus(_)) {
+            links.retain(|l| self.tracks[l.to.seg].bus);
         }
         if v.kind.afoot() {
             links.retain(|l| walkable(self.tracks[l.to.seg].way) && self.tracks[l.to.seg].len() > 0.05);
@@ -1452,6 +1485,7 @@ impl FreeTraffic {
             Kind::Cyclist(look) => CYCLE_SPEED * if matches!(look, 6 | 9) { 1.3 } else { 1.0 },
             Kind::Wagon => tr.way.speed() * 0.45 * 0.7,
             Kind::Tram => tr.way.speed() * 0.6 * 0.7,
+            Kind::Bus(_) => tr.way.speed() * 0.68 * 0.7,
             _ => tr.way.speed() * 0.7,
         };
         // A train slows to run into an engine shed, and out of it.
@@ -1741,7 +1775,7 @@ impl FreeTraffic {
                 Kind::Car(_) => o.cars += 1,
                 Kind::Truck(_) => o.lorries += 1,
                 Kind::Wagon => o.carts += 1,
-                Kind::Tram => o.trams += 1,
+                Kind::Tram | Kind::Bus(_) => o.trams += 1,
                 Kind::Walker(_) | Kind::Cyclist(_) => o.afoot += 1,
                 Kind::Train(_) => continue,
             }
@@ -1798,6 +1832,7 @@ impl FreeTraffic {
                 Kind::Wagon => Model::Wagon(crate::models::horse_frame(v.phase, v.moving)),
                 Kind::Train(e) => Model::Locomotive(e),
                 Kind::Tram => Model::Streetcar,
+                Kind::Bus(e) => Model::Bus(e),
             };
             let lift = match v.kind {
                 Kind::Train(_) => 0.035,
@@ -2256,6 +2291,7 @@ mod tests {
             let w = 0.9 * match v.kind {
                 Kind::Truck(e) => crate::models::extent(Model::Truck(e)).2,
                 Kind::Tram => crate::models::extent(Model::Streetcar).2,
+                Kind::Bus(e) => crate::models::extent(Model::Bus(e)).2,
                 _ => 0.07,
             };
             let l = left(d);

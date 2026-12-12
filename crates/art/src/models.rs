@@ -15,7 +15,7 @@ pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod cycle;
 mod motor;
 pub use cycle::{CYCLE_FRAMES, CYCLE_LOOKS, CYCLE_STEP};
-pub use motor::{car_era, exhaust, loco_era, truck_era, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
+pub use motor::{bus_era, car_era, exhaust, loco_era, truck_era, BUS_ERAS, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
@@ -178,12 +178,22 @@ pub enum Model {
     Tree(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
+    /// Mossy rock boulders (0..3) for steep slopes and shores.
+    Boulder(u8),
+    /// Riverside/lakeside reed clusters (0..2).
+    Reeds(u8),
+    /// Motor-age traffic signal at busy intersections.
+    TrafficLight,
+    /// Bus stop marker (0: classic post & sign, 1: modern transit shelter).
+    BusStop(u8),
     /// Stone foundation under a building on sloping ground: unit height.
     Plinth,
     /// A car: era (`motor::car_era`) * `CAR_BODIES` + body.
     Car(u8),
     /// A lorry of its era (`motor::truck_era`).
     Truck(u8),
+    /// A transit bus of its era (`motor::bus_era`).
+    Bus(u8),
     /// A horse and cart at a frame of the horse's walk (0..HORSE_FRAMES;
     /// HORSE_FRAMES standing).
     Wagon(u8),
@@ -412,7 +422,10 @@ impl Model {
         }
         v.extend((0..CARS).map(Model::Car));
         v.extend((0..TRUCK_ERAS).map(Model::Truck));
+        v.extend((0..BUS_ERAS).map(Model::Bus));
         v.extend((0..LOCO_ERAS).map(Model::Locomotive));
+        v.extend((0..3).map(Model::Boulder));
+        v.extend([Model::Reeds(0), Model::Reeds(1), Model::TrafficLight, Model::BusStop(0), Model::BusStop(1)]);
         v.append(&mut parks);
         let driven: Vec<Model> = v.iter().filter_map(|&m| Home::of(m)).map(Model::Driven).collect();
         v.extend(driven);
@@ -574,6 +587,10 @@ impl Model {
             Model::FarmTeam(k) => farm_team(&mut m, k),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
             Model::Prop(k) => prop(&mut m, k),
+            Model::Boulder(k) => boulder(&mut m, k),
+            Model::Reeds(k) => reeds(&mut m, k),
+            Model::TrafficLight => traffic_light(&mut m),
+            Model::BusStop(k) => bus_stop(&mut m, k),
             Model::Plinth => {
                 let stone = with(rgb(0.58, 0.54, 0.48), mat::STONE);
                 m.cuboid(
@@ -586,6 +603,7 @@ impl Model {
             Model::Car(v) => motor::car(&mut m, v),
             Model::ParkedCar(v) => car(&mut m, v),
             Model::Truck(e) => motor::truck(&mut m, e),
+            Model::Bus(e) => motor::bus(&mut m, e),
             Model::Wagon(f) => wagon(&mut m, f),
             Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
             Model::Cyclist(k) => cycle::cyclist(&mut m, k / CYCLE_FRAMES, k % CYCLE_FRAMES),
@@ -2023,6 +2041,8 @@ fn factory(m: &mut Mesh, var: u8, lvl: u8) {
                 darken(wall, 0.9),
             );
         }
+        // Parapet rim & rooftop vent/skylight for silhouette depth.
+        rooftop_trim(m, x0, z0, x1, z1, h, darken(wall, 0.85), var % 2 == 0);
     }
     if var % 4 == 1 {
         // Raised glass monitors along the roof.
@@ -2210,6 +2230,7 @@ fn store(m: &mut Mesh, var: u8, lvl: u8) {
     };
     let h = [0.22, 0.28, 0.46][(lvl.clamp(1, 3) - 1) as usize];
     m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, rgb(0.45, 0.45, 0.45));
+    rooftop_trim(m, x0, z0, x1, z1, h, darken(wall, 0.82), lvl >= 2);
     let e = 0.008;
     m.quad_out(
         v(x0 + 0.04, 0.03, z1 + e),
@@ -3908,6 +3929,107 @@ fn prop(m: &mut Mesh, k: u8) {
     }
 }
 
+/// Parapet coping lip, HVAC unit and roof hatch on flat commercial/industrial roofs.
+fn rooftop_trim(m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, h: f32, coping: Rgba, has_ac: bool) {
+    let t = 0.014;
+    let ph = 0.018;
+    m.block(v(x0, h, z0), v(x1, h + ph, z0 + t), coping);
+    m.block(v(x0, h, z1 - t), v(x1, h + ph, z1), coping);
+    m.block(v(x0, h, z0 + t), v(x0 + t, h + ph, z1 - t), coping);
+    m.block(v(x1 - t, h, z0 + t), v(x1, h + ph, z1 - t), coping);
+    let cx = 0.5 * (x0 + x1);
+    let cz = 0.5 * (z0 + z1);
+    if has_ac && (x1 - x0) > 0.35 && (z1 - z0) > 0.28 {
+        let metal = with(rgb(0.68, 0.70, 0.72), mat::METAL);
+        m.block(v(cx - 0.14, h, cz - 0.06), v(cx - 0.04, h + 0.032, cz + 0.04), metal);
+        m.block(v(cx - 0.12, h + 0.032, cz - 0.04), v(cx - 0.06, h + 0.042, cz + 0.02), IRON);
+        m.block(v(cx + 0.05, h, cz - 0.04), v(cx + 0.12, h + 0.022, cz + 0.03), darken(metal, 0.8));
+    }
+}
+
+/// Stratified mossy cliff/shoreline boulders (`Boulder(0..3)`).
+fn boulder(m: &mut Mesh, k: u8) {
+    let rock = with(rgb(0.50, 0.48, 0.44), mat::ROCK);
+    let moss = with(rgb(0.28, 0.44, 0.20), mat::GRASS);
+    let seed = 311 + k as u32 * 97;
+    match k % 3 {
+        0 => {
+            m.lump(v(0.0, 0.022, 0.0), [0.095, 0.058, 0.075], seed, rock);
+            m.lump(v(-0.045, 0.014, 0.035), [0.052, 0.036, 0.046], seed + 1, darken(rock, 0.86));
+            m.lump(v(0.015, 0.062, -0.01), [0.045, 0.016, 0.035], seed + 2, moss);
+        }
+        1 => {
+            m.lump(v(0.0, 0.032, 0.0), [0.075, 0.068, 0.065], seed, darken(rock, 0.94));
+            m.lump(v(0.055, 0.018, -0.025), [0.048, 0.032, 0.042], seed + 3, rock);
+            m.lump(v(-0.04, 0.012, -0.03), [0.036, 0.022, 0.032], seed + 4, darken(rock, 0.82));
+        }
+        _ => {
+            m.lump(v(-0.02, 0.016, 0.0), [0.068, 0.036, 0.052], seed, rock);
+            m.lump(v(0.04, 0.012, 0.02), [0.045, 0.025, 0.040], seed + 5, darken(rock, 0.88));
+            m.lump(v(-0.02, 0.040, 0.005), [0.038, 0.012, 0.028], seed + 6, moss);
+        }
+    }
+}
+
+/// Lakeside / riverside reed and cattail clumps (`Reeds(0..2)`).
+fn reeds(m: &mut Mesh, k: u8) {
+    let stalk = with(rgb(0.28, 0.45, 0.18), mat::GRASS);
+    let head = rgb(0.32, 0.20, 0.12);
+    let n = 7 + (k as usize % 2) * 3;
+    for i in 0..n {
+        let a = i as f32 * std::f32::consts::TAU / n as f32 + k as f32 * 0.7;
+        let rad = 0.012 + 0.024 * ((i * 5 + k as usize) % 4) as f32 / 3.0;
+        let x = a.cos() * rad;
+        let z = a.sin() * rad;
+        let h = 0.075 + 0.045 * ((i * 3 + k as usize) % 5) as f32 / 4.0;
+        let tilt_x = x * 1.4;
+        let tilt_z = z * 1.4;
+        m.beam(v(x, 0.0, z), v(tilt_x, h, tilt_z), 0.0024, darken(stalk, 0.85 + 0.25 * (i % 2) as f32));
+        if i % 3 == 0 {
+            m.cylinder(tilt_x * 0.88, tilt_z * 0.88, h * 0.72, h * 0.92, 0.0048, 5, head, head);
+        }
+    }
+}
+
+/// Motor-age iron traffic light post with overhanging signal head (+Z over road).
+fn traffic_light(m: &mut Mesh) {
+    let post = with(rgb(0.18, 0.20, 0.21), mat::METAL);
+    let box_c = with(rgb(0.22, 0.21, 0.18), mat::PAINT);
+    m.cylinder(0.0, 0.0, 0.0, 0.018, 0.012, 6, post, post);
+    m.cylinder(0.0, 0.0, 0.0, 0.24, 0.006, 6, post, post);
+    m.beam(v(0.0, 0.23, 0.0), v(0.0, 0.23, 0.11), 0.004, post);
+    // Vertical 3-lens signal head hanging at end of arm.
+    m.block(v(-0.012, 0.165, 0.095), v(0.012, 0.225, 0.118), box_c);
+    let red = with(rgb(0.88, 0.12, 0.08), mat::TAIL);
+    let amber = with(rgb(0.95, 0.62, 0.10), mat::SIGNAL);
+    let green = with(rgb(0.15, 0.85, 0.32), mat::NEON);
+    for (y, col) in [(0.210f32, red), (0.193, amber), (0.176, green)] {
+        m.block(v(-0.006, y - 0.005, 0.092), v(0.006, y + 0.005, 0.121), col);
+    }
+}
+
+/// Bus stop marker: 0 classic post & enamel sign, 1 modern glass transit shelter.
+fn bus_stop(m: &mut Mesh, kind: u8) {
+    let blue = with(rgb(0.16, 0.36, 0.64), mat::PAINT);
+    let steel = with(rgb(0.42, 0.44, 0.46), mat::METAL);
+    if kind == 0 {
+        m.cylinder(0.0, 0.0, 0.0, 0.19, 0.005, 6, steel, steel);
+        m.block(v(-0.022, 0.15, -0.005), v(0.022, 0.20, 0.005), blue);
+        m.block(v(-0.016, 0.162, -0.006), v(0.016, 0.188, 0.006), with(rgb(0.94, 0.94, 0.90), mat::PAINT));
+    } else {
+        // Glass shelter facing +Z (the road).
+        m.block(v(-0.075, 0.0, -0.032), v(0.075, 0.008, 0.028), CONCRETE);
+        for x in [-0.068f32, 0.068] {
+            m.block(v(x - 0.004, 0.008, -0.028), v(x + 0.004, 0.155, -0.020), steel);
+            m.block(v(x - 0.004, 0.008, 0.018), v(x + 0.004, 0.155, 0.026), steel);
+        }
+        m.block(v(-0.064, 0.015, -0.026), v(0.064, 0.145, -0.022), GLASS);
+        m.block(v(-0.078, 0.152, -0.034), v(0.078, 0.166, 0.034), blue);
+        m.block(v(-0.048, 0.028, -0.016), v(0.048, 0.036, 0.004), WOOD);
+        m.block(v(-0.035, 0.166, 0.030), v(0.035, 0.182, 0.036), with(rgb(0.95, 0.85, 0.45), mat::BACKLIT));
+    }
+}
+
 /// A grain elevator by the track, front (the road) toward +Z, the railway
 /// behind. Before 1915 the tall timber "prairie cathedral": a cribbed bin
 /// house with a cupola (the headhouse) on top, a driveway shed for the
@@ -4759,6 +4881,7 @@ fn later_retail(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             let (x0, z0, x1, z1) = (-0.4, -0.34, 0.2 + 0.06 * lvl as f32, -0.02);
             let wall = PASTELS[var as usize % 4];
             m.cuboid(v(x0, 0.0, z0), v(x1, 0.15, z1), wall, TAR);
+            rooftop_trim(m, x0, z0, x1, z1, 0.15, darken(wall, 0.82), false);
             m.block(v(x0 + 0.02, 0.02, z1), v(x1 - 0.02, 0.12, z1 + 0.006), GLASS);
             m.quad_out(v(x0 - 0.02, 0.15, z1), v(x1 + 0.02, 0.15, z1), v(x1 + 0.02, 0.19, z1 + 0.12), v(x0 - 0.02, 0.19, z1 + 0.12), POP[var as usize % 4], v(0.0, 0.0, z0));
             later_lot(m, -0.48, 0.48, 0.12, 4, var);
@@ -4782,6 +4905,7 @@ fn later_retail(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             let h = 0.2 + 0.04 * lvl as f32;
             let (x0, x1, z0, z1) = (-0.46, 0.46, -0.46, -0.06);
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STUCCO[1], TAR);
+            rooftop_trim(m, x0, z0, x1, z1, h, darken(STUCCO[1], 0.82), true);
             m.block(v(x0, h - 0.05, z1), v(x1, h - 0.02, z1 + 0.006), POP[(var as usize) % 2 * 2]);
             m.cuboid(v(-0.1, 0.0, z1), v(0.1, h + 0.04, z1 + 0.04), STUCCO[2], TAR);
             m.block(v(-0.07, 0.0, z1 + 0.04), v(0.07, 0.1, z1 + 0.046), GLASS);
@@ -4794,6 +4918,7 @@ fn later_retail(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             let h = 0.17 * (floors + 1) as f32;
             let (x0, z0, x1, z1) = (-0.44, -0.36, 0.44, 0.2);
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), PANELS[(var as usize + 1) % 4], TAR);
+            rooftop_trim(m, x0, z0, x1, z1, h, darken(PANELS[(var as usize + 1) % 4], 0.84), true);
             m.block(v(x0 + 0.02, 0.0, z1), v(x1 - 0.02, 0.15, z1 + 0.006), GLASS);
             if floors > 0 {
                 m.windows(v(x0, 0.17, z0), v(x1, h, z1), floors, 4, 3, WINDOW);

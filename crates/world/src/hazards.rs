@@ -148,10 +148,10 @@ impl Game {
                 (1.0, 0.0, 1.0, 0.0)
             } else {
                 let occ = b.occupancy();
-                let unemp = if b.kind.zone() == Zone::Res && b.occ > 0 { 1.0 - p.st.employed as f32 / b.occ as f32 } else { 0.0 };
+                let unemp = if b.zone() == Zone::Res && b.occ > 0 { 1.0 - p.st.employed as f32 / b.occ as f32 } else { 0.0 };
                 (1.0 - occ, unemp, 1.0 - b.condition, occ)
             };
-            let targets = match b.kind.zone() {
+            let targets = match b.zone() {
                 Zone::Com => 0.12,
                 Zone::Ind => 0.05,
                 Zone::Res | Zone::Farm => 0.0,
@@ -189,8 +189,8 @@ impl Game {
         if b.abandoned {
             return 0.001 + 0.003 * p.st.crime_level; // vagrants and arson
         }
-        let industry: f32 = near4.iter().filter_map(|&(j, _)| self.plots[j].building).filter(|bj| bj.kind.zone() == Zone::Ind).map(|bj| bj.occ as f32).sum::<f32>()
-            + if b.kind.zone() == Zone::Ind { b.occ as f32 } else { 0.0 }
+        let industry: f32 = near4.iter().filter_map(|&(j, _)| self.plots[j].building).filter(|bj| bj.zone() == Zone::Ind).map(|bj| bj.occ as f32).sum::<f32>()
+            + if b.zone() == Zone::Ind { b.occ as f32 } else { 0.0 }
             // A steel works' furnaces endanger its neighbours.
             + self.services.iter().filter(|s| s.kind == Service::SteelWorks && dist(s.centre(), p.centre) <= 5.0).map(|s| s.staff as f32 * 1.5).sum::<f32>();
         ignition_base(b.kind) * (1.4 - b.condition) * (1.0 + industry / 120.0) + 0.001 * p.st.crime_level
@@ -336,7 +336,7 @@ impl Game {
     /// Fires, month by month: the department forms with industry, old
     /// ruins are cleared, fires burn on, and new ones break out.
     pub(crate) fn fires(&mut self, st: &mut crate::sim::Stats, rng: &mut impl FnMut() -> f32) {
-        let ind_jobs: u32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Ind).map(|b| b.occ as u32).sum();
+        let ind_jobs: u32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Ind).map(|b| b.occ as u32).sum();
         if !self.town.fire_unlocked && ind_jobs >= FIRE_DEPT_JOBS {
             self.town.fire_unlocked = true;
             self.say("Industry brings fire risk: mills and crowded tenements burn. Fire stations are now available.");

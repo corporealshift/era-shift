@@ -99,9 +99,15 @@ impl Graph {
             let worn = 1.0 - crate::wear::WORN_CAPACITY * g.wear;
             let jamf = if jam { congestion_factor(g.vol, capacity(g.way) * cap_f * worn) } else { 1.0 };
             let car = l * car_min * car_factor(g.way) * jamf * rough * (1.0 + crate::wear::WORN_CAR_COST * g.wear);
-            // Streetcars share the lane and jam with the traffic.
-            let ride = if g.tram { l * RIDE_MIN * jamf.min(4.0) } else { f32::INFINITY };
-            if g.tram {
+            // Streetcars share the lane and jam with traffic; buses use paved roads with stops at each end.
+            let ride = if g.tram {
+                l * RIDE_MIN * jamf.min(3.5)
+            } else if g.bus {
+                l * (RIDE_MIN * 1.2) * jamf.min(6.0)
+            } else {
+                f32::INFINITY
+            };
+            if g.tram || g.bus {
                 stop[g.a] = true;
                 stop[g.b] = true;
             }

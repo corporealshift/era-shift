@@ -38,11 +38,33 @@ pub struct Ambience {
     pub hour: f32,
     /// The town's year (horns change with it).
     pub year: i32,
+    /// Rainfall (0..1) and storm intensity (0..1).
+    pub rain: f32,
+    pub storm: f32,
+    /// Proximity to water (0..1) and active level crossing nearby (0..1).
+    pub water: f32,
+    pub crossing: f32,
 }
 
 impl Default for Ambience {
     fn default() -> Self {
-        Ambience { town: 0.0, cars: 0.0, horses: 0.0, fires: 0.0, trains: 0.0, height: 0.0, paused: false, night: 0.0, winter: 0.0, hour: 12.0, year: 1885 }
+        Ambience {
+            town: 0.0,
+            cars: 0.0,
+            horses: 0.0,
+            fires: 0.0,
+            trains: 0.0,
+            height: 0.0,
+            paused: false,
+            night: 0.0,
+            winter: 0.0,
+            hour: 12.0,
+            year: 1885,
+            rain: 0.0,
+            storm: 0.0,
+            water: 0.0,
+            crossing: 0.0,
+        }
     }
 }
 
@@ -50,6 +72,9 @@ impl Default for Ambience {
 pub enum Sfx {
     Click,
     Build,
+    Pave,
+    Rail,
+    Plant,
     Bulldoze,
     Denied,
     FireBell,
@@ -59,6 +84,10 @@ pub enum Sfx {
     Cash,
     /// A building near the view has finished going up.
     Done,
+    /// Town milestone achieved.
+    Milestone,
+    /// Bus or streetcar route toggled.
+    BusBell,
 }
 
 struct Voice {
@@ -204,10 +233,21 @@ pub struct Synth {
     next_whistle: f32,
     last_hour: i32,
     clock: Option<(f32, u32)>, // (t, strokes)
+    // Weather, water & level-crossing soundscape state.
+    rain_bed: Svf,
+    rain_drops: [Crack; 5],
+    thunder_f: Svf,
+    thunder_env: f32,
+    thunder_pan: f32,
+    next_thunder: f32,
+    water_f: Svf,
+    water_t: f32,
+    crossing_t: f32,
     reverb: Reverb,
     pub music: Music,
-    /// Sound (everything but the music), 0..1.
+    /// Sound effects master (0..1) and ambient bed balance (0..1).
     pub master: f32,
+    pub amb_volume: f32,
 }
 
 impl Default for Synth {
@@ -238,9 +278,19 @@ impl Synth {
             next_whistle: 25.0,
             last_hour: -1,
             clock: None,
+            rain_bed: Svf::default(),
+            rain_drops: [Crack::default(); 5],
+            thunder_f: Svf::default(),
+            thunder_env: 0.0,
+            thunder_pan: 0.0,
+            next_thunder: 8.0,
+            water_f: Svf::default(),
+            water_t: 0.0,
+            crossing_t: 0.0,
             reverb: Reverb::new(),
             music: Music::new(),
             master: 0.8,
+            amb_volume: 0.85,
         }
     }
 
@@ -256,6 +306,9 @@ impl Synth {
         let (len, gain) = match sfx {
             Sfx::Click => (0.05, 0.22),
             Sfx::Build => (0.5, 0.4),
+            Sfx::Pave => (0.42, 0.34),
+            Sfx::Rail => (0.48, 0.32),
+            Sfx::Plant => (0.35, 0.28),
             Sfx::Bulldoze => (0.8, 0.42),
             Sfx::Denied => (0.3, 0.3),
             Sfx::FireBell => (1.6, 0.3),
@@ -264,9 +317,11 @@ impl Synth {
             Sfx::Offer => (1.0, 0.26),
             Sfx::Cash => (0.45, 0.2),
             Sfx::Done => (1.4, 0.12),
+            Sfx::Milestone => (2.4, 0.28),
+            Sfx::BusBell => (0.55, 0.24),
         };
         // Don't stack the same long effect.
-        if matches!(sfx, Sfx::FireBell | Sfx::Whistle | Sfx::EraChime | Sfx::Done) && self.voices.iter().any(|v| v.sfx == sfx) {
+        if matches!(sfx, Sfx::FireBell | Sfx::Whistle | Sfx::EraChime | Sfx::Done | Sfx::Milestone) && self.voices.iter().any(|v| v.sfx == sfx) {
             return;
         }
         if self.voices.len() < 12 {
@@ -338,6 +393,10 @@ impl Synth {
         s.height += k * (a.height - s.height);
         s.night += k * (a.night - s.night);
         s.winter += k * (a.winter - s.winter);
+        s.rain += k * 2.0 * (a.rain - s.rain);
+        s.storm += k * 2.0 * (a.storm - s.storm);
+        s.water += k * 2.0 * (a.water - s.water);
+        s.crossing += k * 8.0 * (a.crossing - s.crossing);
         let quiet = if a.paused { 0.45 } else { 1.0 };
         let s = *s;
         let detail = 1.0 - 0.6 * s.height;
@@ -518,6 +577,67 @@ impl Synth {
             }
         }
 
+        // Rain patter + individual roof/puddle droplets + distant storm thunder.
+        if s.rain > 0.01 {
+            let pat = self.rain_bed.run(self.rng.noise(), 1350.0, 0.55).1 * 0.022 * s.rain * (0.4 + 0.6 * detail);
+            let drop_rate = (14.0 + 48.0 * s.rain) * detail;
+            if self.rng.unit() < drop_rate * dt
+                && let Some(c) = self.rain_drops.iter_mut().find(|c| c.env < 0.002)
+            {
+                c.env = (0.04 + 0.09 * self.rng.unit()) * s.rain;
+                c.fall = (-dt / (0.0015 + 0.003 * self.rng.unit())).exp();
+                c.fc = 1400.0 + 3600.0 * self.rng.unit();
+                c.pan = 2.0 * self.rng.unit() - 1.0;
+            }
+            let (mut dl, mut dr) = (0.0f32, 0.0f32);
+            for c in self.rain_drops.iter_mut().filter(|c| c.env >= 0.002) {
+                let v = c.f.run(self.rng.noise() * c.env, c.fc, 2.8).1;
+                c.env *= c.fall;
+                dl += v * (0.5 - 0.4 * c.pan);
+                dr += v * (0.5 + 0.4 * c.pan);
+            }
+            l += pat + dl;
+            r += pat + dr;
+            send += (pat + dl + dr) * 0.35;
+        }
+        if s.storm > 0.25 && !a.paused {
+            self.next_thunder -= dt;
+            if self.next_thunder <= 0.0 {
+                self.next_thunder = 7.0 + 14.0 * self.rand01();
+                self.thunder_env = 0.22 * s.storm;
+                self.thunder_pan = 1.4 * self.rand01() - 0.7;
+            }
+        }
+        if self.thunder_env > 0.002 {
+            let rumble = self.thunder_f.run(self.rng.noise(), 72.0, 0.85).0 * self.thunder_env * 2.2;
+            self.thunder_env *= 1.0 - dt / 1.6;
+            l += rumble * (0.5 - 0.35 * self.thunder_pan);
+            r += rumble * (0.5 + 0.35 * self.thunder_pan);
+            send += rumble * 1.4;
+        }
+
+        // Gentle lapping water / river rush when zoomed close to shore or lake.
+        if s.water > 0.02 && detail > 0.25 {
+            self.water_t += dt;
+            let swell = 0.55 + 0.45 * sin1(self.water_t * 0.22);
+            let lap = self.water_f.run(self.rng.noise(), 420.0 + 220.0 * swell, 0.65).1;
+            let wg = lap * 0.024 * s.water * detail * swell * (1.0 - 0.85 * s.winter);
+            l += wg * 0.9;
+            r += wg * 1.1;
+            send += wg * 0.4;
+        }
+
+        // Railway level-crossing warning bell when gates are down near the view.
+        if s.crossing > 0.15 && !a.paused {
+            self.crossing_t += dt;
+            let cyc = (self.crossing_t * 2.2).fract() / 2.2;
+            let ring = (0.65 * sin1(cyc * 1480.0) * (-cyc * 12.0).exp() + 0.35 * sin1(cyc * 2980.0) * (-cyc * 18.0).exp()) * (-cyc * 3.0).exp();
+            let cg = ring * 0.045 * s.crossing * detail;
+            l += cg;
+            r += cg;
+            send += cg * 0.7;
+        }
+
         // A distant whistle from the railway.
         self.next_whistle -= dt;
         if self.next_whistle <= 0.0 {
@@ -526,6 +646,11 @@ impl Synth {
                 self.play(Sfx::Whistle);
             }
         }
+
+        let amb_g = self.master * self.amb_volume * quiet;
+        l *= amb_g;
+        r *= amb_g;
+        send *= amb_g;
 
         // Effects
         let mut fx = 0.0;
@@ -538,7 +663,7 @@ impl Synth {
             fx += x;
             fx_send += x * match sfx {
                 Sfx::Whistle => 1.2,
-                Sfx::FireBell | Sfx::EraChime | Sfx::Done => 0.7,
+                Sfx::FireBell | Sfx::EraChime | Sfx::Done | Sfx::Milestone => 0.75,
                 Sfx::Click => 0.05,
                 _ => 0.3,
             };
@@ -549,16 +674,15 @@ impl Synth {
                 i += 1;
             }
         }
-        // The whistle is far off: mostly reverb.
-        l += fx;
-        r += fx;
-        send += fx_send;
+        let sfx_g = self.master * quiet;
+        l += fx * sfx_g;
+        r += fx * sfx_g;
+        send += fx_send * sfx_g;
 
-        let g = self.master * quiet;
         let (ml, mr, msend) = self.music.frame();
-        let (rl, rr) = self.reverb.run(send * g + msend);
+        let (rl, rr) = self.reverb.run(send + msend);
         let wet = 0.5;
-        (soft_clip(l * g + ml + rl * wet), soft_clip(r * g + mr + rr * wet))
+        (soft_clip(l + ml + rl * wet), soft_clip(r + mr + rr * wet))
     }
 
     fn voice(&mut self, sfx: Sfx, t: f32, len: f32, seed: u32) -> f32 {
@@ -580,6 +704,51 @@ impl Synth {
                     }
                 }
                 out * 0.8
+            }
+            Sfx::Pave => {
+                // Gritty gravel/asphalt tamp: two heavy thuds with crisp aggregate crunch.
+                let mut out = 0.0;
+                for (at, g) in [(0.0, 1.0), (0.15, 0.75)] {
+                    let u = t - at;
+                    if u >= 0.0 {
+                        let thump = sin1(u * (95.0 - 28.0 * u)) * (-u * 18.0).exp();
+                        let grit = self.noise() * (-u * 26.0).exp() * 0.45;
+                        out += g * (thump * 0.75 + grit);
+                    }
+                }
+                out * 0.8
+            }
+            Sfx::Rail => {
+                // Crisp steel rail clank: bright metallic ring + tie thud.
+                let ring = (sin(1180.0) * decay(14.0) + 0.65 * sin(2190.0) * decay(19.0) + 0.35 * sin(3440.0) * decay(28.0)) * 0.65;
+                let thud = sin(110.0) * decay(35.0) * 0.55;
+                (ring + thud) * 0.78
+            }
+            Sfx::Plant => {
+                // Soft earthy pat + gentle leafy rustle.
+                let pat = sin(140.0 * (1.0 - 0.3 * t)) * decay(24.0) * 0.6;
+                let leaf = self.noise() * (t / 0.04).min(1.0) * decay(9.0) * 0.25;
+                pat + leaf
+            }
+            Sfx::Milestone => {
+                // Warm celebratory major-9th arpeggio chime.
+                let notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
+                let mut out = 0.0;
+                for (k, &f) in notes.iter().enumerate() {
+                    let u = t - k as f32 * 0.14;
+                    if u >= 0.0 {
+                        out += bell(u, f) * (0.75 + 0.06 * k as f32);
+                    }
+                }
+                out * 0.42
+            }
+            Sfx::BusBell => {
+                // Friendly two-tone transit ding-dong.
+                let mut out = bell(t, 880.0) * 0.7;
+                if t > 0.14 {
+                    out += bell(t - 0.14, 659.25) * 0.75;
+                }
+                out * 0.55
             }
             Sfx::Bulldoze => {
                 // A thump, then rubble falling: grains of noise, thinning out.
@@ -699,14 +868,30 @@ mod tests {
         for amb in [
             Ambience { town: 0.0, ..Default::default() },
             Ambience { town: 1.0, horses: 1.0, trains: 1.0, ..Default::default() },
-            Ambience { town: 1.0, cars: 1.0, fires: 3.0, year: 1925, ..Default::default() },
-            Ambience { town: 0.5, night: 1.0, ..Default::default() },
+            Ambience { town: 1.0, cars: 1.0, fires: 3.0, year: 1925, rain: 0.8, storm: 0.9, ..Default::default() },
+            Ambience { town: 0.5, night: 1.0, water: 0.9, crossing: 0.8, ..Default::default() },
             Ambience { town: 0.5, winter: 1.0, cars: 0.8, year: 1990, ..Default::default() },
         ] {
             let mut s = quiet();
             s.amb = amb;
             s.smooth = amb;
-            for sfx in [Sfx::Click, Sfx::Build, Sfx::Bulldoze, Sfx::FireBell, Sfx::EraChime, Sfx::Offer, Sfx::Whistle, Sfx::Cash, Sfx::Denied, Sfx::Done] {
+            for sfx in [
+                Sfx::Click,
+                Sfx::Build,
+                Sfx::Pave,
+                Sfx::Rail,
+                Sfx::Plant,
+                Sfx::Bulldoze,
+                Sfx::FireBell,
+                Sfx::EraChime,
+                Sfx::Offer,
+                Sfx::Whistle,
+                Sfx::Cash,
+                Sfx::Denied,
+                Sfx::Done,
+                Sfx::Milestone,
+                Sfx::BusBell,
+            ] {
                 s.play(sfx);
             }
             let (rms, peak) = render(&mut s, 3.0);

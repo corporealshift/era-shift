@@ -58,6 +58,11 @@ pub const TRAM_COST: f64 = 60.0;
 pub const PARKING_PENALTY: f32 = 8.0;
 pub const TRAM_LIFT_COST: f64 = 10.0;
 pub const TRAM_UPKEEP: f64 = 1.5;
+/// Bus routes along paved roads (from 1925): to set up, end, and keep a month.
+pub const BUS_YEAR: i32 = 1925;
+pub const BUS_COST: f64 = 40.0;
+pub const BUS_LIFT_COST: f64 = 10.0;
+pub const BUS_UPKEEP: f64 = 0.6;
 const MERGE_MAX: usize = 2;
 const MERGE_AGE: u32 = 48;
 const MERGE_LV: f32 = 0.5;
@@ -362,6 +367,41 @@ impl Game {
         Ok(cost)
     }
 
+    /// The road segment a bus route would run along at p (paved, not an
+    /// expressway).
+    pub fn bus_seg_at(&self, p: P) -> Option<usize> {
+        self.net.nearest_on(p, 1.0, |s| s.way.is_road() && s.way != Way::Expressway).map(|x| x.0)
+    }
+
+    /// Start a bus route along the paved road at p, or end an existing one:
+    /// `(segment, run_it, cost)`, or why not.
+    pub fn plan_bus(&self, p: P) -> Result<(usize, bool, f64), String> {
+        if self.year() < BUS_YEAR {
+            return Err(format!("Buses come with motor streets in {BUS_YEAR}"));
+        }
+        let s = self.bus_seg_at(p).ok_or("Bus lines run along ordinary roads")?;
+        if !self.owns(eval(&self.net.bez(s), 0.5)) {
+            return Err("The town doesn't own that land".into());
+        }
+        if self.net.segs[s].surface() < 1 {
+            return Err("Bus lines need a paved road".into());
+        }
+        let l = length(&self.net.bez(s)) as f64;
+        let lay = !self.net.segs[s].bus;
+        let cost = (l * if lay { BUS_COST } else { BUS_LIFT_COST } * crate::net::price_index(self.year())).round();
+        if cost > self.money {
+            return Err(format!("Not enough money (${cost:.0} needed)"));
+        }
+        Ok((s, lay, cost))
+    }
+
+    pub fn toggle_bus(&mut self, p: P) -> Result<f64, String> {
+        let (s, lay, cost) = self.plan_bus(p)?;
+        self.net.segs[s].bus = lay;
+        self.money -= cost;
+        Ok(cost)
+    }
+
     /// People living in the town, and jobs in it.
     pub fn census(&self) -> (u32, u32) {
         (self.town.stats.pop, self.town.stats.jobs)
@@ -414,6 +454,7 @@ impl Game {
         st.merged = self.merge_plots(&mut rng);
         self.densify(&mut || rng.next());
         self.renewal(&mut || rng.next());
+        self.adaptive_reuse();
         self.farm_month();
         self.farm_crisis(&mut || rng.next());
         self.fires(&mut st, &mut || rng.next());
@@ -439,6 +480,7 @@ impl Game {
         self.college_progress();
         self.finance_month();
         self.record_month();
+        self.check_milestones();
         self.offers_month();
         st
     }
@@ -460,7 +502,7 @@ impl Game {
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if matches!(b.kind.zone(), Zone::Res | Zone::Farm) || b.abandoned {
+            if matches!(b.zone(), Zone::Res | Zone::Farm) || b.abandoned {
                 self.plots[k].st.freight = 0.0;
                 continue;
             }
@@ -494,7 +536,7 @@ impl Game {
         let Some(b) = p.building else { return Offer::default() };
         let (econ, ts) = (t.econ, t.ts);
         let mut o = Offer { econ, ..Default::default() };
-        if b.kind.zone() == Zone::Ind {
+        if b.zone() == Zone::Ind {
             o.rail = t.depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
             o.port = t.ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
             o.road = t.by_road[spot.seg];
@@ -533,7 +575,7 @@ impl Game {
         let mut add = vec![0.0f32; self.net.segs.len()];
         for p in &self.plots {
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Ind || b.occ == 0 {
+            if b.zone() != Zone::Ind || b.occ == 0 {
                 continue;
             }
             // Mills by a working port ship by water.
@@ -565,7 +607,7 @@ impl Game {
         let mut new_trucks = vec![0.0f32; self.net.segs.len()];
         let mut riders = vec![0.0f32; self.net.segs.len()];
         let mut homes: Vec<usize> = (0..self.plots.len())
-            .filter(|&k| spots[k].is_some() && self.plots[k].building.is_some_and(|b| b.kind.zone() == Zone::Res && b.occ > 0 && !b.abandoned))
+            .filter(|&k| spots[k].is_some() && self.plots[k].building.is_some_and(|b| b.zone() == Zone::Res && b.occ > 0 && !b.abandoned))
             .collect();
         rng.shuffle(&mut homes);
         let mut minutes_all = 0.0f32;
@@ -761,7 +803,7 @@ impl Game {
             for wk in &works {
                 let Some(k) = wk.plot else { continue };
                 let Some(b) = self.plots[k].building else { continue };
-                let trucks = b.occ as f32 * if b.kind.zone() == Zone::Ind { 0.2 } else { 0.06 } * ts;
+                let trucks = b.occ as f32 * if b.zone() == Zone::Ind { 0.2 } else { 0.06 } * ts;
                 let (t, at_a) = s.to_spot(&g, wk.spot, CAR);
                 if t.is_finite() && trucks > 0.0 {
                     let (a, bn) = g.ends[wk.spot.seg];
@@ -851,7 +893,7 @@ impl Game {
             let load: f32 = reached
                 .iter()
                 .filter_map(|&(j, _)| self.plots[j].building)
-                .map(|b| match (site.kind, b.kind.zone()) {
+                .map(|b| match (site.kind, b.zone()) {
                     (Service::School, Zone::Res) => b.occ as f32 * 0.2,
                     (Service::School | Service::Hospital | Service::Sanatorium, _) => 0.0,
                     _ => b.occ as f32,
@@ -907,7 +949,7 @@ impl Game {
             for (k, p) in self.plots.iter().enumerate() {
                 let Some(sp) = spots[k] else { continue };
                 let Some(b) = p.building else { continue };
-                let is_res = b.kind.zone() == Zone::Res;
+                let is_res = b.zone() == Zone::Res;
                 if is_res == want_res && b.occ > 0 {
                     route::seeds_from(&g, sp, &[WALK, CAR, RIDE], &mut seeds);
                 }
@@ -936,7 +978,7 @@ impl Game {
         let mills: Vec<(P, f32)> = self
             .plots
             .iter()
-            .filter_map(|p| p.building.filter(|b| b.kind.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35)))
+            .filter_map(|p| p.building.filter(|b| b.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35)))
             .collect();
         // A steel works' smoke reaches further (its furnaces run regardless).
         let steel: Vec<(P, f32)> =
@@ -949,7 +991,7 @@ impl Game {
         self.update_crime();
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
-            let Some(zone) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
+            let Some(zone) = p.zone.or(p.building.map(|b| b.zone())) else { continue };
             let mut poll: f32 = mills.iter().map(|&(c, s)| {
                 let d = dist(c, p.centre);
                 if d <= 5.0 { s * (1.0 - d / 6.0) } else { 0.0 }
@@ -1046,9 +1088,11 @@ impl Game {
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
             }
-            // A streetcar out front: in the horse age, the way to get about.
+            // A streetcar out front in the horse age, or a bus line out front later.
             if !era2 && spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
                 d += 0.08;
+            } else if spots[k].is_some_and(|sp| self.net.segs[sp.seg].bus) {
+                d += 0.05;
             }
             // Food brought in dear by rail while the farms can't feed the town.
             if zone == Zone::Res {
@@ -1107,7 +1151,9 @@ impl Game {
             }
             if spots[k].is_some_and(|sp| self.net.segs[sp.seg].tram) {
                 v += 0.25;
-            } else if self.net.nearest_on(p.centre, 2.5, |s| s.tram).is_some() {
+            } else if spots[k].is_some_and(|sp| self.net.segs[sp.seg].bus) {
+                v += 0.16;
+            } else if self.net.nearest_on(p.centre, 2.5, |s| s.tram || s.bus).is_some() {
                 v += 0.12;
             }
             let (mut shops, mut mills, mut homes, mut crowd) = (0.0f32, false, 0.0f32, 0.0f32);
@@ -1145,7 +1191,7 @@ impl Game {
         let mut v: Vec<(usize, f32)> = (0..self.plots.len())
             .filter(|&k| {
                 let p = &self.plots[k];
-                p.st.desir >= min && p.st.linked && p.building.is_some_and(|b| b.kind.zone() == Zone::Res && !b.abandoned && b.occ < b.cap)
+                p.st.desir >= min && p.st.linked && p.building.is_some_and(|b| b.zone() == Zone::Res && !b.abandoned && b.occ < b.cap)
             })
             .map(|k| (k, self.plots[k].st.desir))
             .collect();
@@ -1154,7 +1200,7 @@ impl Game {
     }
 
     pub fn population(&self) -> u32 {
-        self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.kind.zone(), Zone::Res | Zone::Farm) && !b.abandoned).map(|b| b.occ as u32).sum()
+        self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.zone(), Zone::Res | Zone::Farm) && !b.abandoned).map(|b| b.occ as u32).sum()
     }
 
     /// People leave (out of work, unhappy homes, high taxes) and move up
@@ -1164,7 +1210,7 @@ impl Game {
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Res || b.occ == 0 {
+            if b.zone() != Zone::Res || b.occ == 0 {
                 continue;
             }
             let unemployed = (b.occ - p.st.employed.min(b.occ)) as f32;
@@ -1179,7 +1225,7 @@ impl Game {
             for k in 0..self.plots.len() {
                 let d = self.plots[k].st.desir;
                 let Some(b) = self.plots[k].building else { continue };
-                if b.kind.zone() != Zone::Res || b.occ == 0 || d > top - 0.2 {
+                if b.zone() != Zone::Res || b.occ == 0 || d > top - 0.2 {
                     continue;
                 }
                 let mut n = rng.round(b.occ as f32 * 0.05) as u16;
@@ -1206,7 +1252,7 @@ impl Game {
         let econ = era::economy(yf);
         let vac = self.vacancies(0.3);
         let pop = self.population() as f32;
-        let jobs: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| !matches!(b.kind.zone(), Zone::Res | Zone::Farm)).map(|b| b.cap as f32).sum::<f32>()
+        let jobs: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| !matches!(b.zone(), Zone::Res | Zone::Farm)).map(|b| b.cap as f32).sum::<f32>()
             + (0..self.services.len()).map(|k| self.site_jobs(k) as f32).sum::<f32>();
         let employed = self.plots.iter().map(|p| p.st.employed as f32).sum::<f32>();
         let open = jobs - employed;
@@ -1216,7 +1262,7 @@ impl Game {
         let (mut desir, mut homes) = (0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building
-                && b.kind.zone() == Zone::Res
+                && b.zone() == Zone::Res
                 && b.occ > 0
             {
                 desir += p.st.desir * b.occ as f32;
@@ -1262,7 +1308,7 @@ impl Game {
         let mut jobs = 0.0f32;
         let (mut ind_jobs, mut com_cap) = (0.0f32, 0.0f32);
         for b in self.plots.iter().filter_map(|p| p.building) {
-            match b.kind.zone() {
+            match b.zone() {
                 Zone::Ind => {
                     ind_jobs += b.cap as f32;
                     jobs += b.cap as f32;
@@ -1352,8 +1398,11 @@ impl Game {
             }
             b.age_months += 1;
             let mut dc = -0.0012 + 0.0016 * b.occupancy() * (0.4 + desir) - 0.003 * crime; // vandalism
-            if era2 && matches!(b.kind, BKind::Cottage | BKind::Rowhouse | BKind::Tenement | BKind::Shop | BKind::Mill) {
+            if era2 && !b.loft && matches!(b.kind, BKind::Cottage | BKind::Rowhouse | BKind::Tenement | BKind::Shop | BKind::Mill) {
                 dc -= 0.0006;
+            }
+            if b.rooming {
+                dc -= 0.0005;
             }
             if b.occ == 0 && b.age_months > 6 {
                 dc -= 0.006;
@@ -1389,7 +1438,7 @@ impl Game {
             return Some("top level");
         }
         let next = b.level + 1;
-        let zone = b.kind.zone();
+        let zone = b.zone();
         if b.occupancy() < if next == 2 { 0.8 } else { 0.9 } {
             return Some(if zone == Zone::Res { "needs more residents" } else { "needs more workers" });
         }
@@ -1427,7 +1476,7 @@ impl Game {
             let Some(b) = self.plots[k].building.as_mut() else { continue };
             // A home on a deep plot is roomy (and one from a save from
             // before roomy homes becomes so here).
-            let roomy = room && b.kind.zone() == Zone::Res;
+            let roomy = room && b.zone() == Zone::Res && !b.loft;
             if b.roomy != roomy {
                 b.roomy = roomy;
                 b.cap = b.level_cap();
@@ -1442,7 +1491,7 @@ impl Game {
                 b.cap = b.level_cap();
                 let lost = b.occ.saturating_sub(b.cap);
                 b.occ = b.occ.min(b.cap);
-                if b.kind.zone() == Zone::Res {
+                if b.zone() == Zone::Res {
                     self.town.housing_demand += lost as f32 * 0.5;
                 }
                 continue;
@@ -1468,13 +1517,13 @@ impl Game {
     fn ready_to_merge(&self, k: usize) -> Option<BKind> {
         let p = &self.plots[k];
         let b = p.building?;
-        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && b.wide == 1 && !b.abandoned && b.age_months >= MERGE_AGE && b.condition >= 0.6 && p.st.linked && !self.kept_as_built(k);
+        let sound = b.kind != BKind::Farmstead && !b.kind.later() && !b.suburb && !b.loft && b.wide == 1 && !b.abandoned && b.age_months >= MERGE_AGE && b.condition >= 0.6 && p.st.linked && !self.kept_as_built(k);
         if !sound {
             return None;
         }
         let ok = if b.kind.wealthy() {
             p.st.desir >= WEALTH_DESIR && p.st.land_value >= WEALTH_LV && b.occupancy() >= 0.5
-        } else if b.kind.zone() == Zone::Res {
+        } else if b.zone() == Zone::Res {
             p.st.land_value >= DENSE_LV && b.occupancy() >= 0.9
         } else {
             p.st.land_value >= MERGE_LV && b.occupancy() >= 0.9
@@ -1490,7 +1539,7 @@ impl Game {
         let mut gone = vec![false; n];
         let mut done = 0;
         let vacancy = {
-            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
+            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
             if cap > 0 { 1.0 - occ as f32 / cap as f32 } else { 0.0 }
         };
         for a in 0..n {
@@ -1566,9 +1615,9 @@ impl Game {
         for p in &self.plots {
             let Some(b) = p.building else { continue };
             let lv = 0.9 + 0.1 * b.level as f64;
-            match b.kind.zone() {
+            match b.zone() {
                 Zone::Res => {
-                    let class = if b.suburb { SUBURB_TAX } else if b.wide > 1 && b.kind.wealthy() { WEALTH_TAX } else { 1.0 };
+                    let class = if b.rooming { 0.8 } else if b.loft { 1.35 } else if b.suburb { SUBURB_TAX } else if b.wide > 1 && b.kind.wealthy() { WEALTH_TAX } else { 1.0 };
                     l.homes += b.occ as f64 * 0.24 * (0.5 + p.st.desir as f64) * lv * wages * rate * class
                 }
                 _ => l.business += b.occ as f64 * 0.15 * lv * rate,
@@ -1595,8 +1644,11 @@ impl Game {
         l.fees = self.air.fees;
         l.repairs = self.town.repairs;
         (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
-        // Streetcar track, wherever it runs.
-        l.tramways = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
+        // Streetcar track and bus lines, wherever they run.
+        let tram_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
+        let bus_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.bus).map(|(s, _)| length(&self.net.bez(s)) as f64 * BUS_UPKEEP).sum::<f64>();
+        let transit_scale = if self.offers.transit_revival_until.is_some_and(|m| self.month < m) { 0.5 } else { 1.0 };
+        l.tramways = (tram_cost + bus_cost) * transit_scale;
         l.services += self
             .services
             .iter()
@@ -1618,14 +1670,14 @@ impl Game {
 
     fn finish(&mut self, st: &mut Stats) {
         st.pop = self.population();
-        st.housing = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Res && !b.abandoned).map(|b| b.cap as u32).sum();
-        st.jobs = self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned).map(|b| b.cap as u32).sum::<u32>()
+        st.housing = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res && !b.abandoned).map(|b| b.cap as u32).sum();
+        st.jobs = self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.zone(), Zone::Com | Zone::Ind) && !b.abandoned).map(|b| b.cap as u32).sum::<u32>()
             + (0..self.services.len()).map(|k| self.site_jobs(k) as u32).sum::<u32>();
         st.employed += self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind == BKind::Farmstead).map(|b| b.occ as u32).sum::<u32>();
         let (mut cs, mut cw) = (0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building
-                && b.kind.zone() == Zone::Res
+                && b.zone() == Zone::Res
             {
                 cs += b.occ as f32 * p.st.crime;
                 cw += b.occ as f32;
@@ -1635,7 +1687,7 @@ impl Game {
         // Demand: homes by people looking, shops and mills by what growth
         // would build.
         let pop = st.pop as f32;
-        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Com).map(|b| b.cap as f32).sum();
+        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com).map(|b| b.cap as f32).sum();
         let open = st.jobs as f32 - st.employed as f32;
         st.demand = [
             (self.town.housing_demand / 20.0).clamp(-1.0, 1.0) * 2.0 - 1.0,
@@ -1651,9 +1703,9 @@ impl Game {
         let s = p.st;
         let mut out = match p.building {
             Some(b) => {
-                let what = if b.kind.zone() == Zone::Res || b.kind == BKind::Farmstead { "people" } else { "jobs" };
+                let what = if b.zone() == Zone::Res || b.kind == BKind::Farmstead { "people" } else { "jobs" };
                 let mut l = format!("{} level {}: {}/{} {what}", b.name(), b.level, b.occ, b.cap);
-                if b.kind.zone() == Zone::Res && b.occ > 0 {
+                if b.zone() == Zone::Res && b.occ > 0 {
                     l += &format!(", {} working ({} drive, {:.0} min)", s.employed, s.cars, s.commute);
                 }
                 if b.fire > 0 {
@@ -2242,7 +2294,7 @@ impl Game {
         }
         let rail = Rail::new(self);
         let far = rail.depots(self).iter().all(|d| dist(self.services[d.0].centre(), c) >= SUBURB_FROM_DEPOT);
-        let mills = self.plots.iter().any(|q| dist(q.centre, c) <= 4.0 && q.building.is_some_and(|b| b.kind.zone() == Zone::Ind));
+        let mills = self.plots.iter().any(|q| dist(q.centre, c) <= 4.0 && q.building.is_some_and(|b| b.zone() == Zone::Ind));
         far && !mills
     }
 
@@ -2319,7 +2371,7 @@ impl Game {
             self.say(&format!("Offices are going up: {offices} half-empty store block(s) rebuilt as office buildings."));
         }
         let vacancy = {
-            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
+            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
             if cap > 0 { 1.0 - occ as f32 / cap as f32 } else { 0.0 }
         };
         if self.town.housing_demand < 5.0 && vacancy > 0.05 {
@@ -2332,7 +2384,7 @@ impl Game {
             }
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.kind.big() {
+            if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || b.kind.big() {
                 continue;
             }
             if b.age_months < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
@@ -2471,6 +2523,9 @@ impl Game {
         if b.fire > 0 || b.ruin {
             return Some("fire damage");
         }
+        if b.loft {
+            return Some("converted to lofts");
+        }
         if b.kind.successor().is_none() || b.suburb {
             return Some("current style");
         }
@@ -2512,7 +2567,7 @@ impl Game {
             for k in 0..self.plots.len() {
                 let p = &self.plots[k];
                 let Some(b) = p.building else { continue };
-                if b.kind.successor().is_some() || b.kind == BKind::Farmstead || b.fire > 0 || b.ruin {
+                if b.kind.successor().is_some() || b.kind == BKind::Farmstead || b.fire > 0 || b.ruin || b.loft {
                     continue;
                 }
                 let tired = b.abandoned || b.condition < 0.45 || b.occupancy() < 0.5;
@@ -2556,6 +2611,55 @@ impl Game {
         }
         if n > 0 {
             self.say(&format!("{n} old building(s) rebuilt in the motor-age style."));
+        }
+    }
+
+    /// Adaptive reuse of post-industrial mills and factories into brick lofts,
+    /// plus downward filtering of older houses on low-desirability blocks into
+    /// multi-tenant rooming houses (and recovery when values rebound).
+    pub(crate) fn adaptive_reuse(&mut self) {
+        let mut loft_made = false;
+        let had_loft = self.plots.iter().any(|p| p.building.is_some_and(|b| b.loft));
+        if self.year() >= 2000 {
+            let mut convert: Option<(usize, P)> = None;
+            for (k, p) in self.plots.iter().enumerate() {
+                let Some(b) = p.building else { continue };
+                if matches!(b.kind, BKind::Mill | BKind::Factory) && !b.loft && !b.ruin && b.fire == 0 && (b.occ == 0 || b.abandoned) && (b.style == 0 || b.age_months >= 480) && p.st.linked && p.st.desir >= 0.52 {
+                    convert = Some((k, p.centre));
+                    break;
+                }
+            }
+            if let Some((k, at)) = convert {
+                if let Some(b) = self.plots[k].building.as_mut() {
+                    b.loft = true;
+                    b.abandoned = false;
+                    b.condition = 0.90;
+                    b.streak = 0;
+                    b.cap = b.level_cap();
+                    b.occ = (b.cap / 3).max(4).min(b.cap);
+                    self.town.housing_demand = (self.town.housing_demand - b.occ as f32).max(0.0);
+                    loft_made = true;
+                }
+                if loft_made && !had_loft {
+                    self.say(&format!("Adaptive reuse near {}: an old brick mill has been fitted out as brick lofts.", Game::place_name(at)));
+                }
+            }
+        }
+        // Downward filtering and recovery for ageing houses.
+        for p in self.plots.iter_mut() {
+            let desir = p.st.desir;
+            let Some(b) = p.building.as_mut() else { continue };
+            if !matches!(b.kind, BKind::Detached | BKind::Cottage) || b.suburb || b.loft || b.abandoned || b.ruin || b.fire > 0 {
+                continue;
+            }
+            if !b.rooming && desir < 0.25 && b.occ > 0 && b.age_months >= 120 {
+                b.rooming = true;
+                b.cap = b.level_cap();
+            } else if b.rooming && desir >= 0.45 && b.condition >= 0.65 {
+                b.rooming = false;
+                b.cap = b.level_cap();
+                b.occ = b.occ.min(b.cap);
+            }
         }
     }
 }

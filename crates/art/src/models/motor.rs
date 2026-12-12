@@ -19,6 +19,12 @@ pub const CAR_BODIES: u8 = 4;
 pub const CARS: u8 = CAR_ERAS * CAR_BODIES;
 pub const TRUCK_ERAS: u8 = 4;
 pub const LOCO_ERAS: u8 = 2;
+pub const BUS_ERAS: u8 = 3;
+
+/// The era of a bus built in `year`.
+pub fn bus_era(year: i32) -> u8 {
+    [1955, 1985].iter().filter(|&&y| year >= y).count() as u8
+}
 
 /// The era of a car built in `year`.
 pub fn car_era(year: i32) -> u8 {
@@ -520,7 +526,15 @@ pub(super) fn truck(m: &mut Mesh, era: u8) {
             for sx in [-1.0f32, 1.0] {
                 let x = sx * 0.0702;
                 m.quad_out(v(x, 0.14, -0.22), v(x, 0.14, 0.075), v(x, 0.17, 0.075), v(x, 0.17, -0.22), band, v(0.0, 0.14, -0.07));
+                // Corrugated cargo ribs & roof lip trim.
+                let rx = sx * 0.0715;
+                for k in 0..5 {
+                    let z = -0.21 + k as f32 * 0.068;
+                    m.block(v(rx.min(sx * 0.070), 0.06, z), v(rx.max(sx * 0.070), 0.23, z + 0.005), darken(paint, 0.9));
+                }
             }
+            // Roof wind deflector on cab.
+            m.cuboid(v(-0.056, 0.20, 0.125), v(0.056, 0.228, 0.17), paint, paint);
             // A stack up behind the cab.
             m.cylinder(0.07, 0.07, 0.1, 0.24, 0.006, 6, CHROME, DARK);
             bumpers(m, 0.066, -0.234, 0.207, 0.036, 0.014, RUBBER);
@@ -550,7 +564,14 @@ pub(super) fn truck(m: &mut Mesh, era: u8) {
             for sx in [-1.0f32, 1.0] {
                 let x = sx * 0.0702;
                 m.quad_out(v(x, 0.07, -0.225), v(x, 0.07, 0.065), v(x, 0.1, 0.065), v(x, 0.1, -0.225), band, v(0.0, 0.14, -0.07));
+                let rx = sx * 0.0715;
+                for k in 0..5 {
+                    let z = -0.22 + k as f32 * 0.068;
+                    m.block(v(rx.min(sx * 0.070), 0.105, z), v(rx.max(sx * 0.070), 0.245, z + 0.004), darken(paint, 0.9));
+                }
             }
+            // Aerodynamic roof fairing on cab.
+            m.cuboid(v(-0.058, 0.20, 0.085), v(0.058, 0.24, 0.135), paint, paint);
             m.cylinder(0.07, 0.05, 0.09, 0.25, 0.006, 6, CHROME, DARK);
             bumpers(m, 0.066, -0.239, 0.222, 0.036, 0.016, RUBBER);
             tail_lamps(m, 0.055, 0.065, -0.236);
@@ -561,6 +582,98 @@ pub(super) fn truck(m: &mut Mesh, era: u8) {
             }
         }
     }
+    // Grounding undercarriage shadow pad under trucks.
+    m.flat(-0.064, -0.215, 0.064, 0.195, 0.0025, [0.04, 0.04, 0.05, 1.0]);
+}
+
+/// Transit buses across three motor-age eras: 1925-54 classic coach,
+/// 1955-84 streamlined transit bus, 1985+ modern low-floor city bus.
+pub(super) fn bus(m: &mut Mesh, era: u8) {
+    let dest = with([1.0, 0.78, 0.32, 1.0], mat::BACKLIT);
+    match era {
+        0 => {
+            // Classic 1925-54 coach: warm cream roof, forest-green body, slight nose.
+            let body_c = with([0.16, 0.36, 0.24, 1.0], mat::PAINT);
+            let roof_c = CREAM;
+            let band = with([0.82, 0.64, 0.24, 1.0], mat::PAINT);
+            m.cuboid(v(-0.058, 0.035, -0.22), v(0.058, 0.052, 0.21), DARK, DARK);
+            hull(m, 0.064, &[(-0.22, 0.05), (0.21, 0.05), (0.215, 0.095), (0.19, 0.125), (-0.22, 0.125)], body_c, body_c);
+            hull(m, 0.062, &[(-0.215, 0.125), (0.185, 0.125), (0.175, 0.185), (0.15, 0.205), (-0.195, 0.205), (-0.215, 0.185)], roof_c, roof_c);
+            m.quad_out(v(-0.054, 0.13, 0.186), v(0.054, 0.13, 0.186), v(0.052, 0.182, 0.176), v(-0.052, 0.182, 0.176), CAR_GLASS, v(0.0, 0.14, 0.0));
+            m.block(v(-0.036, 0.184, 0.165), v(0.036, 0.200, 0.178), dest);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.063;
+                m.quad_out(v(x, 0.112, -0.205), v(x, 0.112, 0.165), v(x, 0.126, 0.165), v(x, 0.126, -0.205), band, v(0.0, 0.12, 0.0));
+                for k in 0..5 {
+                    let z = -0.185 + k as f32 * 0.072;
+                    m.quad_out(v(x, 0.134, z), v(x, 0.134, z + 0.052), v(x, 0.178, z + 0.052), v(x, 0.178, z), CAR_GLASS, v(0.0, 0.15, z + 0.025));
+                }
+            }
+            headlamps(m, 0.048, 0.072, 0.213, 0.015, 0.014);
+            tail_lamps(m, 0.050, 0.068, -0.221);
+            signals(m, 0.058, -0.221, 0.068, 0.212, 0.072);
+            bumpers(m, 0.066, -0.224, 0.219, 0.036, 0.014, CHROME);
+            for z in [-0.14f32, 0.13] {
+                for sx in [-0.058f32, 0.058] {
+                    tyre(m, sx, z, 0.032, 0.022, CHROME);
+                }
+            }
+        }
+        1 => {
+            // 1955-84 streamlined GM/New Look transit bus: silver-grey ribbed skirt, cobalt blue stripe, cream roof.
+            let body_c = with([0.76, 0.78, 0.80, 1.0], mat::METAL);
+            let stripe = with([0.14, 0.34, 0.62, 1.0], mat::PAINT);
+            m.cuboid(v(-0.06, 0.034, -0.24), v(0.06, 0.05, 0.24), DARK, DARK);
+            hull(m, 0.066, &[(-0.24, 0.05), (0.24, 0.05), (0.245, 0.12), (0.23, 0.20), (0.21, 0.212), (-0.22, 0.212), (-0.24, 0.195)], body_c, CREAM);
+            m.quad_out(v(-0.058, 0.125, 0.242), v(0.058, 0.125, 0.242), v(0.056, 0.188, 0.232), v(-0.056, 0.188, 0.232), CAR_GLASS, v(0.0, 0.15, 0.0));
+            m.block(v(-0.04, 0.190, 0.224), v(0.04, 0.208, 0.234), dest);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.067;
+                m.quad_out(v(x, 0.095, -0.23), v(x, 0.095, 0.225), v(x, 0.12, 0.225), v(x, 0.12, -0.23), stripe, v(0.0, 0.11, 0.0));
+                for k in 0..6 {
+                    let z = -0.21 + k as f32 * 0.072;
+                    m.quad_out(v(x, 0.128, z), v(x, 0.128, z + 0.055), v(x, 0.182, z + 0.055), v(x, 0.182, z), CAR_GLASS, v(0.0, 0.15, z + 0.025));
+                }
+            }
+            // Rooftop ventilation hatches.
+            m.block(v(-0.04, 0.212, -0.10), v(0.04, 0.224, 0.04), DARK);
+            headlamps(m, 0.050, 0.070, 0.242, 0.018, 0.012);
+            tail_lamps(m, 0.052, 0.070, -0.241);
+            signals(m, 0.060, -0.242, 0.070, 0.243, 0.070);
+            bumpers(m, 0.068, -0.245, 0.247, 0.034, 0.016, CHROME);
+            for z in [-0.15f32, 0.15] {
+                for sx in [-0.060f32, 0.060] {
+                    tyre(m, sx, z, 0.032, 0.022, CHROME);
+                }
+            }
+        }
+        _ => {
+            // 1985+ modern low-floor city bus: crisp white & teal livery, panoramic glass, roof AC pod.
+            let body_c = with([0.92, 0.93, 0.94, 1.0], mat::PAINT);
+            let livery = with([0.12, 0.46, 0.44, 1.0], mat::PAINT);
+            m.cuboid(v(-0.06, 0.030, -0.25), v(0.06, 0.046, 0.25), DARK, DARK);
+            hull(m, 0.068, &[(-0.25, 0.044), (0.25, 0.044), (0.255, 0.11), (0.245, 0.208), (0.225, 0.218), (-0.24, 0.218), (-0.25, 0.20)], body_c, body_c);
+            m.quad_out(v(-0.060, 0.105, 0.251), v(0.060, 0.105, 0.251), v(0.058, 0.192, 0.244), v(-0.058, 0.192, 0.244), CAR_GLASS, v(0.0, 0.15, 0.0));
+            m.block(v(-0.044, 0.194, 0.236), v(0.044, 0.212, 0.246), dest);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.069;
+                m.quad_out(v(x, 0.065, -0.24), v(x, 0.065, 0.235), v(x, 0.10, 0.235), v(x, 0.10, -0.24), livery, v(0.0, 0.08, 0.0));
+                m.quad_out(v(x, 0.112, -0.23), v(x, 0.112, 0.225), v(x, 0.188, 0.225), v(x, 0.188, -0.23), CAR_GLASS, v(0.0, 0.15, 0.0));
+            }
+            // Rooftop HVAC & CNG pod.
+            m.cuboid(v(-0.048, 0.218, -0.14), v(0.048, 0.242, 0.06), livery, body_c);
+            headlamps(m, 0.052, 0.064, 0.252, 0.022, 0.012);
+            tail_lamps(m, 0.054, 0.072, -0.251);
+            signals(m, 0.062, -0.252, 0.064, 0.253, 0.064);
+            bumpers(m, 0.070, -0.256, 0.257, 0.032, 0.016, RUBBER);
+            for z in [-0.16f32, 0.16] {
+                for sx in [-0.060f32, 0.060] {
+                    tyre(m, sx, z, 0.032, 0.022, with([0.74, 0.75, 0.76, 1.0], mat::METAL));
+                }
+            }
+        }
+    }
+    m.flat(-0.064, -0.23, 0.064, 0.22, 0.0025, [0.04, 0.04, 0.05, 1.0]);
 }
 
 pub(super) fn locomotive(m: &mut Mesh, era: u8) {

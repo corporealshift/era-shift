@@ -99,7 +99,7 @@ fn spill(g: &Game, p: &era_world::plots::Plot) -> f32 {
         return 0.0;
     }
     let occ = b.occupancy();
-    let k = match b.kind.zone() {
+    let k = match b.zone() {
         Zone::Com => 0.35 + 0.65 * occ,
         Zone::Res => 0.2 + 0.5 * occ,
         Zone::Ind => 0.25 * occ,

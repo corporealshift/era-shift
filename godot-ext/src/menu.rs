@@ -25,7 +25,7 @@ E Power (again: another kind of plant)       F1: reports    F8: sound  Shift F8:
 A Airport  I Airfield                        F5: save    F9: saves   F12: photo
                                              Ctrl+Z: undo the last build (six months)
 LINES AND LAND                               Enter / Backspace: accept / decline an offer
-T Streetcar  Y Sewer  L Levee
+T Streetcar  Shift+T Bus  Y Sewer  L Levee
 K Buy land (a whole square)                  Shift+K: day and night (or always day)
 J Pave a street  W Widen a road              Shift+W: weather (or always fair)
 = Level the ground: drag from the height     Esc: menu    F2: this sheet
@@ -98,8 +98,42 @@ impl EraCity {
         };
         let (sc, sv) = row("Sound  (F8)", st.sound_on, st.sound_volume, "menu_sound_on", "menu_sound_volume");
         let (mc, mv) = row("Music  (Shift F8)", st.music_on, st.music_volume, "menu_music_on", "menu_music_volume");
+        let mut al = label("  Ambience", 14);
+        al.set_custom_minimum_size(Vector2::new(150.0, 0.0));
+        al.set_vertical_alignment(godot::global::VerticalAlignment::CENTER);
+        let mut av = HSlider::new_alloc();
+        av.set_min(0.0);
+        av.set_max(1.0);
+        av.set_step(0.05);
+        av.set_value_no_signal(st.amb_volume as f64);
+        av.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        av.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+        av.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        av.connect("value_changed", &Callable::from_object_method(&me, "menu_amb_volume"));
+        grid.add_child(&al);
+        grid.add_child(&av);
         col.add_child(&grid);
         self.sound_widgets = Some((sc, sv, mc, mv));
+        self.amb_widget = Some(av);
+        // Graphics quality toggles.
+        let mut gfx = HBoxContainer::new_alloc();
+        gfx.add_theme_constant_override("separation", 6);
+        let gbtn = |text: &str, on: bool, method: &str| {
+            let mut b = CheckButton::new_alloc();
+            b.set_text(text);
+            b.set_pressed_no_signal(on);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.connect("toggled", &Callable::from_object_method(&me, method));
+            b
+        };
+        let b_ssr = gbtn("Reflections", st.ssr, "menu_ssr");
+        let b_ssil = gbtn("Bounce light", st.ssil, "menu_ssil");
+        let b_shad = gbtn("High shadows", st.high_shadows, "menu_high_shadows");
+        gfx.add_child(&b_ssr);
+        gfx.add_child(&b_ssil);
+        gfx.add_child(&b_shad);
+        col.add_child(&gfx);
+        self.gfx_widgets = Some((b_ssr, b_ssil, b_shad));
         col.add_child(&big("Quit", "menu_quit"));
         panel.add_child(&col);
         panel.set_visible(false);
@@ -190,6 +224,14 @@ impl EraCity {
             mc.set_pressed_no_signal(st.music_on);
             mv.set_value_no_signal(st.music_volume as f64);
         }
+        if let Some(av) = self.amb_widget.as_mut() {
+            av.set_value_no_signal(st.amb_volume as f64);
+        }
+        if let Some((b_ssr, b_ssil, b_shad)) = self.gfx_widgets.as_mut() {
+            b_ssr.set_pressed_no_signal(st.ssr);
+            b_ssil.set_pressed_no_signal(st.ssil);
+            b_shad.set_pressed_no_signal(st.high_shadows);
+        }
     }
 
     pub(crate) fn hide_menu(&mut self) {
@@ -278,6 +320,34 @@ impl EraCity {
         self.settings.music_on = true;
         self.settings.save();
         self.sync_sound_widgets();
+    }
+
+    #[func]
+    pub fn menu_amb_volume(&mut self, v: f64) {
+        self.settings.amb_volume = v as f32;
+        self.settings.save();
+        self.sync_sound_widgets();
+    }
+
+    #[func]
+    pub fn menu_ssr(&mut self, on: bool) {
+        self.settings.ssr = on;
+        self.settings.save();
+        self.apply_graphics_settings();
+    }
+
+    #[func]
+    pub fn menu_ssil(&mut self, on: bool) {
+        self.settings.ssil = on;
+        self.settings.save();
+        self.apply_graphics_settings();
+    }
+
+    #[func]
+    pub fn menu_high_shadows(&mut self, on: bool) {
+        self.settings.high_shadows = on;
+        self.settings.save();
+        self.apply_graphics_settings();
     }
 
     #[func]

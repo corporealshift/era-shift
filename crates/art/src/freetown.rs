@@ -239,7 +239,7 @@ pub fn wear_look(p: &Plot) -> u8 {
     if b.abandoned {
         return 3;
     }
-    let poor = p.st.land_value < POOR_LAND && matches!(b.kind.zone(), Zone::Res | Zone::Com);
+    let poor = p.st.land_value < POOR_LAND && matches!(b.zone(), Zone::Res | Zone::Com);
     if b.condition < 0.35 {
         2
     } else if b.condition < 0.6 || poor {
@@ -1061,10 +1061,13 @@ pub fn key(g: &Game, all: bool) -> u64 {
     for (k, &o) in g.land.owned.iter().enumerate() {
         eat((k as u64) << 1 | o as u64);
     }
+    for s in &g.net.segs {
+        eat((s.tram as u64) | ((s.bus as u64) << 1));
+    }
     for p in &g.plots {
         eat(p.centre[0].to_bits() as u64 ^ ((p.centre[1].to_bits() as u64) << 32));
         eat(p.zone.map(|z| z as u64 + 1).unwrap_or(0) + 8 * p.historic as u64);
-        eat(p.building.map(|b| b.kind as u64 * 16 + b.wide as u64).unwrap_or(99));
+        eat(p.building.map(|b| b.kind as u64 * 16 + b.wide as u64 + ((b.loft as u64) << 10) + ((b.rooming as u64) << 11)).unwrap_or(99));
     }
     h
 }
@@ -1460,7 +1463,7 @@ fn chimney_smoke(g: &Game, p: &Plot, b: &era_world::plots::Building, m: Model, i
     }
     let y = g.year_f();
     let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
-    let works = matches!(b.kind, BKind::Mill | BKind::Factory);
+    let works = !b.loft && matches!(b.kind, BKind::Mill | BKind::Factory);
     let lit = hearths(y, (g.month % 12) as f32);
     let (n, rate, size, grey, alpha, rise, drift): (usize, f32, (f32, f32), f32, f32, f32, f32) = if works {
         let (heavy, grey) = works_smoke(y, p.st.power > 0.0, false);
@@ -1699,6 +1702,145 @@ fn field(g: &Game, k: usize, time: f32, out: &mut Vec<Instance>) {
         let team = if g.year() >= 1915 { crate::models::TRACTOR } else { crate::models::horse_frame(walked / crate::models::HORSE_STEP, true) };
         out.push(Instance::new(Model::FarmTeam(team), at(-0.3 + 0.6 * h(591), s * 0.4), yaw + if heading { 0.0 } else { std::f32::consts::PI }));
     }
+}
+
+/// Street furniture & avenue trees along developed streets: boulevard median
+/// trees, avenue sidewalk trees, motor-age traffic lights at 3+ way paved
+/// intersections, fire hydrants, and sidewalk benches.
+pub fn street_props(g: &Game) -> Vec<Instance> {
+    use crate::models::{PROP_BENCH, PROP_HYDRANT, TREE_VARIANTS};
+    use era_world::net::Way;
+    let mut out = Vec::new();
+    let motor = g.year() >= 1925;
+    for (s, sg) in g.net.segs.iter().enumerate() {
+        let w = sg.way.sidewalk();
+        if w <= 0.0 || g.net.raised(s) {
+            continue;
+        }
+        let bz = g.net.bez(s);
+        const N: usize = 32;
+        let pts: Vec<P> = (0..=N).map(|i| eval(&bz, i as f32 / N as f32)).collect();
+        let mut run = vec![0.0f32];
+        for p in pts.windows(2) {
+            run.push(run.last().unwrap() + dist(p[0], p[1]));
+        }
+        let len = *run.last().unwrap();
+        if len < 1.2 {
+            continue;
+        }
+        let sample_at = |want: f32| -> (P, P) {
+            let j = run.iter().position(|&r| r >= want).unwrap_or(N).clamp(1, N);
+            let t = (j - 1) as f32 / N as f32 + (want - run[j - 1]) / (run[j] - run[j - 1]).max(1e-5) / N as f32;
+            (eval(&bz, t), norm(tangent(&bz, t)))
+        };
+        // Boulevard planted median trees.
+        if sg.way == Way::Boulevard {
+            let n = (len / 2.2).floor() as usize;
+            for i in 0..n {
+                let want = (i as f32 + 0.5) * len / n.max(1) as f32;
+                if want < 0.7 || want > len - 0.7 {
+                    continue;
+                }
+                let (q, dir) = sample_at(want);
+                if !g.owns(q) || era_world::water::wet(&g.map.ground, q) {
+                    continue;
+                }
+                let var = (crate::terrain::hash(s * 31 + i, 701) % TREE_VARIANTS as u32) as u8;
+                let mut tr = Instance::new(Model::Tree(var), [q[0], ground_y(&g.map, q[0], q[1]) + 0.015, q[1]], dir[0].atan2(dir[1]) + i as f32 * 1.1);
+                tr.scale = [0.62, 0.65, 0.62];
+                out.push(tr);
+            }
+        }
+        // Avenue & Boulevard sidewalk street trees (sparse, every ~2.8 units where owned).
+        if matches!(sg.way, Way::Avenue | Way::Boulevard) {
+            let n = (len / 2.8).floor() as usize;
+            for i in 0..n {
+                let want = (i as f32 + 0.5) * len / n.max(1) as f32;
+                if want < 0.8 || want > len - 0.8 {
+                    continue;
+                }
+                let (q, dir) = sample_at(want);
+                for side in [-1.0f32, 1.0] {
+                    if (s + i) % 2 == 0 && side < 0.0 {
+                        continue;
+                    }
+                    let out_dir = mul(right(dir), side);
+                    let at = add(q, mul(out_dir, sg.way.half() - w * 0.35));
+                    if !g.owns(at) || era_world::water::wet(&g.map.ground, at) {
+                        continue;
+                    }
+                    let var = (crate::terrain::hash(s * 17 + i, 709) % 4) as u8;
+                    let mut tr = Instance::new(Model::Tree(var), [at[0], ground_y(&g.map, at[0], at[1]), at[1]], (i as f32) * 1.7);
+                    tr.scale = [0.54, 0.56, 0.54];
+                    out.push(tr);
+                }
+            }
+        }
+        // Bus stop signs / shelters along bus routes.
+        if sg.bus {
+            let stop_n = (len / 5.5).ceil().max(1.0) as usize;
+            let shelter = if g.year() >= 1965 { 1 } else { 0 };
+            for i in 0..stop_n {
+                let want = (i as f32 + 0.5) * len / stop_n as f32;
+                let (q, dir) = sample_at(want);
+                let out_dir = right(dir);
+                let at = add(q, mul(out_dir, sg.way.half() - w * 0.45));
+                if g.owns(at) && !era_world::water::wet(&g.map.ground, at) {
+                    let face = mul(out_dir, -1.0);
+                    out.push(Instance::new(Model::BusStop(shelter), [at[0], ground_y(&g.map, at[0], at[1]) + 0.015, at[1]], face[0].atan2(face[1])));
+                }
+            }
+        }
+        // Fire hydrants & benches along developed sidewalks.
+        let hyd_n = (len / 3.6).floor() as usize;
+        for i in 0..hyd_n {
+            let want = (i as f32 + 0.35) * len / hyd_n.max(1) as f32;
+            if want < 0.65 || want > len - 0.65 {
+                continue;
+            }
+            let (q, dir) = sample_at(want);
+            let side = if (s + i) % 2 == 0 { 1.0 } else { -1.0 };
+            let out_dir = mul(right(dir), side);
+            let at = add(q, mul(out_dir, sg.way.half() - w + 0.032));
+            if !g.owns(at) || era_world::water::wet(&g.map.ground, at) {
+                continue;
+            }
+            let h = crate::terrain::hash(s * 43 + i, 715);
+            if h % 3 == 0 {
+                out.push(Instance::new(Model::Prop(PROP_HYDRANT), [at[0], ground_y(&g.map, at[0], at[1]) + 0.015, at[1]], out_dir[0].atan2(out_dir[1])));
+            } else if h % 5 == 0 {
+                let b_at = add(q, mul(out_dir, sg.way.half() - w * 0.25));
+                let face = mul(out_dir, -1.0);
+                out.push(Instance::new(Model::Prop(PROP_BENCH), [b_at[0], ground_y(&g.map, b_at[0], b_at[1]) + 0.015, b_at[1]], face[0].atan2(face[1])));
+            }
+        }
+    }
+    // Motor-age traffic signals at 3+ way paved intersections.
+    if motor {
+        for (ni, node) in g.net.nodes.iter().enumerate() {
+            if node.elev > 0.05 || !g.owns(node.p) || era_world::water::wet(&g.map.ground, node.p) {
+                continue;
+            }
+            let ends = g.net.ends(ni);
+            let road_ends: Vec<_> = ends.iter().filter(|e| g.net.segs[e.seg].way.is_road() && g.net.segs[e.seg].surface() >= 1 && g.net.segs[e.seg].way != Way::Expressway).collect();
+            if road_ends.len() >= 3 {
+                // Place two opposing corner signals so intersections don't look cluttered.
+                for (k, e) in road_ends.iter().enumerate().step_by(2).take(2) {
+                    let sg = &g.net.segs[e.seg];
+                    let w = sg.way.sidewalk().max(0.06);
+                    let bz = g.net.bez(e.seg);
+                    let dir = if e.at_a { norm(tangent(&bz, 0.0)) } else { mul(norm(tangent(&bz, 1.0)), -1.0) }; // pointing away from node along segment
+                    let corner = add(add(node.p, mul(dir, sg.way.half() + 0.12)), mul(right(dir), sg.way.half() - w * 0.4));
+                    if g.owns(corner) && !era_world::water::wet(&g.map.ground, corner) {
+                        let face = mul(right(dir), -1.0);
+                        let _ = k;
+                        out.push(Instance::new(Model::TrafficLight, [corner[0], ground_y(&g.map, corner[0], corner[1]), corner[1]], face[0].atan2(face[1])));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

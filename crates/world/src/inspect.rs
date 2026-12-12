@@ -168,8 +168,12 @@ impl Game {
             }
             out.lines.push(format!("Speed: {speed:.0}% of its full speed, for {}", join_and(&why)));
         }
-        if g.tram {
+        if g.tram && g.bus {
+            out.lines.push(format!("A streetcar and bus line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+        } else if g.tram {
             out.lines.push(format!("A streetcar line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+        } else if g.bus {
+            out.lines.push(format!("A bus line: {:.0} rides along it a month{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         }
         if g.way != Way::Expressway && !raised {
             out.lines.push(sentence(&format!("{} surface{}", crate::modern::SURFACE_NAMES[surf], if g.sewer { ", a sewer under it" } else { "" })));
@@ -263,7 +267,7 @@ impl Game {
         };
         for p in &self.plots {
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Res || b.occ == 0 || b.abandoned {
+            if b.zone() != Zone::Res || b.occ == 0 || b.abandoned {
                 continue;
             }
             // (As the commute finds homes: on a street joined to the way in.)
@@ -357,7 +361,7 @@ impl Game {
         out.lines.push(format!("{jobs} jobs this month (room for {}), {} of them filled", b.cap, b.occ));
         if (jobs as f32) < 0.8 * b.cap as f32 {
             let mut why = Vec::new();
-            if b.kind.zone() == Zone::Ind {
+            if b.zone() == Zone::Ind {
                 let ts = crate::era::truck_share(self.year_f());
                 if o.freight < 0.05 {
                     why.push(if ts < 0.05 {
@@ -472,9 +476,14 @@ impl Game {
         if !s.linked {
             out.problems.push("No road from here to the way into the valley: no one can get here".into());
         }
-        let res = b.kind.zone() == Zone::Res;
+        let res = b.zone() == Zone::Res;
         if res || b.kind == crate::plots::BKind::Farmstead {
             out.lines.push(format!("{} of {} people", b.occ, b.cap));
+        }
+        if b.loft {
+            out.lines.push("Converted brick lofts: a historic mill given new life as housing".into());
+        } else if b.rooming {
+            out.lines.push("Filtered into a rooming house: holds more residents at lower rents".into());
         }
         if b.roomy_now() {
             out.lines.push("Roomy: on its deep plot it runs on back into the yard, with a third more room".into());
@@ -493,7 +502,7 @@ impl Game {
                 ));
             }
         }
-        if matches!(b.kind.zone(), Zone::Com | Zone::Ind) && !b.abandoned && b.fire == 0 {
+        if matches!(b.zone(), Zone::Com | Zone::Ind) && !b.abandoned && b.fire == 0 {
             self.work_card(k, &mut out);
         }
         if b.kind == crate::plots::BKind::Farmstead {

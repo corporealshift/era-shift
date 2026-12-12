@@ -107,7 +107,7 @@ impl Game {
         }
         let staffing = (s.staff as f32 / s.staff_needed().max(1) as f32).min(1.0);
         let eff = crate::modern::BEHIND_EFF[self.behind(k).min(2) as usize];
-        let com: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Com && !b.abandoned).map(|b| b.occ as f32).sum();
+        let com: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com && !b.abandoned).map(|b| b.occ as f32).sum();
         let yf = self.year_f();
         (self.population() as f32 + com) * air_trips(yf) * crate::era::economy(yf) * staffing * eff
     }

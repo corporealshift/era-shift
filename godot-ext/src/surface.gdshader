@@ -13,6 +13,8 @@ varying flat float seed;
 varying flat float seed_tree;
 /// Height of the instance's origin: the ground a building stands on.
 varying flat float base_y;
+/// Distance below `base_y` on a hillside building's stretched foundation skirt.
+varying float below_base;
 /// A building's wear (`freetown::wear_look`): 0 as built, 1 shabby, 2 run
 /// down, 3 empty and boarded up, 4 spruced up.
 varying flat float look;
@@ -111,6 +113,7 @@ const float BACKLIT = 33.0;
 const float TAIL = 34.0;
 const float BODY = 35.0;
 const float SIGNAL = 36.0;
+const float ROADMARK = 37.0;
 
 void vertex() {
 	float reach = INSTANCE_CUSTOM.w;
@@ -129,9 +132,11 @@ void vertex() {
 		reach = 0.0;
 	}
 	look = 0.0;
+	bool is_building = false;
 	if (reach < 100.0) {
 		look = floor(reach / 10.0);
 		reach -= look * 10.0;
+		is_building = reach > 0.001;
 	}
 	if (reach > 0.0 && VERTEX.y < reach) {
 		vec3 o = MODEL_MATRIX[3].xyz;
@@ -170,6 +175,7 @@ void vertex() {
 	seed = fract(UV.x + inst);
 	seed_tree = 0.02 + 0.96 * inst;
 	base_y = MODEL_MATRIX[3].y;
+	below_base = is_building ? max(base_y - wpos.y, 0.0) : 0.0;
 }
 
 float hash2(vec2 p) {
@@ -743,6 +749,16 @@ void fragment() {
 		spec = 0.78;
 		CLEARCOAT = 0.85;
 		CLEARCOAT_ROUGHNESS = 0.10;
+	} else if (code == ROADMARK) {
+		// Matte traffic paint with subtle asphalt aggregate & tyre wear showing through.
+		float wear = smoothstep(0.45, 0.82, fbm2(xz * 12.0 + 3.1));
+		float chip = step(0.76, noise2(xz * 58.0)) * detail(0.018);
+		vec3 asph = vec3(0.07, 0.07, 0.08);
+		c = mix(c * (0.86 + 0.12 * noise2(xz * 24.0)), asph, 0.22 * wear + 0.28 * chip);
+		bump_g = noise2g(xz * 45.0).yz * 0.22 * detail(0.02);
+		bump_str = 0.25;
+		rough = mix(0.76, 0.88, wear);
+		spec = 0.42;
 	} else if (code == CONCRETE) {
 		vec2 uv = wall_uv();
 		vec3 macro = fbm2g(uv * 3.5);
@@ -817,6 +833,25 @@ void fragment() {
 		bump_g = vec2(bng.y * 0.85, bng.z * 0.25) * detail(0.02);
 		bump_str = 0.65;
 		rough = 0.94;
+	}
+
+	// Hillside retaining foundations: any wall skirt stretched below `base_y`
+	// turns into coursed stone masonry with a crisp water-table coping ledge.
+	if (below_base > 0.014 && abs(wn.y) < 0.5 && code != GLASS && code != BARK && code != LEAVES && code != FOLIAGE) {
+		vec2 fuv = wall_uv();
+		vec4 fb = bond_relief(fuv, vec2(0.095, 0.046), 0.005);
+		float fd = detail(0.036);
+		vec3 fmin = fbm2g(fuv * 18.0);
+		vec3 stone_c = vec3(0.28, 0.27, 0.25) * mix(1.0, 0.80 + 0.36 * fb.y, fd);
+		stone_c = mix(stone_c, stone_c * 0.50, fb.x * fd);
+		stone_c *= 0.86 + 0.24 * fmin.x;
+		// Dark damp band near ground + crisp cap shadow just under the water-table.
+		float cap_band = smoothstep(0.014, 0.024, below_base) * (1.0 - smoothstep(0.032, 0.046, below_base));
+		stone_c *= 1.0 - 0.34 * cap_band;
+		c = mix(c, stone_c, smoothstep(0.014, 0.028, below_base));
+		bump_g = mix(bump_g, fb.zw * 0.80 * fd + fmin.yz * 0.28 * detail(0.02), smoothstep(0.014, 0.028, below_base));
+		bump_str = mix(bump_str, 0.58, smoothstep(0.014, 0.028, below_base));
+		rough = mix(rough, 0.86, smoothstep(0.014, 0.028, below_base));
 	}
 
 	// Wear and renovation: grime, flaking paint, patched roofs, long grass

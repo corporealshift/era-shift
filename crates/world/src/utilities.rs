@@ -358,7 +358,7 @@ impl Game {
                     && let Some(b) = self.plots[j].building
                 {
                     self.plots[j].st.sewered = true;
-                    people += if b.kind.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 };
+                    people += if b.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 };
                 }
             }
             match works {
@@ -421,7 +421,7 @@ impl Game {
                     lots.push(k);
                 }
             }
-            let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| if b.kind.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 }).sum();
+            let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| if b.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 }).sum();
             let eff = staffing * (capacity / load.max(1.0)).min(1.0);
             for &k in &lots {
                 let st = &mut self.plots[k].st;
@@ -444,7 +444,7 @@ impl Game {
         if st.fouled > 0 {
             well *= 3.0;
         }
-        let mills = near2.iter().filter(|&&(j, _)| self.plots[j].building.is_some_and(|b| matches!(b.kind, BKind::Mill | BKind::Factory))).count();
+        let mills = near2.iter().filter(|&&(j, _)| self.plots[j].building.is_some_and(|b| !b.loft && matches!(b.kind, BKind::Mill | BKind::Factory))).count();
         if mills >= 2 {
             well *= 1.25;
         }
@@ -457,7 +457,7 @@ impl Game {
     pub fn epidemic_risk(&self, k: usize, near2: &[(usize, f32)]) -> f32 {
         let p = &self.plots[k];
         let Some(b) = p.building else { return 0.0 };
-        if b.abandoned || b.kind.zone() != Zone::Res || b.occ == 0 {
+        if b.abandoned || b.zone() != Zone::Res || b.occ == 0 {
             return 0.0;
         }
         let base = match b.kind {
@@ -496,7 +496,7 @@ impl Game {
                 let pl = &mut self.plots[j];
                 pl.st.sick = 12;
                 if let Some(b) = pl.building.as_mut()
-                    && b.kind.zone() == Zone::Res
+                    && b.zone() == Zone::Res
                 {
                     let f = 0.3 * (1.0 - 0.8 * health) * (1.0 - d / 4.0);
                     let gone = (b.occ as f32 * f).round() as u16;
@@ -740,7 +740,7 @@ impl Game {
         let (mut water, mut sewer, mut all) = (0.0f32, 0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building
-                && b.kind.zone() == Zone::Res
+                && b.zone() == Zone::Res
             {
                 all += b.occ as f32;
                 water += b.occ as f32 * p.st.water.min(1.0);

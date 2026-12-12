@@ -224,7 +224,7 @@ impl Game {
 /// What the player sets on a way (paving, track, sewer), to tell a way the
 /// build changed from one it only passed.
 fn seg_state(s: &Seg) -> u64 {
-    (s.paved as u64) | (s.tram as u64) << 8 | (s.sewer as u64) << 9 | (s.county as u64) << 10
+    (s.paved as u64) | (s.tram as u64) << 8 | (s.sewer as u64) << 9 | (s.county as u64) << 10 | (s.bus as u64) << 11
 }
 
 #[cfg(test)]

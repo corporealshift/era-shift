@@ -4,7 +4,7 @@
 use super::*;
 use era_world::era::era_name_at;
 use era_world::game::{Game, START_YEAR};
-use era_world::records::{Ledger, Record, SNAP_PX};
+use era_world::records::{Ledger, Milestone, Record, SNAP_PX};
 use godot::classes::{Image, ImageTexture, RichTextLabel, ScrollContainer, TabContainer, TextureRect};
 
 /// What the pages show.
@@ -21,6 +21,7 @@ struct Data {
     coverage: Vec<(&'static str, f32, f32)>,
     /// (name and place, runs on, eras behind, wear, staff, wanted)
     rows: Vec<(String, &'static str, u8, f32, u16, u16)>,
+    milestones: Vec<(Milestone, i32)>,
 }
 
 impl Data {
@@ -38,6 +39,7 @@ impl Data {
             debt: g.debt(),
             coverage: g.coverage_shares(),
             rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
+            milestones: g.history.milestones.clone(),
         }
     }
 }
@@ -404,6 +406,14 @@ fn timeline(g: &Game) -> Vec<Gd<Control>> {
     let now = format!("Now ({})", era_world::finance::month_name(g.month));
     grid.add_child(&decade_card(&g.valley_pixels(SNAP_PX), SNAP_PX, &now, era_name_at(g.month), pop, prev.map(|p| pop as i64 - p as i64)));
     out.push(grid.upcast());
+    if !g.history.milestones.is_empty() {
+        out.push(heading("Milestones reached").upcast());
+        let mut list = String::new();
+        for &(m, yr) in &g.history.milestones {
+            list += &format!("[color=#2e7d32]★  {yr}[/color] — [b]{}[/b]: {}\n", m.name(), m.desc());
+        }
+        out.push(rich(list.trim_end(), 13).upcast());
+    }
     out
 }
 
@@ -420,6 +430,16 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     }
     out.push(heading("How the town is doing").upcast());
     out.push(rich(card.trim_end(), 14).upcast());
+    out.push(heading(&format!("Era milestones ({} of {})", w.milestones.len(), Milestone::ALL.len())).upcast());
+    let mut ms = String::new();
+    for m in Milestone::ALL {
+        if let Some(&(_, yr)) = w.milestones.iter().find(|&&(k, _)| k == m) {
+            ms += &format!("[color=#2e7d32]★[/color]  [b]{}[/b] ({yr}) — {}\n", m.name(), m.desc());
+        } else {
+            ms += &format!("[color=#888888]○  {} — {}[/color]\n", m.name(), m.desc());
+        }
+    }
+    out.push(rich(ms.trim_end(), 13).upcast());
     out.push(pair(
         chart("People", &[line("residents", BLUE, recs, |r| r.pop as f32), line("jobs", AMBER, recs, |r| r.jobs as f32)], recs, count, W_HALF, 110),
         chart("Money", &[line("in hand", GREEN, recs, |r| r.money), line("bonds owed", RED, recs, |r| r.debt)], recs, money, W_HALF, 110),

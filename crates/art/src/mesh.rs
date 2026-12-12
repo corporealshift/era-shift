@@ -179,6 +179,9 @@ pub mod mat {
     /// A turn signal: amber, blinking on the side the vehicle is turning
     /// to (`Instance::signal`).
     pub const SIGNAL: u8 = 36;
+    /// Road markings (crosswalks, centerlines): matte paint with subtle
+    /// asphalt bleed-through and tyre wear.
+    pub const ROADMARK: u8 = 37;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

@@ -112,6 +112,58 @@ pub struct Record {
     pub debt: f32,
 }
 
+/// Civic and historical milestones earned over a century of city building.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Milestone {
+    FirstThousand,
+    RailHub,
+    MotorTransition,
+    WeatheredCrash,
+    PostwarBoom,
+    CleanPower,
+    AdaptiveCity,
+    CenturySteward,
+}
+
+impl Milestone {
+    pub const ALL: [Milestone; 8] = [
+        Milestone::FirstThousand,
+        Milestone::RailHub,
+        Milestone::MotorTransition,
+        Milestone::WeatheredCrash,
+        Milestone::PostwarBoom,
+        Milestone::CleanPower,
+        Milestone::AdaptiveCity,
+        Milestone::CenturySteward,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Milestone::FirstThousand => "Town of a Thousand",
+            Milestone::RailHub => "Rail Hub",
+            Milestone::MotorTransition => "Motor Transition",
+            Milestone::WeatheredCrash => "Weathered the Crash",
+            Milestone::PostwarBoom => "Postwar Boom",
+            Milestone::CleanPower => "Clean Energy",
+            Milestone::AdaptiveCity => "Adaptive City",
+            Milestone::CenturySteward => "Century Steward",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            Milestone::FirstThousand => "Reach 1,000 residents in the valley.",
+            Milestone::RailHub => "Open a freight depot with active rail traffic.",
+            Milestone::MotorTransition => "Pave over half the road network in the motor age (1925+).",
+            Milestone::WeatheredCrash => "Stay solvent past the Depression (1938+) with 500+ residents.",
+            Milestone::PostwarBoom => "Grow past 2,500 residents from 1946 onwards.",
+            Milestone::CleanPower => "Operate a hydro, nuclear, or wind and solar power plant.",
+            Milestone::AdaptiveCity => "Protect a historic district or convert a brick mill into lofts.",
+            Milestone::CenturySteward => "Lead a solvent town of 1,000+ residents into 1985 and beyond.",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct History {
     pub records: Vec<Record>,
@@ -122,6 +174,9 @@ pub struct History {
     /// A picture of the valley as each decade began.
     #[serde(default)]
     pub timeline: Vec<Snapshot>,
+    /// Milestones reached and the year each was unlocked.
+    #[serde(default)]
+    pub milestones: Vec<(Milestone, i32)>,
 }
 
 /// The valley's picture (SNAP_PX square, RGB) at the start of a decade.
@@ -209,7 +264,7 @@ impl Game {
             } else if p.green {
                 [0.36, 0.58, 0.30]
             } else {
-                let Some(z) = p.zone.or(p.building.map(|b| b.kind.zone())) else { continue };
+                let Some(z) = p.zone.or(p.building.map(|b| b.zone())) else { continue };
                 let base = match z {
                     Zone::Res => [0.86, 0.78, 0.56],
                     Zone::Ind => [0.58, 0.46, 0.40],
@@ -342,6 +397,36 @@ impl Game {
         h.books[year].add(&l);
     }
 
+    /// Award any newly qualified civic milestones for the current month.
+    pub(crate) fn check_milestones(&mut self) {
+        let y = self.year();
+        let pop = self.town.stats.pop;
+        let (bad, all) = self.unpaved();
+        let mut unlocked = Vec::new();
+        for m in Milestone::ALL {
+            if self.history.milestones.iter().any(|&(k, _)| k == m) {
+                continue;
+            }
+            let hit = match m {
+                Milestone::FirstThousand => pop >= 1000,
+                Milestone::RailHub => self.services.iter().any(|s| s.kind == Service::Depot) && self.net.segs.iter().any(|s| s.way == crate::net::Way::Rail && s.vol >= 0.5),
+                Milestone::MotorTransition => y >= 1925 && all > 0.0 && bad <= all * 0.5 && self.net.segs.iter().any(|s| s.way.is_road() && s.surface() >= 1),
+                Milestone::WeatheredCrash => y >= 1938 && self.money >= 0.0 && pop >= 500,
+                Milestone::PostwarBoom => y >= 1946 && pop >= 2500,
+                Milestone::CleanPower => self.services.iter().any(|s| s.kind == Service::Power && matches!(s.tech, crate::power::HYDRO | crate::power::NUCLEAR | crate::power::WIND)),
+                Milestone::AdaptiveCity => self.plots.iter().any(|p| p.historic || p.building.is_some_and(|b| b.loft)),
+                Milestone::CenturySteward => y >= 1985 && self.money >= 0.0 && pop >= 1000,
+            };
+            if hit {
+                unlocked.push(m);
+            }
+        }
+        for m in unlocked {
+            self.history.milestones.push((m, y));
+            self.say(&format!("MILESTONE ({y}): {} — {}", m.name(), m.desc()));
+        }
+    }
+
     /// The public buildings.
     pub fn service_rows(&self) -> Vec<ServiceRow> {
         (0..self.services.len())
@@ -381,7 +466,7 @@ impl Game {
         let mut strength = vec![0.0; rows.len()];
         for p in &self.plots {
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Res || b.occ == 0 {
+            if b.zone() != Zone::Res || b.occ == 0 {
                 continue;
             }
             all += b.occ as f32;

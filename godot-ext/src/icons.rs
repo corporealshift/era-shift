@@ -193,8 +193,9 @@ pub const INFO: usize = 50;
 pub const DEEP: usize = 51;
 pub const LOOP: usize = 52;
 pub const SHED: usize = 53;
+pub const BUS: usize = 54;
 #[cfg(test)]
-pub const COUNT: usize = 54;
+pub const COUNT: usize = 55;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -732,6 +733,17 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.line((0.0, 0.9), (1.0, 0.9), 0.07, ink);
             c.line((0.44, 0.86), (0.44, 0.6), 0.04, soft);
             c.line((0.56, 0.86), (0.56, 0.6), 0.04, soft);
+        }
+        BUS => {
+            // Side profile of a municipal bus: sloped windshield, three windows, two wheels.
+            c.rect(0.10, 0.30, 0.88, 0.72, ink);
+            c.rect(0.15, 0.36, 0.34, 0.52, accent);
+            c.rect(0.39, 0.36, 0.58, 0.52, accent);
+            c.rect(0.63, 0.36, 0.82, 0.52, accent);
+            c.rect(0.10, 0.56, 0.88, 0.61, soft);
+            c.circle(0.28, 0.76, 0.11, accent);
+            c.circle(0.72, 0.76, 0.11, accent);
+            c.line((0.04, 0.88), (0.96, 0.88), 0.05, soft);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

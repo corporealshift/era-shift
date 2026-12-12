@@ -42,7 +42,7 @@ impl Game {
         if single && self.plots[k].st.land_value >= HILL_VALUE && self.on_hill(c) {
             return HILLTOP;
         }
-        let mills = || self.plots.iter().any(|q| q.building.is_some_and(|b| b.kind.zone() == Zone::Ind && !b.ruin) && dist(q.centre, c) <= MILL_REACH);
+        let mills = || self.plots.iter().any(|q| q.building.is_some_and(|b| b.zone() == Zone::Ind && !b.ruin) && dist(q.centre, c) <= MILL_REACH);
         if matches!(kind, BKind::Cottage | BKind::Rowhouse) && mills() {
             return MILL_TOWN;
         }

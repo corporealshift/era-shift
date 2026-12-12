@@ -718,6 +718,8 @@ pub struct EraCity {
     audio: Option<Gd<AudioStreamGeneratorPlayback>>,
     settings: settings::Settings,
     sound_widgets: Option<(Gd<godot::classes::CheckButton>, Gd<godot::classes::HSlider>, Gd<godot::classes::CheckButton>, Gd<godot::classes::HSlider>)>,
+    amb_widget: Option<Gd<godot::classes::HSlider>>,
+    gfx_widgets: Option<(Gd<godot::classes::CheckButton>, Gd<godot::classes::CheckButton>, Gd<godot::classes::CheckButton>)>,
     /// Time of day in hours, and whether it runs (Shift+K toggles).
     tod: f32,
     day_cycle: bool,
@@ -937,6 +939,8 @@ impl INode3D for EraCity {
             audio: None,
             settings: settings::Settings::load(),
             sound_widgets: None,
+            amb_widget: None,
+            gfx_widgets: None,
             tod: 11.0,
             day_cycle: true,
             sun: None,
@@ -1404,6 +1408,22 @@ impl INode3D for EraCity {
     }
 }
 
+impl EraCity {
+    pub(crate) fn apply_graphics_settings(&mut self) {
+        let st = self.settings;
+        if let Some(env) = self.env.as_mut() {
+            env.set_ssr_enabled(st.ssr);
+            env.set_ssil_enabled(st.ssil);
+        }
+        if let Some(sun) = self.sun.as_mut() {
+            use godot::classes::directional_light_3d::ShadowMode;
+            use godot::classes::light_3d::Param;
+            sun.set_shadow_mode(if st.high_shadows { ShadowMode::PARALLEL_4_SPLITS } else { ShadowMode::PARALLEL_2_SPLITS });
+            sun.set_param(Param::SHADOW_MAX_DISTANCE, if st.high_shadows { 95.0 } else { 65.0 });
+        }
+    }
+}
+
 #[godot_api]
 impl EraCity {
     /// Start a new game in valley `seed`.
@@ -1593,6 +1613,7 @@ impl EraCity {
     }
 
     fn update_audio(&mut self) {
+        let weather = self.weather_now();
         let Some(g) = self.free.as_ref() else { return };
         let year = g.year();
         let pop = g.town.stats.pop as f32;
@@ -1601,6 +1622,26 @@ impl EraCity {
         let depot = g.services.iter().any(|s| s.kind == era_world::services::Service::Depot);
         let trains = if depot { if motor { 0.4 } else { 1.0 } } else { 0.0 };
         let fires = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.fire > 0)).count() as f32;
+        let cam_xz = [self.target.x, self.target.z];
+        let water_dist = g.map.water.edge_distance(cam_xz);
+        let water = (1.0 - (water_dist - 1.5) / 7.5).clamp(0.0, 1.0);
+        let mut crossing = 0.0f32;
+        if let Some(tp) = self.free_traffic.train_at() {
+            let train_xz = [tp[0], tp[2]];
+            for (ni, node) in g.net.nodes.iter().enumerate() {
+                let ends = g.net.ends(ni);
+                let has_road = ends.iter().any(|e| g.net.segs[e.seg].way.is_road());
+                let has_rail = ends.iter().any(|e| g.net.segs[e.seg].way == era_world::net::Way::Rail);
+                if has_road && has_rail {
+                    let td = era_world::geom::dist(node.p, train_xz);
+                    let cd = era_world::geom::dist(node.p, cam_xz);
+                    if td < 3.0 && cd < 14.0 {
+                        crossing = crossing.max((1.0 - td / 3.0) * (1.0 - cd / 14.0));
+                    }
+                }
+            }
+        }
+        let storm = (weather.rain * weather.cloud).clamp(0.0, 1.0);
         self.synth.amb = sound::Ambience {
             town: (pop / 1500.0).min(1.0),
             cars,
@@ -1613,12 +1654,20 @@ impl EraCity {
             winter: era_art::snow_cover((g.month % 12) as f32 + self.month_frac()),
             hour: self.tod,
             year,
+            rain: weather.rain,
+            storm: if weather.rain > 0.55 { storm } else { 0.0 },
+            water,
+            crossing,
         };
         let st = self.settings;
         self.synth.master = if st.sound_on { st.sound_volume } else { 0.0 };
+        self.synth.amb_volume = st.amb_volume;
         self.synth.music.on = st.music_on && self.shot.is_none();
         self.synth.music.volume = st.music_volume;
         self.synth.music.year = year;
+        self.synth.music.night = self.lamps_on;
+        let econ = era_world::era::economy(g.year_f());
+        self.synth.music.hard_times = ((1.0 - econ) / 0.35).clamp(0.0, 1.0);
         let Some(pb) = self.audio.as_mut() else { return };
         let n = pb.get_frames_available();
         if n <= 0 {
@@ -1819,6 +1868,7 @@ impl EraCity {
         sun.set_rotation(Vector3::new(-0.62, 0.7, 0.0));
         self.base_mut().add_child(&sun);
         self.sun = Some(sun);
+        self.apply_graphics_settings();
 
         self.build_weather();
 
@@ -2588,12 +2638,22 @@ impl EraCity {
         }
         let Some(g) = self.free.as_mut() else { return };
         let era_before = ui_era(g.year());
+        let ms_before = g.history.milestones.len();
         self.free_last_month = Some(g.month_tick());
-        let g = self.free.as_ref().unwrap();
-        if ui_era(g.year()) != era_before && self.era_card_t.is_none() && self.shot.is_none() {
+        let (era_now, milestone) = {
+            let g = self.free.as_ref().unwrap();
+            (ui_era(g.year()), g.history.milestones.get(ms_before).copied())
+        };
+        if era_now != era_before && self.era_card_t.is_none() && self.shot.is_none() {
             self.synth.play(sound::Sfx::EraChime);
             self.era_card_t = Some(0.0);
+        } else if let Some((m, _)) = milestone
+            && self.shot.is_none()
+        {
+            self.synth.play(sound::Sfx::Milestone);
+            self.show_toast(&format!("Milestone: {} — {}", m.name(), m.desc()));
         }
+        let g = self.free.as_ref().unwrap();
         let burning = g.burning().count();
         let offer = g.offers.open.is_some();
         let alarm = if g.credit.receivership || g.credit.notice_until.is_some() { 3 } else if g.money < 0.0 { 2 } else { 0 };
@@ -3088,6 +3148,7 @@ impl EraCity {
         if self.free_poles_key != Some(pk) {
             self.free_poles = era_art::freetown::poles(game);
             self.free_poles.extend(era_art::lamplight::street_lamps(game));
+            self.free_poles.extend(era_art::freetown::street_props(game));
             self.free_poles_key = Some(pk);
         }
         // The map of night light: when the lamps change, and every six
@@ -3603,8 +3664,13 @@ impl EraCity {
                 }
                 Key::T => {
                     self.free_parking = false;
-                    self.free_tram = !self.free_tram;
-                    self.free_line = None;
+                    if k.is_shift_pressed() {
+                        self.free_tram = false;
+                        self.free_line = if self.free_line == Some(free_ui::FreeAct::Bus) { None } else { Some(free_ui::FreeAct::Bus) };
+                    } else {
+                        self.free_tram = !self.free_tram;
+                        self.free_line = None;
+                    }
                     self.free_dozer = false;
                     self.free_zone = None;
                     self.free_service = None;
@@ -3692,14 +3758,14 @@ impl EraCity {
                 match g.plot_at(p) {
                     Some(k) if mb.is_shift_pressed() => {
                         let (n, cost) = g.green_side(k);
-                        self.synth.play(if n > 0 { sound::Sfx::Build } else { sound::Sfx::Denied });
+                        self.synth.play(if n > 0 { sound::Sfx::Plant } else { sound::Sfx::Denied });
                         if n > 0 {
                             self.show_toast(&format!("{n} plots of park, ${cost:.0}"));
                         }
                     }
                     Some(k) => match g.make_green(k) {
                         Ok(_) => {
-                            self.synth.play(sound::Sfx::Build);
+                            self.synth.play(sound::Sfx::Plant);
                             self.free_painting = true;
                         }
                         Err(why) => {
@@ -3762,14 +3828,16 @@ impl EraCity {
                 match g.plot_at(p) {
                     Some(k) if mb.is_shift_pressed() => {
                         let (n, cost) = g.zone_side(k, zone);
-                        self.synth.play(if n > 0 { sound::Sfx::Build } else { sound::Sfx::Denied });
+                        let sfx = if zone == Some(era_world::plots::Zone::Farm) { sound::Sfx::Plant } else { sound::Sfx::Build };
+                        self.synth.play(if n > 0 { sfx } else { sound::Sfx::Denied });
                         if n > 0 {
                             self.show_toast(&format!("{n} plots, ${cost:.0}"));
                         }
                     }
                     Some(k) => {
                         let done = g.zone_plot(k, zone).is_some();
-                        self.synth.play(if done { sound::Sfx::Build } else { sound::Sfx::Denied });
+                        let sfx = if zone == Some(era_world::plots::Zone::Farm) { sound::Sfx::Plant } else { sound::Sfx::Build };
+                        self.synth.play(if done { sfx } else { sound::Sfx::Denied });
                         self.free_painting = true;
                     }
                     None => self.synth.play(sound::Sfx::Denied),
@@ -3777,6 +3845,17 @@ impl EraCity {
                 return true;
             }
             match self.free_line {
+                Some(free_ui::FreeAct::Bus) => {
+                    match self.free.as_mut().map(|g| g.toggle_bus(p)) {
+                        Some(Ok(_)) => self.synth.play(sound::Sfx::BusBell),
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
                 Some(free_ui::FreeAct::Sewer) => {
                     // On a stretch with a sewer under it, the tool digs it
                     // up again.
@@ -3822,7 +3901,7 @@ impl EraCity {
                 Some(free_ui::FreeAct::Pave) => {
                     match self.free.as_mut().map(|g| g.pave(p)) {
                         Some(Ok((cost, what))) => {
-                            self.synth.play(sound::Sfx::Build);
+                            self.synth.play(sound::Sfx::Pave);
                             self.show_toast(&format!("Paved with {what}, ${cost:.0}"));
                         }
                         Some(Err(why)) => {
@@ -3891,7 +3970,7 @@ impl EraCity {
             }
             if self.laying_shed() {
                 match self.free.as_mut().map(|g| g.build_shed(p)) {
-                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
                         self.show_toast(&why);
@@ -3902,7 +3981,7 @@ impl EraCity {
             }
             if self.laying_loop() {
                 match self.free.as_mut().map(|g| g.build_loop(p)) {
-                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
                         self.show_toast(&why);
@@ -3928,7 +4007,7 @@ impl EraCity {
             }
             if self.free_tram {
                 match self.free.as_mut().map(|g| g.toggle_tram(p)) {
-                    Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
+                    Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
                         self.show_toast(&why);
@@ -3957,7 +4036,7 @@ impl EraCity {
                 let plan = self.free.as_mut().map(|g| g.build_way_deep(&b, way, raised, deep)).unwrap_or_default();
                 match plan.problem {
                     None => {
-                        self.synth.play(sound::Sfx::Build);
+                        self.synth.play(if way == era_world::net::Way::Rail { sound::Sfx::Rail } else { sound::Sfx::Pave });
                         self.free_pts = vec![b[3]];
                     }
                     Some(why) => {
@@ -4104,6 +4183,15 @@ impl EraCity {
                     };
                     let (bad, all) = g.unpaved();
                     format!("Pave (J): {what}; {:.0}% of streets behind", if all > 0.0 { bad * 100.0 / all } else { 0.0 })
+                } else if self.free_line == Some(free_ui::FreeAct::Bus) {
+                    let what = match g.plan_bus(p) {
+                        Ok((s, lay, cost)) => {
+                            let r = g.net.segs[s].riders;
+                            if lay { format!("start bus route here, ${cost:.0}") } else { format!("{r:.0} ride here a month; end bus route, ${cost:.0}") }
+                        }
+                        Err(why) => why,
+                    };
+                    format!("Bus line (Shift+T): {what}")
                 } else if self.free_line == Some(free_ui::FreeAct::Sewer) {
                     let what = if g.sewer_at(p).is_some() {
                         match g.plan_dig_sewer(p) {

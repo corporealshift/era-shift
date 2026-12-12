@@ -200,6 +200,21 @@ impl EraCity {
             }
             godot_print!("[free] laid streetcar track on {laid} stretches");
         }
+        // --buses "x,z;x,z": start a bus line on the road at each point.
+        if let Some(spec) = arg("--buses") {
+            let mut laid = 0;
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2 {
+                    let pt = [n[0] + OX as f32, n[1] + OY as f32];
+                    let _ = map.pave(pt);
+                    if map.toggle_bus(pt).is_ok() {
+                        laid += 1;
+                    }
+                }
+            }
+            godot_print!("[free] started bus lines on {laid} stretches");
+        }
         // --services "school:x,z;park:x,z": build services beside the
         // road nearest each point.
         if let Some(spec) = arg("--services") {

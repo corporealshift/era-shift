@@ -4,7 +4,7 @@
 //! at `WATER_Y`, as in the tile game.
 
 use crate::mesh::{darken, mat, mix, with, Mesh, Rgba};
-use crate::models::{CONIFERS, TREE_VARIANTS};
+use crate::models::{CONIFERS, PROP_BUSH, TREE_VARIANTS};
 use crate::scene::Instance;
 use crate::terrain::{hash, hash01, WATER_Y};
 use crate::Model;
@@ -245,9 +245,8 @@ pub fn surroundings(map: &Map) -> Mesh {
     m
 }
 
-/// Trees in the woods: a few per unit of land, more where the woods are
-/// thick, conifers on the hills.
-/// `clear` marks where the ways run (no trees there).
+/// Trees in the woods and natural scatter (hillside boulders, shoreline
+/// reeds, wild shrubs): `clear` marks where ways and buildings run.
 pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
     let mut out = Vec::new();
     for j in 0..SIZE[1] as usize {
@@ -255,26 +254,49 @@ pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
             let k = j * SIZE[0] as usize + i;
             let c = [i as f32 + 0.5, j as f32 + 0.5];
             let woods = map.ground.woods.sample(c);
-            if woods < 0.05 || hash01(k, 11) > woods.min(0.9) + 0.05 {
+            if woods >= 0.05 && hash01(k, 11) <= woods.min(0.9) + 0.05 {
+                let n = 1 + (hash(k, 12) % 3) as usize + (woods * 5.0) as usize;
+                for t in 0..n {
+                    let p = [c[0] + hash01(k, 20 + t as u32) * 0.9 - 0.45, c[1] + hash01(k, 30 + t as u32) * 0.9 - 0.45];
+                    let h = map.height(p);
+                    if h < SHORE + 0.01 || clear.sample(p) > 0.05 || map.water.edge_distance(p) < 0.6 {
+                        continue;
+                    }
+                    let hill = h - SHORE;
+                    let variety = if woods > 0.3 && (hill > 0.6 || hash01(k, 80 + t as u32) < 0.4) {
+                        CONIFERS[(hash(k, 90 + t as u32) % 2) as usize]
+                    } else {
+                        (hash(k, 40 + t as u32) % TREE_VARIANTS as u32) as u8
+                    };
+                    let mut tr = Instance::new(Model::Tree(variety), [p[0], draw_y(h), p[1]], hash01(k, 50 + t as u32) * 6.0);
+                    let s = 0.8 + 0.6 * hash01(k, 60 + t as u32) + 0.3 * woods;
+                    tr.scale = [s, s, s];
+                    out.push(tr);
+                }
+            }
+            // Natural scatter (boulders on rocky slopes, reeds on calm shores, wild bushes near woods).
+            let p = [c[0] + hash01(k, 101) * 0.7 - 0.35, c[1] + hash01(k, 102) * 0.7 - 0.35];
+            let h = map.height(p);
+            if h < SHORE - 0.02 || clear.sample(p) > 0.05 {
                 continue;
             }
-            let n = 1 + (hash(k, 12) % 3) as usize + (woods * 5.0) as usize;
-            for t in 0..n {
-                let p = [c[0] + hash01(k, 20 + t as u32) * 0.9 - 0.45, c[1] + hash01(k, 30 + t as u32) * 0.9 - 0.45];
-                let h = map.height(p);
-                if h < SHORE + 0.01 || clear.sample(p) > 0.05 || map.water.edge_distance(p) < 0.6 {
-                    continue;
-                }
-                let hill = h - SHORE;
-                let variety = if woods > 0.3 && (hill > 0.6 || hash01(k, 80 + t as u32) < 0.4) {
-                    CONIFERS[(hash(k, 90 + t as u32) % 2) as usize]
-                } else {
-                    (hash(k, 40 + t as u32) % TREE_VARIANTS as u32) as u8
-                };
-                let mut tr = Instance::new(Model::Tree(variety), [p[0], draw_y(h), p[1]], hash01(k, 50 + t as u32) * 6.0);
-                let s = 0.8 + 0.6 * hash01(k, 60 + t as u32) + 0.3 * woods;
-                tr.scale = [s, s, s];
-                out.push(tr);
+            let slope = map.ground.slope(p);
+            let edge = map.water.edge_distance(p);
+            if slope > 0.35 && h > SHORE + 0.05 && hash01(k, 103) < 0.14 {
+                let mut b = Instance::new(Model::Boulder((hash(k, 104) % 3) as u8), [p[0], draw_y(h) - 0.01, p[1]], hash01(k, 105) * 6.28);
+                let s = 0.8 + 0.8 * hash01(k, 106);
+                b.scale = [s, s * (0.85 + 0.3 * hash01(k, 107)), s];
+                out.push(b);
+            } else if (0.04..0.38).contains(&edge) && slope < 0.25 && hash01(k, 108) < 0.32 {
+                let mut r = Instance::new(Model::Reeds((hash(k, 109) % 2) as u8), [p[0], draw_y(h).max(WATER_Y), p[1]], hash01(k, 110) * 6.28);
+                let s = 0.85 + 0.45 * hash01(k, 111);
+                r.scale = [s, s, s];
+                out.push(r);
+            } else if woods > 0.02 && woods < 0.35 && slope < 0.35 && edge > 0.6 && hash01(k, 112) < 0.055 {
+                let mut sh = Instance::new(Model::Prop(PROP_BUSH), [p[0], draw_y(h), p[1]], hash01(k, 113) * 6.28);
+                let s = 0.85 + 0.55 * hash01(k, 114);
+                sh.scale = [s, s, s];
+                out.push(sh);
             }
         }
     }

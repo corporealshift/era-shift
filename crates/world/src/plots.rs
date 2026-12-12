@@ -172,6 +172,12 @@ pub struct Building {
     /// a third more room (`ROOMY`; see `Plot::builds_back`).
     #[serde(default)]
     pub roomy: bool,
+    /// An old brick mill or factory converted into apartments.
+    #[serde(default)]
+    pub loft: bool,
+    /// An older house filtered down into a multi-tenant rooming house.
+    #[serde(default)]
+    pub rooming: bool,
 }
 
 /// How much more room a home on a deep plot has (`Building::roomy`): a
@@ -254,36 +260,54 @@ impl BKind {
 
 impl Building {
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false }
+        Building { kind, level: 1, age_months: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false }
+    }
+    /// Effective zone of the standing building (brick lofts act as housing).
+    pub fn zone(&self) -> Zone {
+        if self.loft { Zone::Res } else { self.kind.zone() }
     }
     /// Room at its level (merged: a villa holds 1.3 houses, others two
     /// plots' worth and a quarter more).
     pub fn level_cap(&self) -> u16 {
-        let c = self.kind.capacity() as f32 * [1.0, 1.3, 1.6][(self.level.clamp(1, 3) - 1) as usize];
-        let c = if self.kind.big() {
-            c // the block's capacity is the tower's own
-        } else if self.suburb {
-            c * crate::sim::SUBURB_CAP as f32 / self.kind.capacity() as f32
-        } else if self.wide > 1 && self.kind.wealthy() {
-            c * 1.3
-        } else if self.wide > 1 {
-            c * 2.0 * 1.25
+        let lvl = [1.0, 1.3, 1.6][(self.level.clamp(1, 3) - 1) as usize];
+        let c = if self.loft {
+            28.0 * lvl * if self.wide > 1 { 1.3 } else { 1.0 }
         } else {
-            c
+            let c = self.kind.capacity() as f32 * lvl;
+            if self.kind.big() {
+                c // the block's capacity is the tower's own
+            } else if self.suburb {
+                c * crate::sim::SUBURB_CAP as f32 / self.kind.capacity() as f32
+            } else if self.wide > 1 && self.kind.wealthy() {
+                c * 1.3
+            } else if self.wide > 1 {
+                c * 2.0 * 1.25
+            } else {
+                c
+            }
         };
         let c = if self.roomy_now() { c * ROOMY } else { c };
+        let c = if self.rooming { c * 1.4 } else { c };
         c.round() as u16
     }
     /// Whether it has a roomy home's extra room: a home on a deep plot,
     /// unless a streetcar-suburb house (roomy already) or a tower block.
     pub fn roomy_now(&self) -> bool {
-        self.roomy && self.kind.zone() == Zone::Res && !self.suburb && !self.kind.big()
+        self.roomy && self.kind.zone() == Zone::Res && !self.suburb && !self.kind.big() && !self.loft
     }
     pub fn occupancy(&self) -> f32 {
         if self.abandoned || self.cap == 0 { 0.0 } else { self.occ as f32 / self.cap as f32 }
     }
     pub fn name(&self) -> &'static str {
-        if self.wide > 1 { self.kind.wide_name() } else { self.kind.name() }
+        if self.loft {
+            if self.kind == BKind::Factory { "Factory Lofts" } else { "Brick Lofts" }
+        } else if self.rooming {
+            "Rooming house"
+        } else if self.wide > 1 {
+            self.kind.wide_name()
+        } else {
+            self.kind.name()
+        }
     }
 }
 

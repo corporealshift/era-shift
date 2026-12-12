@@ -20,8 +20,8 @@ const TRAM_RAIL: Rgba = [0.30, 0.30, 0.33, 1.0];
 const MANHOLE: Rgba = [0.22, 0.21, 0.2, 1.0];
 const LEVEE: Rgba = [0.42, 0.5, 0.28, 1.0];
 const MARK_Y: f32 = 0.0085;
-const LINE: Rgba = with([0.92, 0.90, 0.84, 1.0], mat::PAINT);
-const DASH: Rgba = with([0.95, 0.85, 0.35, 1.0], mat::PAINT);
+const LINE: Rgba = with([0.92, 0.90, 0.84, 1.0], mat::ROADMARK);
+const DASH: Rgba = with([0.95, 0.85, 0.35, 1.0], mat::ROADMARK);
 const VERGE: Rgba = with([0.40, 0.55, 0.28, 1.0], mat::GRASS);
 const BARRIER: Rgba = with([0.72, 0.71, 0.68, 1.0], mat::CONCRETE);
 const TIMBER: Rgba = with([0.45, 0.34, 0.24, 1.0], mat::PLANKS);
@@ -368,6 +368,12 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
             strip2(m, a, c, (-hia, hia), (-hic, hic), ROAD_Y, col);
         }
         if walk_w > 0.0 {
+            // Subtle curb gutter shading on paved streets so sidewalks feel grounded.
+            if surf != Surface::Dirt {
+                let gutter = darken(col, 0.78);
+                strip2(m, a, c, (hia - 0.032, hia), (hic - 0.032, hic), ROAD_Y + 0.0005, gutter);
+                strip2(m, a, c, (-hia, -hia + 0.032), (-hic, -hic + 0.032), ROAD_Y + 0.0005, gutter);
+            }
             strip2(m, a, c, (hia, haa), (hic, hac), kh, walk);
             strip2(m, a, c, (-haa, -hia), (-hac, -hic), kh, walk);
             face2(m, a, c, (hia, hic), ROAD_Y, kh, walk, -1.0);
@@ -985,7 +991,7 @@ pub fn key(g: &Game) -> u64 {
         mixk(l[0][0].to_bits() as u64 ^ ((l[1][1].to_bits() as u64) << 32));
     }
     for s in &g.net.segs {
-        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50));
+        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50) ^ ((s.bus as u64) << 52));
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
     }
     // Services: building one can grade the ground (an airport's field, a

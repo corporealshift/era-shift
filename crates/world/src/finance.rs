@@ -163,7 +163,7 @@ impl Game {
         let fares: f64 = if self.offers.franchise {
             0.0
         } else {
-            self.net.segs.iter().enumerate().filter(|(_, g)| g.tram && g.riders > 0.0).map(|(s, g)| g.riders as f64 * length(&self.net.bez(s)) as f64 * FARE).sum()
+            self.net.segs.iter().enumerate().filter(|(_, g)| (g.tram || g.bus) && g.riders > 0.0).map(|(s, g)| g.riders as f64 * length(&self.net.bez(s)) as f64 * FARE).sum()
         };
         let municipal = MUNICIPAL_PER_RESIDENT * self.population() as f64;
         let bonds: f64 = self.credit.bonds.iter().map(|b| b.payment).sum();

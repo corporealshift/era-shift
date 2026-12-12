@@ -22,6 +22,10 @@ pub enum OfferKind {
     /// An electric company builds and runs a coal plant, keeping the rates.
     PowerFranchise,
     AirportGrant,
+    UrbanRenewal,
+    OfficePark,
+    HistoricGrant,
+    TransitRevival,
 }
 
 /// An offer on the table: what, where (a landmark's site, or the
@@ -43,6 +47,10 @@ pub struct Offers {
     pub taken: Vec<OfferKind>,
     pub fair_until: Option<u32>,
     pub relief_until: Option<u32>,
+    #[serde(default)]
+    pub office_park_until: Option<u32>,
+    #[serde(default)]
+    pub transit_revival_until: Option<u32>,
 }
 
 /// Months an unanswered offer stays open; a world's fair runs; the
@@ -58,9 +66,17 @@ pub const RELIEF_GRANT: f64 = 150.0;
 pub const RELIEF_STAKE: f64 = 1500.0;
 /// Streetcar track a franchise lays (units).
 pub const FRANCHISE_TRACK: f32 = 40.0;
+/// Mid/late-era special offers.
+pub const OFFICE_PARK_MONTHS: u32 = 120;
+pub const OFFICE_PARK_INCOME: f64 = 220.0;
+pub const OFFICE_PARK_COST: f64 = 1800.0;
+pub const TRANSIT_REVIVAL_MONTHS: u32 = 120;
+pub const TRANSIT_REVIVAL_COST: f64 = 1200.0;
+pub const URBAN_RENEWAL_GRANT: f64 = 2500.0;
+pub const HISTORIC_GRANT_BONUS: f64 = 1500.0;
 
 impl OfferKind {
-    pub const ALL: [OfferKind; 9] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks, OfferKind::PowerFranchise, OfferKind::AirportGrant];
+    pub const ALL: [OfferKind; 13] = [OfferKind::RailYard, OfferKind::StreetcarFranchise, OfferKind::SteelWorks, OfferKind::Asylum, OfferKind::WorldsFair, OfferKind::Highway, OfferKind::PublicWorks, OfferKind::PowerFranchise, OfferKind::AirportGrant, OfferKind::UrbanRenewal, OfferKind::OfficePark, OfferKind::HistoricGrant, OfferKind::TransitRevival];
 
     pub fn landmark(self) -> Option<Service> {
         match self {
@@ -83,6 +99,10 @@ impl OfferKind {
             OfferKind::PublicWorks => "Washington offers public-works relief",
             OfferKind::PowerFranchise => "An electric company seeks a franchise",
             OfferKind::AirportGrant => "Washington offers to help build an airport",
+            OfferKind::UrbanRenewal => "Washington offers urban renewal funds",
+            OfferKind::OfficePark => "A regional office park wants to open here",
+            OfferKind::HistoricGrant => "State preservationists offer a heritage grant",
+            OfferKind::TransitRevival => "The state offers a transit modernisation match",
         }
     }
 
@@ -122,6 +142,22 @@ impl OfferKind {
                 "Under the Federal Airport Act the government pays half of the town's first airport, wherever the town builds it.",
                 "The town pays the other half, and the airport's upkeep; the offer lapses in 1970.",
             ),
+            OfferKind::UrbanRenewal => (
+                "Federal grant clears up to six blighted old blocks, awards $2,500, and spurs new housing demand.",
+                "Existing non-historic dilapidated buildings on those blocks are demolished right away.",
+            ),
+            OfferKind::OfficePark => (
+                "Local development deal brings $220 a month in commercial revenue for ten years.",
+                "Costs $1,800 up front for municipal infrastructure hookups.",
+            ),
+            OfferKind::HistoricGrant => (
+                "A $1,500 state heritage grant restores the condition of buildings protected in your historic districts.",
+                "Requires active historic districts; no recurring municipal obligations.",
+            ),
+            OfferKind::TransitRevival => (
+                "Halves the upkeep of all streetcar and bus lines for ten years to coax commuters out of traffic.",
+                "Requires $1,200 in matching municipal funds up front.",
+            ),
         }
     }
 }
@@ -129,7 +165,7 @@ impl OfferKind {
 impl Game {
     /// The middle of the town's homes.
     pub fn town_centre(&self) -> Option<P> {
-        let homes: Vec<P> = self.plots.iter().filter(|p| p.building.is_some_and(|b| b.kind.zone() == Zone::Res)).map(|p| p.centre).collect();
+        let homes: Vec<P> = self.plots.iter().filter(|p| p.building.is_some_and(|b| b.zone() == Zone::Res)).map(|p| p.centre).collect();
         (!homes.is_empty()).then(|| mul(homes.iter().fold([0.0, 0.0], |a, &q| add(a, q)), 1.0 / homes.len() as f32))
     }
 
@@ -163,7 +199,7 @@ impl Game {
     }
 
     fn homes_near(&self, c: P, r: f32) -> usize {
-        self.plots.iter().filter(|p| dist(p.centre, c) <= r && p.building.is_some_and(|b| b.kind.zone() == Zone::Res)).count()
+        self.plots.iter().filter(|p| dist(p.centre, c) <= r && p.building.is_some_and(|b| b.zone() == Zone::Res)).count()
     }
 
     /// Where an offer would go, if its conditions are met now: a site, a
@@ -206,12 +242,19 @@ impl Game {
                 let sites = rich.landmark_sites(Service::Power).into_iter().filter(|s| self.homes_near(s.centre(), 4.0) <= 2).collect();
                 site(nearest(sites, false))
             }
+            OfferKind::UrbanRenewal if (1955..1972).contains(&y) && pop >= 800 => {
+                let aged = self.plots.iter().enumerate().filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_months >= 300 && (b.abandoned || b.condition < 0.45))).count();
+                (aged >= 3).then_some((None, None))
+            }
+            OfferKind::OfficePark if (1975..2000).contains(&y) && pop >= 1200 => Some((None, None)),
+            OfferKind::HistoricGrant if (1980..2015).contains(&y) && self.plots.iter().any(|p| p.historic) => Some((None, None)),
+            OfferKind::TransitRevival if (1995..2025).contains(&y) && self.net.segs.iter().any(|s| s.tram || s.bus) => Some((None, None)),
             _ => None,
         }
     }
 
     fn ind_jobs(&self) -> u32 {
-        self.plots.iter().filter_map(|p| p.building).filter(|b| b.kind.zone() == Zone::Ind).map(|b| b.occ as u32).sum()
+        self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Ind).map(|b| b.occ as u32).sum()
     }
 
     pub fn jobless_share(&self) -> f32 {
@@ -258,6 +301,14 @@ impl Game {
         }
         if self.offers.relief_until == Some(self.month) {
             self.say("The federal relief programme has ended; its jobs are gone.");
+        }
+        if self.offers.office_park_until == Some(self.month) {
+            self.offers.office_park_until = None;
+            self.say("The regional office park tax incentive period has ended.");
+        }
+        if self.offers.transit_revival_until == Some(self.month) {
+            self.offers.transit_revival_until = None;
+            self.say("The state transit modernisation grant has ended.");
         }
         if let Some(end) = self.offers.fair_until
             && self.month >= end
@@ -361,6 +412,46 @@ impl Game {
                 self.town.housing_demand += displaced as f32;
                 self.say(&format!("The highway is open across the map: {lost} buildings demolished, {displaced} residents displaced."));
             }
+            OfferKind::UrbanRenewal => {
+                let mut candidates: Vec<(f32, usize)> = self
+                    .plots
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_months >= 300 && (b.abandoned || b.condition < 0.45)))
+                    .map(|(k, p)| {
+                        let b = p.building.unwrap();
+                        let score = if b.abandoned { -1.0 } else { b.condition };
+                        (score, k)
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let cleared = candidates.len().min(6);
+                for &(_, k) in candidates.iter().take(6) {
+                    self.plots[k].building = None;
+                }
+                self.money += URBAN_RENEWAL_GRANT;
+                self.town.housing_demand += 40.0;
+                self.say(&format!("Urban renewal cleared {cleared} blighted lots and awarded ${URBAN_RENEWAL_GRANT:.0}."));
+            }
+            OfferKind::OfficePark => {
+                self.money -= OFFICE_PARK_COST;
+                self.offers.office_park_until = Some(self.month + OFFICE_PARK_MONTHS);
+            }
+            OfferKind::HistoricGrant => {
+                self.money += HISTORIC_GRANT_BONUS;
+                let mut restored = 0u32;
+                for p in self.plots.iter_mut() {
+                    if p.historic && let Some(b) = p.building.as_mut() {
+                        b.condition = (b.condition + 0.35).min(1.0);
+                        restored += 1;
+                    }
+                }
+                self.say(&format!("The heritage grant funded repairs on {restored} historic building(s)."));
+            }
+            OfferKind::TransitRevival => {
+                self.money -= TRANSIT_REVIVAL_COST;
+                self.offers.transit_revival_until = Some(self.month + TRANSIT_REVIVAL_MONTHS);
+            }
         }
         self.say(&format!("Accepted: {}.", o.kind.title()));
     }
@@ -407,6 +498,7 @@ impl Game {
 
     pub fn landmark_income(&self) -> f64 {
         self.relief_grant()
+            + if self.offers.office_park_until.is_some_and(|m| self.month < m) { OFFICE_PARK_INCOME } else { 0.0 }
             + self
                 .services
                 .iter()
@@ -453,7 +545,7 @@ impl Game {
                 break;
             }
             let Some(b) = p.building else { continue };
-            if b.kind.zone() != Zone::Res {
+            if b.zone() != Zone::Res {
                 continue;
             }
             let k = (b.occ.saturating_sub(p.st.employed) as u32).min(left);
@@ -511,5 +603,84 @@ mod tests {
         g.accept_offer();
         assert_eq!(g.money, money, "the state pays");
         assert!(g.net.segs.iter().filter(|s| s.way == Way::Boulevard).map(|s| (g.net.nodes[s.a].p[0] - g.net.nodes[s.b].p[0]).abs()).sum::<f32>() > 100.0);
+    }
+
+    #[test]
+    fn buses_need_paved_roads_and_carry_riders() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 24.0, y]), Way::Street, false);
+        assert!(g.plan_bus([x + 12.0, y]).is_err(), "too early for buses in 1885");
+        g.year_set(1930);
+        // Unpaved street cannot run a bus until paved.
+        if g.net.nearest_on([x + 12.0, y], 1.0, |s| s.surface() == 0).is_some() {
+            assert!(g.plan_bus([x + 12.0, y]).is_err());
+        }
+        g.pave([x + 12.0, y]).unwrap();
+        let (_, lay, _) = g.plan_bus([x + 12.0, y]).unwrap();
+        assert!(lay);
+        g.toggle_bus([x + 12.0, y]).unwrap();
+        assert!(g.net.segs.iter().any(|s| s.bus));
+    }
+
+    #[test]
+    fn adaptive_reuse_lofts_and_rooming_houses() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 16.0, y]), Way::Street, false);
+        g.year_set(2005);
+        let k = (0..g.plots.len()).find(|&k| g.owns(g.plots[k].centre)).unwrap();
+        let mut mill = Building::new(BKind::Mill, 0);
+        mill.occ = 0;
+        mill.abandoned = true;
+        g.plots[k].building = Some(mill);
+        g.plots[k].st.linked = true;
+        g.plots[k].st.desir = 0.7;
+        let house_idx = (0..g.plots.len()).find(|&j| j != k && g.owns(g.plots[j].centre)).unwrap();
+        let mut h = Building::new(BKind::Detached, 0);
+        h.occ = 4;
+        h.age_months = 150;
+        g.plots[house_idx].building = Some(h);
+        g.plots[house_idx].st.desir = 0.15;
+
+        g.adaptive_reuse();
+
+        let loft = g.plots[k].building.unwrap();
+        assert!(loft.loft, "mill converted to brick lofts");
+        assert_eq!(loft.zone(), Zone::Res);
+        assert_eq!(loft.name(), "Brick Lofts");
+        assert!(loft.occ > 0 && !loft.abandoned);
+        let filtered = g.plots[house_idx].building.unwrap();
+        assert!(filtered.rooming, "declining detached house filtered into rooming house");
+        assert_eq!(filtered.name(), "Rooming house");
+    }
+
+    #[test]
+    fn late_offers_and_milestones_unlock() {
+        let mut g = Game::open(9);
+        g.money = 50_000.0;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 16.0, y]), Way::Street, false);
+        g.year_set(1990);
+        g.town.stats.pop = 1400;
+        let k = (0..g.plots.len()).find(|&k| g.owns(g.plots[k].centre)).unwrap();
+        g.plots[k].historic = true;
+        let mut old = Building::new(BKind::Cottage, 0);
+        old.condition = 0.4;
+        g.plots[k].building = Some(old);
+
+        assert!(g.offer_site(OfferKind::HistoricGrant).is_some());
+        g.offers.open = Some(Offer { kind: OfferKind::HistoricGrant, site: None, line: None, month: g.month });
+        let before_money = g.money;
+        g.accept_offer();
+        assert!(g.money > before_money);
+        assert!(g.plots[k].building.unwrap().condition > 0.7);
+
+        g.check_milestones();
+        assert!(g.history.milestones.iter().any(|&(m, _)| m == crate::records::Milestone::FirstThousand));
+        assert!(g.history.milestones.iter().any(|&(m, _)| m == crate::records::Milestone::AdaptiveCity));
+        assert!(g.history.milestones.iter().any(|&(m, _)| m == crate::records::Milestone::CenturySteward));
     }
 }

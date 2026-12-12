@@ -308,7 +308,7 @@ impl Game {
             }
             let lots: Vec<usize> = (0..self.plots.len()).filter(|&k| first[k] != usize::MAX && roots[first[k]] == r).collect();
             let cap: f32 = members.iter().map(|&i| made[i]).sum();
-            let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| b.occ as f32 * draw_of(b.kind.zone()) * used).sum();
+            let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| b.occ as f32 * draw_of(b.zone()) * used).sum();
             let eff = if load <= 0.0 { (cap > 0.0) as u8 as f32 } else { (cap / load).min(1.0) };
             for &k in &lots {
                 self.plots[k].st.power = eff;
@@ -412,7 +412,7 @@ impl Game {
         let (mut on, mut all) = (0.0f32, 0.0f32);
         for p in &self.plots {
             if let Some(b) = p.building {
-                let w = b.occ as f32 * draw_of(b.kind.zone());
+                let w = b.occ as f32 * draw_of(b.zone());
                 all += w;
                 on += w * p.st.power.min(1.0);
             }

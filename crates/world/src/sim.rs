@@ -1278,7 +1278,10 @@ impl Game {
         let econ = era::economy(yf);
         let vac = self.vacancies(0.3);
         let pop = self.population() as f32;
-        let jobs: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| !matches!(b.zone(), Zone::Res | Zone::Farm)).map(|b| b.cap as f32).sum::<f32>()
+        // The jobs on offer this week, as the commute found them: a mill
+        // standing idle in a slump has room for hands but no work for
+        // them, and draws no one.
+        let jobs: f32 = self.plots.iter().filter(|p| p.building.is_some_and(|b| !matches!(b.zone(), Zone::Res | Zone::Farm))).map(|p| p.st.jobs as f32).sum::<f32>()
             + (0..self.services.len()).map(|k| self.site_jobs(k) as f32).sum::<f32>();
         let employed = self.plots.iter().map(|p| p.st.employed as f32).sum::<f32>();
         let open = jobs - employed;

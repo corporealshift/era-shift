@@ -10,7 +10,10 @@ use crate::water::wet;
 use crate::{Map, SIZE};
 
 pub const START_YEAR: i32 = 1885;
-pub const START_MONEY: f64 = 20_000.0;
+/// What a new town starts with. It was $20,000 (Kyle: "maybe a good
+/// solution is to reduce the amount of money the game starts with? I'm
+/// not _making_ a lot of money but i have 13k in the bank").
+pub const START_MONEY: f64 = 10_000.0;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Game {

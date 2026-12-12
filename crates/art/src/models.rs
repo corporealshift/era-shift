@@ -3006,141 +3006,209 @@ fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
 }
 
 fn tree_shape(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
-    let trunk = rgb(0.38, 0.26, 0.16);
+    let trunk = rgb(0.37, 0.25, 0.15);
+    let pine_bark = rgb(0.42, 0.24, 0.16);
+    let dark_trunk = rgb(0.26, 0.19, 0.13);
     let greens = [
-        rgb(0.28, 0.50, 0.25),
-        rgb(0.22, 0.42, 0.22),
-        rgb(0.36, 0.55, 0.28),
-        rgb(0.20, 0.36, 0.24),
+        rgb(0.26, 0.48, 0.22),
+        rgb(0.22, 0.43, 0.20),
+        rgb(0.34, 0.54, 0.26),
+        rgb(0.18, 0.35, 0.22),
     ];
     let g = greens[var as usize % 4];
-    let seed = (var as u32 + 1).wrapping_mul(7919).wrapping_add(((x * 1000.0) as i32 as u32).wrapping_mul(31)).wrapping_add((z * 1000.0) as i32 as u32);
+    let seed = (var as u32 + 1)
+        .wrapping_mul(7919)
+        .wrapping_add(((x * 1000.0) as i32 as u32).wrapping_mul(31))
+        .wrapping_add((z * 1000.0) as i32 as u32);
+    let tilt_x = ((seed % 11) as f32 - 5.0) * 0.0022 * s;
+    let tilt_z = (((seed / 11) % 11) as f32 - 5.0) * 0.0022 * s;
+
     if var == 4 {
-        // Tall pine: tapered trunk, five scalloped drooping bough tiers.
-        let g = rgb(0.16, 0.31, 0.20);
-        m.cylinder(x, z, 0.0, 0.16 * s, 0.020 * s, 6, trunk, trunk);
-        m.pine_tier(x, z, 0.09 * s, 0.24 * s, 0.120 * s, 7, 0.1, seed, darken(g, 0.82));
-        m.pine_tier(x, z, 0.17 * s, 0.32 * s, 0.102 * s, 7, 0.55, seed + 1, darken(g, 0.90));
-        m.pine_tier(x, z, 0.25 * s, 0.40 * s, 0.082 * s, 6, 1.05, seed + 2, g);
-        m.pine_tier(x, z, 0.33 * s, 0.47 * s, 0.060 * s, 6, 1.5, seed + 3, darken(g, 1.06));
-        m.pine_tier(x, z, 0.40 * s, 0.53 * s, 0.036 * s, 5, 2.0, seed + 4, mix(g, rgb(0.28, 0.44, 0.24), 0.3));
+        // Tall eastern pine: gently curved lower trunk, tiered irregular needle bough whorls, needle leader tip.
+        let pgreen = rgb(0.15, 0.30, 0.19);
+        let mid = v(x + tilt_x * 0.7, 0.25 * s, z + tilt_z * 0.7);
+        let top = v(x + tilt_x * 1.4, 0.52 * s, z + tilt_z * 1.4);
+        m.tapered_limb(v(x, -0.01 * s, z), mid, 0.025 * s, 0.016 * s, 7, pine_bark);
+        m.tapered_limb(mid, top, 0.016 * s, 0.004 * s, 6, pine_bark);
+        let whorls: &[(f32, f32, f32, f32, usize, f32)] = &[
+            (0.21, 0.126, 0.022, 0.024, 7, 0.20),
+            (0.265, 0.114, 0.020, 0.022, 6, 0.85),
+            (0.32, 0.102, 0.018, 0.021, 6, 1.45),
+            (0.375, 0.088, 0.016, 0.020, 6, 2.15),
+            (0.425, 0.070, 0.013, 0.018, 5, 0.45),
+            (0.47, 0.052, 0.010, 0.016, 5, 1.15),
+            (0.505, 0.032, 0.006, 0.014, 4, 1.80),
+        ];
+        for (k, &(h, r, droop, thick, fronds, tw)) in whorls.iter().enumerate() {
+            let f = h / 0.52;
+            let cx = x + tilt_x * 1.4 * f;
+            let cz = z + tilt_z * 1.4 * f;
+            let tint = mix(pgreen, rgb(0.26, 0.43, 0.23), k as f32 / 9.0);
+            m.bough_whorl(cx, cz, h * s, r * s, droop * s, thick * s, fronds, tw, seed + k as u32, tint);
+        }
+        let tip_col = mix(pgreen, rgb(0.28, 0.46, 0.24), 0.38);
+        m.tapered_limb(v(x + tilt_x * 1.35, 0.49 * s, z + tilt_z * 1.35), v(x + tilt_x * 1.5, 0.545 * s, z + tilt_z * 1.5), 0.020 * s, 0.0025 * s, 6, tip_col);
         return;
     }
-    // Broadleaf trees: a trunk that forks into limbs, and a layered crown
-    // of overlapping irregular leaf clusters, lighter on top and toward the
-    // sun, deeper in the shaded interior.
-    // Trunk to `h`, then `n` limbs up and out into the crown, each forking
-    // into twigs that reach its edge: the shape a bare tree keeps in winter.
-    // The crown is centred at height `cy` with radius `cr`.
+
+    if var % 4 == 3 {
+        // Norway / blue spruce: dense overlapping drooping 3D bough whorls tapering to a needle spire.
+        let sgreen = rgb(0.18, 0.35, 0.23);
+        m.tapered_limb(v(x, -0.01 * s, z), v(x, 0.385 * s, z), 0.024 * s, 0.004 * s, 7, dark_trunk);
+        let whorls: &[(f32, f32, f32, f32, usize, f32)] = &[
+            (0.072, 0.132, 0.034, 0.024, 8, 0.15),
+            (0.122, 0.118, 0.030, 0.022, 7, 0.62),
+            (0.172, 0.102, 0.026, 0.020, 7, 1.12),
+            (0.222, 0.085, 0.022, 0.018, 6, 1.68),
+            (0.270, 0.066, 0.018, 0.016, 6, 2.25),
+            (0.315, 0.048, 0.014, 0.014, 5, 0.45),
+            (0.352, 0.030, 0.010, 0.012, 5, 1.05),
+        ];
+        for (k, &(h, r, droop, thick, fronds, tw)) in whorls.iter().enumerate() {
+            let tint = mix(sgreen, rgb(0.27, 0.45, 0.27), k as f32 / 9.0);
+            m.bough_whorl(x, z, h * s, r * s, droop * s, thick * s, fronds, tw, seed + k as u32, tint);
+        }
+        let tip_col = mix(sgreen, rgb(0.29, 0.48, 0.28), 0.35);
+        m.tapered_limb(v(x, 0.335 * s, z), v(x, 0.405 * s, z), 0.020 * s, 0.0025 * s, 6, tip_col);
+        return;
+    }
+
+    // Broadleaf skeleton: flared root base, gently curved primary trunk, tapered spreading limbs & secondary forks.
     let limbs = |m: &mut Mesh, h: f32, r: f32, cy: f32, cr: f32, n: usize, bark: Rgba| {
-        m.cylinder(x, z, 0.0, h * s, r * s, 6, bark, bark);
-        let base = v(x, h * 0.92 * s, z);
+        let base_top = v(x + tilt_x, h * 0.94 * s, z + tilt_z);
+        let knee = v(x + tilt_x * 0.4, h * 0.48 * s, z + tilt_z * 0.4);
+        m.tapered_limb(v(x, -0.012 * s, z), knee, r * 1.38 * s, r * 0.92 * s, 7, bark);
+        m.tapered_limb(knee, base_top, r * 0.92 * s, r * 0.68 * s, 6, bark);
         for k in 0..n {
             let a = k as f32 * std::f32::consts::TAU / n as f32 + var as f32 * 0.9;
-            let fork = v(x + a.cos() * cr * 0.45 * s, (cy - cr * 0.1) * s, z + a.sin() * cr * 0.45 * s);
-            m.beam(base, fork, r * 0.5 * s, bark);
-            // Twigs stay inside the crown so none poke through the leaves.
-            for (da, up, out) in [(-0.6f32, 0.1f32, 0.7f32), (0.5, 0.3, 0.62), (0.0, 0.45, 0.45)] {
+            let elbow = v(x + tilt_x + a.cos() * cr * 0.34 * s, (cy - cr * 0.16) * s, z + tilt_z + a.sin() * cr * 0.34 * s);
+            m.tapered_limb(base_top, elbow, r * 0.54 * s, r * 0.30 * s, 5, bark);
+            for (da, up, out) in [(-0.55f32, 0.14f32, 0.64f32), (0.48, 0.32, 0.58)] {
                 let b = a + da;
                 let tip = v(x + b.cos() * cr * out * s, (cy + cr * up) * s, z + b.sin() * cr * out * s);
-                m.beam(fork, tip, r * 0.22 * s, bark);
+                m.tapered_limb(elbow, tip, r * 0.26 * s, r * 0.11 * s, 4, bark);
             }
         }
-        // A leader up the middle.
-        m.beam(base, v(x, (cy + cr * 0.5) * s, z), r * 0.35 * s, bark);
+        m.tapered_limb(base_top, v(x + tilt_x * 1.2, (cy + cr * 0.42) * s, z + tilt_z * 1.2), r * 0.38 * s, r * 0.14 * s, 5, bark);
     };
-    let crown = |m: &mut Mesh, lobes: &[(f32, f32, f32, f32)], squash: f32, g: Rgba| {
+
+    let crown = |m: &mut Mesh, center_y: f32, lobes: &[(f32, f32, f32, f32)], squash: f32, base_col: Rgba| {
+        let canopy_center = v(x, center_y * s, z);
         for (k, &(dx, dy, dz, r)) in lobes.iter().enumerate() {
-            let tone = 0.86 + 0.26 * ((seed.wrapping_add(k as u32 * 37) % 100) as f32 / 100.0);
-            let sunny = mix(g, rgb(0.54, 0.66, 0.30), (0.10 + 0.65 * dy / 0.32 + 0.3 * dx).clamp(0.0, 0.52));
-            m.lump(v(x + dx * s, dy * s, z + dz * s), [r * s, r * squash * s, r * s], seed + k as u32, darken(sunny, tone));
+            let tone = 0.88 + 0.22 * ((seed.wrapping_add(k as u32 * 37) % 100) as f32 / 100.0);
+            let sun_k = (0.12 + 0.55 * (dy - center_y + 0.08) / 0.20 + 0.25 * dx).clamp(0.0, 0.48);
+            let col = mix(base_col, rgb(0.50, 0.64, 0.27), sun_k);
+            m.foliage_tuft(v(x + dx * s, dy * s, z + dz * s), [r * s, r * squash * s, r * s], canopy_center, seed.wrapping_add(k as u32 * 13), darken(col, tone));
         }
     };
+
     if var == 5 {
-        // Birch: slim white trunk, airy light crown in loose varied clusters.
+        // Paper birch: slim creamy-white tapered trunk with dark lenticel bands, airy delicate foliage sprays.
         let bark = rgb(0.88, 0.86, 0.80);
-        limbs(m, 0.15, 0.011, 0.23, 0.06, 3, bark);
-        for y in [0.06, 0.10, 0.135] {
-            m.block(v(x - 0.0115 * s, y * s, z - 0.0115 * s), v(x + 0.0115 * s, (y + 0.007) * s, z + 0.0115 * s), rgb(0.2, 0.2, 0.2));
+        limbs(m, 0.16, 0.012, 0.24, 0.068, 3, bark);
+        for y in [0.055, 0.095, 0.135] {
+            m.block(v(x - 0.0125 * s, y * s, z - 0.0125 * s), v(x + 0.0125 * s, (y + 0.007) * s, z + 0.0125 * s), rgb(0.20, 0.20, 0.20));
         }
         crown(
             m,
+            0.25,
             &[
-                (0.0, 0.24, 0.0, 0.056),
-                (0.042, 0.20, 0.022, 0.044),
-                (-0.038, 0.19, -0.024, 0.046),
-                (0.015, 0.29, -0.016, 0.042),
-                (-0.024, 0.27, 0.032, 0.038),
-                (0.032, 0.25, -0.032, 0.036),
-                (-0.008, 0.33, 0.006, 0.032),
+                (0.0, 0.245, 0.0, 0.050),
+                (0.044, 0.210, 0.022, 0.042),
+                (-0.040, 0.198, -0.024, 0.043),
+                (0.016, 0.288, -0.020, 0.040),
+                (-0.026, 0.272, 0.034, 0.038),
+                (0.034, 0.255, -0.032, 0.035),
+                (-0.034, 0.232, 0.036, 0.034),
+                (0.028, 0.305, 0.018, 0.032),
+                (-0.016, 0.322, -0.012, 0.030),
+                (0.004, 0.342, 0.004, 0.026),
             ],
-            1.15,
-            rgb(0.44, 0.60, 0.26),
+            0.88,
+            rgb(0.42, 0.59, 0.24),
         );
         return;
     }
+
     if var == 6 {
-        // Broad oak: thick short trunk, wide spreading layered crown.
-        limbs(m, 0.1, 0.03, 0.21, 0.15, 4, trunk);
-        crown(
-            m,
-            &[
-                (0.0, 0.21, 0.0, 0.105),
-                (0.095, 0.185, 0.035, 0.078),
-                (-0.088, 0.185, -0.042, 0.082),
-                (0.022, 0.275, -0.052, 0.072),
-                (-0.035, 0.175, 0.086, 0.074),
-                (0.055, 0.248, 0.064, 0.066),
-                (-0.075, 0.242, 0.048, 0.062),
-                (0.072, 0.235, -0.068, 0.060),
-                (-0.018, 0.295, 0.028, 0.058),
-            ],
-            0.74,
-            rgb(0.22, 0.41, 0.18),
-        );
+        // Heritage oak: heavy buttressed trunk, wide gnarled limbs, deep multi-lobed spreading canopy.
+        limbs(m, 0.115, 0.030, 0.215, 0.15, 5, trunk);
+        let lobes = [
+            (0.0, 0.22, 0.0, 0.072),
+            (0.098, 0.190, 0.032, 0.068),
+            (-0.092, 0.190, -0.040, 0.070),
+            (0.022, 0.268, -0.058, 0.064),
+            (-0.038, 0.180, 0.092, 0.066),
+            (0.064, 0.245, 0.068, 0.060),
+            (-0.080, 0.242, 0.050, 0.058),
+            (0.078, 0.236, -0.070, 0.056),
+            (-0.068, 0.258, -0.055, 0.054),
+            (0.0, 0.295, 0.018, 0.058),
+            (0.042, 0.290, -0.026, 0.050),
+            (-0.036, 0.292, 0.032, 0.048),
+            (0.0, 0.322, 0.0, 0.042),
+        ];
+        crown(m, 0.23, &lobes, 0.72, rgb(0.21, 0.40, 0.17));
         return;
     }
+
     if var == 7 {
-        // Lombardy poplar: tall and narrow, five staggered slender clusters.
-        m.cylinder(x, z, 0.0, 0.08 * s, 0.015 * s, 6, trunk, trunk);
+        // Lombardy poplar: slender columnar trunk with steeply shingled vertical foliage clusters.
+        m.tapered_limb(v(x, -0.01 * s, z), v(x, 0.34 * s, z), 0.018 * s, 0.005 * s, 6, trunk);
         crown(
             m,
+            0.23,
             &[
-                (0.0, 0.125, 0.0, 0.046),
-                (0.008, 0.195, -0.006, 0.048),
-                (-0.007, 0.265, 0.007, 0.044),
-                (0.005, 0.330, -0.004, 0.036),
-                (-0.003, 0.382, 0.002, 0.026),
+                (0.0, 0.118, 0.0, 0.040),
+                (0.012, 0.165, -0.008, 0.042),
+                (-0.011, 0.205, 0.010, 0.042),
+                (0.009, 0.248, 0.008, 0.038),
+                (-0.008, 0.288, -0.009, 0.034),
+                (0.006, 0.328, -0.004, 0.029),
+                (-0.004, 0.365, 0.004, 0.024),
+                (0.0, 0.398, 0.0, 0.018),
             ],
-            1.75,
-            rgb(0.28, 0.46, 0.21),
+            1.45,
+            rgb(0.26, 0.45, 0.20),
         );
         return;
     }
-    if var % 4 == 3 {
-        // Spruce / fir: four scalloped evergreen bough tiers.
-        m.cylinder(x, z, 0.0, 0.07 * s, 0.020 * s, 6, trunk, trunk);
-        m.pine_tier(x, z, 0.05 * s, 0.18 * s, 0.112 * s, 7, 0.2, seed, darken(g, 0.84));
-        m.pine_tier(x, z, 0.13 * s, 0.26 * s, 0.090 * s, 6, 0.7, seed + 1, darken(g, 0.94));
-        m.pine_tier(x, z, 0.21 * s, 0.33 * s, 0.066 * s, 6, 1.2, seed + 2, g);
-        m.pine_tier(x, z, 0.28 * s, 0.38 * s, 0.040 * s, 5, 1.7, seed + 3, darken(g, 1.08));
-    } else {
-        // Round-headed maple, elm or lime: a rich asymmetrical canopy of
-        // layered outer clusters around a shaded core.
-        limbs(m, 0.1, 0.02, 0.21, 0.12, 3 + var as usize % 2, trunk);
-        let mut lobes = vec![(0.0, 0.20, 0.0, 0.088)];
-        let n = 6 + var as usize % 2;
-        for k in 0..n {
-            let a = k as f32 * std::f32::consts::TAU / n as f32 + var as f32 * 0.7;
-            let r = 0.052 + 0.014 * ((k + var as usize) % 3) as f32;
-            let dist = 0.062 + 0.012 * ((k * 3 + var as usize) % 2) as f32;
-            lobes.push((a.cos() * dist, 0.175 + 0.032 * ((k * 2 + var as usize) % 3) as f32, a.sin() * dist, r));
+
+    if var == 1 {
+        // American elm: taller vase-shaped trunk high-forking under a wide umbrella canopy.
+        limbs(m, 0.135, 0.022, 0.23, 0.135, 4, trunk);
+        let mut lobes = Vec::with_capacity(14);
+        lobes.push((0.0, 0.255, 0.0, 0.068));
+        for k in 0..7 {
+            let a = k as f32 * std::f32::consts::TAU / 7.0 + 0.3;
+            let rad = 0.072 + 0.015 * (k % 2) as f32;
+            lobes.push((a.cos() * rad, 0.238 + 0.018 * (k % 3) as f32, a.sin() * rad, 0.056));
         }
-        lobes.push((0.024, 0.268, -0.018, 0.060));
-        lobes.push((-0.026, 0.258, 0.024, 0.054));
-        lobes.push((0.004, 0.292, 0.006, 0.044));
-        crown(m, &lobes, 0.82, g);
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::TAU / 4.0 + 0.8;
+            lobes.push((a.cos() * 0.038, 0.286, a.sin() * 0.038, 0.050));
+        }
+        lobes.push((0.0, 0.312, 0.0, 0.040));
+        crown(m, 0.25, &lobes, 0.68, g);
+        return;
     }
+
+    // Sugar maple & linden (var 0, 2): sculpted limbs supporting 14 airy tiered branch sprays.
+    limbs(m, 0.108, 0.021, 0.21, 0.12, 4, trunk);
+    let mut lobes = Vec::with_capacity(14);
+    lobes.push((0.0, 0.215, 0.0, 0.068));
+    for k in 0..7 {
+        let a = k as f32 * std::f32::consts::TAU / 7.0 + var as f32 * 0.7;
+        let rad = 0.064 + 0.012 * ((k * 3 + var as usize) % 2) as f32;
+        let r = 0.048 + 0.012 * ((k + var as usize) % 3) as f32;
+        lobes.push((a.cos() * rad, 0.188 + 0.026 * ((k * 2 + var as usize) % 3) as f32, a.sin() * rad, r));
+    }
+    for k in 0..4 {
+        let a = k as f32 * std::f32::consts::TAU / 4.0 + var as f32 * 0.4;
+        lobes.push((a.cos() * 0.034, 0.264 + 0.012 * (k % 2) as f32, a.sin() * 0.034, 0.046));
+    }
+    lobes.push((0.006, 0.302, -0.004, 0.038));
+    crown(m, 0.22, &lobes, 0.78, g);
 }
 
 // ---------------------------------------------------------------- vehicles
@@ -3867,10 +3935,12 @@ fn prop(m: &mut Mesh, k: u8) {
             }
         }
         PROP_BUSH => {
-            let g = with(rgb(0.26, 0.45, 0.22), mat::FOLIAGE);
-            m.lump(v(0.0, 0.028, 0.0), [0.05, 0.035, 0.05], 11, g);
-            m.lump(v(0.03, 0.032, 0.02), [0.032, 0.03, 0.032], 12, mix(g, rgb(0.4, 0.58, 0.3), 0.4));
-            m.lump(v(-0.03, 0.022, 0.025), [0.028, 0.022, 0.028], 13, darken(g, 0.9));
+            let g = with(rgb(0.24, 0.44, 0.20), mat::FOLIAGE);
+            let cc = v(0.0, 0.022, 0.0);
+            m.foliage_tuft(v(0.0, 0.028, 0.0), [0.046, 0.030, 0.046], cc, 11, g);
+            m.foliage_tuft(v(0.028, 0.026, 0.018), [0.032, 0.024, 0.032], cc, 12, mix(g, rgb(0.38, 0.56, 0.28), 0.35));
+            m.foliage_tuft(v(-0.028, 0.022, 0.022), [0.028, 0.022, 0.028], cc, 13, darken(g, 0.90));
+            m.foliage_tuft(v(0.004, 0.024, -0.028), [0.030, 0.023, 0.030], cc, 14, darken(g, 0.94));
         }
         PROP_FLOWERS => {
             for (k, (x, z)) in [

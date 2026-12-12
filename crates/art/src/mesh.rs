@@ -874,6 +874,229 @@ impl Mesh {
         }
     }
 
+    /// A tapered wooden trunk or branch segment from `a` (radius `ra`) to `b`
+    /// (radius `rb`) with smooth radial normals and an end cap at `b`.
+    pub fn tapered_limb(&mut self, a: V3, b: V3, ra: f32, rb: f32, sides: usize, color: Rgba) {
+        let dir = sub(b, a);
+        let len2 = dot(dir, dir);
+        if len2 < 1e-8 || sides < 3 {
+            return;
+        }
+        let e = ra.max(rb) * 1.1;
+        if self.left_out([a[0].min(b[0]) - e, a[1].min(b[1]) - e, a[2].min(b[2]) - e], [a[0].max(b[0]) + e, a[1].max(b[1]) + e, a[2].max(b[2]) + e], false) {
+            return;
+        }
+        let ax = normalize(dir);
+        let up_ref = if ax[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        let u = normalize(cross(up_ref, ax));
+        let w = normalize(cross(ax, u));
+        let mid = scale(add(a, b), 0.5);
+        let col_a = darken(color, 0.88);
+        let col_b = color;
+        let ring_pt = |c: V3, r: f32, k: usize| {
+            let th = std::f32::consts::TAU * (k % sides) as f32 / sides as f32;
+            let (st, ct) = th.sin_cos();
+            let rad = add(scale(u, ct), scale(w, st));
+            (add(c, scale(rad, r)), rad)
+        };
+        let push_smooth_tri = |m: &mut Self, p0: V3, n0: V3, c0: Rgba, p1: V3, n1: V3, c1: Rgba, p2: V3, n2: V3, c2: Rgba| {
+            let tc = scale(add(add(p0, p1), p2), 1.0 / 3.0);
+            let fn_ = cross(sub(p1, p0), sub(p2, p0));
+            let (p1, n1, c1, p2, n2, c2) = if dot(fn_, sub(tc, mid)) < 0.0 {
+                (p2, n2, c2, p1, n1, c1)
+            } else {
+                (p1, n1, c1, p2, n2, c2)
+            };
+            let base = m.positions.len() as u32;
+            for (p, n, c) in [(p0, n0, c0), (p1, n1, c1), (p2, n2, c2)] {
+                m.positions.push(p);
+                m.normals.push(normalize(n));
+                m.colors.push(c);
+            }
+            m.indices.extend([base, base + 1, base + 2]);
+        };
+        for k in 0..sides {
+            let (a0, na0) = ring_pt(a, ra, k);
+            let (a1, na1) = ring_pt(a, ra, k + 1);
+            let (b0, nb0) = ring_pt(b, rb, k);
+            let (b1, nb1) = ring_pt(b, rb, k + 1);
+            push_smooth_tri(self, a0, na0, col_a, a1, na1, col_a, b1, nb1, col_b);
+            push_smooth_tri(self, a0, na0, col_a, b1, nb1, col_b, b0, nb0, col_b);
+            if rb > 0.002 {
+                push_smooth_tri(self, b, ax, col_b, b0, ax, col_b, b1, ax, col_b);
+            }
+        }
+    }
+
+    /// A sculpted, multi-lobed broadleaf foliage spray centred at `c` with
+    /// half-extents `r`, shading cohesively around `canopy_center` with a
+    /// fuller dome on top and recessed underside ambient occlusion.
+    pub fn foliage_tuft(&mut self, c: V3, r: [f32; 3], canopy_center: V3, seed: u32, color: Rgba) {
+        let e = [1.35 * r[0], 1.25 * r[1], 1.35 * r[2]];
+        if self.left_out(sub(c, e), add(c, e), false) {
+            return;
+        }
+        const LON: usize = 12;
+        const LAT: usize = 5;
+        let jit = |k: u32| {
+            let mut h = seed.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 13;
+            h = h.wrapping_mul(0xC2B2_AE35);
+            h ^= h >> 16;
+            (h % 1000) as f32 / 1000.0
+        };
+        let phase = jit(777) * std::f32::consts::TAU;
+        let top = [c[0], c[1] + r[1] * (0.94 + 0.14 * jit(999)), c[2]];
+        let bot = [c[0], c[1] - r[1] * 0.56, c[2]];
+        let mut rings = Vec::new();
+        for j in 1..LAT {
+            let th = std::f32::consts::PI * j as f32 / LAT as f32;
+            let (st, ct) = th.sin_cos();
+            let twist = j as f32 * 0.42;
+            let y_mul = if ct < 0.0 { 0.58 } else { 1.06 };
+            let ring: Vec<V3> = (0..LON)
+                .map(|k| {
+                    let ph = std::f32::consts::TAU * k as f32 / LON as f32 + twist;
+                    let lobe = 1.0 + 0.16 * (5.0 * ph + phase).cos() + 0.10 * (3.0 * ph - phase * 0.7).sin();
+                    let f = lobe * (0.86 + 0.24 * jit((j * LON + k) as u32));
+                    [c[0] + r[0] * st * ph.cos() * f, c[1] + r[1] * ct * y_mul * (0.90 + 0.18 * jit(k as u32 + 50)), c[2] + r[2] * st * ph.sin() * f]
+                })
+                .collect();
+            rings.push(ring);
+        }
+        let shade = |p: V3| {
+            let t = ((p[1] - c[1]) / r[1].max(1e-4)).clamp(-1.0, 1.0);
+            let ao = if t < 0.0 { 0.76 + 0.18 * t } else { 0.76 + 0.28 * t };
+            let d_can = p[1] - canopy_center[1];
+            let crown_lift = (1.0 + d_can * 0.65).clamp(0.82, 1.14);
+            darken(color, (ao * crown_lift).clamp(0.58, 1.12))
+        };
+        let normal = |p: V3| {
+            let ln = [(p[0] - c[0]) / (r[0] * r[0]).max(1e-6), (p[1] - c[1]) / (r[1] * r[1]).max(1e-6), (p[2] - c[2]) / (r[2] * r[2]).max(1e-6)];
+            let d = sub(p, canopy_center);
+            let cn = if dot(d, d) > 1e-8 { normalize(d) } else { [0.0, 1.0, 0.0] };
+            let blended = add(scale(normalize(ln), 0.42), scale(cn, 0.58));
+            if dot(blended, blended) > 1e-8 { normalize(blended) } else { [0.0, 1.0, 0.0] }
+        };
+        let tri = |m: &mut Self, a: V3, b: V3, d: V3| {
+            let n = cross(sub(b, a), sub(d, a));
+            let centre = scale(add(add(a, b), d), 1.0 / 3.0);
+            let (b, d) = if dot(n, sub(centre, c)) < 0.0 { (d, b) } else { (b, d) };
+            let base = m.positions.len() as u32;
+            for p in [a, b, d] {
+                m.positions.push(p);
+                m.normals.push(normal(p));
+                m.colors.push(shade(p));
+            }
+            m.indices.extend([base, base + 1, base + 2]);
+        };
+        for k in 0..LON {
+            let k1 = (k + 1) % LON;
+            let (a, b) = (rings[0][k], rings[0][k1]);
+            tri(self, a, b, top);
+            for j in 0..rings.len() - 1 {
+                let (p0, p1, q0, q1) = (rings[j][k], rings[j][k1], rings[j + 1][k], rings[j + 1][k1]);
+                tri(self, p0, p1, q1);
+                tri(self, p0, q1, q0);
+            }
+            let l = rings.len() - 1;
+            tri(self, rings[l][k], rings[l][k1], bot);
+        }
+    }
+
+    /// A whorl of individual 3D evergreen needle bough paddles radiating from
+    /// `(cx, y, cz)`: raised spine ridge, feathered downturned side edges,
+    /// drooping mid-span with slight tip lift, and deep shaded undersides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bough_whorl(&mut self, cx: f32, cz: f32, y: f32, r: f32, droop: f32, thickness: f32, fronds: usize, twist: f32, seed: u32, color: Rgba) {
+        if fronds == 0 || self.left_out([cx - r * 1.25, y - droop.abs() - thickness - 0.02, cz - r * 1.25], [cx + r * 1.25, y + thickness + 0.04, cz + r * 1.25], false) {
+            return;
+        }
+        let jit = |k: usize| {
+            let mut h = seed.wrapping_mul(0x9E37_79B9) ^ (k as u32).wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 13;
+            h = h.wrapping_mul(0xC2B2_AE35);
+            h ^= h >> 16;
+            (h % 1000) as f32 / 1000.0
+        };
+        let top_c = darken(color, 1.08);
+        let mid_c = color;
+        let edge_c = darken(color, 0.86);
+        let under_c = darken(color, 0.56);
+        for k in 0..fronds {
+            let ang = k as f32 / fronds as f32 * std::f32::consts::TAU + twist + (jit(k * 7 + 1) - 0.5) * 0.24;
+            let (sa, ca) = ang.sin_cos();
+            let dir = [ca, 0.0, sa];
+            let perp = [-sa, 0.0, ca];
+            let flen = r * (0.90 + 0.24 * jit(k * 7 + 2));
+            let fdroop = droop * (0.85 + 0.30 * jit(k * 7 + 3));
+            let w_base = r * 0.10;
+            let w_mid = r * (0.29 + 0.07 * jit(k * 7 + 4));
+            let w_tip = r * 0.09;
+
+            let root = [cx + dir[0] * (r * 0.03), y + thickness * 0.18, cz + dir[2] * (r * 0.03)];
+            let mid_pt = [cx + dir[0] * (flen * 0.52), y - fdroop * 0.35, cz + dir[2] * (flen * 0.52)];
+            let tip_pt = [cx + dir[0] * flen, y - fdroop * 0.80, cz + dir[2] * flen];
+
+            let root_top = [root[0], root[1] + thickness * 0.55, root[2]];
+            let mid_top = [mid_pt[0], mid_pt[1] + thickness * 0.85, mid_pt[2]];
+            let tip_top = [tip_pt[0], tip_pt[1] + thickness * 0.25, tip_pt[2]];
+            let mid_bot = [mid_pt[0], mid_pt[1] - thickness * 0.38, mid_pt[2]];
+
+            let r_l = add(root, scale(perp, w_base));
+            let r_r = sub(root, scale(perp, w_base));
+            let m_l = add(mid_pt, scale(perp, w_mid));
+            let m_r = sub(mid_pt, scale(perp, w_mid));
+            let t_l = add(tip_pt, scale(perp, w_tip));
+            let t_r = sub(tip_pt, scale(perp, w_tip));
+
+            let inside = mid_pt;
+            let push_tri = |m: &mut Self, p0: V3, c0: Rgba, p1: V3, c1: Rgba, p2: V3, c2: Rgba| {
+                let tc = scale(add(add(p0, p1), p2), 1.0 / 3.0);
+                let mut fn_ = cross(sub(p1, p0), sub(p2, p0));
+                let (p1, c1, p2, c2) = if dot(fn_, sub(tc, inside)) < 0.0 {
+                    fn_ = scale(fn_, -1.0);
+                    (p2, c2, p1, c1)
+                } else {
+                    (p1, c1, p2, c2)
+                };
+                if dot(fn_, fn_) < 1e-12 {
+                    return;
+                }
+                let n = normalize(fn_);
+                let base = m.positions.len() as u32;
+                for (p, col) in [(p0, c0), (p1, c1), (p2, c2)] {
+                    m.positions.push(p);
+                    m.normals.push(n);
+                    m.colors.push(col);
+                }
+                m.indices.extend([base, base + 1, base + 2]);
+            };
+
+            // Upper ridged foliage planes (inner -> mid -> tip).
+            push_tri(self, root_top, mid_c, r_l, edge_c, m_l, edge_c);
+            push_tri(self, root_top, mid_c, m_l, edge_c, mid_top, top_c);
+            push_tri(self, root_top, mid_c, mid_top, top_c, m_r, edge_c);
+            push_tri(self, root_top, mid_c, m_r, edge_c, r_r, edge_c);
+
+            push_tri(self, mid_top, top_c, m_l, edge_c, t_l, edge_c);
+            push_tri(self, mid_top, top_c, t_l, edge_c, tip_top, top_c);
+            push_tri(self, mid_top, top_c, tip_top, top_c, t_r, edge_c);
+            push_tri(self, mid_top, top_c, t_r, edge_c, m_r, edge_c);
+
+            // Underside shaded bough planes so low angles stay solid & deep.
+            push_tri(self, r_l, under_c, root, under_c, mid_bot, under_c);
+            push_tri(self, r_l, under_c, mid_bot, under_c, m_l, edge_c);
+            push_tri(self, r_r, under_c, mid_bot, under_c, root, under_c);
+            push_tri(self, m_r, edge_c, mid_bot, under_c, r_r, under_c);
+
+            push_tri(self, m_l, edge_c, mid_bot, under_c, t_l, edge_c);
+            push_tri(self, tip_top, under_c, t_l, edge_c, mid_bot, under_c);
+            push_tri(self, tip_top, under_c, mid_bot, under_c, t_r, edge_c);
+            push_tri(self, m_r, edge_c, t_r, edge_c, mid_bot, under_c);
+        }
+    }
+
     pub fn blob(&mut self, c: V3, r: [f32; 3], color: Rgba) {
         let e = [1.0 * r[0], 1.0 * r[1], 1.0 * r[2]];
         if self.left_out(sub(c, e), add(c, e), false) {

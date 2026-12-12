@@ -358,9 +358,25 @@ impl Site {
     }
 }
 
-/// The footprint a service would have fronting the road nearest p, and
-/// the way into it (from the road), whether or not it can be built there.
+/// How far from the railway's middle a station's back (its platform)
+/// stands: just clear of the track's bed.
+pub const STATION_OFF: f32 = 0.32;
+
+/// Whether a service is a station, placed by the railway rather than a
+/// road (Kyle: "the train station should be placed on the train tracks
+/// or connect to them in some way, not by roads").
+pub fn by_rail(kind: Service) -> bool {
+    matches!(kind, Service::Depot | Service::GrandStation)
+}
+
+/// The footprint a service would have fronting the road nearest p (a
+/// station: backing onto the railway nearest p, see `by_rail`), and the
+/// way into it (from the road, or the track), whether or not it can be
+/// built there.
 pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
+    if by_rail(kind) {
+        return station_at(net, kind, p);
+    }
     let Some((s, t, q, d)) = net.nearest_on(p, 3.0, |sg| sg.way.is_road()) else { return Err("Put it beside a road".into()) };
     if !net.fronted(s) {
         return Err("Not beside an expressway or a raised road".into());
@@ -385,6 +401,41 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
         corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
     Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
+}
+
+/// A station's footprint beside the railway nearest p, on p's side of it:
+/// its back (the platform) along the track, its front (the street side)
+/// away from it.
+fn station_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
+    let rail = |sg: &crate::net::Seg| sg.way == crate::net::Way::Rail;
+    let Some((s, t, q, d)) = net.nearest_on(p, crate::rail::DEPOT_TRACK, rail) else { return Err("Put it beside the railway".into()) };
+    if net.raised(s) {
+        return Err("Beside the railway on the ground, not up on a bridge".into());
+    }
+    if d < STATION_OFF {
+        return Err("Beside the railway, not on it".into());
+    }
+    let dir = norm(tangent(&net.bez(s), t));
+    let mut n = left(dir);
+    if dot(sub(p, q), n) < 0.0 {
+        n = mul(n, -1.0);
+    }
+    let (w, dp) = (kind.width(), kind.depth());
+    let back = add(q, mul(n, STATION_OFF));
+    let (b0, b1) = (add(back, mul(dir, -0.5 * w)), add(back, mul(dir, 0.5 * w)));
+    let mut corners = [add(b0, mul(n, dp)), add(b1, mul(n, dp)), b1, b0];
+    if crate::plots::area(&corners) < 0.0 {
+        corners = [add(b1, mul(n, dp)), add(b0, mul(n, dp)), b0, b1];
+    }
+    // Its platform runs along the track: a straight enough stretch.
+    for k in 0..=4 {
+        let x = lerp(b0, b1, k as f32 / 4.0);
+        let off = net.nearest_on(x, 1.0, rail).map_or(f32::MAX, |r| r.3);
+        if !(STATION_OFF - 0.05..=STATION_OFF + 0.25).contains(&off) {
+            return Err("Beside a straight stretch of the railway".into());
+        }
+    }
+    Ok((Site { kind, corners, face: n, staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
@@ -453,11 +504,8 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     if kind == Service::RailYard && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A rail yard lies along the railway".into());
     }
-    if kind == Service::Depot && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
-        return Err("A depot backs onto the railway".into());
-    }
-    if kind == Service::GrandStation && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
-        return Err("A grand station backs onto the railway: put it on a street two units from the tracks".into());
+    if by_rail(kind) && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+        return Err("A station stands beside the railway".into());
     }
     if kind == Service::Port && !backs_on_water(g, &site) {
         return Err("A port backs onto the water: put it on a street along the shore".into());

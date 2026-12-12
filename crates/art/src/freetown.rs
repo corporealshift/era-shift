@@ -835,7 +835,8 @@ fn landmark_labels(g: &Game, s: &era_world::services::Site) -> Vec<SignLabel> {
     let c = s.centre();
     let mut inst = Instance::new(Model::WaterTower, [c[0], 0.0, c[1]], s.yaw());
     stand_service(&mut inst, g, s, &s.corners);
-    let yaw = s.yaw();
+    // An older station turned round to its track turns its name with it.
+    let yaw = s.yaw() + if turned_to_track(g, s) { std::f32::consts::PI } else { 0.0 };
     let at = |p: [f32; 3]| add3(inst.pos, rot_y(p, yaw));
     let paint = [0.16, 0.20, 0.34, 1.0];
     let carved = [0.30, 0.26, 0.20, 1.0];
@@ -1091,6 +1092,17 @@ pub fn clear_mask(g: &Game) -> era_world::ground::Field {
     f
 }
 
+/// Whether a station is drawn turned round so its platform faces the
+/// railway: one from an older save, placed by its road, with the track on
+/// its street side (one placed now always backs onto the track).
+fn turned_to_track(g: &Game, s: &era_world::services::Site) -> bool {
+    if !era_world::services::by_rail(s.kind) {
+        return false;
+    }
+    let c = s.centre();
+    g.net.nearest_on(c, era_world::rail::DEPOT_TRACK + 0.5, |x| x.way == era_world::net::Way::Rail).is_some_and(|(_, _, q, _)| dot(sub(q, c), s.face) > 0.0)
+}
+
 /// The services: the main building on its first unit square, facing its
 /// road, and (two wide) its grounds beside it.
 pub fn services(g: &Game) -> Vec<Instance> {
@@ -1165,7 +1177,7 @@ pub fn services(g: &Game) -> Vec<Instance> {
                 out.push(gi);
             }
             // The rail yard's tracks lie along the railway behind it.
-            let mut mi = Instance::new(m, at(c), if m == Model::RailYard { s.yaw() + std::f32::consts::PI } else { s.yaw() });
+            let mut mi = Instance::new(m, at(c), if m == Model::RailYard || turned_to_track(g, s) { s.yaw() + std::f32::consts::PI } else { s.yaw() });
             mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
             // A lighthouse stands on its quay, level with the street (its
             // back is out over the bank, as a port's is).

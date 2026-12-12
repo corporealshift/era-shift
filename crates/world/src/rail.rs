@@ -110,6 +110,41 @@ mod tests {
     use super::*;
     use crate::plots::Zone;
 
+    #[test]
+    fn a_station_stands_beside_the_railway_not_a_road() {
+        // Kyle: "the train station should be placed on the train tracks or
+        // connect to them in some way, not by roads". With no road near,
+        // a station goes up along the track where you point, its back (the
+        // platform) on the line and its front away from it.
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        g.services.clear();
+        g.own_all();
+        let z = SIZE[1] * 0.5;
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        assert!(g.build_way(&straight([0.5, z], [SIZE[0] - 0.5, z]), Way::Rail, false).problem.is_none());
+        let x = SIZE[0] * 0.5;
+        for (kind, at) in [(Service::Depot, [x, z + 1.0]), (Service::GrandStation, [x + 6.0, z - 1.5])] {
+            assert!(g.build_service(kind, at).is_ok(), "{kind:?}: {:?}", crate::services::place(&g, kind, at).err());
+            let s = g.services.last().unwrap();
+            let side = (at[1] - z).signum();
+            // Its back along the track, just clear of it; its front away.
+            let back = lerp(s.corners[2], s.corners[3], 0.5);
+            assert!(((back[1] - z).abs() - crate::services::STATION_OFF).abs() < 0.01, "{kind:?}: {back:?}");
+            assert!(s.face[1] * side > 0.99, "{kind:?} faces away from the track: {:?}", s.face);
+            assert!(((s.corners[0][1] - z).abs() - crate::services::STATION_OFF - kind.depth()).abs() < 0.01);
+        }
+        // It's live: on track that reaches the map's edge.
+        assert_eq!(Rail::new(&g).depots(&g).len(), 2);
+        // On the track, or away from it: not there.
+        assert!(crate::services::place(&g, Service::Depot, [x - 6.0, z + 0.1]).is_err());
+        assert!(crate::services::place(&g, Service::Depot, [x - 6.0, z + DEPOT_TRACK + 0.5]).is_err());
+    }
+
     /// A street from the way in along the railway, zoned for mills on the
     /// rail side; with `depot`, a depot beside it on the track.
     fn mill_street(depot: bool) -> Game {

@@ -2839,7 +2839,20 @@ fn asylum(m: &mut Mesh) {
     );
 }
 
+/// The railway depot: a brick station house with a clock, its platform
+/// at the back (-z) along the track under deep eaves and a canopy, and a
+/// door and steps at the front onto the street (Kyle: the station goes by
+/// the tracks; it used to turn its platform to the street).
 fn depot(m: &mut Mesh) {
+    let mut d = Mesh::new();
+    depot_facing_platform(&mut d);
+    m.append(&d, std::f32::consts::PI, [0.0, 0.0, 0.0]);
+    door(m, 0.0, 0.3, 0.08, 0.15, DARK_WOOD);
+    m.block(v(-0.1, 0.0, 0.3), v(0.1, 0.025, 0.37), STONE); // steps
+}
+
+/// The depot as drawn facing its platform (+z).
+fn depot_facing_platform(m: &mut Mesh) {
     let wall = with(rgb(0.72, 0.55, 0.38), mat::BRICK);
     let roof = rgb(0.25, 0.38, 0.30);
     m.cuboid(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), wall, wall);

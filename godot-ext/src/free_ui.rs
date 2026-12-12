@@ -67,6 +67,8 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
             let what = match s {
                 Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
                 Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
+                Service::Depot => "click beside the railway: it stands along the track, its platform on the line; goods ship from it, and a street to its front lets people into town",
+                Service::GrandStation => "click beside the railway (3 by 2): its train shed opens onto the line; a street to its front brings the people in",
                 Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
                 Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
                 Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",

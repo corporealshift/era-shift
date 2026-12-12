@@ -210,7 +210,16 @@ impl Game {
         } else if s.kind == Service::Depot {
             let rail = crate::rail::Rail::new(self);
             let live = rail.depots(self).iter().any(|d| d.0 == k);
-            format!("{}: {}", s.kind.name(), if live { "goods ship from here, and it's a way into town" } else { "the track here doesn't reach the map's edge" })
+            let street = crate::route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
+            format!(
+                "{}: {}",
+                s.kind.name(),
+                match (live, street) {
+                    (true, true) => "goods ship from here, and it's a way into town",
+                    (true, false) => "goods ship from here; no street reaches its front yet, so no one comes into town by it",
+                    (false, _) => "the track here doesn't reach the map's edge",
+                }
+            )
         } else {
             use crate::modern::*;
             let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());

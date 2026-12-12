@@ -671,7 +671,7 @@ pub fn kept(p: &crate::plots::Plot) -> bool {
 /// What the landmarks' menu says about one.
 pub fn blurb(s: Service) -> String {
     let what = match s {
-        Service::GrandStation => "Backs onto the railway (put it on a street about two units from the tracks). A depot too, and the way into town while the trains run: newcomers, and trade for the shops near it. Once cars take over it empties and costs more and more to keep",
+        Service::GrandStation => "Stands beside the railway, its train shed onto the line (a street to its front brings the people in). A depot too, and the way into town while the trains run: newcomers, and trade for the shops near it. Once cars take over it empties and costs more and more to keep",
         Service::Courthouse => "One to a town. Land within six units of it is worth more, and the county pays most of its keep",
         Service::WaterTower => "Cheap, with the town's name on it: the town appeals a little more to newcomers",
         Service::OperaHouse => "Lifts the homes, shops and land around it. Out of fashion in the television years, when it costs more to keep; then back, better than before. It never needs bringing up to date",

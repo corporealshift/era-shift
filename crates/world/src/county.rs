@@ -169,7 +169,7 @@ impl Game {
                 let c = site.centre();
                 let front = lerp(site.corners[0], site.corners[1], 0.5);
                 let ok = site.corners.iter().map(|&q| lerp(q, c, 0.25)).chain([c]).all(|q| !net.over_way(q, 0.05))
-                    && net.nearest_on(front, 1.6, |g| g.way.is_road()).is_some_and(|(o, _, _, d)| d < net.segs[o].way.half() + 0.35)
+                    && (crate::services::by_rail(site.kind) || net.nearest_on(front, 1.6, |g| g.way.is_road()).is_some_and(|(o, _, _, d)| d < net.segs[o].way.half() + 0.35))
                     && site.corners.iter().all(|&q| self.map.ground.inside(q) && !self.map.wet(q))
                     && sites.iter().enumerate().all(|(j, o)| j == k || shared(&o.corners, &site.corners) <= 0.05)
                     && self.plots.iter().enumerate().all(|(j, p)| !stood[j] || dist(p.centre, c) > 8.0 || shared(&p.poly, &site.corners) < 0.02)

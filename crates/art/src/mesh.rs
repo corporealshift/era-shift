@@ -744,30 +744,91 @@ impl Mesh {
         }
     }
 
+    /// A scalloped evergreen bough tier: alternating drooping branch tips and
+    /// indented notches around the base, tapering to `y1`, with darker shaded
+    /// undersides and soft outward-upward normals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pine_tier(&mut self, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, branches: usize, twist: f32, seed: u32, color: Rgba) {
+        if self.left_out([cx - r * 1.15, y0.min(y1) - 0.02, cz - r * 1.15], [cx + r * 1.15, y0.max(y1), cz + r * 1.15], false) {
+            return;
+        }
+        let n = branches * 2;
+        let h = y1 - y0;
+        let apex = [cx, y1, cz];
+        let bot_c = [cx, y0 + h * 0.14, cz];
+        let jit = |k: usize| {
+            let mut x = seed.wrapping_mul(0x9E37_79B9) ^ (k as u32).wrapping_mul(0x85EB_CA6B);
+            x ^= x >> 13;
+            x = x.wrapping_mul(0xC2B2_AE35);
+            x ^= x >> 16;
+            (x % 1000) as f32 / 1000.0
+        };
+        let mut rim = Vec::with_capacity(n);
+        for k in 0..n {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU + twist;
+            let tip = k % 2 == 0;
+            let rad = r * if tip { 0.94 + 0.18 * jit(k) } else { 0.62 + 0.10 * jit(k) };
+            let dy = if tip { -h * (0.08 + 0.06 * jit(k + 31)) } else { h * 0.08 };
+            rim.push([cx + rad * a.cos(), y0 + dy, cz + rad * a.sin()]);
+        }
+        let col_top = darken(color, 1.06);
+        let col_tip = darken(color, 0.92);
+        let col_in = darken(color, 0.72);
+        let push_tri = |m: &mut Mesh, a: V3, b: V3, d: V3, ca: Rgba, cb: Rgba, cd: Rgba, up_bias: f32| {
+            let base = m.positions.len() as u32;
+            let fn_ = cross(sub(b, a), sub(d, a));
+            let centre = scale(add(add(a, b), d), 1.0 / 3.0);
+            let inside = [cx, y0 + h * 0.35, cz];
+            let (b, d, cb, cd) = if dot(fn_, sub(centre, inside)) < 0.0 { (d, b, cd, cb) } else { (b, d, cb, cd) };
+            for (p, col) in [(a, ca), (b, cb), (d, cd)] {
+                let rad_n = normalize([p[0] - cx, up_bias * r, p[2] - cz]);
+                m.positions.push(p);
+                m.normals.push(rad_n);
+                m.colors.push(col);
+            }
+            m.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        };
+        for k in 0..n {
+            let kn = (k + 1) % n;
+            let c0 = if k % 2 == 0 { col_tip } else { col_in };
+            let c1 = if kn % 2 == 0 { col_tip } else { col_in };
+            push_tri(self, rim[k], rim[kn], apex, c0, c1, col_top, 0.65);
+            // Underside cap so low camera angles see shaded dark boughs, not hollow gaps.
+            let base = self.positions.len() as u32;
+            let under = darken(color, 0.52);
+            for p in [rim[kn], rim[k], bot_c] {
+                self.positions.push(p);
+                self.normals.push([0.0, -1.0, 0.0]);
+                self.colors.push(under);
+            }
+            self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+    }
+
     /// A rounded, irregular low-poly lump (tree crowns, bushes): a sphere of
-    /// 7 x 4 facets with each vertex pushed in or out a little by `seed`,
-    /// lit from above (the underside darker).
+    /// 10 x 5 facets with each vertex pushed in or out by `seed`, lit from
+    /// above with deeper underside shading.
     pub fn lump(&mut self, c: V3, r: [f32; 3], seed: u32, color: Rgba) {
         let e = [1.3 * r[0], 1.3 * r[1], 1.3 * r[2]];
         if self.left_out(sub(c, e), add(c, e), false) {
             return;
         }
-        const LON: usize = 9;
+        const LON: usize = 10;
         const LAT: usize = 5;
         let jit = |k: u32| {
             let mut h = seed.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
             h ^= h >> 13;
             h = h.wrapping_mul(0xC2B2_AE35);
             h ^= h >> 16;
-            0.9 + 0.2 * (h % 1000) as f32 / 1000.0
+            0.84 + 0.32 * (h % 1000) as f32 / 1000.0
         };
         let top = [c[0], c[1] + r[1] * jit(999), c[2]];
-        let bot = [c[0], c[1] - r[1] * 0.8, c[2]];
+        let bot = [c[0], c[1] - r[1] * 0.78, c[2]];
         let mut rings = Vec::new();
         for j in 1..LAT {
             let th = std::f32::consts::PI * j as f32 / LAT as f32;
             let (st, ct) = th.sin_cos();
-            let twist = j as f32 * 0.45;
+            let twist = j as f32 * 0.48;
             let ring: Vec<V3> = (0..LON)
                 .map(|k| {
                     let ph = std::f32::consts::TAU * k as f32 / LON as f32 + twist;
@@ -778,10 +839,10 @@ impl Mesh {
             rings.push(ring);
         }
         // Rounded normals (from the centre, ellipsoid-corrected) so the mass
-        // shades softly; the underside a little darker.
+        // shades softly; deeper underside ambient occlusion.
         let shade = |p: V3| {
             let t = ((p[1] - c[1]) / r[1]).clamp(-1.0, 1.0);
-            darken(color, 0.84 + 0.16 * t)
+            darken(color, 0.78 + 0.24 * t)
         };
         let normal = |p: V3| normalize([(p[0] - c[0]) / (r[0] * r[0]), (p[1] - c[1]) / (r[1] * r[1]), (p[2] - c[2]) / (r[2] * r[2])]);
         let tri = |m: &mut Mesh, a: V3, b: V3, d: V3| {

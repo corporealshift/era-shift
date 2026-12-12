@@ -65,8 +65,8 @@ const PAINTS: [[Rgba; 4]; 4] = [
 ];
 
 const CHROME: Rgba = with([0.80, 0.80, 0.78, 1.0], mat::METAL);
-const DARK: Rgba = with([0.10, 0.10, 0.11, 1.0], mat::PAINT);
-const RUBBER: Rgba = with([0.16, 0.16, 0.17, 1.0], mat::PAINT);
+const DARK: Rgba = [0.08, 0.08, 0.09, 1.0];
+const RUBBER: Rgba = [0.14, 0.14, 0.15, 1.0];
 const CREAM: Rgba = with([0.94, 0.92, 0.86, 1.0], mat::PAINT);
 const WHITEWALL: Rgba = [0.92, 0.92, 0.90, 1.0];
 const WOODY: Rgba = with([0.62, 0.42, 0.24, 1.0], mat::PLANKS);
@@ -218,6 +218,8 @@ pub(super) fn car(m: &mut Mesh, model: u8) {
         3 => boxy(m, kind, paint),
         _ => modern(m, kind, paint),
     }
+    // Grounding undercarriage shadow pad just above the road.
+    m.flat(-0.056, -0.145, 0.056, 0.145, 0.0025, [0.04, 0.04, 0.05, 1.0]);
 }
 
 /// 1926-45: upright cabins, long bonnets with a tall grille, sweeping

@@ -52,15 +52,16 @@ pub fn terrain(map: &Map) -> Mesh {
             let k = j * f.nx + i;
             let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], hash01(k, 1) * 0.15);
             let d = shore(k);
+            let slope = (g[0] * g[0] + g[1] * g[1]).sqrt();
+            let steep = ((slope - 0.42) / 0.38).clamp(0.0, 1.0);
             let c = if h < WATER_LEVEL {
                 mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
-            } else if d < 0.7 {
-                mix(grass, SAND, 0.75 * (1.0 - d / 0.7).clamp(0.0, 1.0) + 0.0)
+            } else if d < 0.7 && steep < 0.45 {
+                let sand_t = 0.75 * (1.0 - d / 0.7).clamp(0.0, 1.0) * (1.0 - steep / 0.45);
+                mix(grass, SAND, sand_t)
             } else {
                 let woods = map.ground.woods.sample(p);
-                // The slope from the gradient already taken (as Ground::slope).
-                let steep = (((g[0] * g[0] + g[1] * g[1]).sqrt() - 0.5) / 0.4).clamp(0.0, 1.0);
-                mix(darken(grass, 1.0 - 0.18 * woods), ROCK, steep * 0.7)
+                mix(darken(grass, 1.0 - 0.18 * woods), ROCK, steep * 0.75)
             };
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(n);

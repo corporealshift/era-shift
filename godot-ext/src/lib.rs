@@ -49,23 +49,141 @@ const WATER_SHADER: &str = r#"
 shader_type spatial;
 render_mode specular_schlick_ggx;
 
-float wave(vec2 p, float t) {
-    return sin(p.x * 1.3 + p.y * 0.4 + t * 1.1) * 0.45 + sin(p.y * 1.9 - p.x * 0.7 - t * 0.8) * 0.35
-         + sin((p.x - p.y) * 4.3 + t * 1.9) * 0.12 + sin((p.x * 0.6 + p.y) * 7.1 - t * 2.3) * 0.08;
+uniform sampler2D heights : filter_nearest, repeat_disable;
+uniform float height_step = 0.25;
+uniform float day = 1.0;
+uniform float snow = 0.0;
+uniform float wet = 0.0;
+uniform vec3 sky_tint = vec3(0.55, 0.70, 0.88);
+
+float hash2(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+vec3 noise2g(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = hash2(i);
+    float b = hash2(i + vec2(1.0, 0.0));
+    float c = hash2(i + vec2(0.0, 1.0));
+    float d = hash2(i + vec2(1.0, 1.0));
+    float k0 = a;
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = a - b - c + d;
+    return vec3(k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+                du.x * (k1 + k3 * u.y),
+                du.y * (k2 + k3 * u.x));
+}
+
+float ground_at(vec2 p, out bool inside) {
+    ivec2 n = textureSize(heights, 0);
+    if (n.x <= 2) {
+        inside = false;
+        return -1.5;
+    }
+    vec2 f = p / height_step;
+    vec2 lim = vec2(n - ivec2(1)) - 0.001;
+    inside = (f.x >= 0.0 && f.y >= 0.0 && f.x <= lim.x && f.y <= lim.y);
+    f = clamp(f, vec2(0.0), lim);
+    ivec2 i = ivec2(floor(f));
+    vec2 uv = f - vec2(i);
+    float a = texelFetch(heights, i, 0).r;
+    float b = texelFetch(heights, i + ivec2(1, 0), 0).r;
+    float d = texelFetch(heights, i + ivec2(0, 1), 0).r;
+    float c = texelFetch(heights, i + ivec2(1, 1), 0).r;
+    if (uv.x + uv.y <= 1.0) {
+        return a + (b - a) * uv.x + (d - a) * uv.y;
+    }
+    return c + (d - c) * (1.0 - uv.x) + (b - c) * (1.0 - uv.y);
+}
+
+vec2 rain_ripples(vec2 p, float t) {
+    vec2 q = p * 8.0;
+    vec2 ci = floor(q);
+    vec2 cf = fract(q) - 0.5;
+    float h = hash2(ci + 13.7);
+    vec2 off = (vec2(hash2(ci + 1.1), hash2(ci + 5.9)) - 0.5) * 0.45;
+    vec2 d = cf - off;
+    float dist = length(d) + 1e-4;
+    float phase = fract(t * (1.0 + 0.35 * h) + h * 6.0);
+    float radius = phase * 0.44;
+    float ring = exp(-pow((dist - radius) * 24.0, 2.0)) * sin((dist - radius) * 52.0);
+    float fade = (1.0 - phase) * (1.0 - phase) * smoothstep(0.0, 0.08, phase);
+    return (d / dist) * ring * fade * 0.35;
 }
 
 void fragment() {
-    vec2 p = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
+    vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+    vec2 p = wp.xz;
     float t = TIME;
-    float e = 0.05;
-    float h = wave(p, t);
-    vec3 n = normalize(vec3(h - wave(p + vec2(e, 0.0), t), e * 9.0, h - wave(p + vec2(0.0, e), t)));
-    NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
-    float sparkle = smoothstep(0.75, 1.0, wave(p * 2.7, t * 1.3));
-    ALBEDO = mix(vec3(0.03, 0.13, 0.24), vec3(0.08, 0.24, 0.36), 0.5 + 0.5 * h) + sparkle * 0.04;
-    ROUGHNESS = 0.3;
+
+    bool inside = false;
+    float g = ground_at(p, inside);
+    float depth = inside ? max(wp.y - g, 0.0) : 1.5;
+
+    // Multi-layered wind & current ripples with analytical gradients.
+    vec3 w1 = noise2g(p * 1.45 + vec2(t * 0.22, -t * 0.16));
+    vec3 w2 = noise2g(p * 3.6 + vec2(-t * 0.31, t * 0.26) + w1.x * 0.5);
+    vec3 w3 = noise2g(p * 9.5 + vec2(t * 0.42, t * 0.34));
+    vec3 w4 = noise2g(p * 21.0 + vec2(-t * 0.55, -t * 0.38));
+
+    float fw = length(fwidth(wp));
+    float d3 = 1.0 - smoothstep(0.03, 0.14, fw);
+    float d4 = 1.0 - smoothstep(0.015, 0.07, fw);
+
+    vec2 ng = w1.yz * 0.14 + w2.yz * 0.16 + w3.yz * (0.14 * d3) + w4.yz * (0.09 * d4);
+    if (wet > 0.05 && snow < 0.7) {
+        ng += rain_ripples(p, t) * wet * d3;
+    }
+
+    float ice = smoothstep(0.72, 0.94, snow);
+    ng *= mix(1.0, 0.18, ice);
+    vec3 n_world = normalize(vec3(-ng.x, 1.0, -ng.y));
+    NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
+
+    // Depth-based water absorption: sandy sunlit shallows -> clear teal -> deep lake navy.
+    // Let Godot's real PBR sky IBL + SSR handle reflections rather than mixing pale sky into ALBEDO.
+    float absorb = 1.0 - exp(-depth * 4.2);
+    float shallow = exp(-depth * 6.5);
+    float caustic = pow(clamp(0.5 + 0.5 * sin((w2.x + w3.x) * 9.0), 0.0, 1.0), 3.0) * shallow * clamp(day, 0.0, 1.0);
+    vec3 bed_col = vec3(0.24, 0.22, 0.14) * (0.9 + 0.2 * w3.x) + vec3(0.10, 0.13, 0.09) * caustic;
+    vec3 shallow_col = vec3(0.035, 0.17, 0.22);
+    vec3 deep_col = vec3(0.010, 0.055, 0.125);
+    vec3 water_col = mix(shallow_col, deep_col, smoothstep(0.0, 1.0, absorb));
+    water_col = mix(bed_col, water_col, smoothstep(0.004, 0.15, depth));
+
+    // Subtle deep-water Fresnel darkening/tint (PBR handles specular sky bounce).
+    vec3 view_w = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+    float ndv = clamp(dot(n_world, view_w), 0.0, 1.0);
+    float fres = pow(1.0 - ndv, 4.0);
+    vec3 col = mix(water_col, mix(water_col, sky_tint * 0.28, 0.5) * clamp(day, 0.12, 1.0), fres * 0.45);
+
+    // Delicate animated shoreline lapping foam where water meets the bank.
+    float shore_band = smoothstep(0.055, 0.003, depth) * float(inside);
+    float wave_lap = 0.5 + 0.5 * sin(depth * 85.0 - t * 2.2 + w2.x * 4.0);
+    float foam_noise = 0.6 * w3.x + 0.4 * w4.x;
+    float foam = shore_band * smoothstep(0.40, 0.72, foam_noise + shore_band * 0.38 + wave_lap * 0.16) * (1.0 - ice);
+    vec3 foam_col = vec3(0.68, 0.76, 0.82) * clamp(day, 0.15, 1.0);
+    col = mix(col, foam_col, clamp(foam * 0.78, 0.0, 0.85));
+
+    // Winter frozen ice sheet with organic wind-swept snow drifts & subtle cracks.
+    if (ice > 0.01) {
+        float drift = 0.45 * w1.x + 0.35 * w2.x + 0.20 * w3.x;
+        float crack = smoothstep(0.025, 0.0, abs(w2.x - 0.5)) * d3;
+        vec3 ice_col = mix(vec3(0.36, 0.46, 0.55), vec3(0.64, 0.71, 0.78), smoothstep(0.36, 0.68, drift));
+        ice_col *= 1.0 + 0.18 * crack;
+        col = mix(col, ice_col * clamp(day, 0.18, 1.0), ice);
+    }
+
+    ALBEDO = col;
+    ROUGHNESS = mix(mix(0.11, 0.55, foam * 0.8), 0.26, ice);
     METALLIC = 0.0;
-    SPECULAR = 0.35;
+    SPECULAR = mix(0.52, 0.45, ice);
 }
 "#;
 
@@ -501,6 +619,7 @@ pub struct EraCity {
     mouse_moved: bool,
     // scene nodes
     material: Option<Gd<godot::classes::ShaderMaterial>>,
+    water_mat: Option<Gd<godot::classes::ShaderMaterial>>,
     terrain_node: Option<Gd<MeshInstance3D>>,
     highlight: Option<Gd<MeshInstance3D>>,
     unowned_node: Option<Gd<MeshInstance3D>>,
@@ -746,6 +865,7 @@ impl INode3D for EraCity {
             mouse_seen: None,
             mouse_moved: false,
             material: None,
+            water_mat: None,
             terrain_node: None,
             highlight: None,
             unowned_node: None,
@@ -1647,23 +1767,39 @@ impl EraCity {
         env.set_background(BgMode::SKY);
         env.set_sky(&sky);
         env.set_ambient_source(AmbientSource::SKY);
-        env.set_ambient_light_energy(0.55);
-        env.set_tonemapper(ToneMapper::FILMIC);
+        env.set_ambient_light_energy(0.45);
+        env.set_tonemapper(ToneMapper::ACES);
+        env.set_tonemap_exposure(0.96);
+        env.set_adjustment_enabled(true);
+        env.set_adjustment_contrast(1.02);
+        env.set_adjustment_saturation(1.05);
         env.set_ssao_enabled(true);
-        env.set_ssao_intensity(1.6);
+        env.set_ssao_radius(0.45);
+        env.set_ssao_intensity(2.0);
+        env.set_ssao_power(1.5);
+        env.set_ssao_detail(0.65);
+        env.set_ssil_enabled(true);
+        env.set_ssil_radius(2.5);
+        env.set_ssil_intensity(0.65);
+        env.set_ssr_enabled(true);
+        env.set_ssr_max_steps(48);
+        env.set_ssr_fade_in(0.15);
+        env.set_ssr_fade_out(2.0);
+        env.set_ssr_depth_tolerance(0.15);
         // Aerial perspective: distant hills and the sea's far edge fade into a
-        // light haze.
+        // light sun-scattered haze.
         env.set_fog_enabled(true);
         env.set_fog_light_color(Color::from_rgb(0.74, 0.80, 0.88));
-        env.set_fog_density(0.0016);
+        env.set_fog_density(0.0014);
         env.set_fog_aerial_perspective(0.35);
+        env.set_fog_sun_scatter(0.25);
         env.set_fog_sky_affect(0.0);
         // Lamps and lit windows bloom at night (only emission is that bright).
         env.set_glow_enabled(true);
-        env.set_glow_intensity(0.9);
-        env.set_glow_bloom(0.0);
-        env.set_glow_hdr_bleed_threshold(1.0);
-        env.set_glow_strength(1.1);
+        env.set_glow_intensity(0.85);
+        env.set_glow_bloom(0.04);
+        env.set_glow_hdr_bleed_threshold(1.05);
+        env.set_glow_strength(1.05);
         let mut we = WorldEnvironment::new_alloc();
         we.set_environment(&env);
         self.base_mut().add_child(&we);
@@ -1672,9 +1808,14 @@ impl EraCity {
 
         let mut sun = DirectionalLight3D::new_alloc();
         sun.set_shadow(true);
-        sun.set_param(Param::ENERGY, 1.05);
-        sun.set_color(Color::from_rgb(1.0, 0.95, 0.86));
-        sun.set_param(Param::SHADOW_MAX_DISTANCE, 120.0);
+        sun.set_shadow_mode(godot::classes::directional_light_3d::ShadowMode::PARALLEL_4_SPLITS);
+        sun.set_blend_splits(true);
+        sun.set_param(Param::ENERGY, 1.32);
+        sun.set_color(Color::from_rgb(1.0, 0.94, 0.84));
+        sun.set_param(Param::SHADOW_MAX_DISTANCE, 95.0);
+        sun.set_param(Param::SHADOW_BIAS, 0.025);
+        sun.set_param(Param::SHADOW_NORMAL_BIAS, 0.45);
+        sun.set_param(Param::SHADOW_BLUR, 1.35);
         sun.set_rotation(Vector3::new(-0.62, 0.7, 0.0));
         self.base_mut().add_child(&sun);
         self.sun = Some(sun);
@@ -1732,13 +1873,13 @@ impl EraCity {
         };
         use godot::classes::base_material_3d::BillboardMode;
         use godot::classes::particle_process_material::Parameter;
-        // Rain: thin streaks falling fast, a little slanted by the wind.
-        let (mut rain, mut pm) = make(12000, 0.9, Vector2::new(0.0028, 0.075), Color::from_rgba(0.76, 0.81, 0.9, 0.3), Some(BillboardMode::FIXED_Y));
-        pm.set_direction(Vector3::new(0.12, -1.0, 0.04));
-        pm.set_spread(2.0);
-        pm.set_gravity(Vector3::new(0.0, -2.0, 0.0));
-        pm.set_param_min(Parameter::INITIAL_LINEAR_VELOCITY, 3.6);
-        pm.set_param_max(Parameter::INITIAL_LINEAR_VELOCITY, 4.4);
+        // Rain: fine translucent streaks falling fast, slanted by the wind.
+        let (mut rain, mut pm) = make(16000, 0.72, Vector2::new(0.0014, 0.095), Color::from_rgba(0.76, 0.82, 0.92, 0.21), Some(BillboardMode::FIXED_Y));
+        pm.set_direction(Vector3::new(0.16, -1.0, 0.05));
+        pm.set_spread(2.5);
+        pm.set_gravity(Vector3::new(0.0, -2.5, 0.0));
+        pm.set_param_min(Parameter::INITIAL_LINEAR_VELOCITY, 5.0);
+        pm.set_param_max(Parameter::INITIAL_LINEAR_VELOCITY, 6.2);
         rain.set_process_material(&pm);
         // Snow: flakes drifting down and about.
         let (mut snow, mut sm) = make(8000, 7.0, Vector2::new(0.011, 0.011), Color::from_rgba(0.97, 0.98, 1.0, 0.92), None);
@@ -1782,6 +1923,9 @@ impl EraCity {
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("wet", &self.wet.to_variant());
         }
+        if let Some(wm) = self.water_mat.as_mut() {
+            wm.set_shader_parameter("wet", &self.wet.to_variant());
+        }
         // A box round the view, as wide as it shows and standing from the
         // ground to well above it; flakes and drops larger when far off,
         // so they still show.
@@ -1823,6 +1967,7 @@ impl EraCity {
         let mut water = MeshInstance3D::new_alloc();
         water.set_mesh(&plane);
         water.set_material_override(&wmat);
+        self.water_mat = Some(wmat);
         water.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
         water.set_position(Vector3::new(SIZE[0] / 2.0, terrain::WATER_Y + 0.015, SIZE[1] / 2.0));
         self.base_mut().add_child(&water);
@@ -2526,12 +2671,13 @@ impl EraCity {
         d.sky_horizon = grey(d.sky_horizon, 0.8 * w.cloud);
         d.ambient *= 1.0 + 0.12 * w.cloud;
         if let Some(env) = self.env.as_mut() {
-            env.set_fog_density(0.0016 + 0.014 * fall);
+            env.set_fog_density(0.0014 + 0.013 * fall);
         }
         let c3 = |c: [f32; 3]| Color::from_rgb(c[0], c[1], c[2]);
+        let day_k = (d.ambient / 0.55).min(1.0);
         if let Some(sun) = self.sun.as_mut() {
             sun.set_rotation(Vector3::new(-d.elevation, d.azimuth, 0.0));
-            sun.set_param(Param::ENERGY, d.energy);
+            sun.set_param(Param::ENERGY, d.energy * 1.15);
             sun.set_color(c3(d.color));
         }
         if let Some(sky) = self.sky_mat.as_mut() {
@@ -2542,19 +2688,25 @@ impl EraCity {
             sky.set_ground_bottom_color(Color::from_rgb(g, g * 1.2, g));
         }
         if let Some(env) = self.env.as_mut() {
-            env.set_ambient_light_energy(d.ambient);
+            // Crisp contrast in daylight, richer readable moonlight blue at night.
+            let amb_scale = 0.85 + 0.80 * (1.0 - day_k);
+            env.set_ambient_light_energy(d.ambient * amb_scale);
             env.set_fog_light_color(c3([
                 d.sky_horizon[0] * 0.95,
                 d.sky_horizon[1] * 0.95,
                 d.sky_horizon[2] * 0.98,
             ]));
         }
-        // Gas and oil light is warm and dim; electric light whiter.
-        let electric = self.free.as_ref().is_some_and(|g| g.year() >= 1905);
-        let (win, lamp) = if electric {
+        // Streetlamp & window colour shifts across eras: gas -> tungsten -> sodium -> LED.
+        let year = self.free.as_ref().map(|g| g.year()).unwrap_or(1920);
+        let (win, lamp) = if year < 1905 {
+            ([1.0, 0.60, 0.26], [1.0, 0.72, 0.36])
+        } else if year < 1965 {
             ([1.0, 0.80, 0.48], [1.0, 0.88, 0.62])
+        } else if year < 2005 {
+            ([1.0, 0.82, 0.52], [1.0, 0.74, 0.38])
         } else {
-            ([1.0, 0.60, 0.26], [1.0, 0.72, 0.38])
+            ([1.0, 0.85, 0.58], [0.90, 0.95, 1.0])
         };
         self.lamps_on = d.lamps;
         if let Some(m) = self.smoke_mat.as_mut() {
@@ -2569,9 +2721,13 @@ impl EraCity {
         if let Some(m) = self.material.as_mut() {
             m.set_shader_parameter("lights", &d.windows.to_variant());
             m.set_shader_parameter("lamps", &d.lamps.to_variant());
-            m.set_shader_parameter("day", &(d.ambient / 0.55).min(1.0).to_variant());
+            m.set_shader_parameter("day", &day_k.to_variant());
             m.set_shader_parameter("window_tint", &Vector3::new(win[0], win[1], win[2]).to_variant());
             m.set_shader_parameter("lamp_tint", &Vector3::new(lamp[0], lamp[1], lamp[2]).to_variant());
+        }
+        if let Some(wm) = self.water_mat.as_mut() {
+            wm.set_shader_parameter("day", &day_k.to_variant());
+            wm.set_shader_parameter("sky_tint", &Vector3::new(d.sky_horizon[0], d.sky_horizon[1], d.sky_horizon[2]).to_variant());
         }
     }
 
@@ -2683,11 +2839,15 @@ impl EraCity {
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
         let month = self.free.as_ref().map(|g| (g.month % 12) as f32).unwrap_or(6.0) + self.month_frac();
+        let snow = era_art::snow_cover(month);
         if let Some(m) = self.material.as_mut() {
-            m.set_shader_parameter("snow", &era_art::snow_cover(month).to_variant());
+            m.set_shader_parameter("snow", &snow.to_variant());
             m.set_shader_parameter("autumn", &era_art::autumn(month).to_variant());
             m.set_shader_parameter("bare", &era_art::bare_trees(month).to_variant());
             m.set_shader_parameter("season", &month.to_variant());
+        }
+        if let Some(wm) = self.water_mat.as_mut() {
+            wm.set_shader_parameter("snow", &snow.to_variant());
         }
         self.update_road_plots();
         self.render_free();
@@ -2782,6 +2942,10 @@ impl EraCity {
                 {
                     m.set_shader_parameter("heights", &t.to_variant());
                     m.set_shader_parameter("height_step", &f.step.to_variant());
+                    if let Some(wm) = self.water_mat.as_mut() {
+                        wm.set_shader_parameter("heights", &t.to_variant());
+                        wm.set_shader_parameter("height_step", &f.step.to_variant());
+                    }
                 }
                 self.free_ground = Some(gk);
             }

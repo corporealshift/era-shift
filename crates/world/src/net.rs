@@ -175,6 +175,9 @@ const REACH: u8 = 4;
 /// How far short of a join a junction stops on the piece before it
 /// rather than reaching through (clear of the join's own bend).
 const ONWARD_CLEAR: f32 = 0.3;
+/// How far along curving streets a corner looks for where their kerbs
+/// meet (`Net::corner_reach`); past it, they're taken as running straight.
+const CORNER_LOOK: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
@@ -679,10 +682,6 @@ impl Net {
                 }
                 let e = self.ends(n);
                 let (b1, b2) = (self.bez(e[0].seg), self.bez(e[1].seg));
-                let is_straight = |b: &Bez| {
-                    let d = norm(sub(b[3], b[0]));
-                    [b[1], b[2]].iter().all(|c| cross(sub(*c, b[0]), d).abs() < 1e-3)
-                };
                 let (x, y) = (self.other(e[0]), self.other(e[1]));
                 if !is_straight(&b1) || !is_straight(&b2) || x == y {
                     continue;
@@ -742,7 +741,7 @@ impl Net {
             for i in 0..k {
                 let j = (i + 1) % k;
                 let (hi, hj) = (self.segs[ends[i].1.seg].way.half(), self.segs[ends[j].1.seg].way.half());
-                if let Some((s, u)) = gap_corner(p, ends[i].2, hi, ends[j].2, hj)
+                if let Some((s, u)) = self.corner_reach(p, ends[i].1, hi, ends[j].1, hj)
                     && s > 0.0
                     && u > 0.0
                 {
@@ -763,6 +762,77 @@ impl Net {
             })
             .collect();
         Junction { node: n, p, mouths }
+    }
+
+    /// How far along two streets leaving p (by ends e1, then e2 the next
+    /// anticlockwise) their kerbs meet: where e1's left edge crosses e2's
+    /// right edge, h1 and h2 out. Straight pieces as `gap_corner` has it;
+    /// where either curves, along the streets as they run (on through
+    /// the pieces a junction may reach through), so two leaving close
+    /// together and curving apart meet where they really part, not where
+    /// their first directions would have them (Kyle's 1947 town: streets
+    /// 14 degrees apart, a road's width apart 1.2 out, paved as one to 4.2).
+    fn corner_reach(&self, p: P, e1: End, h1: f32, e2: End, h2: f32) -> Option<(f32, f32)> {
+        let (d1, d2) = (self.dir_from(e1), self.dir_from(e2));
+        if is_straight(&self.bez(e1.seg)) && is_straight(&self.bez(e2.seg)) {
+            return gap_corner(p, d1, h1, d2, h2);
+        }
+        let (l, r) = (self.edge_out(e1, h1, true), self.edge_out(e2, h2, false));
+        for w1 in l.windows(2) {
+            let mut first: Option<(f32, f32)> = None;
+            for w2 in r.windows(2) {
+                if let Some((f, g)) = seg_cross(w1[0].1, w1[1].1, w2[0].1, w2[1].1) {
+                    let (s, u) = (w1[0].0 + f * (w1[1].0 - w1[0].0), w2[0].0 + g * (w2[1].0 - w2[0].0));
+                    if first.is_none_or(|b| u < b.1) {
+                        first = Some((s, u));
+                    }
+                }
+            }
+            if first.is_some() {
+                return first;
+            }
+        }
+        gap_corner(p, d1, h1, d2, h2)
+    }
+
+    /// The edge of the street leaving by end e, h out on its left or
+    /// right, as a line of (distance along, point) out from the node, on
+    /// through the pieces a junction may reach through (`reach`), to
+    /// CORNER_LOOK along, then straight on as it last ran.
+    fn edge_out(&self, e: End, h: f32, on_left: bool) -> Vec<(f32, P)> {
+        let mut out: Vec<(f32, P)> = Vec::new();
+        let (mut e, mut run, mut last) = (e, 0.0f32, None::<(P, P)>);
+        'pieces: for _ in 0..=REACH {
+            let b = self.bez(e.seg);
+            let mut sm = samples(&b);
+            if !e.at_a {
+                sm.reverse();
+            }
+            for (t, q) in sm {
+                if let Some((lq, _)) = last {
+                    let step = dist(lq, q);
+                    if step < 1e-6 {
+                        continue;
+                    }
+                    run += step;
+                }
+                let tan = norm(tangent(&b, t));
+                let d = if e.at_a { tan } else { mul(tan, -1.0) };
+                out.push((run, add(q, mul(if on_left { left(d) } else { right(d) }, h))));
+                last = Some((q, d));
+                if run >= CORNER_LOOK {
+                    break 'pieces;
+                }
+            }
+            match self.onward(self.other(e), e.seg) {
+                Some(next) => e = next,
+                None => break,
+            }
+        }
+        if let (Some((q, d)), Some(&(s, _))) = (last, out.last()) {
+            out.push((s + 50.0, add(add(q, mul(d, 50.0)), mul(if on_left { left(d) } else { right(d) }, h))));
+        }
+        out
     }
 
     /// The next piece of the street on from `seg` at node n, if n does
@@ -1114,6 +1184,24 @@ pub fn gap_corner(p: P, d1: P, h1: f32, d2: P, h2: f32) -> Option<(f32, f32)> {
     Some((cross(ba, d2) / c, cross(ba, d1) / c))
 }
 
+/// Whether a piece runs straight (its handles on the line between its ends).
+pub fn is_straight(b: &Bez) -> bool {
+    let d = norm(sub(b[3], b[0]));
+    [b[1], b[2]].iter().all(|c| cross(sub(*c, b[0]), d).abs() < 1e-3)
+}
+
+/// Where segments ab and cd cross: how far along each (0 to 1).
+fn seg_cross(a: P, b: P, c: P, d: P) -> Option<(f32, f32)> {
+    let (r, s) = (sub(b, a), sub(d, c));
+    let den = cross(r, s);
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let ca = sub(c, a);
+    let (f, g) = (cross(ca, s) / den, cross(ca, r) / den);
+    ((0.0..=1.0).contains(&f) && (0.0..=1.0).contains(&g)).then_some((f, g))
+}
+
 pub fn corner_point(p: P, d1: P, h1: f32, d2: P, h2: f32) -> Option<P> {
     gap_corner(p, d1, h1, d2, h2).map(|(s, _)| add(add(p, mul(left(d1), h1)), mul(d1, s)))
 }
@@ -1128,7 +1216,10 @@ impl Junction {
         let (h1, h2) = (m.half() - inset, q.half() - inset);
         let a = m.edge(h1, true);
         let b = q.edge(h2, false);
-        let x = corner_point(self.p, m.dir, h1, q.dir, h2).filter(|x| dist(*x, self.p) < 3.0 * h1.max(h2) + m.trim.max(q.trim));
+        // Aimed along each way as it runs at its mouth (where the streets
+        // curve, not as they left the node): for straight ones the same.
+        let c = cross(m.along, q.along);
+        let x = (c.abs() >= 0.03).then(|| add(a, mul(m.along, cross(sub(b, a), q.along) / c))).filter(|x| dist(*x, self.p) < 3.0 * h1.max(h2) + m.trim.max(q.trim));
         (0..n)
             .map(|i| {
                 let t = i as f32 / (n - 1) as f32;
@@ -1370,6 +1461,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn streets_leaving_close_together_and_curving_apart_part_where_they_do() {
+        // Kyle's 1947 town: two streets leaving a node 14 degrees apart,
+        // then curving away. Taken as straight, their kerbs met 4.1 out
+        // and the junction paved a long triangle between them; they're a
+        // road's width apart well before that.
+        let j = [20.0, 20.0];
+        let at = |deg: f32| {
+            let a = deg.to_radians();
+            [a.cos(), a.sin()]
+        };
+        let mut n = Net::default();
+        n.add_way(straight([10.0, 20.0], j), Way::Street, (0.0, 0.0), 1885);
+        for sign in [1.0f32, -1.0] {
+            let end = add(j, [4.0, 5.0 * sign]);
+            let bz = [j, add(j, mul(at(7.0 * sign), 0.8)), sub(end, mul(at(60.0 * sign), 1.2)), end];
+            n.add_way(bz, Way::Street, (0.0, 0.0), 1885);
+        }
+        let x = n.nearest_node(j, 0.01, |_| true).unwrap();
+        let jn = n.junction(x, false);
+        assert_eq!(jn.mouths.len(), 3);
+        let branches: Vec<&Mouth> = jn.mouths.iter().filter(|m| m.dir[0] > 0.5).collect();
+        assert_eq!(branches.len(), 2);
+        // Where the streets really part.
+        let (b1, b2) = (n.bez(branches[0].from.seg), n.bez(branches[1].from.seg));
+        let apart = (1..400).map(|k| k as f32 * 0.01).find(|&d| dist(eval(&b1, param_at(&b1, d, !branches[0].from.at_a)), eval(&b2, param_at(&b2, d, !branches[1].from.at_a))) >= 1.0).unwrap();
+        for m in &branches {
+            assert!(m.trim < apart + 2.0 * CORNER_R, "trim {:.2}, the streets a road apart at {apart:.2}", m.trim);
+        }
+        // Drawn outside the junction, neither runs onto the other's roadway.
+        let (_, spans) = n.spans();
+        let line = |s: usize| -> Vec<P> { (0..=80).map(|k| eval(&n.bez(s), k as f32 / 80.0)).collect() };
+        let (s1, s2) = (branches[0].from.seg, branches[1].from.seg);
+        for (s, o) in [(s1, s2), (s2, s1)] {
+            let (t0, t1) = spans[s];
+            let b = n.bez(s);
+            for k in 0..=40 {
+                let t = t0 + (t1 - t0) * k as f32 / 40.0;
+                let (p, d) = (eval(&b, t), tangent(&b, t));
+                for side in [left(d), right(d)] {
+                    let e = add(p, mul(side, 0.5));
+                    let near = line(o).windows(2).map(|w| dist(e, closest_on(w[0], w[1], e).0)).fold(f32::MAX, f32::min);
+                    assert!(near > 0.49, "seg {s} at t {t:.2} lies {near:.2} from seg {o}");
+                }
+            }
+        }
+        // Straight streets keep the corner they had.
+        let mut s = Net::default();
+        s.add_way(straight([10.0, 20.0], [30.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+        s.add_way(straight(j, add(j, mul(at(29.0), 8.0))), Way::Street, (0.0, 0.0), 1885);
+        let k = s.nearest_node(j, 0.01, |_| true).unwrap();
+        let narrow = s.junction(k, false).mouths.iter().map(|m| m.trim).fold(0.0f32, f32::max);
+        let (cs, _) = gap_corner(j, [1.0, 0.0], 0.5, at(29.0), 0.5).or(gap_corner(j, at(29.0), 0.5, [1.0, 0.0], 0.5)).unwrap();
+        assert!((narrow - (cs.abs() + CORNER_R)).abs() < 0.05, "{narrow:.2} vs {:.2}", cs.abs() + CORNER_R);
     }
 
     #[test]

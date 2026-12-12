@@ -81,6 +81,67 @@ fn tent(m: &mut Mesh, x: f32, z: f32, r: f32, c: usize) {
     m.block(v(x - 0.003, 0.16, z - 0.003), v(x + 0.003, 0.2, z + 0.003), IRON);
 }
 
+/// The world's fair (3 by 2), built at its true size and fitted to the
+/// site (it was built in the unit square and drawn stretched, so the
+/// wheel came out twice as wide as tall and the dome a flat oval): the
+/// domed exhibition palace with its portico and reflecting pool, an
+/// observation tower, a great Ferris wheel, the pavilions, flags along the
+/// front and the gate on the street. The site isn't levelled (it stands
+/// on the slope under it, on its lawn), so nothing lies flat on the
+/// ground: a bump would bury it.
+pub(super) fn worlds_fair(m: &mut Mesh) {
+    let from = m.positions.len();
+    let (w, d) = (3.0, 2.0);
+    let white = rgb(0.95, 0.93, 0.88);
+    // The exhibition palace at the back on the left, domed.
+    let (px0, px1, pz0, pz1, ph) = (-1.36, -0.2, -0.86, -0.12, 0.24);
+    m.cuboid(v(px0, 0.0, pz0), v(px1, ph, pz1), white, white);
+    m.windows(v(px0, 0.0, pz0), v(px1, ph, pz1), 1, 7, 4, GLASS);
+    m.block(v(px0 - 0.02, ph, pz0 - 0.02), v(px1 + 0.02, ph + 0.025, pz1 + 0.02), TRIM);
+    let (dx, dz) = (0.5 * (px0 + px1), 0.5 * (pz0 + pz1));
+    m.cylinder(dx, dz, ph, ph + 0.1, 0.17, 16, white, white);
+    m.sphere(v(dx, ph + 0.1, dz), [0.17, 0.16, 0.17], rgb(0.55, 0.72, 0.66), 16, 5);
+    m.cylinder(dx, dz, ph + 0.25, ph + 0.31, 0.03, 8, white, white);
+    flagpole(m, dx, dz, ph + 0.5, AWNINGS[0]);
+    // Its portico: columns and a pediment on the front.
+    let (cx0, cx1) = (dx - 0.26, dx + 0.26);
+    for k in 0..6 {
+        let x = cx0 + (cx1 - cx0) * k as f32 / 5.0;
+        m.cylinder(x, pz1 + 0.07, 0.0, ph - 0.02, 0.016, 6, white, white);
+    }
+    m.block(v(cx0 - 0.04, ph - 0.03, pz1), v(cx1 + 0.04, ph, pz1 + 0.11), white);
+    m.gable(cx0 - 0.04, pz1, cx1 + 0.04, pz1 + 0.11, ph, 0.07, false, white, white);
+    // The reflecting pool before it, a raised basin.
+    let pool = with([0.30, 0.56, 0.68, 1.0], mat::WATER);
+    m.cuboid(v(dx - 0.36, 0.0, 0.04), v(dx + 0.36, 0.07, 0.5), white, white);
+    m.block(v(dx - 0.33, 0.07, 0.07), v(dx + 0.33, 0.072, 0.47), pool);
+    // The observation tower, on the avenue.
+    let (tx, tz) = (0.0, -0.45);
+    m.block(v(tx - 0.09, 0.0, tz - 0.09), v(tx + 0.09, 0.05, tz + 0.09), white);
+    m.cone(tx, tz, 0.05, 1.0, 0.075, 4, white);
+    m.cylinder(tx, tz, 0.62, 0.65, 0.07, 10, TRIM, TRIM);
+    flagpole(m, tx, tz, 1.12, AWNINGS[1]);
+    // The great wheel at the back on the right.
+    ferris(m, 0.92, 0.46, -0.55, 0.38);
+    // The pavilions: striped tents, standing as tall as they're wide.
+    for (x, z, r, c) in [(0.42, 0.3, 0.1, 0), (0.86, 0.42, 0.09, 3), (1.26, 0.22, 0.1, 1), (0.42, -0.2, 0.08, 2), (1.32, -0.3, 0.07, 0)] {
+        m.cylinder(x, z, 0.0, 0.9 * r, r, 12, TRIM, TRIM);
+        m.cone(x, z, 0.9 * r, 1.9 * r, r * 1.1, 12, AWNINGS[c % 4]);
+        m.block(v(x - 0.004, 1.9 * r, z - 0.004), v(x + 0.004, 1.9 * r + 0.05, z + 0.004), IRON);
+    }
+    // Flags along the front.
+    for (k, x) in [-1.3f32, -0.95, -0.6, 0.6, 0.95, 1.3].into_iter().enumerate() {
+        flagpole(m, x, 0.86, 0.3, AWNINGS[k % 4]);
+    }
+    // The gate on the street.
+    for x in [-0.2, 0.2] {
+        m.block(v(x - 0.03, 0.0, 0.88), v(x + 0.03, 0.32, 0.94), white);
+        m.cone(x, 0.91, 0.32, 0.4, 0.04, 4, AWNINGS[0]);
+    }
+    m.block(v(-0.18, 0.24, 0.895), v(0.18, 0.3, 0.925), with([0.20, 0.34, 0.56, 1.0], mat::PAINT));
+    fit(m, from, w, d);
+}
+
 /// The county fairground (3 by 2): a dirt racetrack with its white rail,
 /// a roofed grandstand on the home straight, the exhibition hall with its
 /// cupola, two livestock barns, the midway's Ferris wheel and tents, and a

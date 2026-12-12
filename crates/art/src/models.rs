@@ -558,7 +558,7 @@ impl Model {
             Model::RailYard => rail_yard(&mut m),
             Model::EngineShed(e) => engine_shed(&mut m, e),
             Model::ShedDoor(e) => shed_door(&mut m, e),
-            Model::Fairground => fairground(&mut m),
+            Model::Fairground => amenity::worlds_fair(&mut m),
             Model::Asylum => asylum(&mut m),
             Model::Waterworks(t) => waterworks(&mut m, t),
             Model::SewageWorks => sewage_works(&mut m),
@@ -2723,78 +2723,6 @@ const BOXCAR_PAINT: [Rgba; 4] = [
     with([0.24, 0.28, 0.34, 1.0], mat::PLANKS),
     with([0.55, 0.42, 0.22, 1.0], mat::PLANKS),
 ];
-
-fn fairground(m: &mut Mesh) {
-    m.block(
-        v(-0.48, 0.0, -0.48),
-        v(0.48, 0.01, 0.48),
-        rgb(0.78, 0.72, 0.56),
-    );
-    // Exhibition palace with a dome
-    let white = rgb(0.95, 0.93, 0.88);
-    m.cuboid(v(-0.44, 0.0, -0.1), v(0.06, 0.2, 0.44), white, white);
-    m.windows(v(-0.44, 0.0, -0.1), v(0.06, 0.2, 0.44), 1, 5, 4, GLASS);
-    m.cylinder(-0.19, 0.17, 0.2, 0.26, 0.11, 12, white, white);
-    m.sphere(
-        v(-0.19, 0.26, 0.17),
-        [0.11, 0.1, 0.11],
-        rgb(0.55, 0.72, 0.66),
-        12,
-        4,
-    );
-    flagpole(m, -0.19, 0.17, 0.46, AWNINGS[0]);
-    // Ferris wheel: a ring of spokes and cars in the X-Y plane
-    let (cx, cy, cz, r) = (0.19, 0.38, -0.25, 0.26);
-    m.block(
-        v(cx - 0.12, 0.0, cz - 0.02),
-        v(cx - 0.1, cy, cz + 0.02),
-        IRON,
-    );
-    m.block(
-        v(cx + 0.1, 0.0, cz - 0.02),
-        v(cx + 0.12, cy, cz + 0.02),
-        IRON,
-    );
-    let n = 12;
-    for k in 0..n {
-        let a = std::f32::consts::TAU * k as f32 / n as f32;
-        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
-        let a2 = std::f32::consts::TAU * (k + 1) as f32 / n as f32;
-        let (x2, y2) = (cx + r * a2.cos(), cy + r * a2.sin());
-        let inside = v(cx, cy, cz);
-        // rim segment (thin quad facing +Z and -Z)
-        for dz in [-0.012, 0.012] {
-            m.quad_out(
-                v(x, y, cz + dz),
-                v(x2, y2, cz + dz),
-                v(x2 + 0.0, y2 + 0.015, cz + dz),
-                v(x, y + 0.015, cz + dz),
-                AWNINGS[2],
-                v(inside[0], inside[1], cz),
-            );
-        }
-        // spoke
-        m.quad_out(
-            v(cx, cy, cz + 0.013),
-            v(x, y, cz + 0.013),
-            v(x + 0.008, y + 0.008, cz + 0.013),
-            v(cx + 0.008, cy + 0.008, cz + 0.013),
-            TRIM,
-            v(cx, cy, cz - 1.0),
-        );
-        m.cuboid(
-            v(x - 0.025, y - 0.05, cz - 0.03),
-            v(x + 0.025, y - 0.01, cz + 0.03),
-            AWNINGS[k % 4],
-            AWNINGS[(k + 1) % 4],
-        );
-    }
-    // Tents
-    for (x, z, c) in [(0.32, 0.25, 0usize), (0.18, 0.38, 3)] {
-        m.cylinder(x, z, 0.0, 0.07, 0.07, 8, TRIM, TRIM);
-        m.cone(x, z, 0.07, 0.17, 0.08, 8, AWNINGS[c]);
-    }
-}
 
 fn asylum(m: &mut Mesh) {
     let stone = with(rgb(0.58, 0.55, 0.50), mat::STONE);
@@ -5397,15 +5325,10 @@ fn grounds(m: &mut Mesh, k: u8) {
             }
         }
         _ => {
-            // Fair: lawn, striped tents and flags.
+            // Fair: the lawn. (Its tents were here, built in the unit
+            // square and drawn stretched 3 by 2 into flat umbrellas; the
+            // fair's own model has its pavilions now, at true size.)
             m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
-            for (x, z, c) in [(-0.25f32, -0.22f32, 0usize), (0.22, -0.25, 1), (0.0, 0.2, 2), (-0.3, 0.3, 1), (0.3, 0.3, 0)] {
-                let col = [rgb(0.85, 0.25, 0.2), rgb(0.95, 0.92, 0.85), rgb(0.25, 0.4, 0.75)][c];
-                m.cylinder(x, z, 0.0, 0.1, 0.08, 10, col, col);
-                m.cone(x, z, 0.08, 0.2, 0.11, 10, col);
-                m.block(v(x - 0.003, 0.2, z - 0.003), v(x + 0.003, 0.26, z + 0.003), IRON);
-                m.block(v(x, 0.23, z - 0.002), v(x + 0.04, 0.26, z + 0.002), [0.9, 0.8, 0.2, 1.0]);
-            }
         }
     }
 }

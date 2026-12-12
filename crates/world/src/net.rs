@@ -763,21 +763,40 @@ impl Net {
     }
 
     /// The next piece of the street on from `seg` at node n, if n does
-    /// nothing but join the two (running on smoothly, on the ground).
+    /// nothing but join the two (running on smoothly, on the ground), or
+    /// a railway crosses it there at grade (a level crossing).
     fn onward(&self, n: usize, seg: usize) -> Option<End> {
-        if !self.smooth(n) || self.segs[seg].way == Way::Rail {
+        if !self.runs_on(n) || self.segs[seg].way == Way::Rail {
             return None;
         }
-        let next = self.ends(n).into_iter().find(|x| x.seg != seg)?;
+        let next = self.road_ends(n).into_iter().find(|x| x.seg != seg)?;
         (!self.raised(seg) && !self.raised(next.seg)).then_some(next)
+    }
+
+    /// The ends of roads (not railways) at node n.
+    fn road_ends(&self, n: usize) -> Vec<End> {
+        self.ends(n).into_iter().filter(|e| self.segs[e.seg].way != Way::Rail).collect()
+    }
+
+    /// Whether a street runs on through node n: two pieces of it joined
+    /// there without a real corner, all on the ground, a railway there
+    /// crossing it at grade if any (a level crossing; Kyle: a narrow
+    /// junction beside one "looks very wonky"). A junction near may reach
+    /// on through it (`reach`).
+    pub fn runs_on(&self, n: usize) -> bool {
+        let e = self.road_ends(n);
+        e.len() == 2
+            && self.segs[e[0].seg].way == self.segs[e[1].seg].way
+            && dot(self.dir_from(e[0]), self.dir_from(e[1])) < -0.9
+            && self.ends(n).iter().all(|x| !self.raised(x.seg))
     }
 
     /// Where a junction's mouth lies, `d` along the street leaving it by
     /// end e: on that piece, no more than 45% along it (the rest is for
     /// the junction at its other end); but where the piece only runs on
-    /// into the next of the same street (it was drawn in two strokes, or
-    /// a crossing street has gone), the junction reaches on into that
-    /// one, so a short piece beside a narrow corner doesn't cut the
+    /// into the next of the same street (it was drawn in two strokes, a
+    /// crossing street has gone, or a railway crosses it there at grade),
+    /// the junction reaches on into that one, so a short piece beside a narrow corner doesn't cut the
     /// corner short, leaving its kerb to double back across the
     /// junction. (The end of the piece it lies on, how far along that,
     /// the pieces passed, and their length.)
@@ -806,10 +825,10 @@ impl Net {
     /// The junction reaching through node n (one only joining two pieces
     /// of a street), if one does: its node and the mouth that does.
     pub fn within(&self, n: usize) -> Option<(usize, Mouth)> {
-        if !self.smooth(n) {
+        if !self.runs_on(n) {
             return None;
         }
-        for start in self.ends(n) {
+        for start in self.road_ends(n) {
             // Back along the street from n to the first node that isn't
             // just a join: a junction that may reach this far.
             let mut e = start;
@@ -997,7 +1016,14 @@ impl Net {
                 // it).
                 let cover = |at_a: bool| -> (f32, f32) {
                     if !road {
-                        return (0.0, if at_a { ya } else { yb });
+                        // A railway crossing a street within a junction
+                        // (see `runs_on`) is level with it, right across
+                        // it (as far out as it reaches, and its sidewalks).
+                        let node = if at_a { g.a } else { g.b };
+                        return match self.within(node) {
+                            Some((m, _)) => (self.junction_here(m, false).mouths.iter().map(|mo| mo.trim).fold(0.0, f32::max) + 0.3, self.node_y(map, m)),
+                            None => (0.0, if at_a { ya } else { yb }),
+                        };
                     }
                     let (tr, node) = self.cover(s, at_a);
                     (tr.max(0.0), self.node_y(map, node))
@@ -1231,6 +1257,59 @@ mod tests {
         let j = n.junction(x, false);
         assert_eq!(j.mouths.len(), 4);
         assert!(j.mouths.iter().all(|m| m.trim > 0.4 && m.trim < 1.0), "{:?}", j.mouths.iter().map(|m| m.trim).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_narrow_corner_reaches_through_a_level_crossing_beside_it() {
+        // Kyle: a narrow junction with a level crossing just beside it
+        // "should be possible but it looks very wonky": the corner couldn't
+        // reach past the crossing, so its kerb doubled back over the
+        // junction. A railway crossing both streets 1.6-1.8 from the node.
+        let a = 29f32.to_radians();
+        let dir = [a.cos(), a.sin()];
+        let j = [20.0, 20.0];
+        let c = add(j, mul(dir, 1.55));
+        let across = [-dir[1], dir[0]];
+        let mut n = Net::default();
+        n.add_way(straight([10.0, 20.0], [30.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+        n.add_way(straight(j, add(j, mul(dir, 8.0))), Way::Street, (0.0, 0.0), 1885);
+        n.add_way(straight(add(c, mul(across, 6.0)), add(c, mul(across, -6.0))), Way::Rail, (0.0, 0.0), 1885);
+        let x = n.nearest_node(j, 0.01, |_| true).unwrap();
+        let crossings: Vec<usize> = (0..n.nodes.len()).filter(|&k| n.ends(k).len() == 4).collect();
+        assert_eq!(crossings.len(), 2, "the railway crosses both streets");
+        let jn = n.junction(x, false);
+        assert_eq!(jn.mouths.len(), 3);
+        assert_eq!(jn.mouths.iter().filter(|m| m.pieces == 1).count(), 2, "{jn:?}");
+        for &k in &crossings {
+            assert!(n.junction(k, false).mouths.is_empty());
+            assert_eq!(n.within(k).map(|w| w.0), Some(x));
+            // The crossing is still one for the trains.
+            assert_eq!(n.junction(k, true).mouths.len(), 2);
+        }
+        // Each street, as drawn outside the junction, keeps off the
+        // other's roadway.
+        let (_, spans) = n.spans();
+        let road = |s: usize| n.segs[s].way != Way::Rail;
+        let main = |s: usize| (n.nodes[n.segs[s].a].p[1] - 20.0).abs() < 1e-3 && (n.nodes[n.segs[s].b].p[1] - 20.0).abs() < 1e-3;
+        let line = |s: usize| -> Vec<P> { (0..=40).map(|k| eval(&n.bez(s), k as f32 / 40.0)).collect() };
+        for s in (0..n.segs.len()).filter(|&s| road(s)) {
+            let (t0, t1) = spans[s];
+            if t1 - t0 < 1e-4 {
+                continue;
+            }
+            let b = n.bez(s);
+            for k in 0..=20 {
+                let t = t0 + (t1 - t0) * k as f32 / 20.0;
+                let (p, d) = (eval(&b, t), tangent(&b, t));
+                for side in [left(d), right(d)] {
+                    let e = add(p, mul(side, 0.5));
+                    for o in (0..n.segs.len()).filter(|&o| road(o) && main(o) != main(s)) {
+                        let near = line(o).windows(2).map(|w| dist(e, closest_on(w[0], w[1], e).0)).fold(f32::MAX, f32::min);
+                        assert!(near > 0.49, "seg {s} at t {t:.2} lies {near:.2} from seg {o}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

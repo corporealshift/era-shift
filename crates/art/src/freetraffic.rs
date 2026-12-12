@@ -906,6 +906,11 @@ impl FreeTraffic {
                 }
             }
         }
+        // A level crossing inside a junction (one reaching on through it,
+        // `Net::within`): none into the junction while a train is on the
+        // crossing or near.
+        let inside: Vec<usize> = trains.iter().filter_map(|&x| g.net.within(x).map(|w| w.0)).collect();
+        trains.extend(inside);
         // Those at a junction's mouth, the longest waiting first.
         let mut mouth: Vec<(usize, usize)> = (0..n)
             .filter_map(|k| {
@@ -2113,6 +2118,41 @@ mod tests {
             }
         }
         panic!("into the shed ({went_in}), its doors shut ({shut}), out at {out_at:?}");
+    }
+
+    #[test]
+    fn cars_wait_at_a_junction_for_a_train_on_a_crossing_inside_it() {
+        // A narrow junction reaches on over a level crossing beside it
+        // (`Net::runs_on`): a car at any of its mouths waits while a train
+        // is on the crossing or near it, not only one on the street the
+        // railway crosses.
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        let (ox, oz) = (era_world::OX, era_world::OY);
+        let p = |x: f32, z: f32| [x + ox, z + oz];
+        let a = 29f32.to_radians();
+        let dir = [a.cos(), a.sin()];
+        let c = [20.0 + 1.55 * dir[0], 20.0 + 1.55 * dir[1]];
+        assert!(g.build_way(&straight(p(10.0, 20.0), p(20.0, 20.0)), Way::Street, false).problem.is_none());
+        assert!(g.build_way(&straight(p(20.0, 20.0), p(30.0, 20.0)), Way::Street, false).problem.is_none());
+        assert!(g.build_way(&straight(p(20.0, 20.0), p(20.0 + 8.0 * dir[0], 20.0 + 8.0 * dir[1])), Way::Street, false).problem.is_none());
+        assert!(g.build_way(&straight(p(c[0] - 6.0 * dir[1], c[1] + 6.0 * dir[0]), p(c[0] + 6.0 * dir[1], c[1] - 6.0 * dir[0])), Way::Rail, false).problem.is_none());
+        let j = g.net.nearest_node(p(20.0, 20.0), 0.01, |_| true).unwrap();
+        let xing = (0..g.net.nodes.len()).find(|&k| g.net.ends(k).len() == 4 && g.net.within(k).map(|w| w.0) == Some(j)).expect("a crossing within the junction");
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        // A car at the junction's west mouth.
+        let west = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Street && g.net.segs[s].b == j && g.net.nodes[g.net.segs[s].a].p[0] < ox + 15.0).unwrap();
+        t.vehicles.push(Vehicle::new(Kind::Car(0), west, true, 0, t.tracks[west].len(), 0.0));
+        assert!(!t.give_way(&g, &[false])[0], "no train: it goes");
+        // A train coming up to the crossing.
+        let rail = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail && g.net.segs[s].b == xing).unwrap();
+        let mut v = Vehicle::new(Kind::Train(0), rail, true, 0, t.tracks[rail].len() - 0.5, 1.0);
+        v.trail = laid_trail(&t.tracks[rail], true, t.tracks[rail].len() - 0.5);
+        t.vehicles.push(v);
+        assert!(t.give_way(&g, &[false, false])[0], "it waits for the train");
     }
 
     #[test]

@@ -35,8 +35,12 @@ pub const DIRT: u8 = 0;
 pub const SETTS: u8 = 1;
 pub const ASPHALT: u8 = 2;
 pub const SURFACE_NAMES: [&str; 3] = ["dirt", "setts and macadam", "asphalt"];
-/// Paving a unit of street to each surface.
-pub const PAVE_COST: [f64; 3] = [0.0, 60.0, 90.0];
+/// Paving a unit of street to each surface: half what a new street costs
+/// for setts, three quarters for asphalt. It was 60 and 90, half as much
+/// again as the street and more (Kyle, in 1891: "it's _incredibly_
+/// expensive to upgrade roads"; "upgrading a few tile stretch of road
+/// costs me like $300").
+pub const PAVE_COST: [f64; 3] = [0.0, 20.0, 30.0];
 /// Upkeep a month per unit of street by surface, at full wages
 /// (`Game::seg_upkeep` scales it by them). Paved streets were 0.7 and
 /// 0.8: a 1932 town spent 40-45% of its income on them (Kyle chose

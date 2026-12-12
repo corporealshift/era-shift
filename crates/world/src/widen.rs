@@ -79,7 +79,14 @@ impl Game {
             }
         }
         let len = ground + bridge + deck;
-        let cost = ((ground * to.cost() + bridge * (to.cost() + BRIDGE_EXTRA) + deck * (to.cost() + DECK_EXTRA) - 0.25 * len * seg.way.cost()) * price_index(year)).max(0.0).round();
+        // The town has the narrower way already: widening pays the
+        // difference between the two. It was the new way's whole price
+        // less a quarter of the old's, nearly twice a new street's (Kyle:
+        // "it's _incredibly_ expensive to upgrade roads"; "widening is
+        // probably a problem too"). A bridge or deck pays its extra for
+        // the width added.
+        let wider = (1.0 - seg.way.half() as f64 / to.half() as f64).max(0.0);
+        let cost = ((len * (to.cost() - seg.way.cost()) + wider * (bridge * BRIDGE_EXTRA + deck * DECK_EXTRA)) * price_index(year)).max(0.0).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }
@@ -147,6 +154,10 @@ mod tests {
         let plan = g.plan_widen(mid).unwrap();
         assert_eq!((plan.from, plan.to), (Way::Street, Way::Avenue));
         assert!(plan.cost > 0.0 && plan.upkeep > 0.0);
+        // On the ground it costs the difference between the two ways.
+        let s = g.net.nearest_on(mid, 0.5, |_| true).unwrap().0;
+        let want = length(&g.net.bez(s)) as f64 * (Way::Avenue.cost() - Way::Street.cost()) * crate::net::price_index(1901);
+        assert!((plan.cost - want).abs() <= 1.0, "{} {want}", plan.cost);
         let before = g.plots.iter().filter(|p| p.building.is_some()).count() as u32;
         let money = g.money;
         let (to, cost) = g.widen(mid).unwrap();

@@ -70,12 +70,20 @@ const PAINTS: [[Rgba; 4]; 4] = [
     [body(0.72, 0.73, 0.75), body(0.13, 0.19, 0.33), body(0.62, 0.09, 0.09), body(0.90, 0.90, 0.88)],
 ];
 
-const CHROME: Rgba = with([0.80, 0.80, 0.78, 1.0], mat::METAL);
+const CHROME: Rgba = with([0.84, 0.84, 0.82, 1.0], mat::METAL);
+const BRASS: Rgba = with([0.82, 0.66, 0.28, 1.0], mat::METAL);
+const SILVER: Rgba = with([0.74, 0.75, 0.77, 1.0], mat::METAL);
 const DARK: Rgba = [0.08, 0.08, 0.09, 1.0];
-const RUBBER: Rgba = [0.14, 0.14, 0.15, 1.0];
+const TIRE: Rgba = [0.11, 0.11, 0.12, 1.0];
+const RUBBER: Rgba = [0.15, 0.15, 0.16, 1.0];
+const TRIM_DARK: Rgba = with([0.14, 0.14, 0.15, 1.0], mat::PAINT);
 const CREAM: Rgba = with([0.94, 0.92, 0.86, 1.0], mat::PAINT);
 const WHITEWALL: Rgba = [0.92, 0.92, 0.90, 1.0];
-const WOODY: Rgba = with([0.62, 0.42, 0.24, 1.0], mat::PLANKS);
+const WOODY: Rgba = with([0.60, 0.40, 0.22, 1.0], mat::PLANKS);
+const WOOD_TRIM: Rgba = with([0.76, 0.58, 0.34, 1.0], mat::PLANKS);
+const LEATHER: Rgba = with([0.38, 0.22, 0.13, 1.0], mat::STUCCO);
+const BLACK_PAINT: Rgba = with([0.09, 0.09, 0.10, 1.0], mat::PAINT);
+const PLATE_BG: Rgba = with([0.92, 0.90, 0.80, 1.0], mat::PAINT);
 /// Amber turn signals: blink when the car turns (the surface shader).
 const SIGNAL_LAMP: Rgba = with([0.95, 0.55, 0.10, 1.0], mat::SIGNAL);
 
@@ -90,7 +98,6 @@ fn prism_about(m: &mut Mesh, x0: f32, x1: f32, prof: &[(f32, f32)], (cz, cy): (f
         let ((z0, y0), (z1, y1)) = (prof[k], prof[(k + 1) % n]);
         let (dz, dy) = (z1 - z0, y1 - y0);
         let len = (dz * dz + dy * dy).sqrt().max(1e-6);
-        // How far the edge faces up, its normal turned away from the centre.
         let (nz, ny) = (dy / len, -dz / len);
         let away = nz * (0.5 * (z0 + z1) - cz) + ny * (0.5 * (y0 + y1) - cy) >= 0.0;
         let up = if away { ny } else { -ny };
@@ -117,67 +124,564 @@ fn hull(m: &mut Mesh, w: f32, prof: &[(f32, f32)], side: Rgba, top: Rgba) {
     prism(m, -w, w, prof, side, top);
 }
 
-/// A wing arching over a wheel at z (radius r) from x0 to x1: `lo` is how
-/// far above the ground its ends come down, `len` its length.
+/// A smoothly curved wing arching over a wheel at z (radius r) from x0 to x1.
 #[allow(clippy::too_many_arguments)]
 fn wing(m: &mut Mesh, x0: f32, x1: f32, z: f32, r: f32, lo: f32, len: f32, thick: f32, paint: Rgba) {
-    let (h, top) = (2.0 * r + 0.008, 2.0 * r + 0.008 + thick);
-    let (a, b) = (z - len / 2.0, z + len / 2.0);
-    let prof = [
+    let from_v = m.vertex_count();
+    let h = 2.0 * r + 0.008;
+    let top = h + thick;
+    let (a, b) = (z - len * 0.5, z + len * 0.5);
+    let inner = [
         (a, lo),
-        (z - r * 0.85, r + 0.6 * (h - r)),
+        (z - r * 1.05, lo + 0.55 * (h - lo)),
+        (z - r * 0.65, r + 0.86 * (h - r)),
         (z, h),
-        (z + r * 0.85, r + 0.6 * (h - r)),
+        (z + r * 0.65, r + 0.86 * (h - r)),
+        (z + r * 1.05, lo + 0.55 * (h - lo)),
         (b, lo),
-        (b + 0.004, lo + 0.012),
-        (z + r * 0.9, top - 0.002),
-        (z - r * 0.9, top),
-        (a - 0.002, lo + 0.014),
     ];
+    let outer = [
+        (b + 0.003, lo + 0.009),
+        (z + r * 1.12, lo + 0.58 * (top - lo)),
+        (z + r * 0.72, r + 0.88 * (top - r)),
+        (z, top),
+        (z - r * 0.72, r + 0.88 * (top - r)),
+        (z - r * 1.12, lo + 0.58 * (top - lo)),
+        (a - 0.003, lo + 0.009),
+    ];
+    let mut prof = Vec::with_capacity(inner.len() + outer.len());
+    prof.extend_from_slice(&inner);
+    prof.extend_from_slice(&outer);
     prism_about(m, x0, x1, &prof, (z, 0.5 * (h + top)), paint, paint);
+    m.smooth_normals_range(from_v, 0.45);
 }
 
-/// The glasshouse: glass all round from the waist (half-width w0 at
-/// height y0, from z0 at the back to z1 at the front) up to the roof
-/// (half-width w1 at y1, t0 to t1), the roof on top, and painted pillars
-/// at its corners and at each z in `posts`.
-fn glasshouse(m: &mut Mesh, (w0, y0, z0, z1): (f32, f32, f32, f32), (w1, y1, t0, t1): (f32, f32, f32, f32), roof: Rgba, posts: &[f32]) {
-    let inside = v(0.0, 0.5 * (y0 + y1), 0.25 * (z0 + z1 + t0 + t1));
-    m.quad_out(v(-w1, y1, t0), v(w1, y1, t0), v(w1, y1, t1), v(-w1, y1, t1), roof, inside);
-    m.quad_out(v(-w0, y0, z1), v(w0, y0, z1), v(w1, y1, t1), v(-w1, y1, t1), CAR_GLASS, inside);
-    m.quad_out(v(-w0, y0, z0), v(w0, y0, z0), v(w1, y1, t0), v(-w1, y1, t0), CAR_GLASS, inside);
+// ------------------------------------------------ sculpted 3D car builders
+
+/// Cross-section station of a lofted vehicle body along Z (ordered back to front).
+#[derive(Clone, Copy)]
+struct Station {
+    z: f32,
+    y_bot: f32,
+    w_bot: f32,
+    y_mid: f32,
+    w_mid: f32,
+    y_top: f32,
+    w_top: f32,
+    y_crown: f32,
+}
+
+impl Station {
+    fn ring(self) -> [V3; 8] {
+        [
+            v(0.0, self.y_bot, self.z),
+            v(self.w_bot, self.y_bot, self.z),
+            v(self.w_mid, self.y_mid, self.z),
+            v(self.w_top, self.y_top, self.z),
+            v(0.0, self.y_crown, self.z),
+            v(-self.w_top, self.y_top, self.z),
+            v(-self.w_mid, self.y_mid, self.z),
+            v(-self.w_bot, self.y_bot, self.z),
+        ]
+    }
+}
+
+/// Multi-station 3D lofted body shell with tucked rocker panels, curved flanks,
+/// crowned hood/deck, tapered nose & tail, and smooth clearcoat normals.
+fn loft_body(m: &mut Mesh, stations: &[Station], side: Rgba, top: Rgba, smooth_cos: f32) {
+    if stations.len() < 2 {
+        return;
+    }
+    let from_v = m.vertex_count();
+    for pair in stations.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let ra = a.ring();
+        let rb = b.ring();
+        let inside = v(
+            0.0,
+            0.25 * (a.y_bot + a.y_top + b.y_bot + b.y_top),
+            0.5 * (a.z + b.z),
+        );
+        for k in 0..8 {
+            let kn = (k + 1) % 8;
+            let col = match k {
+                0 | 7 => DARK,
+                3 | 4 => top,
+                _ => side,
+            };
+            m.quad_out(ra[k], ra[kn], rb[kn], rb[k], col, inside);
+        }
+    }
+    // Rear cap
+    let a = stations[0];
+    let ra = a.ring();
+    let cy_a = 0.5 * (a.y_bot + a.y_top);
+    let inside_a = v(0.0, cy_a, a.z + 0.05);
+    for k in 0..8 {
+        m.tri_out(v(0.0, cy_a, a.z), ra[k], ra[(k + 1) % 8], side, inside_a);
+    }
+    // Front cap
+    let b = stations[stations.len() - 1];
+    let rb = b.ring();
+    let cy_b = 0.5 * (b.y_bot + b.y_top);
+    let inside_b = v(0.0, cy_b, b.z - 0.05);
+    for k in 0..8 {
+        m.tri_out(v(0.0, cy_b, b.z), rb[k], rb[(k + 1) % 8], side, inside_b);
+    }
+    m.smooth_normals_range(from_v, smooth_cos);
+}
+
+/// Sculpted greenhouse with gently curved windscreen & rear glass, crowned roof,
+/// solid 3D painted A/B/C(/D) pillars, window surround trim, and optional wing mirrors.
+struct Cabin<'a> {
+    z0: f32,
+    z1: f32,
+    t0: f32,
+    t1: f32,
+    w0: f32,
+    w1: f32,
+    y0: f32,
+    y1: f32,
+    crown: f32,
+    curve_f: f32,
+    curve_b: f32,
+    roof_col: Rgba,
+    pillar_col: Rgba,
+    trim_col: Rgba,
+    posts: &'a [f32],
+    pillar_r: f32,
+    mirrors: Option<(f32, f32, Rgba)>,
+}
+
+fn sculpted_cabin(m: &mut Mesh, c: &Cabin<'_>) {
+    let inside = v(0.0, 0.5 * (c.y0 + c.y1), 0.25 * (c.z0 + c.z1 + c.t0 + c.t1));
+    // Slightly inset glass core so the 3D pillars and roof rail frame it cleanly.
+    let gw0 = c.w0 - 0.0022;
+    let gw1 = c.w1 - 0.0018;
+    let gy1 = c.y1 - 0.0015;
+    let from_g = m.vertex_count();
+    // Curved 2-panel windscreen (gently bowed forward at centerline).
+    let wf_m = v(0.0, c.y0, c.z1 + c.curve_f);
+    let tf_m = v(0.0, gy1 + 0.001, c.t1 + c.curve_f * 0.70);
+    m.quad_out(v(-gw0, c.y0, c.z1), wf_m, tf_m, v(-gw1, gy1, c.t1), CAR_GLASS, inside);
+    m.quad_out(wf_m, v(gw0, c.y0, c.z1), v(gw1, gy1, c.t1), tf_m, CAR_GLASS, inside);
+    // Curved 2-panel rear window (gently bowed backward at centerline).
+    let wb_m = v(0.0, c.y0, c.z0 - c.curve_b);
+    let tb_m = v(0.0, gy1 + 0.001, c.t0 - c.curve_b * 0.70);
+    m.quad_out(v(-gw0, c.y0, c.z0), wb_m, tb_m, v(-gw1, gy1, c.t0), CAR_GLASS, inside);
+    m.quad_out(wb_m, v(gw0, c.y0, c.z0), v(gw1, gy1, c.t0), tb_m, CAR_GLASS, inside);
+    // Side glass panels.
     for sx in [-1.0f32, 1.0] {
-        m.quad_out(v(sx * w0, y0, z0), v(sx * w0, y0, z1), v(sx * w1, y1, t1), v(sx * w1, y1, t0), CAR_GLASS, inside);
-        // Pillars: a strip just outside the glass, from the waist up.
-        let strip = |m: &mut Mesh, zb: f32, tb: f32, d: f32| {
-            let o = sx * 0.0012;
-            m.quad_out(v(sx * w0 + o, y0, zb - d), v(sx * w0 + o, y0, zb + d), v(sx * w1 + o, y1, tb + d), v(sx * w1 + o, y1, tb - d), roof, inside);
-        };
-        strip(m, z1 - 0.004, t1 - 0.004, 0.005);
-        strip(m, z0 + 0.005, t0 + 0.005, 0.007);
-        for &zb in posts {
-            let f = (zb - z0) / (z1 - z0);
-            strip(m, zb, t0 + (t1 - t0) * f, 0.005);
+        m.quad_out(
+            v(sx * gw0, c.y0, c.z0),
+            v(sx * gw0, c.y0, c.z1),
+            v(sx * gw1, gy1, c.t1),
+            v(sx * gw1, gy1, c.t0),
+            CAR_GLASS,
+            inside,
+        );
+    }
+    m.smooth_normals_range(from_g, 0.55);
+
+    // Sculpted crowned roof cap using a 3-station mini-loft with flat header edges
+    // (no V-notch over the windscreen) and smooth dome crown.
+    let roof_mid_z = 0.5 * (c.t0 + c.t1);
+    let rw_edge = c.w1 + 0.0018;
+    let roof_h = c.y1 + 0.0028;
+    let roof_stations = [
+        Station {
+            z: c.t0 - c.curve_b * 0.72,
+            y_bot: c.y1 - 0.0005,
+            w_bot: rw_edge * 0.94,
+            y_mid: c.y1 + 0.001,
+            w_mid: rw_edge * 0.95,
+            y_top: roof_h,
+            w_top: rw_edge * 0.86,
+            y_crown: roof_h + c.crown * 0.45,
+        },
+        Station {
+            z: roof_mid_z,
+            y_bot: c.y1 - 0.0005,
+            w_bot: rw_edge,
+            y_mid: c.y1 + 0.0012,
+            w_mid: rw_edge + 0.0005,
+            y_top: roof_h + 0.0018,
+            w_top: rw_edge * 0.90,
+            y_crown: roof_h + c.crown,
+        },
+        Station {
+            z: c.t1 + c.curve_f * 0.72,
+            y_bot: c.y1 - 0.0005,
+            w_bot: rw_edge * 0.94,
+            y_mid: c.y1 + 0.001,
+            w_mid: rw_edge * 0.95,
+            y_top: roof_h,
+            w_top: rw_edge * 0.86,
+            y_crown: roof_h + c.crown * 0.45,
+        },
+    ];
+    loft_body(m, &roof_stations, c.roof_col, c.roof_col, 0.42);
+    // Crisp front & rear windshield header bars sealing the glass-to-roof seam.
+    let hf_m = v(0.0, c.y1 + 0.0005, c.t1 + c.curve_f * 0.72);
+    m.beam(v(-c.w1, c.y1, c.t1), hf_m, c.pillar_r * 0.85, c.roof_col);
+    m.beam(hf_m, v(c.w1, c.y1, c.t1), c.pillar_r * 0.85, c.roof_col);
+    let hb_m = v(0.0, c.y1 + 0.0005, c.t0 - c.curve_b * 0.72);
+    m.beam(v(-c.w1, c.y1, c.t0), hb_m, c.pillar_r * 0.85, c.roof_col);
+    m.beam(hb_m, v(c.w1, c.y1, c.t0), c.pillar_r * 0.85, c.roof_col);
+
+    // Solid 3D A-pillars, C-pillars, intermediate B/C posts, and side window trim.
+    let r = c.pillar_r;
+    for sx in [-1.0f32, 1.0] {
+        let bx = sx * (c.w0 - 0.0005);
+        let tx = sx * (c.w1 - 0.0002);
+        // A-pillar (front corner)
+        m.beam(v(bx, c.y0 - 0.001, c.z1 - 0.002), v(tx, c.y1, c.t1 - 0.001), r, c.pillar_col);
+        // Rear pillar (slightly thicker C/D-pillar)
+        m.beam(v(bx, c.y0 - 0.001, c.z0 + 0.003), v(tx, c.y1, c.t0 + 0.003), r * 1.35, c.pillar_col);
+        // Intermediate posts (B-pillar, C-pillar on wagons/SUVs)
+        for &zb in c.posts {
+            let f = ((zb - c.z0) / (c.z1 - c.z0)).clamp(0.0, 1.0);
+            let zt = c.t0 + (c.t1 - c.t0) * f;
+            m.beam(v(bx, c.y0, zb), v(tx, c.y1, zt), r * 0.92, c.pillar_col);
+        }
+        // Lower window sill trim and upper drip rail trim.
+        m.beam(v(bx, c.y0 + 0.001, c.z0 + 0.002), v(bx, c.y0 + 0.001, c.z1 - 0.002), 0.0016, c.trim_col);
+        m.beam(v(sx * rw_edge, c.y1 - 0.0005, c.t0), v(sx * rw_edge, c.y1 - 0.0005, c.t1), 0.0015, c.trim_col);
+    }
+
+    // Side wing mirrors.
+    if let Some((mz, my, mcol)) = c.mirrors {
+        for sx in [-1.0f32, 1.0] {
+            let base_x = sx * (c.w0 - 0.001);
+            let tip_x = sx * (c.w0 + 0.010);
+            m.beam(v(base_x, my, mz), v(tip_x, my + 0.004, mz - 0.001), 0.0015, mcol);
+            m.block(
+                v(tip_x.min(tip_x + sx * 0.006), my + 0.001, mz - 0.004),
+                v(tip_x.max(tip_x + sx * 0.006), my + 0.0085, mz + 0.003),
+                mcol,
+            );
         }
     }
 }
 
-/// Four wheels at ±x, at z = back and front, radius r: rubber with a hub
-/// cap (a white band round it for whitewalls).
-fn four_wheels(m: &mut Mesh, x: f32, back: f32, front: f32, r: f32, hub: Rgba, whitewall: bool) {
+/// Recessed dark wheel well + sculpted 3D arched fender flare over a wheel.
+fn wheel_arch(m: &mut Mesh, body_w: f32, z: f32, r: f32, flare_col: Rgba, flare_out: f32, sill_y: f32) {
+    let arch_r = r + 0.0042;
+    let outer_r = arch_r + 0.0052;
+    let segs = 9usize;
+    let from_v = m.vertex_count();
+    for sx in [-1.0f32, 1.0] {
+        // Dark recessed wheel well backing plate.
+        let wx = sx * (body_w + 0.0006);
+        let center = v(wx, r, z);
+        let inside = v(0.0, r, z);
+        for k in 0..segs {
+            let a0 = -0.15 + (k as f32 / segs as f32) * (std::f32::consts::PI + 0.30);
+            let a1 = -0.15 + ((k + 1) as f32 / segs as f32) * (std::f32::consts::PI + 0.30);
+            let p0 = v(wx, (r + arch_r * a0.sin()).max(sill_y), z + arch_r * a0.cos());
+            let p1 = v(wx, (r + arch_r * a1.sin()).max(sill_y), z + arch_r * a1.cos());
+            m.tri_out(center, p0, p1, DARK, inside);
+        }
+        // 3D sculpted wheel-arch lip/flare protruding outward over the wheel.
+        let x_in = sx * (body_w - 0.001);
+        let x_out = sx * (body_w + flare_out);
+        for k in 0..segs {
+            let a0 = -0.10 + (k as f32 / segs as f32) * (std::f32::consts::PI + 0.20);
+            let a1 = -0.10 + ((k + 1) as f32 / segs as f32) * (std::f32::consts::PI + 0.20);
+            let (y0_i, z0_i) = ((r + arch_r * a0.sin()).max(sill_y), z + arch_r * a0.cos());
+            let (y1_i, z1_i) = ((r + arch_r * a1.sin()).max(sill_y), z + arch_r * a1.cos());
+            let (y0_o, z0_o) = ((r + outer_r * a0.sin()).max(sill_y), z + outer_r * a0.cos());
+            let (y1_o, z1_o) = ((r + outer_r * a1.sin()).max(sill_y), z + outer_r * a1.cos());
+            let mid_inside = v(0.0, r, z);
+            // Outer face of the arch flare
+            m.quad_out(
+                v(x_out, y0_i, z0_i),
+                v(x_out, y1_i, z1_i),
+                v(x_out, y1_o, z1_o),
+                v(x_out, y0_o, z0_o),
+                flare_col,
+                mid_inside,
+            );
+            // Top bevel returning cleanly into the body flank
+            m.quad_out(
+                v(x_out, y0_o, z0_o),
+                v(x_out, y1_o, z1_o),
+                v(x_in, y1_o, z1_o),
+                v(x_in, y0_o, z0_o),
+                flare_col,
+                mid_inside,
+            );
+            // Underside lip shading the wheel well
+            m.quad_out(
+                v(x_in, y0_i, z0_i),
+                v(x_in, y1_i, z1_i),
+                v(x_out, y1_i, z1_i),
+                v(x_out, y0_i, z0_i),
+                DARK,
+                v(sx * (body_w + 0.02), r + outer_r + 0.02, z),
+            );
+        }
+    }
+    m.smooth_normals_range(from_v, 0.5);
+}
+
+#[derive(Clone, Copy)]
+enum WheelStyle {
+    BrassSpoke,
+    BrassDisc,
+    ThirtiesDogDish,
+    FiftiesWhitewall,
+    BoxyRally,
+    ModernAlloy,
+}
+
+/// Multi-part detailed wheel with 16-segment rounded tyre profile and era-authentic rim.
+fn car_wheel(m: &mut Mesh, x: f32, z: f32, r: f32, w: f32, style: WheelStyle, accent: Rgba) {
+    let s = x.signum();
+    let hw = w * 0.5;
+    let from_t = m.vertex_count();
+    match style {
+        WheelStyle::BrassSpoke => {
+            // Clincher black rubber tyre + wooden felloe + 10 artillery spokes + brass hub.
+            let wood = with(rgb(0.56, 0.40, 0.24), mat::PLANKS);
+            let n = 16usize;
+            let at = |a: f32, rr: f32| v(x, r + rr * a.sin(), z + rr * a.cos());
+            // Outer rubber tyre ring
+            for k in 0..n {
+                let a0 = k as f32 / n as f32 * std::f32::consts::TAU;
+                let a1 = (k + 1) as f32 / n as f32 * std::f32::consts::TAU;
+                m.beam(at(a0, r * 0.90), at(a1, r * 0.90), r * 0.115, TIRE);
+                m.beam(at(a0, r * 0.78), at(a1, r * 0.78), r * 0.055, wood);
+            }
+            for k in 0..10 {
+                let a = k as f32 / 10.0 * std::f32::consts::TAU + 0.15;
+                m.beam(at(a, r * 0.18), at(a, r * 0.75), r * 0.036, wood);
+            }
+            m.cylinder_x(x - hw * 0.85, x + hw * 0.85, r, z, r * 0.22, 10, DARK, BRASS);
+            let cap_x = x + s * (hw * 0.85);
+            m.cylinder_x(cap_x.min(cap_x + s * 0.004), cap_x.max(cap_x + s * 0.004), r, z, r * 0.14, 10, BRASS, BRASS);
+            m.smooth_normals_range(from_t, 0.5);
+            return;
+        }
+        _ => {
+            // Main rubber tread + beveled sidewall shoulders.
+            m.cylinder_x(x - hw * 0.82, x + hw * 0.82, r, z, r, 16, TIRE, TIRE);
+            m.cylinder_x(x - hw, x + hw, r, z, r * 0.91, 16, TIRE, DARK);
+            m.smooth_normals_range(from_t, 0.45);
+        }
+    }
+    let face = x + s * hw;
+    let slice = |m: &mut Mesh, d0: f32, d1: f32, rad: f32, segs: usize, col: Rgba| {
+        let a = face + s * d0;
+        let b = face + s * d1;
+        m.cylinder_x(a.min(b), a.max(b), r, z, rad, segs, col, col);
+    };
+    match style {
+        WheelStyle::BrassSpoke => {}
+        WheelStyle::BrassDisc => {
+            slice(m, 0.0, 0.0018, r * 0.68, 14, accent);
+            slice(m, 0.0016, 0.0036, r * 0.28, 12, BRASS);
+        }
+        WheelStyle::ThirtiesDogDish => {
+            slice(m, 0.0, 0.0015, r * 0.68, 14, CHROME);
+            slice(m, 0.0012, 0.0024, r * 0.60, 14, accent);
+            slice(m, 0.0022, 0.0042, r * 0.36, 12, CHROME);
+        }
+        WheelStyle::FiftiesWhitewall => {
+            slice(m, 0.0, 0.0012, r * 0.80, 16, WHITEWALL);
+            slice(m, 0.0010, 0.0028, r * 0.58, 14, CHROME);
+            slice(m, 0.0026, 0.0044, r * 0.24, 12, darken(CHROME, 0.92));
+        }
+        WheelStyle::BoxyRally => {
+            slice(m, 0.0, 0.0014, r * 0.68, 16, SILVER);
+            slice(m, 0.0012, 0.0022, r * 0.58, 14, DARK);
+            slice(m, 0.0020, 0.0032, r * 0.46, 12, SILVER);
+            slice(m, 0.0030, 0.0040, r * 0.20, 10, DARK);
+        }
+        WheelStyle::ModernAlloy => {
+            // Recessed dark rotor backing + outer alloy barrel + 5 crisp radial spokes.
+            slice(m, 0.0, 0.0014, r * 0.68, 16, SILVER);
+            slice(m, 0.0012, 0.0020, r * 0.59, 14, DARK);
+            let sx_spoke = face + s * 0.0023;
+            for k in 0..5 {
+                let a = k as f32 / 5.0 * std::f32::consts::TAU + 0.3;
+                let p0 = v(sx_spoke, r + r * 0.14 * a.sin(), z + r * 0.14 * a.cos());
+                let p1 = v(sx_spoke, r + r * 0.60 * a.sin(), z + r * 0.60 * a.cos());
+                m.beam(p0, p1, r * 0.075, SILVER);
+            }
+            slice(m, 0.0020, 0.0036, r * 0.21, 10, SILVER);
+        }
+    }
+}
+
+fn car_wheels(m: &mut Mesh, x: f32, back: f32, front: f32, r: f32, w: f32, style: WheelStyle, accent: Rgba) {
     for z in [back, front] {
         for sx in [-x, x] {
-            tyre(m, sx, z, r, 0.018, hub);
-            if whitewall {
-                let o = sx.signum() * 0.0095;
-                m.cylinder_x(sx + o - 0.001, sx + o + 0.001, r, z, r * 0.75, 10, WHITEWALL, WHITEWALL);
-                m.cylinder_x(sx + o * 1.12 - 0.001, sx + o * 1.12 + 0.001, r, z, r * 0.45, 8, hub, hub);
-            }
+            car_wheel(m, sx, z, r, w, style, accent);
         }
     }
 }
 
-/// Headlamps at ±x, a square or round-ish lamp facing +Z at z.
+/// Tucked-in dark chassis underpan, axles, and chrome tailpipe (no oversized shadow slab).
+fn chassis_underpan(m: &mut Mesh, w: f32, y: f32, back: f32, front: f32, z_back_ax: f32, z_front_ax: f32, wheel_r: f32, exhaust_x: f32) {
+    m.block(v(-w * 0.68, y, back + 0.018), v(w * 0.68, y + 0.010, front - 0.018), DARK);
+    for z in [z_back_ax, z_front_ax] {
+        m.cylinder_x(-w * 0.92, w * 0.92, wheel_r, z, 0.0045, 6, DARK, DARK);
+    }
+    // Neat chrome exhaust tip tucked under the rear bumper.
+    m.cylinder_z(exhaust_x, y + 0.002, back - 0.008, back + 0.025, 0.0032, 8, CHROME, DARK);
+}
+
+/// Forward-facing cylindrical drum or teardrop bullet headlamps on stalks/crossbar.
+fn bullet_headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, r: f32, len: f32, housing: Rgba, crossbar: bool) {
+    if crossbar {
+        m.cylinder_x(-x, x, y - r * 0.7, z - len * 0.35, 0.0022, 6, housing, housing);
+    }
+    for sx in [-x, x] {
+        m.cylinder_z(sx, y, z - len, z, r, 12, housing, housing);
+        // Slightly larger front bezel ring + glowing glass lens.
+        m.cylinder_z(sx, y, z - 0.002, z + 0.0015, r * 1.08, 12, housing, housing);
+        m.cylinder_z(sx, y, z + 0.0005, z + 0.0028, r * 0.84, 12, LAMP_GLOW, LAMP_GLOW);
+        // Stalk down to crossbar/fender.
+        m.beam(v(sx, y - r, z - len * 0.35), v(sx, y - r - 0.010, z - len * 0.35), 0.0018, housing);
+    }
+}
+
+/// Hooded fifties chrome headlamp pods.
+fn hooded_headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, r: f32) {
+    for sx in [-x, x] {
+        m.cylinder_z(sx, y, z - 0.012, z + 0.004, r * 1.18, 12, CHROME, CHROME);
+        m.cylinder_z(sx, y, z + 0.001, z + 0.0055, r * 0.86, 12, LAMP_GLOW, LAMP_GLOW);
+    }
+}
+
+/// 1970s/80s recessed dark headlight buckets with twin rectangular lamps.
+fn quad_headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, w: f32, h: f32) {
+    for sx in [-1.0f32, 1.0] {
+        let cx = sx * x;
+        m.block(v(cx - w * 0.56, y - 0.002, z - 0.003), v(cx + w * 0.56, y + h + 0.002, z + 0.002), DARK);
+        let gap = 0.0015;
+        let hw = (w - gap) * 0.5;
+        m.block(v(cx - w * 0.5, y, z), v(cx - gap * 0.5, y + h, z + 0.0035), LAMP_GLOW);
+        m.block(v(cx + gap * 0.5, y, z), v(cx + hw + gap * 0.5, y + h, z + 0.0035), LAMP_GLOW);
+    }
+}
+
+/// Modern swept wrap-around 3D projector headlamp housings sitting cleanly proud
+/// of the tapered aero front corners.
+fn aero_headlamps(m: &mut Mesh, x_in: f32, x_out: f32, y: f32, h: f32, z_in: f32, z_out: f32) {
+    for sx in [-1.0f32, 1.0] {
+        let inside = v(0.0, y + h * 0.5, z_out - 0.04);
+        // Proud wrap-around dark projector bezel clearing the curved nose corner
+        let ai = sx * x_in;
+        let bi = sx * (x_out + 0.001);
+        let zi = z_in + 0.0045;
+        let zo = z_in - 0.0025;
+        let z_wrap = z_out - 0.009;
+        // Front-angled bezel face + side wrap return
+        m.quad_out(v(ai, y - 0.001, zi), v(bi, y, zo), v(bi, y + h, zo - 0.002), v(ai, y + h - 0.001, zi - 0.002), DARK, inside);
+        m.quad_out(v(bi, y, zo), v(sx * (x_out + 0.004), y + 0.002, z_wrap), v(sx * (x_out + 0.003), y + h + 0.001, z_wrap - 0.002), v(bi, y + h, zo - 0.002), DARK, inside);
+        // Bright glowing projector / DRL strip proud of the bezel
+        let al = sx * (x_in + 0.002);
+        let bl = sx * (x_out + 0.0022);
+        m.quad_out(v(al, y + 0.0012, zi + 0.0014), v(bl, y + 0.002, zo + 0.0014), v(bl, y + h - 0.0018, zo - 0.0005), v(al, y + h - 0.0022, zi - 0.0005), LAMP_GLOW, inside);
+        m.quad_out(v(bl, y + 0.002, zo + 0.0014), v(sx * (x_out + 0.0048), y + 0.003, z_wrap + 0.002), v(sx * (x_out + 0.0038), y + h - 0.001, z_wrap), v(bl, y + h - 0.0018, zo - 0.0005), LAMP_GLOW, inside);
+    }
+}
+
+/// Recessed grille with surround frame and vertical or horizontal slats.
+#[allow(clippy::too_many_arguments)]
+fn grille_slats(m: &mut Mesh, hw: f32, y0: f32, y1: f32, z: f32, frame: Rgba, slat_col: Rgba, vertical: bool, count: usize) {
+    // Outer frame bezel + dark radiator core
+    m.block(v(-hw - 0.003, y0 - 0.0025, z - 0.004), v(hw + 0.003, y1 + 0.0025, z + 0.002), frame);
+    m.block(v(-hw, y0, z - 0.001), v(hw, y1, z + 0.003), DARK);
+    if vertical {
+        for k in 0..count {
+            let f = (k as f32 + 0.5) / count as f32;
+            let x = -hw + f * 2.0 * hw;
+            m.block(v(x - 0.0009, y0 + 0.001, z + 0.0015), v(x + 0.0009, y1 - 0.001, z + 0.0038), slat_col);
+        }
+    } else {
+        for k in 0..count {
+            let f = (k as f32 + 0.5) / count as f32;
+            let y = y0 + f * (y1 - y0);
+            m.block(v(-hw + 0.001, y - 0.0009, z + 0.0015), v(hw - 0.001, y + 0.0009, z + 0.0038), slat_col);
+        }
+    }
+}
+
+/// Curved wrap-around bumper with optional chrome overriders (bumper guards).
+#[allow(clippy::too_many_arguments)]
+fn sculpted_bumper(m: &mut Mesh, w: f32, z: f32, y: f32, h: f32, wrap: f32, col: Rgba, overriders: bool, is_front: bool) {
+    let dir = if is_front { 1.0f32 } else { -1.0 };
+    let z_face = z + dir * 0.005;
+    let z_mid = z + dir * 0.001;
+    let z_wrap = z - dir * wrap;
+    // Main front/rear bar
+    m.block(v(-w * 0.86, y, z.min(z_face)), v(w * 0.86, y + h, z.max(z_face)), col);
+    // Tapered wrap-around corner blades
+    for sx in [-1.0f32, 1.0] {
+        let inside = v(0.0, y + h * 0.5, z_wrap);
+        let p_in = v(sx * w * 0.84, y, z_face);
+        let p_out = v(sx * (w + 0.002), y, z_mid);
+        let p_side = v(sx * (w + 0.002), y, z_wrap);
+        let p_in_t = v(sx * w * 0.84, y + h, z_face);
+        let p_out_t = v(sx * (w + 0.002), y + h, z_mid);
+        let p_side_t = v(sx * (w + 0.002), y + h, z_wrap);
+        m.quad_out(p_in, p_out, p_out_t, p_in_t, col, inside);
+        m.quad_out(p_out, p_side, p_side_t, p_out_t, col, inside);
+        m.quad_out(p_in_t, p_out_t, p_side_t, v(sx * w * 0.75, y + h, z_wrap), col, v(0.0, y - 0.02, z));
+        if overriders {
+            let ox = sx * (w * 0.44);
+            m.block(
+                v(ox - 0.003, y - 0.002, (z_face - dir * 0.002).min(z_face + dir * 0.004)),
+                v(ox + 0.003, y + h + 0.006, (z_face - dir * 0.002).max(z_face + dir * 0.004)),
+                col,
+            );
+        }
+    }
+}
+
+/// Rear-mounted spare tyre facing straight backward along Z (never edge-on!).
+fn rear_spare_z(m: &mut Mesh, cx: f32, cy: f32, z_back: f32, r: f32, cover_col: Rgba, hub_col: Rgba) {
+    let from_v = m.vertex_count();
+    m.cylinder_z(cx, cy, z_back - 0.015, z_back + 0.002, r, 14, TIRE, cover_col);
+    m.cylinder_z(cx, cy, z_back - 0.017, z_back - 0.014, r * 0.46, 12, hub_col, hub_col);
+    m.smooth_normals_range(from_v, 0.5);
+}
+
+/// Small framed license plate centered on front or rear fascia.
+fn license_plate(m: &mut Mesh, cy: f32, z: f32, front: bool) {
+    let dir = if front { 1.0f32 } else { -1.0 };
+    let z0 = z.min(z + dir * 0.0025);
+    let z1 = z.max(z + dir * 0.0025);
+    m.block(v(-0.011, cy - 0.004, z0), v(0.011, cy + 0.004, z1), PLATE_BG);
+}
+
+/// Steering column and rimmed wheel for open cars.
+fn steering_wheel(m: &mut Mesh, x: f32, y: f32, z: f32) {
+    m.beam(v(x, y - 0.020, z + 0.020), v(x, y + 0.002, z), 0.0018, DARK);
+    let n = 10usize;
+    let r = 0.009;
+    let pt = |k: usize| {
+        let a = k as f32 / n as f32 * std::f32::consts::TAU;
+        v(x + r * a.cos(), y + 0.002 + r * 0.72 * a.sin(), z + r * 0.55 * a.sin())
+    };
+    for k in 0..n {
+        m.beam(pt(k), pt((k + 1) % n), 0.0014, DARK);
+    }
+}
+
+/// Sculpted bench seat cushion + slightly reclined backrest.
+fn tufted_seat(m: &mut Mesh, hw: f32, y: f32, z: f32, col: Rgba) {
+    m.cuboid(v(-hw, y, z - 0.012), v(hw, y + 0.014, z + 0.012), col, col);
+    let from_v = m.vertex_count();
+    let prof = [(z - 0.015, y + 0.006), (z - 0.005, y + 0.006), (z - 0.008, y + 0.032), (z - 0.018, y + 0.034), (z - 0.021, y + 0.022)];
+    prism(m, -hw, hw, &prof, col, col);
+    m.smooth_normals_range(from_v, 0.5);
+}
+
+/// Headlamps at ±x, a square or round-ish lamp facing +Z at z (used by trucks & buses).
 fn headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, w: f32, h: f32) {
     for sx in [-x, x] {
         m.block(v(sx - w / 2.0, y, z - 0.004), v(sx + w / 2.0, y + h, z + 0.002), LAMP_GLOW);
@@ -188,33 +692,36 @@ fn headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, w: f32, h: f32) {
 /// back (z0), x out from the middle, at heights yf and yb.
 fn signals(m: &mut Mesh, x: f32, z0: f32, yb: f32, z1: f32, yf: f32) {
     for sx in [-x, x] {
-        m.block(v(sx - 0.006, yf, z1 - 0.003), v(sx + 0.006, yf + 0.008, z1 + 0.002), SIGNAL_LAMP);
-        m.block(v(sx - 0.005, yb, z0 - 0.002), v(sx + 0.005, yb + 0.008, z0 + 0.003), SIGNAL_LAMP);
+        m.block(v(sx - 0.0055, yf, z1 - 0.003), v(sx + 0.0055, yf + 0.007, z1 + 0.0025), SIGNAL_LAMP);
+        m.block(v(sx - 0.005, yb, z0 - 0.0025), v(sx + 0.005, yb + 0.007, z0 + 0.003), SIGNAL_LAMP);
     }
 }
 
-/// Bumpers across the front and back.
+/// Bumpers across the front and back (used by trucks & buses).
 fn bumpers(m: &mut Mesh, w: f32, back: f32, front: f32, y: f32, h: f32, col: Rgba) {
     m.block(v(-w, y, front - 0.004), v(w, y + h, front + 0.006), col);
     m.block(v(-w, y, back - 0.006), v(w, y + h, back + 0.004), col);
 }
 
-/// An open load bed behind a cab: floor, sides and tailgate, from z0 to z1.
-fn load_bed(m: &mut Mesh, w: f32, y0: f32, y1: f32, z0: f32, z1: f32, paint: Rgba) {
-    m.block(v(-w, y0, z0), v(w, y0 + 0.008, z1), DARK);
+/// An open load bed behind a cab: floor, sides, top rails and tailgate, from z0 to z1.
+fn load_bed(m: &mut Mesh, w: f32, y0: f32, y1: f32, z0: f32, z1: f32, paint: Rgba, floor: Rgba) {
+    m.block(v(-w + 0.003, y0, z0 + 0.003), v(w - 0.003, y0 + 0.009, z1 - 0.003), floor);
     for sx in [-1.0f32, 1.0] {
-        let (a, b) = if sx < 0.0 { (-w, -w + 0.006) } else { (w - 0.006, w) };
+        let (a, b) = if sx < 0.0 { (-w, -w + 0.0065) } else { (w - 0.0065, w) };
         m.block(v(a, y0, z0), v(b, y1, z1), paint);
+        m.block(v(a - 0.0005, y1, z0), v(b + 0.0005, y1 + 0.0025, z1), TRIM_DARK);
     }
-    m.block(v(-w, y0, z0), v(w, y1, z0 + 0.006), paint);
-    m.block(v(-w, y0, z1 - 0.006), v(w, y1, z1), paint);
+    m.block(v(-w, y0, z0), v(w, y1, z0 + 0.0065), paint);
+    m.block(v(-w, y0, z1 - 0.0065), v(w, y1, z1), paint);
+    // Tailgate latch handle
+    m.block(v(-0.008, y1 - 0.009, z0 - 0.0018), v(0.008, y1 - 0.005, z0 + 0.001), CHROME);
 }
 
 pub(super) fn car(m: &mut Mesh, model: u8) {
     let (era, kind) = (model / CAR_BODIES, model % CAR_BODIES);
     if era == 0 {
-        // The brass era: the tile game's motorcars (`super::car`).
-        super::car(m, kind);
+        let paint = super::CAR_PAINT[kind as usize % 4];
+        brass(m, kind, paint);
         return;
     }
     let paint = PAINTS[(era - 1) as usize % 4][kind as usize];
@@ -224,238 +731,957 @@ pub(super) fn car(m: &mut Mesh, model: u8) {
         3 => boxy(m, kind, paint),
         _ => modern(m, kind, paint),
     }
-    // Grounding undercarriage shadow pad just above the road.
-    m.flat(-0.056, -0.145, 0.056, 0.145, 0.0025, [0.04, 0.04, 0.05, 1.0]);
 }
 
-/// 1926-45: upright cabins, long bonnets with a tall grille, sweeping
-/// fenders over the wheels, running boards. Sedan, coupe, pickup and a
-/// woody wagon.
-fn thirties(m: &mut Mesh, kind: u8, paint: Rgba) {
-    let w = 0.046;
-    // Running boards between wings arching over each wheel.
+/// 1885–1925 Brass Era: crowned bonnet with gleaming brass radiator & cap,
+/// sweeping black mudguards over running boards, brass drum headlamps on a
+/// crossbar, brass-framed windscreen, and wooden artillery spoked wheels.
+/// Open tourer, tall coach sedan, roadster coupe, and light delivery van.
+fn brass(m: &mut Mesh, kind: u8, paint: Rgba) {
+    let (back, front) = (-0.112f32, 0.112f32);
+    // Sweeping black mudguards and wood-slatted running boards.
     for sx in [-1.0f32, 1.0] {
-        let (a, b) = if sx < 0.0 { (-0.065, -w + 0.002) } else { (w - 0.002, 0.065) };
-        m.block(v(a, 0.032, -0.062), v(b, 0.037, 0.052), DARK);
-        wing(m, a, b, 0.078, 0.027, 0.036, 0.1, 0.012, paint);
-        wing(m, a, b, -0.088, 0.027, 0.04, 0.078, 0.01, paint);
+        let (a, b) = if sx < 0.0 { (-0.063, -0.043) } else { (0.043, 0.063) };
+        m.block(v(a, 0.030, -0.056), v(b, 0.036, 0.052), BLACK_PAINT);
+        // Brass running-board edge trim
+        let ex = if sx < 0.0 { a - 0.0008 } else { b + 0.0008 };
+        m.beam(v(ex, 0.033, -0.054), v(ex, 0.033, 0.050), 0.0014, BRASS);
+        wing(m, a, b, 0.076, 0.028, 0.034, 0.092, 0.009, BLACK_PAINT);
+        wing(m, a, b, -0.078, 0.028, 0.035, 0.078, 0.009, BLACK_PAINT);
     }
-    let back = if kind == 1 { -0.13 } else { -0.122 };
-    // The body: bonnet in front, the boot behind (square for the woody).
-    let (body_top, bonnet) = (0.094, 0.09);
+
+    // Tapered, crowned bonnet + brass radiator shell with cap and horizontal louvers.
+    let bonnet_stations = [
+        Station { z: 0.042, y_bot: 0.034, w_bot: 0.042, y_mid: 0.060, w_mid: 0.044, y_top: 0.088, w_top: 0.041, y_crown: 0.097 },
+        Station { z: 0.078, y_bot: 0.034, w_bot: 0.036, y_mid: 0.060, w_mid: 0.038, y_top: 0.087, w_top: 0.034, y_crown: 0.096 },
+        Station { z: front, y_bot: 0.036, w_bot: 0.032, y_mid: 0.062, w_mid: 0.033, y_top: 0.088, w_top: 0.030, y_crown: 0.097 },
+    ];
+    loft_body(m, &bonnet_stations, paint, paint, 0.45);
+    // Hood side louver vents
+    for sx in [-1.0f32, 1.0] {
+        for k in 0..4 {
+            let z = 0.058 + k as f32 * 0.011;
+            let x = sx * (0.041 - k as f32 * 0.0018);
+            m.beam(v(x, 0.062, z), v(x, 0.081, z), 0.0011, DARK);
+        }
+    }
+    // Tall brass radiator shell, honeycomb core, radiator cap & crank handle.
+    grille_slats(m, 0.027, 0.046, 0.092, front + 0.002, BRASS, darken(BRASS, 0.45), true, 7);
+    m.cylinder(0.0, front + 0.001, 0.094, 0.099, 0.0032, 8, BRASS, BRASS);
+    m.cylinder_z(0.0, 0.040, front, front + 0.012, 0.0025, 6, DARK, BRASS);
+
+    // Brass-framed split windscreen (for open tourer, roadster, and van/sedan front).
+    let ws_z = 0.044f32;
     match kind {
+        0 => {
+            // Open Tourer: sculpted open tub, brass windscreen, tufted front & rear benches,
+            // folded canvas top with bows, driver & steering wheel, rear spare tyre.
+            let tub = [
+                Station { z: back + 0.004, y_bot: 0.034, w_bot: 0.041, y_mid: 0.062, w_mid: 0.046, y_top: 0.090, w_top: 0.044, y_crown: 0.090 },
+                Station { z: -0.040, y_bot: 0.034, w_bot: 0.044, y_mid: 0.062, w_mid: 0.047, y_top: 0.088, w_top: 0.046, y_crown: 0.088 },
+                Station { z: 0.046, y_bot: 0.034, w_bot: 0.042, y_mid: 0.062, w_mid: 0.045, y_top: 0.090, w_top: 0.043, y_crown: 0.094 },
+            ];
+            loft_body(m, &tub, paint, DARK, 0.45);
+            // Brass windscreen frame & glass pane
+            m.quad_out(v(-0.041, 0.092, ws_z), v(0.041, 0.092, ws_z), v(0.040, 0.136, ws_z - 0.005), v(-0.040, 0.136, ws_z - 0.005), CAR_GLASS, v(0.0, 0.11, ws_z - 0.04));
+            m.quad_out(v(0.041, 0.092, ws_z - 0.001), v(-0.041, 0.092, ws_z - 0.001), v(-0.040, 0.136, ws_z - 0.006), v(0.040, 0.136, ws_z - 0.006), CAR_GLASS, v(0.0, 0.11, ws_z + 0.04));
+            for sx in [-0.041f32, 0.041] {
+                m.beam(v(sx, 0.090, ws_z), v(sx * 0.98, 0.138, ws_z - 0.005), 0.0024, BRASS);
+                // Windscreen stay rod to cowl
+                m.beam(v(sx * 0.98, 0.128, ws_z - 0.004), v(sx * 0.92, 0.090, ws_z + 0.015), 0.0014, BRASS);
+            }
+            m.beam(v(-0.042, 0.138, ws_z - 0.005), v(0.042, 0.138, ws_z - 0.005), 0.0024, BRASS);
+            m.beam(v(-0.042, 0.114, ws_z - 0.0025), v(0.042, 0.114, ws_z - 0.0025), 0.0015, BRASS);
+            // Tufted leather benches & folded convertible canvas hood behind.
+            tufted_seat(m, 0.039, 0.080, 0.000, LEATHER);
+            tufted_seat(m, 0.039, 0.082, -0.072, LEATHER);
+            m.cylinder_x(-0.044, 0.044, 0.108, -0.104, 0.013, 10, BLACK_PAINT, DARK);
+            steering_wheel(m, 0.020, 0.108, 0.020);
+            driver(m, 0.020, 0.080, 0.004, with(rgb(0.24, 0.22, 0.30), mat::PAINT));
+            rear_spare_z(m, 0.0, 0.072, back - 0.002, 0.027, BLACK_PAINT, BRASS);
+        }
+        1 => {
+            // Tall Coach Sedan: stately lower body, framed twin side windows, crowned roof,
+            // brass roof rack & strapped wooden luggage trunk.
+            let lower = [
+                Station { z: back, y_bot: 0.034, w_bot: 0.043, y_mid: 0.064, w_mid: 0.047, y_top: 0.092, w_top: 0.046, y_crown: 0.093 },
+                Station { z: -0.030, y_bot: 0.034, w_bot: 0.044, y_mid: 0.064, w_mid: 0.048, y_top: 0.092, w_top: 0.047, y_crown: 0.093 },
+                Station { z: 0.046, y_bot: 0.034, w_bot: 0.042, y_mid: 0.064, w_mid: 0.045, y_top: 0.091, w_top: 0.043, y_crown: 0.095 },
+            ];
+            loft_body(m, &lower, paint, paint, 0.45);
+            sculpted_cabin(m, &Cabin {
+                z0: back + 0.005,
+                z1: 0.044,
+                t0: back + 0.008,
+                t1: 0.038,
+                w0: 0.046,
+                w1: 0.044,
+                y0: 0.092,
+                y1: 0.152,
+                crown: 0.007,
+                curve_f: 0.001,
+                curve_b: 0.001,
+                roof_col: BLACK_PAINT,
+                pillar_col: paint,
+                trim_col: BRASS,
+                posts: &[-0.028, -0.078],
+                pillar_r: 0.0032,
+                mirrors: None,
+            });
+            // Brass roof rack & strapped wooden trunk.
+            m.block(v(-0.036, 0.158, -0.095), v(0.036, 0.161, -0.008), BRASS);
+            m.cuboid(v(-0.028, 0.161, -0.084), v(0.028, 0.181, -0.022), with(rgb(0.46, 0.34, 0.20), mat::PLANKS), with(rgb(0.40, 0.28, 0.16), mat::PLANKS));
+            for sx in [-0.015f32, 0.015] {
+                m.block(v(sx - 0.002, 0.161, -0.085), v(sx + 0.002, 0.1825, -0.021), LEATHER);
+            }
+            rear_spare_z(m, 0.0, 0.070, back - 0.002, 0.026, BLACK_PAINT, BRASS);
+        }
         2 => {
-            // Pickup: bonnet and cab, a bed behind.
-            hull(m, w, &[(-0.03, 0.035), (0.13, 0.035), (0.136, 0.06), (0.128, bonnet), (0.04, body_top), (-0.03, body_top)], paint, paint);
-            glasshouse(m, (w - 0.002, body_top, -0.03, 0.035), (w - 0.006, 0.148, -0.028, 0.022), paint, &[]);
-            load_bed(m, w + 0.004, 0.04, 0.085, -0.125, -0.032, paint);
+            // Two-Seat Roadster Coupe: sporty sculpted turtle-deck tail, cozy cabin,
+            // side-mounted spare tyre on the running board.
+            let lower = [
+                Station { z: back - 0.006, y_bot: 0.036, w_bot: 0.036, y_mid: 0.058, w_mid: 0.041, y_top: 0.076, w_top: 0.036, y_crown: 0.082 },
+                Station { z: -0.038, y_bot: 0.034, w_bot: 0.043, y_mid: 0.062, w_mid: 0.047, y_top: 0.090, w_top: 0.045, y_crown: 0.093 },
+                Station { z: 0.046, y_bot: 0.034, w_bot: 0.042, y_mid: 0.062, w_mid: 0.045, y_top: 0.090, w_top: 0.043, y_crown: 0.095 },
+            ];
+            loft_body(m, &lower, paint, paint, 0.45);
+            sculpted_cabin(m, &Cabin {
+                z0: -0.040,
+                z1: 0.044,
+                t0: -0.034,
+                t1: 0.036,
+                w0: 0.045,
+                w1: 0.042,
+                y0: 0.090,
+                y1: 0.144,
+                crown: 0.006,
+                curve_f: 0.001,
+                curve_b: 0.002,
+                roof_col: BLACK_PAINT,
+                pillar_col: paint,
+                trim_col: BRASS,
+                posts: &[],
+                pillar_r: 0.0032,
+                mirrors: None,
+            });
+            // Side-mounted spare tyre tucked beside the hood on the running board.
+            car_wheel(m, 0.056, 0.022, 0.025, 0.014, WheelStyle::BrassDisc, paint);
         }
         _ => {
-            let tail: &[(f32, f32)] = if kind == 3 { &[(back, body_top), (back, 0.035)] } else { &[(back + 0.025, body_top), (back, 0.07), (back, 0.035)] };
-            let prof: Vec<(f32, f32)> = [(0.13, 0.035), (0.136, 0.06), (0.128, bonnet), (0.04, body_top)].into_iter().chain(tail.iter().copied()).collect();
-            hull(m, w, &prof, paint, paint);
+            // Light Delivery Van: tall paneled cargo box, open-sided cab window,
+            // crowned roof, cream livery signboard panel.
+            let lower = [
+                Station { z: back - 0.004, y_bot: 0.035, w_bot: 0.046, y_mid: 0.066, w_mid: 0.050, y_top: 0.094, w_top: 0.049, y_crown: 0.094 },
+                Station { z: 0.046, y_bot: 0.035, w_bot: 0.044, y_mid: 0.066, w_mid: 0.048, y_top: 0.093, w_top: 0.046, y_crown: 0.096 },
+            ];
+            loft_body(m, &lower, paint, paint, 0.45);
+            // Cargo box behind cab
+            let box_st = [
+                Station { z: back - 0.004, y_bot: 0.092, w_bot: 0.049, y_mid: 0.130, w_mid: 0.050, y_top: 0.164, w_top: 0.048, y_crown: 0.172 },
+                Station { z: 0.002, y_bot: 0.092, w_bot: 0.049, y_mid: 0.130, w_mid: 0.050, y_top: 0.164, w_top: 0.048, y_crown: 0.172 },
+            ];
+            loft_body(m, &box_st, paint, BLACK_PAINT, 0.45);
+            // Framed cream signboard panel on each side
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.051;
+                m.quad_out(v(x, 0.126, back + 0.008), v(x, 0.126, -0.006), v(x, 0.154, -0.006), v(x, 0.154, back + 0.008), CREAM, v(0.0, 0.14, -0.05));
+            }
+            // Cab windscreen & roof overhang
+            sculpted_cabin(m, &Cabin {
+                z0: 0.000,
+                z1: 0.044,
+                t0: 0.000,
+                t1: 0.042,
+                w0: 0.047,
+                w1: 0.047,
+                y0: 0.092,
+                y1: 0.162,
+                crown: 0.008,
+                curve_f: 0.001,
+                curve_b: 0.0,
+                roof_col: BLACK_PAINT,
+                pillar_col: paint,
+                trim_col: BRASS,
+                posts: &[],
+                pillar_r: 0.0032,
+                mirrors: None,
+            });
+        }
+    }
+
+    // Forward-facing brass drum headlamps, front brass bumper, tail lamps, underpan & wheels.
+    bullet_headlamps(m, 0.041, 0.076, front + 0.007, 0.0095, 0.015, BRASS, true);
+    sculpted_bumper(m, 0.057, front + 0.014, 0.036, 0.007, 0.010, BRASS, false, true);
+    sculpted_bumper(m, 0.054, back - 0.006, 0.036, 0.007, 0.008, BLACK_PAINT, false, false);
+    tail_lamps(m, 0.038, 0.062, back - 0.003);
+    license_plate(m, 0.046, back - 0.004, false);
+    chassis_underpan(m, 0.046, 0.025, back, front, -0.078, 0.076, 0.028, 0.028);
+    let style = if kind >= 2 { WheelStyle::BrassDisc } else { WheelStyle::BrassSpoke };
+    car_wheels(m, 0.055, -0.078, 0.076, 0.028, 0.015, style, paint);
+}
+
+/// 1926–45 Thirties Art Deco & Streamline: flowing teardrop wings, running
+/// boards, crowned louvered bonnet, tall chrome waterfall grille, torpedo
+/// bullet headlamps, rounded roofline, and rear-mounted spare tyre.
+/// Sedan, fastback coupe, pickup, and timber-framed woody wagon.
+fn thirties(m: &mut Mesh, kind: u8, paint: Rgba) {
+    let w = 0.046f32;
+    let back = if kind == 1 { -0.132 } else { -0.124 };
+    let front = 0.132f32;
+    // Flowing fenders and rubber-topped running boards.
+    for sx in [-1.0f32, 1.0] {
+        let (a, b) = if sx < 0.0 { (-0.065, -w + 0.003) } else { (w - 0.003, 0.065) };
+        m.block(v(a, 0.031, -0.062), v(b, 0.037, 0.052), RUBBER);
+        let ex = if sx < 0.0 { a - 0.0006 } else { b + 0.0006 };
+        m.beam(v(ex, 0.034, -0.060), v(ex, 0.034, 0.050), 0.0014, CHROME);
+        wing(m, a, b, 0.080, 0.027, 0.035, 0.104, 0.013, paint);
+        wing(m, a, b, -0.088, 0.027, 0.038, 0.084, 0.012, paint);
+    }
+
+    match kind {
+        2 => {
+            // Classic Thirties Pickup: crowned bonnet, rounded cab, plank-lined open bed.
+            let cab_body = [
+                Station { z: -0.032, y_bot: 0.034, w_bot: 0.044, y_mid: 0.064, w_mid: 0.048, y_top: 0.094, w_top: 0.046, y_crown: 0.097 },
+                Station { z: 0.038, y_bot: 0.034, w_bot: 0.044, y_mid: 0.064, w_mid: 0.047, y_top: 0.094, w_top: 0.045, y_crown: 0.101 },
+                Station { z: 0.095, y_bot: 0.035, w_bot: 0.038, y_mid: 0.064, w_mid: 0.040, y_top: 0.091, w_top: 0.036, y_crown: 0.100 },
+                Station { z: front, y_bot: 0.038, w_bot: 0.031, y_mid: 0.062, w_mid: 0.033, y_top: 0.086, w_top: 0.029, y_crown: 0.094 },
+            ];
+            loft_body(m, &cab_body, paint, paint, 0.42);
+            sculpted_cabin(m, &Cabin {
+                z0: -0.030,
+                z1: 0.038,
+                t0: -0.026,
+                t1: 0.022,
+                w0: 0.045,
+                w1: 0.040,
+                y0: 0.094,
+                y1: 0.146,
+                crown: 0.008,
+                curve_f: 0.003,
+                curve_b: 0.001,
+                roof_col: paint,
+                pillar_col: paint,
+                trim_col: CHROME,
+                posts: &[],
+                pillar_r: 0.0032,
+                mirrors: Some((0.022, 0.098, CHROME)),
+            });
+            load_bed(m, w + 0.004, 0.040, 0.086, -0.126, -0.034, paint, WOODY);
+        }
+        _ => {
+            // Crowned main body: bustle-back sedan, sleek fastback coupe, or square woody tail.
+            let body_st: Vec<Station> = if kind == 3 {
+                vec![
+                    Station { z: back, y_bot: 0.035, w_bot: 0.044, y_mid: 0.064, w_mid: 0.048, y_top: 0.094, w_top: 0.046, y_crown: 0.096 },
+                    Station { z: -0.050, y_bot: 0.034, w_bot: 0.045, y_mid: 0.065, w_mid: 0.049, y_top: 0.094, w_top: 0.047, y_crown: 0.098 },
+                    Station { z: 0.038, y_bot: 0.034, w_bot: 0.044, y_mid: 0.064, w_mid: 0.048, y_top: 0.094, w_top: 0.045, y_crown: 0.101 },
+                    Station { z: 0.095, y_bot: 0.035, w_bot: 0.038, y_mid: 0.064, w_mid: 0.040, y_top: 0.091, w_top: 0.036, y_crown: 0.100 },
+                    Station { z: front, y_bot: 0.038, w_bot: 0.031, y_mid: 0.062, w_mid: 0.033, y_top: 0.086, w_top: 0.029, y_crown: 0.094 },
+                ]
+            } else {
+                vec![
+                    Station { z: back, y_bot: 0.038, w_bot: 0.038, y_mid: 0.058, w_mid: 0.042, y_top: 0.072, w_top: 0.037, y_crown: 0.078 },
+                    Station { z: back + 0.026, y_bot: 0.035, w_bot: 0.043, y_mid: 0.064, w_mid: 0.048, y_top: 0.091, w_top: 0.045, y_crown: 0.097 },
+                    Station { z: 0.038, y_bot: 0.034, w_bot: 0.044, y_mid: 0.064, w_mid: 0.048, y_top: 0.094, w_top: 0.045, y_crown: 0.101 },
+                    Station { z: 0.095, y_bot: 0.035, w_bot: 0.038, y_mid: 0.064, w_mid: 0.040, y_top: 0.091, w_top: 0.036, y_crown: 0.100 },
+                    Station { z: front, y_bot: 0.038, w_bot: 0.031, y_mid: 0.062, w_mid: 0.033, y_top: 0.086, w_top: 0.029, y_crown: 0.094 },
+                ]
+            };
+            loft_body(m, &body_st, paint, paint, 0.42);
+            // Chrome beltline molding along the sides & hood
+            for sx in [-1.0f32, 1.0] {
+                m.beam(v(sx * 0.0465, 0.088, back + 0.030), v(sx * 0.0455, 0.090, 0.038), 0.0014, CHROME);
+                m.beam(v(sx * 0.0455, 0.090, 0.038), v(sx * 0.031, 0.084, front - 0.004), 0.0014, CHROME);
+            }
             match kind {
-                0 => glasshouse(m, (w - 0.002, body_top, -0.085, 0.035), (w - 0.006, 0.152, -0.072, 0.024), paint, &[-0.025]),
+                0 => {
+                    sculpted_cabin(m, &Cabin {
+                        z0: -0.092,
+                        z1: 0.038,
+                        t0: -0.072,
+                        t1: 0.022,
+                        w0: 0.046,
+                        w1: 0.039,
+                        y0: 0.094,
+                        y1: 0.148,
+                        crown: 0.009,
+                        curve_f: 0.004,
+                        curve_b: 0.004,
+                        roof_col: paint,
+                        pillar_col: paint,
+                        trim_col: CHROME,
+                        posts: &[-0.026, -0.065],
+                        pillar_r: 0.0032,
+                        mirrors: Some((0.024, 0.098, CHROME)),
+                    });
+                }
                 1 => {
-                    // Coupe: a short cabin set back, a fastback to the tail.
-                    glasshouse(m, (w - 0.002, body_top, -0.06, 0.03), (w - 0.007, 0.142, -0.035, 0.016), paint, &[]);
-                    hull(m, w - 0.002, &[(-0.122, body_top - 0.01), (-0.06, body_top), (-0.06, 0.14), (-0.075, 0.13)], paint, paint);
+                    // Streamlined Art Deco Fastback Coupe.
+                    sculpted_cabin(m, &Cabin {
+                        z0: -0.056,
+                        z1: 0.032,
+                        t0: -0.032,
+                        t1: 0.014,
+                        w0: 0.045,
+                        w1: 0.038,
+                        y0: 0.094,
+                        y1: 0.140,
+                        crown: 0.009,
+                        curve_f: 0.004,
+                        curve_b: 0.004,
+                        roof_col: paint,
+                        pillar_col: paint,
+                        trim_col: CHROME,
+                        posts: &[],
+                        pillar_r: 0.0032,
+                        mirrors: Some((0.020, 0.098, CHROME)),
+                    });
+                    // Sweeping teardrop fastback spine down to the tail
+                    let fast = [
+                        Station { z: back + 0.006, y_bot: 0.070, w_bot: 0.036, y_mid: 0.076, w_mid: 0.035, y_top: 0.082, w_top: 0.026, y_crown: 0.087 },
+                        Station { z: -0.086, y_bot: 0.086, w_bot: 0.043, y_mid: 0.104, w_mid: 0.041, y_top: 0.118, w_top: 0.034, y_crown: 0.125 },
+                        Station { z: -0.038, y_bot: 0.094, w_bot: 0.044, y_mid: 0.118, w_mid: 0.042, y_top: 0.138, w_top: 0.037, y_crown: 0.146 },
+                    ];
+                    loft_body(m, &fast, paint, paint, 0.40);
                 }
                 _ => {
-                    // Woody: timber framed body behind the doors, a cream roof.
-                    glasshouse(m, (w - 0.002, body_top, -0.118, 0.035), (w - 0.006, 0.15, -0.115, 0.024), CREAM, &[-0.07, -0.025]);
+                    // Woody Wagon: cream crowned roof, dark wood panels with light ash framing stiles.
+                    sculpted_cabin(m, &Cabin {
+                        z0: back + 0.006,
+                        z1: 0.038,
+                        t0: back + 0.010,
+                        t1: 0.022,
+                        w0: 0.046,
+                        w1: 0.040,
+                        y0: 0.094,
+                        y1: 0.148,
+                        crown: 0.008,
+                        curve_f: 0.003,
+                        curve_b: 0.002,
+                        roof_col: CREAM,
+                        pillar_col: WOOD_TRIM,
+                        trim_col: CHROME,
+                        posts: &[-0.022, -0.070],
+                        pillar_r: 0.0034,
+                        mirrors: Some((0.024, 0.098, CHROME)),
+                    });
                     for sx in [-1.0f32, 1.0] {
-                        let x = sx * (w + 0.001);
-                        m.quad_out(v(x, 0.042, -0.118), v(x, 0.042, 0.03), v(x, body_top - 0.002, 0.03), v(x, body_top - 0.002, -0.118), WOODY, v(0.0, 0.06, -0.04));
+                        let x = sx * 0.0492;
+                        m.quad_out(v(x, 0.044, back + 0.006), v(x, 0.044, 0.032), v(x, 0.092, 0.032), v(x, 0.092, back + 0.006), WOODY, v(0.0, 0.068, -0.04));
+                        // Raised ash timber rails & vertical stiles
+                        m.beam(v(x, 0.091, back + 0.006), v(x, 0.091, 0.032), 0.0022, WOOD_TRIM);
+                        m.beam(v(x, 0.046, back + 0.006), v(x, 0.046, 0.032), 0.0020, WOOD_TRIM);
+                        for z in [back + 0.008, -0.072, -0.022, 0.030] {
+                            m.beam(v(x, 0.046, z), v(x, 0.091, z), 0.0020, WOOD_TRIM);
+                        }
                     }
                 }
             }
         }
     }
-    // The grille, tall and narrow, with its shell; headlamps on stalks.
-    m.block(v(-0.022, 0.042, 0.13), v(0.022, 0.09, 0.138), CHROME);
-    m.block(v(-0.016, 0.047, 0.137), v(0.016, 0.086, 0.14), darken(CHROME, 0.35));
-    for sx in [-0.042f32, 0.042] {
-        m.cylinder(sx, 0.112, 0.074, 0.09, 0.011, 8, CHROME, CHROME);
-        m.block(v(sx - 0.008, 0.076, 0.118), v(sx + 0.008, 0.088, 0.124), LAMP_GLOW);
-    }
-    bumpers(m, 0.058, back - 0.004, 0.142, 0.036, 0.008, CHROME);
-    tail_lamps(m, 0.036, 0.06, back - 0.002);
+
+    // Tall Art Deco waterfall chrome grille, hood ornament, torpedo bullet headlamps.
+    grille_slats(m, 0.020, 0.042, 0.089, front + 0.002, CHROME, CHROME, true, 6);
+    m.beam(v(0.0, 0.095, front - 0.006), v(0.0, 0.100, front + 0.004), 0.0016, CHROME); // hood ornament
+    bullet_headlamps(m, 0.043, 0.077, 0.122, 0.010, 0.022, CHROME, false);
+    sculpted_bumper(m, 0.058, front + 0.010, 0.035, 0.0085, 0.016, CHROME, true, true);
+    sculpted_bumper(m, 0.056, back - 0.006, 0.035, 0.0085, 0.014, CHROME, true, false);
+    tail_lamps(m, 0.036, 0.060, back - 0.002);
+    license_plate(m, 0.049, back - 0.003, false);
     if kind != 2 {
-        // A spare on the back.
-        m.cylinder_x(-0.004, 0.004, 0.065, back - 0.01, 0.022, 10, WHEEL, paint);
-        m.cylinder_x(-0.018, 0.018, 0.065, back - 0.008, 0.001, 4, WHEEL, WHEEL);
+        rear_spare_z(m, 0.0, 0.067, back - 0.003, 0.024, paint, CHROME);
     }
-    four_wheels(m, 0.056, -0.088, 0.078, 0.027, CHROME, false);
+    chassis_underpan(m, 0.046, 0.025, back, front, -0.088, 0.080, 0.027, 0.030);
+    car_wheels(m, 0.056, -0.088, 0.080, 0.027, 0.018, WheelStyle::ThirtiesDogDish, paint);
 }
 
-/// 1946-64: long, low and wide, slab sides with a chrome spear, wrapround
-/// glass, fins, two-tone roofs and whitewalls. Finned sedan, convertible,
-/// station wagon and a rounded little compact.
+/// 1946–64 Fifties Cruisers: long, low sculpted pontoon body with tapered nose,
+/// chrome side spear, wrap-around panoramic windscreen, dramatic tailfins with
+/// rocket lamps, hooded chrome headlamps, wide whitewalls & chrome hubcaps.
+/// Finned hardtop sedan, convertible, station wagon, and rounded Beetle compact.
 fn fifties(m: &mut Mesh, kind: u8, paint: Rgba) {
     if kind == 3 {
         compact(m, paint);
         return;
     }
-    let w = 0.054;
-    let (back, front, waist) = (-0.155, 0.152, 0.084);
-    // The wagon's waist runs on to the tail; the others' boots fall away.
-    let deck = if kind == 2 { (back + 0.002, waist) } else { (-0.12, waist) };
-    hull(m, w, &[(back, 0.032), (front, 0.032), (front + 0.004, 0.056), (front - 0.004, 0.08), (0.07, waist), deck, (back + 0.002, 0.078), (back - 0.003, 0.052)], paint, paint);
-    // Fins along the tops of the rear wings, a red lamp in each tail.
+    let w = 0.055f32;
+    let (back, front, waist) = (-0.156f32, 0.152f32, 0.083f32);
+    let rear_top = if kind == 2 { waist } else { 0.079 };
+    let body_st = [
+        Station { z: back, y_bot: 0.036, w_bot: w * 0.84, y_mid: 0.056, w_mid: w * 0.93, y_top: rear_top - 0.004, w_top: w * 0.88, y_crown: rear_top },
+        Station { z: back + 0.022, y_bot: 0.032, w_bot: w * 0.90, y_mid: 0.058, w_mid: w, y_top: rear_top, w_top: w * 0.96, y_crown: rear_top + 0.005 },
+        Station { z: -0.070, y_bot: 0.031, w_bot: w * 0.91, y_mid: 0.058, w_mid: w + 0.001, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.006 },
+        Station { z: 0.068, y_bot: 0.031, w_bot: w * 0.91, y_mid: 0.058, w_mid: w + 0.001, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.007 },
+        Station { z: front - 0.018, y_bot: 0.033, w_bot: w * 0.88, y_mid: 0.056, w_mid: w * 0.96, y_top: 0.078, w_top: w * 0.90, y_crown: 0.085 },
+        Station { z: front, y_bot: 0.038, w_bot: w * 0.80, y_mid: 0.054, w_mid: w * 0.88, y_top: 0.072, w_top: w * 0.82, y_crown: 0.077 },
+    ];
+    loft_body(m, &body_st, paint, paint, 0.42);
+
+    // Sculpted chrome-edged tailfins & rocket tail lamps + full-length chrome side spear.
     for sx in [-1.0f32, 1.0] {
-        let (a, b) = if sx < 0.0 { (-w, -w + 0.01) } else { (w - 0.01, w) };
-        prism(m, a, b, &[(back + 0.002, 0.078), (-0.05, waist), (back - 0.002, 0.112)], paint, paint);
-        m.block(v(sx * (w - 0.005) - 0.005, 0.08, back - 0.006), v(sx * (w - 0.005) + 0.005, 0.106, back + 0.002), TAIL_LAMP);
-        // The chrome spear down the side.
-        let x = sx * (w + 0.0012);
-        m.quad_out(v(x, 0.062, back + 0.03), v(x, 0.062, front - 0.02), v(x, 0.066, front - 0.02), v(x, 0.066, back + 0.03), CHROME, v(0.0, 0.06, 0.0));
+        let (a, b) = if sx < 0.0 { (-w * 0.96, -w * 0.78) } else { (w * 0.78, w * 0.96) };
+        let fin_from = m.vertex_count();
+        prism(
+            m,
+            a,
+            b,
+            &[(back + 0.002, 0.074), (-0.052, waist - 0.001), (-0.095, 0.095), (back - 0.004, 0.112), (back - 0.008, 0.088)],
+            paint,
+            paint,
+        );
+        m.smooth_normals_range(fin_from, 0.55);
+        // Chrome fin crest trim & round rocket tail lamp
+        let fx = sx * (w * 0.87);
+        m.beam(v(fx, waist + 0.001, -0.052), v(fx, 0.112, back - 0.004), 0.0016, CHROME);
+        m.cylinder_z(fx, 0.094, back - 0.011, back + 0.002, 0.0062, 10, CHROME, TAIL_LAMP);
+        m.cylinder_z(fx, 0.094, back - 0.0125, back - 0.009, 0.0046, 10, TAIL_LAMP, TAIL_LAMP);
+        // Sweeping chrome side spear + lower chrome rocker trim
+        let x_side = sx * (w + 0.0018);
+        m.beam(v(x_side, 0.063, back + 0.016), v(x_side, 0.067, front - 0.014), 0.0022, CHROME);
+        m.beam(v(sx * (w * 0.93), 0.034, -0.062), v(sx * (w * 0.93), 0.034, 0.058), 0.0018, CHROME);
     }
+
     match kind {
-        0 => glasshouse(m, (w - 0.003, waist, -0.078, 0.048), (w - 0.008, 0.128, -0.062, 0.012), CREAM, &[-0.018]),
+        0 => {
+            // Two-tone hardtop sedan with panoramic wrap-around windscreen.
+            sculpted_cabin(m, &Cabin {
+                z0: -0.082,
+                z1: 0.054,
+                t0: -0.062,
+                t1: 0.014,
+                w0: w * 0.93,
+                w1: w * 0.82,
+                y0: waist,
+                y1: 0.128,
+                crown: 0.008,
+                curve_f: 0.007,
+                curve_b: 0.006,
+                roof_col: CREAM,
+                pillar_col: CREAM,
+                trim_col: CHROME,
+                posts: &[-0.016],
+                pillar_r: 0.0028,
+                mirrors: Some((0.038, waist + 0.005, CHROME)),
+            });
+        }
         1 => {
-            // Convertible: the top down behind the seats, a raked screen.
-            let inside = v(0.0, 0.1, 0.0);
-            m.quad_out(v(-w + 0.004, waist, 0.046), v(w - 0.004, waist, 0.046), v(w - 0.008, 0.118, 0.03), v(-w + 0.008, 0.118, 0.03), CAR_GLASS, inside);
-            m.block(v(-w + 0.006, waist - 0.006, -0.09), v(w - 0.006, waist + 0.001, 0.04), with([0.70, 0.18, 0.16, 1.0], mat::PAINT));
-            for z in [-0.06f32, 0.0] {
-                m.block(v(-w + 0.008, waist, z - 0.012), v(w - 0.008, waist + 0.026, z), with([0.82, 0.80, 0.74, 1.0], mat::PAINT));
+            // Finned Convertible: wrap-around chrome-framed windscreen, interior tub,
+            // two-tone bench seats, steering wheel, folded cream boot & driver.
+            let inside = v(0.0, 0.10, 0.0);
+            let wf_m = v(0.0, waist, 0.056);
+            let tf_m = v(0.0, 0.118, 0.036);
+            m.quad_out(v(-w * 0.88, waist, 0.048), wf_m, tf_m, v(-w * 0.80, 0.116, 0.028), CAR_GLASS, inside);
+            m.quad_out(wf_m, v(w * 0.88, waist, 0.048), v(w * 0.80, 0.116, 0.028), tf_m, CAR_GLASS, inside);
+            m.beam(v(-w * 0.80, 0.116, 0.028), tf_m, 0.0020, CHROME);
+            m.beam(tf_m, v(w * 0.80, 0.116, 0.028), 0.0020, CHROME);
+            for sx in [-1.0f32, 1.0] {
+                m.beam(v(sx * w * 0.88, waist, 0.048), v(sx * w * 0.80, 0.116, 0.028), 0.0022, CHROME);
+                // Chrome wing mirrors
+                m.beam(v(sx * w * 0.92, waist + 0.003, 0.044), v(sx * (w + 0.009), waist + 0.008, 0.042), 0.0015, CHROME);
+                m.cylinder_z(sx * (w + 0.010), waist + 0.008, 0.038, 0.045, 0.0042, 8, CHROME, CHROME);
             }
-            m.cylinder_x(-w + 0.006, w - 0.006, waist + 0.012, -0.105, 0.012, 8, CREAM, CREAM);
-            driver(m, 0.022, waist - 0.004, 0.012, with([0.30, 0.42, 0.62, 1.0], mat::PAINT));
+            // Cockpit floor, red dashboard cowl, two-tone cream seats, folded boot & driver.
+            let dash = with([0.74, 0.18, 0.18, 1.0], mat::PAINT);
+            m.block(v(-w * 0.84, waist - 0.008, -0.094), v(w * 0.84, waist + 0.001, 0.045), DARK);
+            m.block(v(-w * 0.84, waist, 0.028), v(w * 0.84, waist + 0.010, 0.046), dash);
+            tufted_seat(m, w * 0.78, waist - 0.004, -0.004, CREAM);
+            tufted_seat(m, w * 0.78, waist - 0.004, -0.064, CREAM);
+            m.cylinder_x(-w * 0.84, w * 0.84, waist + 0.010, -0.104, 0.013, 10, CREAM, CREAM);
+            steering_wheel(m, 0.022, waist + 0.016, 0.022);
+            driver(m, 0.022, waist - 0.004, 0.004, with([0.28, 0.42, 0.64, 1.0], mat::PAINT));
         }
         _ => {
-            // Station wagon: the roof carried right back, a rack on it.
-            glasshouse(m, (w - 0.003, waist, back + 0.012, 0.048), (w - 0.008, 0.13, back + 0.016, 0.012), CREAM, &[-0.018, -0.08]);
-            for sx in [-0.03f32, 0.03] {
-                m.block(v(sx - 0.002, 0.13, back + 0.03), v(sx + 0.002, 0.135, -0.01), CHROME);
+            // Finned Station Wagon: full-length panoramic greenhouse & chrome roof luggage rack.
+            sculpted_cabin(m, &Cabin {
+                z0: back + 0.014,
+                z1: 0.054,
+                t0: back + 0.022,
+                t1: 0.014,
+                w0: w * 0.93,
+                w1: w * 0.82,
+                y0: waist,
+                y1: 0.130,
+                crown: 0.008,
+                curve_f: 0.007,
+                curve_b: 0.004,
+                roof_col: CREAM,
+                pillar_col: CREAM,
+                trim_col: CHROME,
+                posts: &[-0.016, -0.082],
+                pillar_r: 0.0028,
+                mirrors: Some((0.038, waist + 0.005, CHROME)),
+            });
+            for sx in [-0.030f32, 0.030] {
+                m.beam(v(sx, 0.138, back + 0.034), v(sx, 0.138, -0.012), 0.0018, CHROME);
+                for z in [back + 0.036, -0.072, -0.014] {
+                    m.beam(v(sx, 0.131, z), v(sx, 0.138, z), 0.0016, CHROME);
+                }
             }
+            m.beam(v(-0.030, 0.138, back + 0.034), v(0.030, 0.138, back + 0.034), 0.0016, CHROME);
         }
     }
-    // A wide chrome grille, lamps above its ends, chrome bumpers.
-    m.block(v(-0.046, 0.04, front - 0.002), v(0.046, 0.06, front + 0.006), CHROME);
-    m.block(v(-0.04, 0.044, front + 0.005), v(0.04, 0.057, front + 0.007), darken(CHROME, 0.4));
-    headlamps(m, 0.04, 0.062, front + 0.002, 0.014, 0.013);
-    signals(m, 0.05, back - 0.004, 0.06, front + 0.008, 0.046);
-    bumpers(m, w + 0.004, back - 0.004, front + 0.006, 0.032, 0.012, CHROME);
-    four_wheels(m, w - 0.008, -0.095, 0.092, 0.026, CHROME, true);
+
+    // Wide chrome grille with horizontal bar, hooded chrome headlamps, Dagmar bumpers & whitewalls.
+    grille_slats(m, 0.038, 0.044, 0.060, front + 0.001, CHROME, CHROME, false, 3);
+    m.beam(v(0.0, 0.081, front - 0.018), v(0.0, 0.085, front - 0.004), 0.0016, CHROME); // jet hood ornament
+    hooded_headlamps(m, 0.041, 0.067, front - 0.002, 0.0085);
+    signals(m, 0.048, back - 0.005, 0.056, front + 0.004, 0.046);
+    sculpted_bumper(m, w + 0.003, front + 0.006, 0.033, 0.011, 0.024, CHROME, true, true);
+    sculpted_bumper(m, w + 0.003, back - 0.006, 0.033, 0.011, 0.022, CHROME, true, false);
+    license_plate(m, 0.056, back - 0.002, false);
+    wheel_arch(m, w, 0.094, 0.026, paint, 0.0035, 0.031);
+    wheel_arch(m, w, -0.096, 0.026, paint, 0.0035, 0.031);
+    chassis_underpan(m, w, 0.024, back, front, -0.096, 0.094, 0.026, 0.032);
+    car_wheels(m, w - 0.006, -0.096, 0.094, 0.026, 0.018, WheelStyle::FiftiesWhitewall, CHROME);
 }
 
-/// The fifties' rounded little import: a domed body on small wheels, the
-/// engine behind.
+/// The fifties' iconic rounded import compact (VW Beetle): genuinely domed
+/// curved silhouette from sloping bonnet through arched cabin to louvered
+/// engine deck, bulbous rounded fenders, round headlamps & curved chrome bumpers.
 fn compact(m: &mut Mesh, paint: Rgba) {
-    let w = 0.042;
-    hull(m, w, &[(-0.1, 0.03), (0.1, 0.03), (0.108, 0.05), (0.094, 0.07), (0.05, 0.078), (-0.06, 0.078), (-0.098, 0.068), (-0.108, 0.048)], paint, paint);
-    glasshouse(m, (w - 0.002, 0.078, -0.06, 0.045), (w - 0.012, 0.118, -0.036, 0.008), paint, &[]);
-    // The domed boot and bonnet ends, and round wings.
+    let w = 0.041f32;
+    let (back, front) = (-0.108f32, 0.108f32);
+    // Smoothly curved Beetle core body from tail to nose.
+    let body_st = [
+        Station { z: back, y_bot: 0.034, w_bot: 0.028, y_mid: 0.048, w_mid: 0.033, y_top: 0.060, w_top: 0.026, y_crown: 0.066 },
+        Station { z: -0.082, y_bot: 0.030, w_bot: 0.036, y_mid: 0.056, w_mid: 0.041, y_top: 0.076, w_top: 0.035, y_crown: 0.084 },
+        Station { z: -0.050, y_bot: 0.029, w_bot: 0.039, y_mid: 0.056, w_mid: 0.043, y_top: 0.079, w_top: 0.039, y_crown: 0.084 },
+        Station { z: 0.044, y_bot: 0.029, w_bot: 0.039, y_mid: 0.056, w_mid: 0.043, y_top: 0.079, w_top: 0.039, y_crown: 0.084 },
+        Station { z: 0.082, y_bot: 0.030, w_bot: 0.035, y_mid: 0.052, w_mid: 0.040, y_top: 0.069, w_top: 0.033, y_crown: 0.076 },
+        Station { z: front, y_bot: 0.035, w_bot: 0.026, y_mid: 0.046, w_mid: 0.031, y_top: 0.056, w_top: 0.024, y_crown: 0.061 },
+    ];
+    loft_body(m, &body_st, paint, paint, 0.35);
+
+    // Bulbous swept fenders & slim black running boards.
     for sx in [-1.0f32, 1.0] {
-        let (a, b) = if sx < 0.0 { (-w - 0.006, -w + 0.006) } else { (w - 0.006, w + 0.006) };
-        prism(m, a, b, &[(0.04, 0.04), (0.1, 0.044), (0.095, 0.064), (0.066, 0.072), (0.048, 0.06)], paint, paint);
-        prism(m, a, b, &[(-0.1, 0.044), (-0.04, 0.04), (-0.048, 0.06), (-0.066, 0.072), (-0.094, 0.064)], paint, paint);
+        let (a, b) = if sx < 0.0 { (-w - 0.011, -w + 0.004) } else { (w - 0.004, w + 0.011) };
+        m.block(v(a + sx.min(0.0).abs() * 0.0, 0.029, -0.042), v(b, 0.034, 0.042), RUBBER);
+        wing(m, a, b, 0.068, 0.024, 0.034, 0.074, 0.013, paint);
+        wing(m, a, b, -0.068, 0.024, 0.034, 0.074, 0.013, paint);
     }
-    headlamps(m, 0.034, 0.058, 0.098, 0.012, 0.012);
-    signals(m, 0.026, -0.108, 0.062, 0.104, 0.05);
-    bumpers(m, w + 0.004, -0.112, 0.11, 0.032, 0.008, CHROME);
-    tail_lamps(m, 0.034, 0.05, -0.106);
-    four_wheels(m, w - 0.004, -0.068, 0.068, 0.024, CHROME, false);
+
+    // Domed Beetle greenhouse with strongly curved roofline.
+    sculpted_cabin(m, &Cabin {
+        z0: -0.064,
+        z1: 0.044,
+        t0: -0.036,
+        t1: 0.012,
+        w0: w * 0.94,
+        w1: w * 0.72,
+        y0: 0.079,
+        y1: 0.118,
+        crown: 0.010,
+        curve_f: 0.006,
+        curve_b: 0.008,
+        roof_col: paint,
+        pillar_col: paint,
+        trim_col: CHROME,
+        posts: &[-0.014],
+        pillar_r: 0.0028,
+        mirrors: Some((0.030, 0.084, CHROME)),
+    });
+
+    // Rear engine deck cooling louvers.
+    for k in 0..4 {
+        let z = -0.095 + k as f32 * 0.006;
+        let y = 0.068 + k as f32 * 0.0035;
+        m.beam(v(-0.016, y, z), v(0.016, y, z), 0.0012, DARK);
+    }
+
+    // Bug-eyed chrome headlamps nestled into the front fenders, curved bumpers & chrome hubcaps.
+    hooded_headlamps(m, 0.038, 0.058, 0.094, 0.0082);
+    signals(m, 0.032, back - 0.003, 0.054, front - 0.002, 0.046);
+    sculpted_bumper(m, w + 0.006, front + 0.006, 0.032, 0.008, 0.014, CHROME, true, true);
+    sculpted_bumper(m, w + 0.006, back - 0.006, 0.032, 0.008, 0.014, CHROME, true, false);
+    tail_lamps(m, 0.035, 0.050, back - 0.002);
+    license_plate(m, 0.050, back - 0.003, false);
+    chassis_underpan(m, w, 0.023, back, front, -0.068, 0.068, 0.024, 0.018);
+    car_wheels(m, w + 0.001, -0.068, 0.068, 0.024, 0.016, WheelStyle::ThirtiesDogDish, CREAM);
 }
 
-/// 1965-94: crisp three-box shapes, flat bonnets and boots, square
-/// headlamps, black bumpers. Sedan, hatchback, wagon with wood-look sides
-/// and a pickup.
+/// 1965–94 Boxy Classics: taut wedge-edged three-box proportions with crisp
+/// beltline crease, recessed quad rectangular headlamps in dark grille,
+/// rubber-faced impact bumpers, black side rub-strips, mirrors & rally wheels.
+/// Three-box sedan, 80s compact hatchback, woodgrain wagon, and squarebody pickup.
 fn boxy(m: &mut Mesh, kind: u8, paint: Rgba) {
-    let w = 0.052;
+    let w = 0.053f32;
     let (back, front, waist) = match kind {
-        1 => (-0.118, 0.12, 0.08),
-        3 => (-0.15, 0.142, 0.082),
-        _ => (-0.145, 0.145, 0.08),
+        1 => (-0.120f32, 0.122f32, 0.080f32),
+        3 => (-0.150f32, 0.144f32, 0.084f32),
+        _ => (-0.146f32, 0.146f32, 0.080f32),
     };
+    let (z_rb, z_rf) = (back + 0.046, front - 0.048);
+
     match kind {
         3 => {
-            hull(m, w, &[(-0.02, 0.032), (front, 0.032), (front + 0.003, 0.05), (front, waist), (-0.02, waist)], paint, paint);
-            glasshouse(m, (w - 0.002, waist, -0.02, 0.04), (w - 0.004, 0.13, -0.018, 0.02), paint, &[]);
-            load_bed(m, w, 0.035, 0.08, back, -0.022, paint);
+            // Classic Squarebody Pickup: crisp hood & cab + plank/dark-lined bed.
+            let cab_st = [
+                Station { z: -0.018, y_bot: 0.035, w_bot: w * 0.92, y_mid: 0.058, w_mid: w, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.004 },
+                Station { z: 0.052, y_bot: 0.035, w_bot: w * 0.92, y_mid: 0.058, w_mid: w, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.004 },
+                Station { z: front - 0.008, y_bot: 0.036, w_bot: w * 0.90, y_mid: 0.058, w_mid: w * 0.98, y_top: waist - 0.002, w_top: w * 0.93, y_crown: waist + 0.002 },
+                Station { z: front, y_bot: 0.040, w_bot: w * 0.86, y_mid: 0.058, w_mid: w * 0.94, y_top: waist - 0.005, w_top: w * 0.88, y_crown: waist - 0.003 },
+            ];
+            loft_body(m, &cab_st, paint, paint, 0.62);
+            sculpted_cabin(m, &Cabin {
+                z0: -0.016,
+                z1: 0.046,
+                t0: -0.012,
+                t1: 0.022,
+                w0: w * 0.94,
+                w1: w * 0.88,
+                y0: waist,
+                y1: 0.134,
+                crown: 0.004,
+                curve_f: 0.002,
+                curve_b: 0.001,
+                roof_col: paint,
+                pillar_col: paint,
+                trim_col: CHROME,
+                posts: &[],
+                pillar_r: 0.0030,
+                mirrors: Some((0.032, waist + 0.005, CHROME)),
+            });
+            load_bed(m, w, 0.036, waist - 0.001, back, -0.020, paint, DARK);
         }
         _ => {
-            hull(m, w, &[(back, 0.032), (front, 0.032), (front + 0.003, 0.05), (front, waist), (back, waist), (back - 0.003, 0.05)], paint, paint);
+            let body_st = [
+                Station { z: back, y_bot: 0.038, w_bot: w * 0.88, y_mid: 0.056, w_mid: w * 0.95, y_top: waist - 0.003, w_top: w * 0.91, y_crown: waist },
+                Station { z: back + 0.012, y_bot: 0.032, w_bot: w * 0.92, y_mid: 0.056, w_mid: w, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.003 },
+                Station { z: 0.055, y_bot: 0.032, w_bot: w * 0.92, y_mid: 0.056, w_mid: w, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.003 },
+                Station { z: front - 0.012, y_bot: 0.033, w_bot: w * 0.91, y_mid: 0.056, w_mid: w * 0.98, y_top: waist - 0.003, w_top: w * 0.94, y_crown: waist },
+                Station { z: front, y_bot: 0.038, w_bot: w * 0.86, y_mid: 0.054, w_mid: w * 0.94, y_top: waist - 0.006, w_top: w * 0.89, y_crown: waist - 0.004 },
+            ];
+            loft_body(m, &body_st, paint, paint, 0.62);
             match kind {
-                0 => glasshouse(m, (w - 0.002, waist, -0.072, 0.052), (w - 0.005, 0.127, -0.056, 0.022), paint, &[-0.012]),
-                1 => glasshouse(m, (w - 0.002, waist, back + 0.01, 0.04), (w - 0.005, 0.128, back + 0.035, 0.008), paint, &[-0.02]),
+                0 => {
+                    // Crisp Three-Box Sedan
+                    sculpted_cabin(m, &Cabin {
+                        z0: -0.076,
+                        z1: 0.054,
+                        t0: -0.056,
+                        t1: 0.018,
+                        w0: w * 0.94,
+                        w1: w * 0.86,
+                        y0: waist,
+                        y1: 0.128,
+                        crown: 0.004,
+                        curve_f: 0.002,
+                        curve_b: 0.002,
+                        roof_col: paint,
+                        pillar_col: paint,
+                        trim_col: TRIM_DARK,
+                        posts: &[-0.012],
+                        pillar_r: 0.0030,
+                        mirrors: Some((0.038, waist + 0.004, TRIM_DARK)),
+                    });
+                }
+                1 => {
+                    // 80s Compact Hatchback (VW Golf / Civic silhouette)
+                    sculpted_cabin(m, &Cabin {
+                        z0: back + 0.008,
+                        z1: 0.044,
+                        t0: back + 0.034,
+                        t1: 0.008,
+                        w0: w * 0.94,
+                        w1: w * 0.85,
+                        y0: waist,
+                        y1: 0.129,
+                        crown: 0.004,
+                        curve_f: 0.003,
+                        curve_b: 0.002,
+                        roof_col: paint,
+                        pillar_col: paint,
+                        trim_col: TRIM_DARK,
+                        posts: &[-0.022],
+                        pillar_r: 0.0032,
+                        mirrors: Some((0.030, waist + 0.004, TRIM_DARK)),
+                    });
+                }
                 _ => {
-                    glasshouse(m, (w - 0.002, waist, back + 0.006, 0.052), (w - 0.005, 0.13, back + 0.01, 0.022), paint, &[-0.012, -0.08]);
+                    // Woodgrain Station Wagon with roof rack & bright-framed timber panels
+                    sculpted_cabin(m, &Cabin {
+                        z0: back + 0.008,
+                        z1: 0.054,
+                        t0: back + 0.018,
+                        t1: 0.018,
+                        w0: w * 0.94,
+                        w1: w * 0.86,
+                        y0: waist,
+                        y1: 0.130,
+                        crown: 0.004,
+                        curve_f: 0.002,
+                        curve_b: 0.002,
+                        roof_col: paint,
+                        pillar_col: paint,
+                        trim_col: CHROME,
+                        posts: &[-0.012, -0.078],
+                        pillar_r: 0.0030,
+                        mirrors: Some((0.038, waist + 0.004, CHROME)),
+                    });
                     for sx in [-1.0f32, 1.0] {
-                        let x = sx * (w + 0.001);
-                        m.quad_out(v(x, 0.045, back + 0.012), v(x, 0.045, front - 0.03), v(x, waist - 0.008, front - 0.03), v(x, waist - 0.008, back + 0.012), WOODY, v(0.0, 0.06, 0.0));
+                        let x = sx * (w + 0.0012);
+                        m.quad_out(v(x, 0.046, back + 0.014), v(x, 0.046, front - 0.026), v(x, waist - 0.008, front - 0.026), v(x, waist - 0.008, back + 0.014), WOODY, v(0.0, 0.06, 0.0));
+                        m.beam(v(x, waist - 0.007, back + 0.014), v(x, waist - 0.007, front - 0.026), 0.0015, WOOD_TRIM);
+                        m.beam(v(x, 0.046, back + 0.014), v(x, 0.046, front - 0.026), 0.0015, WOOD_TRIM);
+                    }
+                    // Roof rack bars
+                    for sx in [-0.034f32, 0.034] {
+                        m.beam(v(sx, 0.136, back + 0.030), v(sx, 0.136, -0.010), 0.0018, CHROME);
                     }
                 }
             }
         }
     }
-    // A dark grille between square lamps; black bumpers; a band of tail
-    // lamps across the back.
-    m.block(v(-0.03, 0.048, front - 0.002), v(0.03, 0.068, front + 0.004), DARK);
-    headlamps(m, 0.04, 0.05, front + 0.002, 0.018, 0.016);
-    signals(m, 0.047, back - 0.002, 0.048, front + 0.002, 0.04);
-    bumpers(m, w + 0.004, back - 0.003, front + 0.004, 0.03, 0.014, RUBBER);
-    tail_lamps(m, 0.038, 0.058, back - 0.001);
-    four_wheels(m, w - 0.008, back + 0.05, front - 0.05, 0.026, with([0.62, 0.62, 0.62, 1.0], mat::METAL), false);
+
+    // Black side rub-strip molding (sedan, hatch, pickup)
+    if kind != 2 {
+        for sx in [-1.0f32, 1.0] {
+            let x = sx * (w + 0.0014);
+            m.beam(v(x, 0.054, z_rb + 0.032), v(x, 0.054, z_rf - 0.032), 0.0018, RUBBER);
+        }
+    }
+
+    // Recessed dark egg-crate grille, quad rectangular headlamps, rubber impact bumpers,
+    // full-width dark rear taillight garnish & rally wheels.
+    grille_slats(m, 0.026, 0.050, 0.069, front, DARK, SILVER, false, 3);
+    quad_headlamps(m, 0.038, 0.052, front, 0.018, 0.014);
+    signals(m, 0.048, back - 0.003, 0.054, front + 0.001, 0.045);
+    sculpted_bumper(m, w + 0.003, front + 0.004, 0.031, 0.013, 0.022, RUBBER, false, true);
+    sculpted_bumper(m, w + 0.003, back - 0.004, 0.031, 0.013, 0.020, RUBBER, false, false);
+    // Rear dark taillight garnish strip + wide rectangular tail lamps + license plate
+    m.block(v(-w * 0.88, 0.054, back - 0.0025), v(w * 0.88, 0.068, back + 0.001), DARK);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.034 - 0.012, 0.055, back - 0.0035), v(sx * 0.034 + 0.012, 0.067, back + 0.001), TAIL_LAMP);
+    }
+    license_plate(m, 0.060, back - 0.0035, false);
+    let flare = if kind == 1 { RUBBER } else { paint };
+    wheel_arch(m, w, z_rf, 0.026, flare, 0.0038, 0.032);
+    wheel_arch(m, w, z_rb, 0.026, flare, 0.0038, 0.032);
+    chassis_underpan(m, w, 0.024, back, front, z_rb, z_rf, 0.026, 0.032);
+    car_wheels(m, w - 0.006, z_rb, z_rf, 0.026, 0.019, WheelStyle::BoxyRally, SILVER);
 }
 
-/// 1995 on: rounded sedans, the SUV, the minivan and a small hatch.
+/// 1995+ Modern Aero: wind-tunnel sculpted lofted body with tapered nose,
+/// curved tumblehome, swept projector headlamps, lower air-dam grille,
+/// sculpted fender arches, body-colored aero mirrors, shark-fin antenna,
+/// wrap-around tail-light bar, and 5-spoke silver alloy wheels.
+/// Modern sedan, muscular SUV, sleek minivan, and athletic compact hatchback.
 fn modern(m: &mut Mesh, kind: u8, paint: Rgba) {
-    let silver = with([0.70, 0.70, 0.72, 1.0], mat::METAL);
     match kind {
         0 => {
-            // Rounded sedan: a raked screen, a short high boot.
-            let (w, back, front, waist) = (0.052, -0.14, 0.142, 0.084);
-            hull(m, w, &[(back, 0.032), (front, 0.032), (front + 0.004, 0.05), (front - 0.008, 0.07), (0.06, waist - 0.002), (back + 0.01, waist + 0.002), (back - 0.002, 0.07), (back - 0.004, 0.048)], paint, paint);
-            glasshouse(m, (w - 0.003, waist - 0.002, -0.085, 0.062), (w - 0.012, 0.13, -0.052, 0.0), paint, &[-0.02]);
-            headlamps(m, 0.036, 0.058, front - 0.004, 0.022, 0.01);
-            signals(m, 0.044, back - 0.002, 0.056, front + 0.005, 0.045);
-            bumpers(m, w, back - 0.004, front + 0.004, 0.032, 0.018, paint);
-            tail_lamps(m, 0.036, 0.064, back - 0.003);
-            four_wheels(m, w - 0.008, back + 0.042, front - 0.045, 0.027, silver, false);
+            // Sculpted Modern Sedan: tapered aero nose, sleek fastback greenhouse, short high deck.
+            let (w, back, front, waist) = (0.054f32, -0.144f32, 0.146f32, 0.082f32);
+            let body_st = [
+                Station { z: back, y_bot: 0.036, w_bot: w * 0.84, y_mid: 0.056, w_mid: w * 0.94, y_top: 0.078, w_top: w * 0.88, y_crown: 0.082 },
+                Station { z: back + 0.018, y_bot: 0.031, w_bot: w * 0.90, y_mid: 0.056, w_mid: w, y_top: waist + 0.003, w_top: w * 0.95, y_crown: waist + 0.007 },
+                Station { z: -0.050, y_bot: 0.030, w_bot: w * 0.91, y_mid: 0.056, w_mid: w + 0.001, y_top: waist + 0.001, w_top: w * 0.95, y_crown: waist + 0.006 },
+                Station { z: 0.066, y_bot: 0.030, w_bot: w * 0.91, y_mid: 0.055, w_mid: w, y_top: waist - 0.002, w_top: w * 0.94, y_crown: waist + 0.005 },
+                Station { z: front - 0.016, y_bot: 0.031, w_bot: w * 0.88, y_mid: 0.052, w_mid: w * 0.98, y_top: 0.068, w_top: w * 0.90, y_crown: 0.074 },
+                Station { z: front, y_bot: 0.035, w_bot: w * 0.78, y_mid: 0.048, w_mid: w * 0.86, y_top: 0.060, w_top: w * 0.78, y_crown: 0.064 },
+            ];
+            loft_body(m, &body_st, paint, paint, 0.36);
+            sculpted_cabin(m, &Cabin {
+                z0: -0.098,
+                z1: 0.062,
+                t0: -0.066,
+                t1: 0.012,
+                w0: w * 0.92,
+                w1: w * 0.80,
+                y0: waist - 0.001,
+                y1: 0.122,
+                crown: 0.007,
+                curve_f: 0.008,
+                curve_b: 0.007,
+                roof_col: paint,
+                pillar_col: TRIM_DARK,
+                trim_col: TRIM_DARK,
+                posts: &[-0.018],
+                pillar_r: 0.0028,
+                mirrors: Some((0.044, waist + 0.003, paint)),
+            });
+            // Door handles & shark-fin roof antenna
+            for sx in [-1.0f32, 1.0] {
+                for z in [-0.044f32, 0.004] {
+                    m.beam(v(sx * (w + 0.0012), 0.072, z - 0.005), v(sx * (w + 0.0012), 0.072, z + 0.005), 0.0014, TRIM_DARK);
+                }
+            }
+            prism(m, -0.0018, 0.0018, &[(-0.054, 0.129), (-0.040, 0.129), (-0.052, 0.138)], paint, paint);
+            // Sculpted front grille + lower air dam + proud wrapped projector headlamps
+            grille_slats(m, 0.024, 0.046, 0.058, front, CHROME, DARK, false, 3);
+            m.block(v(-0.034, 0.034, front - 0.004), v(0.034, 0.042, front + 0.002), DARK);
+            aero_headlamps(m, 0.025, 0.049, 0.052, 0.010, front - 0.001, front - 0.012);
+            signals(m, 0.044, back - 0.001, 0.056, front - 0.005, 0.043);
+            // Wrap-around rear LED tail lamps + dark lower diffuser + license plate
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.034 - 0.013, 0.062, back - 0.003), v(sx * 0.034 + 0.013, 0.073, back + 0.002), TAIL_LAMP);
+            }
+            m.block(v(-0.034, 0.033, back - 0.002), v(0.034, 0.042, back + 0.004), DARK);
+            license_plate(m, 0.054, back - 0.002, false);
+            wheel_arch(m, w, front - 0.048, 0.026, paint, 0.0035, 0.030);
+            wheel_arch(m, w, back + 0.046, 0.026, paint, 0.0035, 0.030);
+            chassis_underpan(m, w, 0.023, back, front, back + 0.046, front - 0.048, 0.026, 0.028);
+            car_wheels(m, w - 0.006, back + 0.046, front - 0.048, 0.026, 0.019, WheelStyle::ModernAlloy, SILVER);
         }
         1 => {
-            // SUV: tall and square, big wheels, roof rails, a spare on the
-            // tailgate.
-            let (w, back, front, waist) = (0.056, -0.142, 0.14, 0.1);
-            hull(m, w, &[(back, 0.04), (front, 0.04), (front + 0.003, 0.06), (front - 0.004, 0.088), (0.06, waist), (back, waist), (back - 0.002, 0.06)], paint, paint);
-            glasshouse(m, (w - 0.002, waist, back + 0.004, 0.06), (w - 0.006, 0.168, back + 0.008, 0.024), paint, &[-0.02, -0.085]);
-            for sx in [-0.04f32, 0.04] {
-                m.block(v(sx - 0.003, 0.168, back + 0.02), v(sx + 0.003, 0.174, 0.01), DARK);
+            // Muscular Modern SUV / Crossover: sculpted hood, black lower cladding & fender flares,
+            // roof rails, rear spoiler, properly-mounted covered rear spare & large 5-spoke alloys.
+            let (w, back, front, waist) = (0.057f32, -0.144f32, 0.144f32, 0.098f32);
+            let body_st = [
+                Station { z: back, y_bot: 0.046, w_bot: w * 0.84, y_mid: 0.068, w_mid: w * 0.93, y_top: waist - 0.002, w_top: w * 0.89, y_crown: waist + 0.002 },
+                Station { z: back + 0.016, y_bot: 0.040, w_bot: w * 0.90, y_mid: 0.068, w_mid: w, y_top: waist, w_top: w * 0.95, y_crown: waist + 0.005 },
+                Station { z: 0.060, y_bot: 0.040, w_bot: w * 0.90, y_mid: 0.068, w_mid: w, y_top: waist, w_top: w * 0.95, y_crown: waist + 0.006 },
+                Station { z: front - 0.018, y_bot: 0.042, w_bot: w * 0.88, y_mid: 0.066, w_mid: w * 0.96, y_top: 0.088, w_top: w * 0.89, y_crown: 0.094 },
+                Station { z: front, y_bot: 0.046, w_bot: w * 0.78, y_mid: 0.064, w_mid: w * 0.88, y_top: 0.080, w_top: w * 0.79, y_crown: 0.084 },
+            ];
+            loft_body(m, &body_st, paint, paint, 0.42);
+            // Black lower rocker cladding & front/rear skid plates
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * (w * 0.96);
+                m.block(v(x.min(x + sx * 0.003), 0.038, back + 0.072), v(x.max(x + sx * 0.003), 0.052, front - 0.072), RUBBER);
             }
-            m.cylinder_x(-0.012, 0.012, 0.085, back - 0.012, 0.03, 10, WHEEL, paint);
-            m.block(v(-0.05, 0.03, back + 0.03), v(0.05, 0.04, front - 0.03), DARK);
-            m.block(v(-0.032, 0.06, front - 0.002), v(0.032, 0.085, front + 0.003), DARK);
-            headlamps(m, 0.042, 0.07, front - 0.002, 0.018, 0.014);
-            signals(m, 0.05, back - 0.002, 0.07, front, 0.06);
-            bumpers(m, w + 0.002, back - 0.004, front + 0.004, 0.036, 0.02, RUBBER);
-            tail_lamps(m, 0.046, 0.09, back - 0.002);
-            four_wheels(m, w - 0.006, back + 0.045, front - 0.045, 0.034, silver, false);
+            m.block(v(-0.032, 0.040, front - 0.002), v(0.032, 0.052, front + 0.004), SILVER);
+            m.block(v(-0.032, 0.040, back - 0.004), v(0.032, 0.052, back + 0.002), SILVER);
+
+            sculpted_cabin(m, &Cabin {
+                z0: back + 0.006,
+                z1: 0.060,
+                t0: back + 0.020,
+                t1: 0.020,
+                w0: w * 0.93,
+                w1: w * 0.82,
+                y0: waist,
+                y1: 0.162,
+                crown: 0.007,
+                curve_f: 0.006,
+                curve_b: 0.004,
+                roof_col: paint,
+                pillar_col: TRIM_DARK,
+                trim_col: TRIM_DARK,
+                posts: &[-0.016, -0.084],
+                pillar_r: 0.0032,
+                mirrors: Some((0.040, waist + 0.005, paint)),
+            });
+            // Roof rails & rear roof spoiler
+            for sx in [-0.039f32, 0.039] {
+                m.beam(v(sx, 0.169, back + 0.032), v(sx, 0.169, 0.012), 0.0022, TRIM_DARK);
+                for z in [back + 0.034, -0.050, 0.010] {
+                    m.beam(v(sx, 0.162, z), v(sx, 0.169, z), 0.0020, TRIM_DARK);
+                }
+            }
+            m.block(v(-0.042, 0.160, back + 0.006), v(0.042, 0.166, back + 0.022), paint);
+
+            grille_slats(m, 0.028, 0.062, 0.082, front, SILVER, DARK, true, 5);
+            aero_headlamps(m, 0.030, 0.050, 0.070, 0.013, front, front - 0.012);
+            signals(m, 0.048, back - 0.002, 0.074, front - 0.004, 0.058);
+            sculpted_bumper(m, w + 0.002, front + 0.004, 0.041, 0.015, 0.022, RUBBER, false, true);
+            sculpted_bumper(m, w + 0.002, back - 0.004, 0.041, 0.015, 0.022, RUBBER, false, false);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.044 - 0.007, 0.084, back - 0.003), v(sx * 0.044 + 0.007, 0.104, back + 0.002), TAIL_LAMP);
+            }
+            // Properly Z-oriented covered spare tyre mounted on the tailgate!
+            rear_spare_z(m, 0.0, 0.086, back - 0.003, 0.028, paint, SILVER);
+            wheel_arch(m, w, front - 0.045, 0.033, RUBBER, 0.0052, 0.040);
+            wheel_arch(m, w, back + 0.045, 0.033, RUBBER, 0.0052, 0.040);
+            chassis_underpan(m, w, 0.030, back, front, back + 0.045, front - 0.045, 0.033, 0.034);
+            car_wheels(m, w - 0.004, back + 0.045, front - 0.045, 0.033, 0.022, WheelStyle::ModernAlloy, SILVER);
         }
         2 => {
-            // Minivan: one long sloping box, the bonnet running into the
-            // screen, a sliding door's rail.
-            let (w, back, front) = (0.055, -0.145, 0.145);
-            hull(m, w, &[(back, 0.032), (front, 0.032), (front + 0.004, 0.05), (front - 0.01, 0.072), (0.09, 0.088), (back, 0.088), (back - 0.002, 0.05)], paint, paint);
-            glasshouse(m, (w - 0.002, 0.088, back + 0.004, 0.09), (w - 0.006, 0.158, back + 0.01, 0.01), paint, &[0.02, -0.06]);
-            headlamps(m, 0.038, 0.06, front - 0.004, 0.02, 0.01);
-            signals(m, 0.047, back - 0.002, 0.06, front + 0.005, 0.045);
-            bumpers(m, w, back - 0.004, front + 0.004, 0.032, 0.016, paint);
-            tail_lamps(m, 0.046, 0.075, back - 0.003);
-            four_wheels(m, w - 0.008, back + 0.042, front - 0.04, 0.027, silver, false);
+            // Sleek Modern Minivan: clean sculpted short aero bonnet, smooth tall greenhouse
+            // (no pointy red wedge!), sliding door rail, roof spoiler & alloy wheels.
+            let (w, back, front, waist) = (0.056f32, -0.146f32, 0.146f32, 0.088f32);
+            let body_st = [
+                Station { z: back, y_bot: 0.038, w_bot: w * 0.84, y_mid: 0.060, w_mid: w * 0.93, y_top: waist - 0.002, w_top: w * 0.89, y_crown: waist + 0.002 },
+                Station { z: back + 0.016, y_bot: 0.032, w_bot: w * 0.90, y_mid: 0.060, w_mid: w, y_top: waist, w_top: w * 0.96, y_crown: waist + 0.004 },
+                Station { z: 0.082, y_bot: 0.032, w_bot: w * 0.90, y_mid: 0.060, w_mid: w, y_top: waist, w_top: w * 0.95, y_crown: waist + 0.005 },
+                Station { z: front - 0.020, y_bot: 0.033, w_bot: w * 0.86, y_mid: 0.054, w_mid: w * 0.95, y_top: 0.072, w_top: w * 0.86, y_crown: 0.077 },
+                Station { z: front, y_bot: 0.038, w_bot: w * 0.74, y_mid: 0.050, w_mid: w * 0.84, y_top: 0.062, w_top: w * 0.74, y_crown: 0.065 },
+            ];
+            loft_body(m, &body_st, paint, paint, 0.38);
+            sculpted_cabin(m, &Cabin {
+                z0: back + 0.006,
+                z1: 0.084,
+                t0: back + 0.022,
+                t1: 0.022,
+                w0: w * 0.94,
+                w1: w * 0.80,
+                y0: waist,
+                y1: 0.142,
+                crown: 0.007,
+                curve_f: 0.008,
+                curve_b: 0.005,
+                roof_col: paint,
+                pillar_col: TRIM_DARK,
+                trim_col: TRIM_DARK,
+                posts: &[0.018, -0.062],
+                pillar_r: 0.0030,
+                mirrors: Some((0.060, waist + 0.004, paint)),
+            });
+            // Sliding door track channel + rear spoiler
+            for sx in [-1.0f32, 1.0] {
+                m.beam(v(sx * (w + 0.0012), waist - 0.008, back + 0.022), v(sx * (w + 0.0012), waist - 0.008, -0.055), 0.0013, DARK);
+            }
+            m.block(v(-0.042, 0.141, back + 0.006), v(0.042, 0.146, back + 0.022), paint);
+
+            grille_slats(m, 0.026, 0.048, 0.060, front, CHROME, DARK, false, 3);
+            m.block(v(-0.034, 0.036, front - 0.004), v(0.034, 0.044, front + 0.002), DARK);
+            aero_headlamps(m, 0.027, 0.048, 0.056, 0.011, front - 0.001, front - 0.015);
+            signals(m, 0.045, back - 0.002, 0.064, front - 0.006, 0.046);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.038 - 0.012, 0.072, back - 0.003), v(sx * 0.038 + 0.012, 0.084, back + 0.002), TAIL_LAMP);
+            }
+            license_plate(m, 0.060, back - 0.002, false);
+            wheel_arch(m, w, front - 0.042, 0.027, paint, 0.0040, 0.032);
+            wheel_arch(m, w, back + 0.044, 0.027, paint, 0.0040, 0.032);
+            chassis_underpan(m, w, 0.024, back, front, back + 0.044, front - 0.042, 0.027, 0.030);
+            car_wheels(m, w - 0.006, back + 0.044, front - 0.042, 0.027, 0.019, WheelStyle::ModernAlloy, SILVER);
         }
         _ => {
-            // Small hatch: short, tall for its size, a steep tail.
-            let (w, back, front, waist) = (0.048, -0.11, 0.112, 0.082);
-            hull(m, w, &[(back, 0.032), (front, 0.032), (front + 0.004, 0.05), (front - 0.01, 0.07), (0.05, waist), (back, waist + 0.002), (back - 0.003, 0.05)], paint, paint);
-            glasshouse(m, (w - 0.002, waist, back + 0.004, 0.05), (w - 0.01, 0.138, back + 0.014, -0.004), paint, &[-0.03]);
-            headlamps(m, 0.034, 0.058, front - 0.006, 0.02, 0.01);
-            signals(m, 0.04, back - 0.003, 0.058, front + 0.005, 0.045);
-            bumpers(m, w, back - 0.004, front + 0.004, 0.032, 0.016, RUBBER);
-            tail_lamps(m, 0.04, 0.07, back - 0.003);
-            four_wheels(m, w - 0.008, back + 0.034, front - 0.036, 0.025, silver, false);
+            // Athletic Modern Compact Hatchback: wide planted stance, curved hood,
+            // raked rear hatch with roof spoiler, sculpted side crease & 5-spoke alloys.
+            let (w, back, front, waist) = (0.051f32, -0.116f32, 0.118f32, 0.082f32);
+            let body_st = [
+                Station { z: back, y_bot: 0.036, w_bot: w * 0.82, y_mid: 0.058, w_mid: w * 0.92, y_top: waist, w_top: w * 0.86, y_crown: waist + 0.004 },
+                Station { z: back + 0.014, y_bot: 0.031, w_bot: w * 0.90, y_mid: 0.058, w_mid: w, y_top: waist + 0.002, w_top: w * 0.94, y_crown: waist + 0.006 },
+                Station { z: 0.046, y_bot: 0.031, w_bot: w * 0.90, y_mid: 0.056, w_mid: w, y_top: waist - 0.001, w_top: w * 0.93, y_crown: waist + 0.005 },
+                Station { z: front - 0.018, y_bot: 0.032, w_bot: w * 0.86, y_mid: 0.052, w_mid: w * 0.94, y_top: 0.070, w_top: w * 0.85, y_crown: 0.075 },
+                Station { z: front, y_bot: 0.036, w_bot: w * 0.74, y_mid: 0.048, w_mid: w * 0.82, y_top: 0.060, w_top: w * 0.72, y_crown: 0.064 },
+            ];
+            loft_body(m, &body_st, paint, paint, 0.36);
+            sculpted_cabin(m, &Cabin {
+                z0: back + 0.006,
+                z1: 0.052,
+                t0: back + 0.032,
+                t1: 0.004,
+                w0: w * 0.92,
+                w1: w * 0.78,
+                y0: waist,
+                y1: 0.124,
+                crown: 0.006,
+                curve_f: 0.007,
+                curve_b: 0.005,
+                roof_col: paint,
+                pillar_col: TRIM_DARK,
+                trim_col: TRIM_DARK,
+                posts: &[-0.026],
+                pillar_r: 0.0028,
+                mirrors: Some((0.032, waist + 0.004, paint)),
+            });
+            // Sporty rear hatch spoiler
+            m.block(v(-0.036, 0.123, back + 0.016), v(0.036, 0.128, back + 0.034), paint);
+
+            grille_slats(m, 0.022, 0.044, 0.058, front, DARK, SILVER, false, 2);
+            aero_headlamps(m, 0.024, 0.044, 0.054, 0.011, front - 0.001, front - 0.014);
+            signals(m, 0.040, back - 0.002, 0.062, front - 0.006, 0.045);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.034 - 0.011, 0.066, back - 0.003), v(sx * 0.034 + 0.011, 0.078, back + 0.002), TAIL_LAMP);
+            }
+            m.block(v(-0.030, 0.034, back - 0.002), v(0.030, 0.043, back + 0.004), RUBBER);
+            license_plate(m, 0.054, back - 0.002, false);
+            wheel_arch(m, w, front - 0.035, 0.025, paint, 0.0038, 0.031);
+            wheel_arch(m, w, back + 0.034, 0.025, paint, 0.0038, 0.031);
+            chassis_underpan(m, w, 0.023, back, front, back + 0.034, front - 0.035, 0.025, 0.026);
+            car_wheels(m, w - 0.006, back + 0.034, front - 0.035, 0.025, 0.018, WheelStyle::ModernAlloy, SILVER);
         }
     }
 }

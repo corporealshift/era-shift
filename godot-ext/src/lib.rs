@@ -3398,6 +3398,9 @@ impl EraCity {
             let mut inst = era_art::Instance::new(m, [at[0], 0.0, at[1]], yaw);
             let foot = [[at[0] - 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] + 0.5], [at[0] - 0.5, at[1] + 0.5]];
             era_art::freetown::stand(&mut inst, game, &foot);
+            if !m.is_structure() {
+                inst.ground = [0.0; 4];
+            }
             if let Some(n) = *LAMPS {
                 inst.lamps = (n & 7) | ((i as u8 * 5) % 16) * era_art::scene::BLINK_STEP;
             }

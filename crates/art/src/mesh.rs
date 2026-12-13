@@ -182,6 +182,8 @@ pub mod mat {
     /// Road markings (crosswalks, centerlines): matte paint with subtle
     /// asphalt bleed-through and tyre wear.
     pub const ROADMARK: u8 = 37;
+    /// Automotive tinted glass: glossy sky reflection without night room glow.
+    pub const CARGLASS: u8 = 38;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0
@@ -332,6 +334,46 @@ impl Mesh {
             }
             for v in tri {
                 self.normals[v] = n;
+            }
+        }
+    }
+
+    /// Average vertex normals across vertices from `from_v..` that share a
+    /// position and have face normals within `acos(cos_crease)` of each other,
+    /// so curved vehicle shells shade smoothly while sharp creases stay crisp.
+    pub fn smooth_normals_range(&mut self, from_v: usize, cos_crease: f32) {
+        let len = self.positions.len();
+        if from_v >= len {
+            return;
+        }
+        let mut buckets: std::collections::HashMap<(i32, i32, i32), Vec<usize>> = std::collections::HashMap::new();
+        for i in from_v..len {
+            let p = self.positions[i];
+            let key = (
+                (p[0] * 4000.0).round() as i32,
+                (p[1] * 4000.0).round() as i32,
+                (p[2] * 4000.0).round() as i32,
+            );
+            buckets.entry(key).or_default().push(i);
+        }
+        let orig = self.normals[from_v..len].to_vec();
+        for group in buckets.values() {
+            if group.len() < 2 {
+                continue;
+            }
+            for &i in group {
+                let ni = orig[i - from_v];
+                let mut acc = ni;
+                for &j in group {
+                    if i == j {
+                        continue;
+                    }
+                    let nj = orig[j - from_v];
+                    if dot(ni, nj) >= cos_crease {
+                        acc = add(acc, nj);
+                    }
+                }
+                self.normals[i] = normalize(acc);
             }
         }
     }
@@ -740,6 +782,54 @@ impl Mesh {
                 pt(k + 1, x0),
                 cap,
                 [x0 + 1.0, cy, cz],
+            );
+        }
+    }
+
+    /// Cylinder lying along Z, from z0 to z1 (headlamp housings, tailpipes,
+    /// rear-mounted spare tyres).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cylinder_z(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        z0: f32,
+        z1: f32,
+        r: f32,
+        segs: usize,
+        side: Rgba,
+        cap: Rgba,
+    ) {
+        if self.left_out([cx - r, cy - r, z0.min(z1)], [cx + r, cy + r, z0.max(z1)], false) {
+            return;
+        }
+        let pt = |k: usize, z: f32| {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            [cx + r * a.cos(), cy + r * a.sin(), z]
+        };
+        let inside = [cx, cy, 0.5 * (z0 + z1)];
+        for k in 0..segs {
+            self.quad_out(
+                pt(k, z0),
+                pt(k + 1, z0),
+                pt(k + 1, z1),
+                pt(k, z1),
+                side,
+                inside,
+            );
+            self.tri_out(
+                [cx, cy, z1],
+                pt(k, z1),
+                pt(k + 1, z1),
+                cap,
+                [cx, cy, z1 - 1.0],
+            );
+            self.tri_out(
+                [cx, cy, z0],
+                pt(k, z0),
+                pt(k + 1, z0),
+                cap,
+                [cx, cy, z0 + 1.0],
             );
         }
     }

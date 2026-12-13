@@ -607,7 +607,7 @@ impl Model {
                 );
             }
             Model::Car(v) => motor::car(&mut m, v),
-            Model::ParkedCar(v) => car(&mut m, v),
+            Model::ParkedCar(v) => motor::car(&mut m, v),
             Model::Truck(e) => motor::truck(&mut m, e),
             Model::Bus(e) => motor::bus(&mut m, e),
             Model::Wagon(f) => wagon(&mut m, f),
@@ -3260,89 +3260,6 @@ fn driver(m: &mut Mesh, x: f32, y: f32, z: f32, coat: Rgba) {
     m.cylinder(x, z, y + 0.05, y + 0.06, 0.011, 8, rgb(0.15, 0.13, 0.12), rgb(0.15, 0.13, 0.12));
 }
 
-fn car(m: &mut Mesh, var: u8) {
-    // 1910s-20s motorcars in four bodies: open tourer, tall sedan, coupe
-    // and a light delivery van. Forward is +Z.
-    let paint = CAR_PAINT[var as usize % 4];
-    let black = with(rgb(0.08, 0.08, 0.09), mat::PAINT);
-    let chrome = with(rgb(0.75, 0.74, 0.70), mat::METAL);
-    let lamp = LAMP_GLOW;
-    // Chassis, running boards and fenders.
-    m.cuboid(v(-0.048, 0.03, -0.11), v(0.048, 0.06, 0.11), paint, paint);
-    for sx in [-1.0f32, 1.0] {
-        m.block(v(sx * 0.048, 0.03, -0.06), v(sx * 0.064, 0.036, 0.06), black);
-        for zc in [-0.08f32, 0.08] {
-            m.quad_out(v(sx * 0.048, 0.055, zc - 0.035), v(sx * 0.068, 0.055, zc - 0.035), v(sx * 0.068, 0.062, zc), v(sx * 0.048, 0.062, zc), black, v(0.0, 0.0, zc));
-            m.quad_out(v(sx * 0.048, 0.062, zc), v(sx * 0.068, 0.062, zc), v(sx * 0.068, 0.05, zc + 0.04), v(sx * 0.048, 0.05, zc + 0.04), black, v(0.0, 0.0, zc));
-        }
-    }
-    // Bonnet, radiator, headlamps.
-    m.cuboid(v(-0.036, 0.06, 0.05), v(0.036, 0.092, 0.11), paint, paint);
-    m.block(v(-0.034, 0.045, 0.11), v(0.034, 0.098, 0.117), chrome);
-    m.block(v(-0.028, 0.05, 0.117), v(0.028, 0.092, 0.119), darken(chrome, 0.4));
-    for sx in [-0.045f32, 0.045] {
-        m.cylinder(sx, 0.118, 0.07, 0.088, 0.009, 8, chrome, lamp);
-    }
-    // Bumper.
-    m.block(v(-0.06, 0.038, 0.125), v(0.06, 0.046, 0.132), chrome);
-    tail_lamps(m, 0.038, 0.066, -0.11);
-    // Windscreen frame and glass.
-    m.block(v(-0.046, 0.09, 0.045), v(0.046, 0.14, 0.049), CAR_GLASS);
-    match var % 4 {
-        0 => {
-            // Open tourer: seats, folded hood behind, a spare on the back.
-            m.cuboid(v(-0.046, 0.06, -0.1), v(0.046, 0.09, 0.045), paint, rgb(0.35, 0.22, 0.15));
-            m.block(v(-0.042, 0.09, -0.02), v(0.042, 0.115, -0.005), rgb(0.35, 0.22, 0.15));
-            m.block(v(-0.042, 0.09, -0.095), v(0.042, 0.115, -0.08), rgb(0.35, 0.22, 0.15));
-            m.cylinder_x(-0.046, 0.046, 0.105, -0.105, 0.014, 8, black, black);
-            driver(m, -0.02, 0.06, 0.0, rgb(0.25, 0.22, 0.30));
-            m.cylinder_x(-0.01, 0.01, 0.075, -0.12, 0.028, 10, WHEEL, WHEEL);
-            for (sx, z) in [(-0.06f32, -0.075f32), (0.06, -0.075), (-0.06, 0.075), (0.06, 0.075)] {
-                spoked_wheel(m, sx, z, 0.028, 10, rgb(0.55, 0.42, 0.28));
-            }
-            return;
-        }
-        1 => {
-            // Tall closed sedan with side windows and a luggage rack.
-            m.cuboid(v(-0.047, 0.06, -0.105), v(0.047, 0.155, 0.045), paint, black);
-            for sx in [-0.0475f32, 0.0475] {
-                for (z0, z1) in [(-0.09f32, -0.03f32), (-0.02, 0.035)] {
-                    m.quad_out(v(sx, 0.1, z0), v(sx, 0.1, z1), v(sx, 0.145, z1), v(sx, 0.145, z0), CAR_GLASS, v(0.0, 0.12, (z0 + z1) / 2.0));
-                }
-            }
-            m.block(v(-0.04, 0.155, -0.09), v(0.04, 0.16, 0.0), chrome);
-            m.block(v(-0.03, 0.16, -0.08), v(0.03, 0.18, -0.02), with(rgb(0.45, 0.35, 0.22), mat::PLANKS));
-        }
-        2 => {
-            // Two-seat coupe: short cabin, long rear deck, a spare on the side.
-            m.cuboid(v(-0.047, 0.06, -0.1), v(0.047, 0.088, 0.045), paint, paint);
-            m.cuboid(v(-0.045, 0.088, -0.035), v(0.045, 0.14, 0.045), paint, black);
-            for sx in [-0.0455f32, 0.0455] {
-                m.quad_out(v(sx, 0.1, -0.025), v(sx, 0.1, 0.035), v(sx, 0.132, 0.035), v(sx, 0.132, -0.025), CAR_GLASS, v(0.0, 0.12, 0.0));
-            }
-            m.block(v(-0.04, 0.095, -0.0355), v(0.04, 0.13, -0.034), CAR_GLASS);
-            m.cylinder_x(0.064, 0.08, 0.07, 0.03, 0.026, 10, WHEEL, chrome);
-        }
-        _ => {
-            // Light delivery van: tall box body with a sign band.
-            m.cuboid(v(-0.05, 0.06, -0.11), v(0.05, 0.17, 0.04), paint, darken(paint, 0.8));
-            m.block(v(-0.0505, 0.13, -0.1), v(0.0505, 0.155, 0.0), rgb(0.92, 0.88, 0.75));
-            for sx in [-0.0505f32, 0.0505] {
-                m.quad_out(v(sx, 0.1, 0.005), v(sx, 0.1, 0.038), v(sx, 0.15, 0.038), v(sx, 0.15, 0.005), CAR_GLASS, v(0.0, 0.12, 0.02));
-            }
-        }
-    }
-    driver(m, -0.02, 0.06, 0.01, rgb(0.2, 0.2, 0.25));
-    let disc = var % 4 >= 2;
-    for (sx, z) in [(-0.058f32, -0.075f32), (0.058, -0.075), (-0.058, 0.075), (0.058, 0.075)] {
-        if disc {
-            tyre(m, sx, z, 0.027, 0.016, chrome);
-        } else {
-            spoked_wheel(m, sx, z, 0.028, 10, rgb(0.55, 0.42, 0.28));
-        }
-    }
-}
-
 fn truck(m: &mut Mesh) {
     // A chain-drive 1920s lorry: cab, long bonnet, stake bed with a
     // tarpaulined load.
@@ -4659,9 +4576,9 @@ fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     m.block(v(x - hx * 0.8, 0.046, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
 }
 
-/// The glass of a car, parked or on the move: dark, not lit up at night
-/// like a window.
-const CAR_GLASS: Rgba = with([0.14, 0.17, 0.22, 1.0], mat::METAL);
+/// The glass of a car, parked or on the move: dark reflective automotive
+/// glazing, not lit up at night like a building window.
+const CAR_GLASS: Rgba = with([0.10, 0.14, 0.20, 1.0], mat::CARGLASS);
 
 /// A painted parking lot with cars along the front (z from z0 to 0.5).
 fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {

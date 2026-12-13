@@ -114,6 +114,7 @@ const float TAIL = 34.0;
 const float BODY = 35.0;
 const float SIGNAL = 36.0;
 const float ROADMARK = 37.0;
+const float CARGLASS = 38.0;
 
 void vertex() {
 	float reach = INSTANCE_CUSTOM.w;
@@ -757,6 +758,17 @@ void fragment() {
 		spec = 0.78;
 		CLEARCOAT = 0.85;
 		CLEARCOAT_ROUGHNESS = 0.10;
+	} else if (code == CARGLASS) {
+		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		float fres = pow(1.0 - clamp(abs(dot(v, normalize(wn))), 0.0, 1.0), 3.0);
+		vec3 sky = mix(vec3(0.18, 0.28, 0.44), vec3(0.56, 0.70, 0.86), clamp(wn.y * 0.55 + 0.45, 0.0, 1.0)) * clamp(day, 0.12, 1.0);
+		vec3 cabin = c * 0.20;
+		c = mix(cabin, sky, 0.10 + 0.62 * fres);
+		rough = 0.03;
+		spec = 1.0;
+		metal = 0.16;
+		CLEARCOAT = 1.0;
+		CLEARCOAT_ROUGHNESS = 0.03;
 	} else if (code == ROADMARK) {
 		// Matte traffic paint with subtle asphalt aggregate & tyre wear showing through.
 		float wear = smoothstep(0.45, 0.82, fbm2(xz * 12.0 + 3.1));

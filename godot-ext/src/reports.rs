@@ -25,6 +25,8 @@ struct Data {
     debt_service_ratio: f64,
     debt: f64,
     coverage: Vec<(&'static str, f32, f32)>,
+    /// Buildings missing a needed service right now.
+    needs: Vec<(era_world::inspect::Need, usize)>,
     /// (name and place, runs on, eras behind, wear, staff, wanted)
     rows: Vec<(String, &'static str, u8, f32, u16, u16)>,
     milestones: Vec<(Milestone, i32)>,
@@ -52,6 +54,7 @@ impl Data {
             debt_service_ratio: g.debt_service_ratio(),
             debt: g.debt(),
             coverage: g.coverage_shares(),
+            needs: g.needs_summary(),
             rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
             milestones: g.history.milestones.clone(),
         }
@@ -444,6 +447,11 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     }
     out.push(heading("How the town is doing").upcast());
     out.push(rich(card.trim_end(), 14).upcast());
+    if !w.needs.is_empty() {
+        let total: usize = w.needs.iter().map(|&(_, n)| n).sum();
+        let parts: Vec<String> = w.needs.iter().map(|&(k, n)| format!("{n} {}", k.label().to_lowercase())).collect();
+        out.push(rich(&format!("[color=#b26a00]▲[/color]  [b]{total} buildings missing services:[/b] {}", parts.join(", ")), 13).upcast());
+    }
     out.push(heading(&format!("Era milestones ({} of {})", w.milestones.len(), Milestone::ALL.len())).upcast());
     let mut ms = String::new();
     for m in Milestone::ALL {
@@ -550,6 +558,13 @@ fn services(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
         cells.push(if share > 0.0 { bar(strength) } else { "—".into() });
     }
     out.push(table(3, &cells, 13));
+    out.push(heading("Buildings missing services").upcast());
+    if w.needs.is_empty() {
+        out.push(label("All buildings have the services they need.", 13).upcast());
+    } else {
+        let parts: Vec<String> = w.needs.iter().map(|&(k, n)| format!("[b]{n}[/b] {}", k.label().to_lowercase())).collect();
+        out.push(rich(&parts.join("   •   "), 13).upcast());
+    }
     out.push(heading("Public buildings").upcast());
     let rows = &w.rows;
     if rows.is_empty() {

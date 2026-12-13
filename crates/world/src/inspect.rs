@@ -5,9 +5,67 @@
 use crate::game::Game;
 use crate::geom::*;
 use crate::net::Way;
-use crate::plots::Zone;
+use crate::plots::{BKind, Zone};
 use crate::route::{self, Graph, Search, Spot, CAR, COMMUTE_BUDGET, RIDE, WALK};
 use crate::services::Service;
+
+/// Missing service or hazard hurting a building, in priority order for map badges.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Need {
+    Fire,
+    Flooded,
+    NoRoad,
+    NoPower,
+    FoulWater,
+    NoWater,
+    NoWorkers,
+}
+
+impl Need {
+    pub const ALL: [Need; 7] = [
+        Need::Fire,
+        Need::Flooded,
+        Need::NoRoad,
+        Need::NoPower,
+        Need::FoulWater,
+        Need::NoWater,
+        Need::NoWorkers,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Need::Fire => "On fire",
+            Need::Flooded => "Flooded",
+            Need::NoRoad => "No road",
+            Need::NoPower => "No power",
+            Need::FoulWater => "Foul water",
+            Need::NoWater => "No piped water",
+            Need::NoWorkers => "Short of workers",
+        }
+    }
+
+    pub fn color(self) -> [f32; 4] {
+        match self {
+            Need::Fire => [0.95, 0.25, 0.12, 1.0],
+            Need::Flooded => [0.18, 0.56, 0.96, 1.0],
+            Need::NoRoad => [0.92, 0.24, 0.28, 1.0],
+            Need::NoPower => [0.98, 0.78, 0.12, 1.0],
+            Need::FoulWater => [0.68, 0.34, 0.78, 1.0],
+            Need::NoWater => [0.16, 0.68, 0.92, 1.0],
+            Need::NoWorkers => [0.95, 0.56, 0.16, 1.0],
+        }
+    }
+}
+
+/// One floating warning marker on the map for a building missing a service it needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildingNeed {
+    pub pos: P,
+    pub need: Need,
+    pub plot: Option<usize>,
+    pub site: Option<usize>,
+    pub height: f32,
+}
 
 /// A building's (or a plot's) card.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -663,6 +721,96 @@ impl Game {
         }
         out
     }
+
+    /// The highest-priority missing service or hazard hurting plot `k`, if any.
+    pub fn plot_need(&self, k: usize) -> Option<Need> {
+        let p = &self.plots[k];
+        let b = p.building?;
+        if b.ruin || b.abandoned {
+            return None;
+        }
+        let s = &p.st;
+        if b.fire > 0 {
+            return Some(Need::Fire);
+        }
+        if s.flooded > 0 {
+            return Some(Need::Flooded);
+        }
+        if !s.linked {
+            return Some(Need::NoRoad);
+        }
+        if b.kind == BKind::Farmstead {
+            return None;
+        }
+        if (self.power_matters(b.zone()) > 0.05 || self.services.iter().any(|sv| sv.kind == Service::Power)) && s.power < 0.05 {
+            return Some(Need::NoPower);
+        }
+        if s.fouled > 0 || s.sick > 0 {
+            return Some(Need::FoulWater);
+        }
+        if self.year() >= crate::era::SHIFT_YEAR && b.zone() == Zone::Res && s.water < 0.05 {
+            return Some(Need::NoWater);
+        }
+        if matches!(b.zone(), Zone::Com | Zone::Ind) && s.jobs >= 4 && (b.occ as f32) < (s.jobs as f32) * 0.5 {
+            return Some(Need::NoWorkers);
+        }
+        None
+    }
+
+    /// The highest-priority missing service or staffing shortage on service site `k`.
+    pub fn site_need(&self, k: usize, reach: &[bool]) -> Option<Need> {
+        let s = &self.services[k];
+        if s.private {
+            return None;
+        }
+        if s.kind.staff() > 0 {
+            let front = lerp(s.corners[0], s.corners[1], 0.5);
+            let linked = route::spot_near(&self.net, front, 1.6).is_some_and(|sp| reach[sp.seg]);
+            if !linked {
+                return Some(Need::NoRoad);
+            }
+        }
+        if s.staff_needed() > 0 && s.staffing() < 0.5 {
+            return Some(Need::NoWorkers);
+        }
+        None
+    }
+
+    /// All buildings currently missing a needed service or suffering a hazard.
+    pub fn building_needs(&self) -> Vec<BuildingNeed> {
+        let reach = self.reachable();
+        let mut out = Vec::new();
+        for (k, p) in self.plots.iter().enumerate() {
+            if let Some(need) = self.plot_need(k)
+                && let Some(b) = p.building
+            {
+                let height = match b.kind {
+                    BKind::Tower => 1.2 + b.level as f32 * 0.85,
+                    BKind::Apartment | BKind::Garden | BKind::Tenement => 0.7 + b.level as f32 * 0.55,
+                    BKind::Mill | BKind::Factory => 0.9 + b.level as f32 * 0.35,
+                    _ => 0.55 + b.level as f32 * 0.35,
+                };
+                out.push(BuildingNeed { pos: p.centre, need, plot: Some(k), site: None, height });
+            }
+        }
+        for (k, s) in self.services.iter().enumerate() {
+            if let Some(need) = self.site_need(k, &reach) {
+                let height = if s.kind == Service::Power { 1.8 } else { 1.1 };
+                out.push(BuildingNeed { pos: s.centre(), need, plot: None, site: Some(k), height });
+            }
+        }
+        out
+    }
+
+    /// Counts of buildings missing each needed service, in priority order.
+    pub fn needs_summary(&self) -> Vec<(Need, usize)> {
+        let needs = self.building_needs();
+        let mut counts = [0usize; 7];
+        for n in needs {
+            counts[n.need as usize] += 1;
+        }
+        Need::ALL.into_iter().filter_map(|n| (counts[n as usize] > 0).then_some((n, counts[n as usize]))).collect()
+    }
 }
 
 /// With a capital first letter.
@@ -822,5 +970,46 @@ mod tests {
         cut.net.remove_seg(s);
         let why = cut.short_why(lerp(cut.services[k].corners[0], cut.services[k].corners[1], 0.5), cut.services[k].centre(), 18, true);
         assert!(why.starts_with("It isn't on a street") || why.starts_with("Its street isn't joined"), "{why}");
+    }
+
+    #[test]
+    fn building_needs_flag_missing_power_water_roads_and_workers() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.build_way(&straight([x, y], [x + 20.0, y]), Way::Street, false);
+        g.year_set(1930);
+        let mut iter = (0..g.plots.len()).filter(|&k| g.owns(g.plots[k].centre) && (g.plots[k].centre[1] - y).abs() < 2.0);
+        let p_power = iter.next().unwrap();
+        let p_water = iter.next().unwrap();
+        let p_foul = iter.next().unwrap();
+        let p_road = iter.next().unwrap();
+
+        g.plots[p_power].building = Some(crate::plots::Building::new(BKind::Cottage, 0));
+        g.plots[p_power].st.linked = true;
+        g.plots[p_power].st.power = 0.0;
+        assert_eq!(g.plot_need(p_power), Some(Need::NoPower));
+
+        g.plots[p_water].building = Some(crate::plots::Building::new(BKind::Cottage, 0));
+        g.plots[p_water].st.linked = true;
+        g.plots[p_water].st.power = 1.0;
+        g.plots[p_water].st.water = 0.0;
+        assert_eq!(g.plot_need(p_water), Some(Need::NoWater));
+
+        g.plots[p_foul].building = Some(crate::plots::Building::new(BKind::Cottage, 0));
+        g.plots[p_foul].st.linked = true;
+        g.plots[p_foul].st.power = 1.0;
+        g.plots[p_foul].st.fouled = 1;
+        assert_eq!(g.plot_need(p_foul), Some(Need::FoulWater));
+
+        g.plots[p_road].building = Some(crate::plots::Building::new(BKind::Shop, 0));
+        g.plots[p_road].st.linked = false;
+        assert_eq!(g.plot_need(p_road), Some(Need::NoRoad));
+
+        let summary = g.needs_summary();
+        assert!(summary.contains(&(Need::NoPower, 1)));
+        assert!(summary.contains(&(Need::NoWater, 1)));
+        assert!(summary.contains(&(Need::FoulWater, 1)));
+        assert!(summary.contains(&(Need::NoRoad, 1)));
     }
 }

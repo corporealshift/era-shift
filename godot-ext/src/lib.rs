@@ -791,6 +791,10 @@ pub struct EraCity {
     /// Names on the shop signs near the camera, refreshed every few frames.
     sign_labels: Vec<Gd<godot::classes::Label3D>>,
     sign_tick: u32,
+    /// Floating service-need badges over buildings missing power/water/road/workers.
+    need_textures: Vec<Gd<godot::classes::ImageTexture>>,
+    need_sprites: Vec<Gd<godot::classes::Sprite3D>>,
+    need_shown: Vec<(Vector3, [f32; 2])>,
     /// `--free-selftest`: the frame of the scripted run, and what it has
     /// seen (segments, money, zoned plots, services) at each step.
     free_selftest: Option<u32>,
@@ -997,6 +1001,9 @@ impl INode3D for EraCity {
             last_chime: 0.0,
             sign_labels: Vec::new(),
             sign_tick: 0,
+            need_textures: Vec::new(),
+            need_sprites: Vec::new(),
+            need_shown: Vec::new(),
             free_selftest: None,
             free_seen: Vec::new(),
             free_zone: None,
@@ -1457,8 +1464,10 @@ impl EraCity {
     /// Start a new game in valley `seed`.
     #[func]
     pub fn new_game(&mut self, seed: i64) {
-        self.start_with(Game::new(seed as u64));
-        self.show_toast("1885. Lay streets on from the road in (2) and zone homes (7), shops (8) and mills (9) beside them. A depot on the railway brings goods and people. Space starts time; F2 lists the keys.");
+        let g = Game::new(seed as u64);
+        let valley = g.map.summary.kind.name();
+        self.start_with(g);
+        self.show_toast(&format!("1885 — {valley} (seed {seed}). Lay streets on from the road in (2) and zone homes (7), shops (8) and mills (9). Space starts time; F2 lists keys."));
         self.set_speed(0);
     }
 
@@ -3057,6 +3066,80 @@ impl EraCity {
         }
     }
 
+    /// Floating, gently bobbing/blinking icons over buildings missing a needed service.
+    fn update_need_icons(&mut self) {
+        use godot::classes::base_material_3d::BillboardMode;
+        use godot::classes::sprite_base_3d::DrawFlags;
+        use godot::classes::{Image, ImageTexture, Sprite3D};
+        const MAX_NEEDS: usize = 80;
+        if self.need_textures.is_empty() {
+            let sz = icons::SIZE as i32;
+            for n in era_world::inspect::Need::ALL {
+                let px = icons::need_rgba(n);
+                if let Some(img) = Image::create_from_data(sz, sz, false, godot::classes::image::Format::RGBA8, &PackedByteArray::from(px.as_slice()))
+                    && let Some(t) = ImageTexture::create_from_image(&img)
+                {
+                    self.need_textures.push(t);
+                }
+            }
+        }
+        while self.need_sprites.len() < MAX_NEEDS {
+            let mut s = Sprite3D::new_alloc();
+            s.set_billboard_mode(BillboardMode::ENABLED);
+            s.set_draw_flag(DrawFlags::SHADED, false);
+            s.set_draw_flag(DrawFlags::TRANSPARENT, true);
+            s.set_visible(false);
+            self.base_mut().add_child(&s);
+            self.need_sprites.push(s);
+        }
+        self.need_shown.clear();
+        let hud = self.ui_root.as_ref().is_none_or(|r| r.is_visible());
+        let (Some(game), true, true) = (self.free.as_ref(), self.in_game, hud) else {
+            for s in self.need_sprites.iter_mut() {
+                s.set_visible(false);
+            }
+            return;
+        };
+        let reach = (self.dist * 2.3).max(24.0);
+        let reach2 = reach * reach;
+        let (tx, tz) = (self.target.x, self.target.z);
+        let mut items: Vec<(f32, era_world::inspect::BuildingNeed)> = game
+            .building_needs()
+            .into_iter()
+            .filter_map(|bn| {
+                let d2 = (bn.pos[0] - tx).powi(2) + (bn.pos[1] - tz).powi(2);
+                (d2 <= reach2).then_some((d2, bn))
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        items.truncate(MAX_NEEDS);
+        let px_size = (0.010 + self.dist * 0.00042).clamp(0.011, 0.032);
+        for (k, sp) in self.need_sprites.iter_mut().enumerate() {
+            let Some((_, bn)) = items.get(k) else {
+                sp.set_visible(false);
+                continue;
+            };
+            let Some(tex) = self.need_textures.get(bn.need as usize) else {
+                sp.set_visible(false);
+                continue;
+            };
+            let phase = (bn.pos[0] * 0.7 + bn.pos[1] * 1.1) % std::f32::consts::TAU;
+            let bob = 0.08 * (self.clock * 3.0 + phase).sin();
+            let pulse = match bn.need {
+                era_world::inspect::Need::Fire | era_world::inspect::Need::Flooded => 0.45 + 0.55 * (0.5 + 0.5 * (self.clock * 7.5 + phase).sin()),
+                _ => 0.60 + 0.40 * (0.5 + 0.5 * (self.clock * 4.0 + phase).sin()),
+            };
+            let y = era_art::freeworld::surface_y(&game.map, bn.pos[0], bn.pos[1]) + bn.height + 0.55 + bob;
+            let pos = Vector3::new(bn.pos[0], y, bn.pos[1]);
+            sp.set_texture(tex);
+            sp.set_pixel_size(px_size);
+            sp.set_position(pos);
+            sp.set_modulate(Color::from_rgba(1.0, 1.0, 1.0, pulse));
+            sp.set_visible(true);
+            self.need_shown.push((pos, bn.pos));
+        }
+    }
+
     fn render(&mut self) {
         // Seasons: snow and autumn colour from the time of year.
         let month = self.free.as_ref().map(|g| g.season()).unwrap_or(6.0) + self.season_frac();
@@ -3272,6 +3355,7 @@ impl EraCity {
             }
         }
         self.shop_lettering();
+        self.update_need_icons();
         let Some(game) = self.free.as_ref() else { return };
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
@@ -3425,6 +3509,31 @@ impl EraCity {
                     hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
                     let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
                     hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+                }
+            }
+        }
+        // Buy land (K): show buyable adjacent parcels and highlight the 16x16 square under the cursor.
+        if self.free_line == Some(free_ui::FreeAct::Land) {
+            let hovered = self.free_hover.and_then(era_world::land::parcel_of);
+            let buyable = game.buyable_parcels();
+            if buyable.is_empty() {
+                for k in game.adjacent_unowned() {
+                    if Some(k) != hovered {
+                        draw_parcel(&mut hm, map, k, [0.85, 0.45, 0.15, 0.14], [0.85, 0.45, 0.15, 0.65], 0.14);
+                    }
+                }
+            } else {
+                for k in buyable {
+                    if Some(k) != hovered {
+                        draw_parcel(&mut hm, map, k, [0.12, 0.72, 0.24, 0.24], [0.05, 0.58, 0.16, 0.90], 0.16);
+                    }
+                }
+            }
+            if let Some(k) = hovered {
+                if game.land_refused(k).is_none() {
+                    draw_parcel(&mut hm, map, k, [0.10, 0.85, 0.25, 0.34], [0.04, 0.72, 0.18, 1.0], 0.22);
+                } else {
+                    draw_parcel(&mut hm, map, k, [0.92, 0.18, 0.14, 0.30], [0.85, 0.10, 0.10, 1.0], 0.22);
                 }
             }
         }
@@ -3899,6 +4008,29 @@ impl EraCity {
                     }
                 }
                 return true;
+            }
+            // Clicking directly on a floating need badge opens that building's Info card.
+            if self.free_pts.is_empty()
+                && !self.free_painting
+                && !self.free_dozer
+                && !matches!(self.free_line, Some(free_ui::FreeAct::Land | free_ui::FreeAct::Level | free_ui::FreeAct::RoadIn))
+                && let Some(cam) = self.camera.as_ref()
+            {
+                let click_pos = mb.get_position();
+                let mut best: Option<(f32, [f32; 2])> = None;
+                for &(pos3, target_2d) in &self.need_shown {
+                    if cam.is_position_behind(pos3) {
+                        continue;
+                    }
+                    let d = cam.unproject_position(pos3).distance_to(click_pos);
+                    if d <= 18.0 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, target_2d));
+                    }
+                }
+                if let Some((_, target_2d)) = best {
+                    self.open_inspect(target_2d);
+                    return true;
+                }
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
             if self.free_service == Some(era_world::services::Service::HistoricDistrict)
@@ -4690,6 +4822,43 @@ impl EraCity {
         self.update_minimap();
         self.update_reports();
         self.era_card_step(dt);
+    }
+}
+
+/// Draw a terrain-following parcel overlay and border for parcel index `k`.
+fn draw_parcel(hm: &mut ArtMesh, map: &era_world::Map, k: usize, fill: [f32; 4], border: [f32; 4], bw: f32) {
+    let (lo, hi) = era_world::land::parcel_box(k);
+    let water_y = era_art::freeworld::draw_y(era_world::water::WATER_LEVEL);
+    let py = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z).max(water_y) + 0.06;
+    const SUB: usize = 4;
+    for j in 0..SUB {
+        let z0 = lo[1] + (hi[1] - lo[1]) * (j as f32 / SUB as f32);
+        let z1 = lo[1] + (hi[1] - lo[1]) * ((j + 1) as f32 / SUB as f32);
+        for i in 0..SUB {
+            let x0 = lo[0] + (hi[0] - lo[0]) * (i as f32 / SUB as f32);
+            let x1 = lo[0] + (hi[0] - lo[0]) * ((i + 1) as f32 / SUB as f32);
+            let (y00, y10, y11, y01) = (py(x0, z0), py(x1, z0), py(x1, z1), py(x0, z1));
+            hm.quad_out([x0, y00, z0], [x1, y10, z0], [x1, y11, z1], [x0, y01, z1], fill, [x0, y00 - 1.0, z0]);
+        }
+    }
+    let edges = [
+        ([lo[0], lo[1]], [hi[0], lo[1]], [0.0f32, 1.0]),
+        ([hi[0], lo[1]], [hi[0], hi[1]], [-1.0, 0.0]),
+        ([hi[0], hi[1]], [lo[0], hi[1]], [0.0, -1.0]),
+        ([lo[0], hi[1]], [lo[0], lo[1]], [1.0, 0.0]),
+    ];
+    const ESEG: usize = 16;
+    for (a, b, n) in edges {
+        for i in 0..ESEG {
+            let t0 = i as f32 / ESEG as f32;
+            let t1 = (i + 1) as f32 / ESEG as f32;
+            let p0 = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
+            let p1 = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
+            let q0 = [p0[0] + n[0] * bw, p0[1] + n[1] * bw];
+            let q1 = [p1[0] + n[0] * bw, p1[1] + n[1] * bw];
+            let (ya, yb) = (py(p0[0], p0[1]) + 0.03, py(p1[0], p1[1]) + 0.03);
+            hm.quad_out([p0[0], ya, p0[1]], [p1[0], yb, p1[1]], [q1[0], yb, q1[1]], [q0[0], ya, q0[1]], border, [p0[0], ya - 1.0, p0[1]]);
+        }
     }
 }
 

@@ -375,7 +375,7 @@ impl EraCity {
         if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
             map.date_set(map.year(), m.clamp(1, 12) - 1);
         }
-        godot_print!("[free] seed {}: {:?}; rail at z {:.1}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary, map.map.rail[0][1] - OY as f32, map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
+        godot_print!("[free] seed {} ({}): {:?}; rail {:?}..{:?}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary.kind.name(), map.map.summary, map.map.rail[0], map.map.rail[1], map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
         map
     }
 }

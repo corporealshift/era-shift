@@ -48,12 +48,54 @@ pub const OY: f32 = 32.0;
 pub const VW: f32 = 64.0;
 pub const VH: f32 = 64.0;
 
+/// Distinct valley geography archetypes produced by map generation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ValleyKind {
+    #[default]
+    Coastal,
+    Estuary,
+    RiverBend,
+    LakeDistrict,
+    Highland,
+    Peninsula,
+}
+
+impl ValleyKind {
+    pub const ALL: [ValleyKind; 6] = [
+        ValleyKind::Coastal,
+        ValleyKind::Estuary,
+        ValleyKind::RiverBend,
+        ValleyKind::LakeDistrict,
+        ValleyKind::Highland,
+        ValleyKind::Peninsula,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ValleyKind::Coastal => "Coastal bay",
+            ValleyKind::Estuary => "River estuary",
+            ValleyKind::RiverBend => "Inland river valley",
+            ValleyKind::LakeDistrict => "Lake country",
+            ValleyKind::Highland => "Highland gorge",
+            ValleyKind::Peninsula => "Peninsula & sound",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// What kind of valley a seed produced (for the welcome message).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapSummary {
     pub coast_north: bool,
     pub river: bool,
     pub lakes: u8,
+    #[serde(default)]
+    pub kind: ValleyKind,
+    #[serde(default = "default_true")]
+    pub has_sea: bool,
 }
 
 /// The land a game is played on.

@@ -750,6 +750,61 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
     c.finish()
 }
 
+/// A circular status badge (`SIZE x SIZE` RGBA8) for floating service-need icons.
+pub fn need_rgba(n: era_world::inspect::Need) -> Vec<u8> {
+    use era_world::inspect::Need;
+    let mut c = Canvas::new();
+    let ring: Col = [0.08, 0.10, 0.14, 0.96];
+    let bg: Col = n.color();
+    let fg: Col = match n {
+        Need::NoPower => [0.10, 0.10, 0.12, 1.0],
+        _ => [0.98, 0.98, 0.99, 1.0],
+    };
+    let dark: Col = [0.10, 0.10, 0.14, 1.0];
+    c.circle(0.50, 0.50, 0.45, ring);
+    c.circle(0.50, 0.50, 0.39, bg);
+    match n {
+        Need::Fire => {
+            c.poly(&[(0.50, 0.20), (0.64, 0.42), (0.69, 0.58), (0.62, 0.74), (0.38, 0.74), (0.31, 0.58), (0.38, 0.40)], fg);
+            c.poly(&[(0.50, 0.44), (0.57, 0.58), (0.50, 0.72), (0.43, 0.58)], [0.98, 0.78, 0.15, 1.0]);
+        }
+        Need::Flooded => {
+            for y in [0.43, 0.59] {
+                c.line((0.26, y), (0.38, y - 0.06), 0.075, fg);
+                c.line((0.38, y - 0.06), (0.50, y), 0.075, fg);
+                c.line((0.50, y), (0.62, y - 0.06), 0.075, fg);
+                c.line((0.62, y - 0.06), (0.74, y), 0.075, fg);
+            }
+        }
+        Need::NoRoad => {
+            c.poly(&[(0.34, 0.74), (0.43, 0.26), (0.57, 0.26), (0.66, 0.74)], fg);
+            c.rect(0.48, 0.34, 0.52, 0.46, dark);
+            c.rect(0.48, 0.56, 0.52, 0.68, dark);
+            c.line((0.27, 0.27), (0.73, 0.73), 0.09, ring);
+        }
+        Need::NoPower => {
+            c.poly(
+                &[(0.55, 0.21), (0.34, 0.52), (0.48, 0.52), (0.42, 0.79), (0.66, 0.46), (0.52, 0.46)],
+                fg,
+            );
+        }
+        Need::FoulWater => {
+            c.poly(&[(0.50, 0.22), (0.66, 0.52), (0.62, 0.68), (0.50, 0.74), (0.38, 0.68), (0.34, 0.52)], fg);
+            c.line((0.35, 0.42), (0.65, 0.70), 0.08, dark);
+            c.line((0.65, 0.42), (0.35, 0.70), 0.08, dark);
+        }
+        Need::NoWater => {
+            c.poly(&[(0.50, 0.22), (0.67, 0.53), (0.63, 0.70), (0.50, 0.76), (0.37, 0.70), (0.33, 0.53)], fg);
+            c.circle(0.45, 0.58, 0.045, bg);
+        }
+        Need::NoWorkers => {
+            c.circle(0.50, 0.35, 0.11, fg);
+            c.poly(&[(0.30, 0.72), (0.34, 0.54), (0.44, 0.49), (0.56, 0.49), (0.66, 0.54), (0.70, 0.72)], fg);
+        }
+    }
+    c.finish()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -759,6 +814,16 @@ mod tests {
             assert_eq!(px.len(), super::SIZE * super::SIZE * 4);
             let opaque = px.chunks(4).filter(|p| p[3] > 128).count();
             assert!(opaque > 80, "icon {k} has {opaque} opaque pixels");
+        }
+    }
+
+    #[test]
+    fn every_need_badge_draws_something() {
+        for n in era_world::inspect::Need::ALL {
+            let px = super::need_rgba(n);
+            assert_eq!(px.len(), super::SIZE * super::SIZE * 4);
+            let opaque = px.chunks(4).filter(|p| p[3] > 128).count();
+            assert!(opaque > 200, "need {n:?} has {opaque} opaque pixels");
         }
     }
 }

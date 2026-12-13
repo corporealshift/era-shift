@@ -30,12 +30,14 @@ pub enum Overlay {
     Sewage,
     /// Electric power: lit, browned out, dark.
     Power,
+    /// Buildings missing a needed service (power, water, road, workers).
+    Needs,
 }
 
 impl Overlay {
     /// (overlay, key letter, label) in toolbar order.
     /// A blank key means the overlay has a button but no key.
-    pub const LIST: [(Overlay, char, &'static str); 19] = [
+    pub const LIST: [(Overlay, char, &'static str); 20] = [
         (Overlay::Access, 'Q', "Access"),
         (Overlay::Condition, 'W', "Condition"),
         (Overlay::Desirability, 'E', "Desirability"),
@@ -55,6 +57,7 @@ impl Overlay {
         (Overlay::Parks, ' ', "Parks"),
         (Overlay::Sewage, ' ', "Sewers"),
         (Overlay::Power, ' ', "Power"),
+        (Overlay::Needs, ' ', "Needs"),
     ];
 
     pub fn from_index(i: i32) -> Overlay {
@@ -81,6 +84,7 @@ impl Overlay {
             Overlay::Wear => "red = worn out (slow, jammed, half the service), green = in good repair",
             Overlay::Water => "green = safe piped water, red = wells (worst if fouled)",
             Overlay::Power => "green = powered, yellow = brownouts, red = no power",
+            Overlay::Needs => "red = missing a needed service (power, water, road, workers), green = needs met",
             _ => "red = low, green = high",
         }
     }

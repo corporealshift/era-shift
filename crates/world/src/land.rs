@@ -108,6 +108,30 @@ impl Game {
         cap.map(|c| c.saturating_sub(self.land.bought))
     }
 
+    /// Parcels adjacent to owned land that are not yet owned.
+    pub fn adjacent_unowned(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for k in 0..PW * PH {
+            if self.owns_parcel(k) {
+                continue;
+            }
+            let (px, py) = ((k % PW) as i32, (k / PW) as i32);
+            let next_to = [(0, -1), (0, 1), (-1, 0), (1, 0)].iter().any(|(dx, dy)| {
+                let (x, y) = (px + dx, py + dy);
+                x >= 0 && y >= 0 && (x as usize) < PW && (y as usize) < PH && self.owns_parcel(y as usize * PW + x as usize)
+            });
+            if next_to {
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// Parcels that can be bought right now.
+    pub fn buyable_parcels(&self) -> Vec<usize> {
+        (0..PW * PH).filter(|&k| self.land_refused(k).is_none()).collect()
+    }
+
     /// Why parcel k can't be bought now, if it can't.
     pub fn land_refused(&self, k: usize) -> Option<String> {
         if k >= PW * PH {
@@ -239,5 +263,19 @@ mod tests {
         let n = g.net.segs.len();
         assert_eq!(g.bulldoze_at(at), None);
         assert_eq!(g.net.segs.len(), n, "the county keeps its road");
+    }
+
+    #[test]
+    fn buyable_parcels_tracks_adjacent_money_and_era_cap() {
+        let mut g = Game::new(9);
+        let adj = g.adjacent_unowned();
+        assert!(!adj.is_empty());
+        assert_eq!(g.buyable_parcels(), adj);
+        g.money = 0.0;
+        assert!(g.buyable_parcels().is_empty());
+        assert!(!g.adjacent_unowned().is_empty());
+        g.money = 1e6;
+        g.land.bought = PURCHASE_CAPS[0].1.unwrap();
+        assert!(g.buyable_parcels().is_empty());
     }
 }

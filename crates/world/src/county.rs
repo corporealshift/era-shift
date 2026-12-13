@@ -43,9 +43,9 @@ pub const MORE_ROADS: [(i32, u32); 2] = [(1915, 1_500), (1950, 4_000)];
 pub const ROAD_APART: f32 = 15.0;
 /// The town's share of what a new road in costs.
 pub const TOWN_SHARE: f64 = 0.25;
-/// Months the county takes to lay a new road in, and more for a bridge.
-pub const ROAD_WEEKS: u32 = 12;
-pub const BRIDGE_WEEKS: u32 = 6;
+/// Weeks the county takes to lay a new road in (1 year), and more for a bridge (+6 months).
+pub const ROAD_WEEKS: u32 = crate::calendar::weeks_in(12);
+pub const BRIDGE_WEEKS: u32 = crate::calendar::weeks_in(6);
 /// How far inside the town's land a new road in ends, for a street to
 /// join it.
 const INSIDE: f32 = 0.5;

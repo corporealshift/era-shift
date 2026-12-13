@@ -8,10 +8,14 @@ use crate::game::Game;
 use crate::geom::*;
 use crate::net::{price_index, Way};
 
-/// Months for a quiet street to wear out unrepaired, by surface (busy ones
+/// Weeks for a quiet street to wear out unrepaired, by surface (busy ones
 /// up to twice as fast); and for a public building.
-pub const ROAD_LIFE_WEEKS: [f32; 3] = [120.0, 300.0, 360.0];
-pub const SERVICE_LIFE_WEEKS: f32 = 360.0;
+pub const ROAD_LIFE_WEEKS: [f32; 3] = [
+    crate::calendar::weeks_in(120) as f32,
+    crate::calendar::weeks_in(300) as f32,
+    crate::calendar::weeks_in(360) as f32,
+];
+pub const SERVICE_LIFE_WEEKS: f32 = crate::calendar::weeks_in(360) as f32;
 /// Repairs a week at full budget, as a share of the week's wear.
 pub const REPAIR_PACE: f32 = 1.25;
 /// Undoing a unit of street's wear in full, by surface.
@@ -30,7 +34,7 @@ impl Game {
     /// Returns what the repairs cost.
     pub(crate) fn wear_week(&mut self) -> f64 {
         let before = self.worn_share();
-        let pace = REPAIR_PACE * self.town.service_budget;
+        let pace = REPAIR_PACE * self.dept_budget(crate::finance::Dept::Works);
         let pi = price_index(self.year());
         let mut cost = 0.0;
         for s in 0..self.net.segs.len() {
@@ -99,7 +103,7 @@ mod tests {
             g.build_way(&straight([x, y], [x + 12.0, y]), Way::Street, false);
             g.town.service_budget = budget;
             let mut cost = 0.0;
-            for _ in 0..120 {
+            for _ in 0..crate::calendar::weeks_in(120) {
                 cost += g.wear_week();
             }
             (g.worn_share(), cost)
@@ -108,5 +112,31 @@ mod tests {
         let (cut, saved) = run(0.0);
         assert!(full < 0.01 && paid > 0.0, "{full} {paid}");
         assert!(cut > 0.9 && saved == 0.0, "{cut} {saved}");
+    }
+
+    #[test]
+    fn works_department_controls_repairs_independently_of_safety() {
+        use crate::finance::Dept;
+        let run = |works: f32, safety: f32| {
+            let mut g = Game::open(9);
+            g.money = 1e7;
+            let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+            g.build_way(&straight([x, y], [x + 12.0, y]), Way::Street, false);
+            if safety < 0.9 {
+                g.adjust_dept_budget(Dept::Safety, -2);
+            }
+            if works < 0.9 {
+                g.adjust_dept_budget(Dept::Works, -2);
+            }
+            let mut cost = 0.0;
+            for _ in 0..crate::calendar::weeks_in(24) {
+                cost += g.wear_week();
+            }
+            (g.net.segs.last().unwrap().wear, cost)
+        };
+        let (w_full, c_full) = run(1.0, 0.5);
+        let (w_half, c_half) = run(0.5, 1.0);
+        assert!(w_full < 0.01 && c_full > c_half, "works=1.0 repaired cleanly even with safety=0.5: {w_full} {c_full} vs {w_half} {c_half}");
+        assert!(w_half > w_full, "works=0.5 allowed wear to accumulate: {w_half} vs {w_full}");
     }
 }

@@ -15,16 +15,16 @@ use crate::geom::*;
 
 /// Running the town (lighting, sanitation, the town hall), per resident.
 pub const MUNICIPAL_PER_RESIDENT: f64 = 0.05;
-/// One issue of bonds, and its term: as long in ticks as half a month's
-/// payment takes to pay back what a month's did in 120.
+/// Base issue of bonds (1885 dollars, scaled with price index), and a 10-year term.
 pub const BOND_SIZE: f64 = 5_000.0;
-pub const BOND_WEEKS: u32 = 240;
+pub const BOND_WEEKS: u32 = crate::calendar::weeks_in(120);
 /// The town can owe at most this many weeks of its income in bonds (but
 /// always at least BOND_FLOOR): as much money as 30 months' did.
 pub const CREDIT_WEEKS: f64 = 60.0;
 pub const BOND_FLOOR: f64 = 10_000.0;
-/// Interest on an overdraft, a week.
-pub const OVERDRAFT_RATE: f64 = 0.01;
+/// Annual and weekly interest on an overdraft (12% APR, charged weekly).
+pub const OVERDRAFT_ANNUAL_RATE: f64 = 0.12;
+pub const OVERDRAFT_RATE: f64 = OVERDRAFT_ANNUAL_RATE / crate::calendar::WEEKS as f64;
 /// Owing more than this starts the creditors' notice; it runs this long.
 pub const INSOLVENT_AT: f64 = -5_000.0;
 pub const GRACE_WEEKS: u32 = 12;
@@ -32,8 +32,68 @@ pub const GRACE_WEEKS: u32 = 12;
 pub const RUIN_AT: f64 = 3.0 * INSOLVENT_AT;
 /// Service budget levels (share of full funding).
 pub const SERVICE_BUDGETS: [f32; 3] = [0.5, 0.75, 1.0];
-/// Streetcar fares, per rider per unit of line ridden.
+/// Streetcar fares, per rider per unit of line ridden (1885 dollars).
 pub const FARE: f64 = 0.01;
+
+/// Municipal budget departments that can be funded independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dept {
+    Safety = 0,
+    Civic = 1,
+    Works = 2,
+    Transit = 3,
+}
+
+impl Dept {
+    pub const ALL: [Dept; 4] = [Dept::Safety, Dept::Civic, Dept::Works, Dept::Transit];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Dept::Safety => "Safety",
+            Dept::Civic => "Civic",
+            Dept::Works => "Works",
+            Dept::Transit => "Transit",
+        }
+    }
+}
+
+/// Which budget department funds a given service site.
+pub fn service_dept(s: crate::services::Service) -> Dept {
+    use crate::services::Service;
+    match s {
+        Service::Police | Service::Fire => Dept::Safety,
+        Service::School
+        | Service::Hospital
+        | Service::Sanatorium
+        | Service::Park
+        | Service::College
+        | Service::HistoricDistrict
+        | Service::Courthouse
+        | Service::OperaHouse
+        | Service::Museum
+        | Service::MoviePalace
+        | Service::CountyFair
+        | Service::DriveIn
+        | Service::Stadium
+        | Service::Mall
+        | Service::TownCentre
+        | Service::Fairground
+        | Service::Asylum => Dept::Civic,
+        Service::Depot
+        | Service::Waterworks
+        | Service::SewageWorks
+        | Service::GrainElevator
+        | Service::SteelWorks
+        | Service::RailYard
+        | Service::Port
+        | Service::Power
+        | Service::Airport
+        | Service::Airfield
+        | Service::GrandStation
+        | Service::WaterTower
+        | Service::Lighthouse => Dept::Works,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bond {
@@ -99,6 +159,40 @@ impl Game {
         (self.town.stats.income * CREDIT_WEEKS).max(BOND_FLOOR)
     }
 
+    /// Face amount of one bond issue, scaled cleanly with prices ($5k base, up to ~$13k by 2020).
+    pub fn bond_size(&self) -> f64 {
+        ((BOND_SIZE * crate::net::price_index(self.year())) / 1_000.0).round().max(5.0) * 1_000.0
+    }
+
+    /// Share of weekly operating income absorbed by scheduled bond payments.
+    pub fn debt_service_ratio(&self) -> f64 {
+        let pmt: f64 = self.credit.bonds.iter().map(|b| b.payment).sum();
+        if pmt <= 0.0 { 0.0 } else { pmt / self.town.stats.income.max(1.0) }
+    }
+
+    /// Municipal credit rating `(grade, annual_rate_spread)` from leverage, cashflow, and receivership.
+    pub fn credit_rating(&self) -> (&'static str, f64) {
+        let limit = self.credit_limit().max(1.0);
+        let util = self.debt() / limit;
+        let dsr = self.debt_service_ratio();
+        if self.credit.receivership || self.credit.notice_until.is_some() {
+            ("Junk", 0.045)
+        } else if self.money < 0.0 || util > 0.75 || dsr > 0.35 {
+            ("BBB", 0.025)
+        } else if util > 0.45 || dsr > 0.20 || self.trend() < -5.0 {
+            ("A", 0.010)
+        } else if util > 0.15 {
+            ("AA", 0.0)
+        } else {
+            ("AAA", -0.005)
+        }
+    }
+
+    /// Annualized coupon APR on a new bond issue after the town's credit spread.
+    pub fn effective_bond_rate(&self) -> f64 {
+        (bond_rate(self.year_f()) + self.credit_rating().1).max(0.025)
+    }
+
     pub fn bond_refused(&self) -> Option<String> {
         if self.credit.collapsed.is_some() {
             return Some("The town is in the creditors' hands".into());
@@ -106,15 +200,17 @@ impl Game {
         if self.credit.receivership {
             return Some("In receivership: the creditors sell no more bonds".into());
         }
-        if self.debt() + BOND_SIZE > self.credit_limit() + 1.0 {
+        let amt = self.bond_size();
+        if self.debt() + amt > self.credit_limit() + 1.0 {
             return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a week of income", self.debt(), self.town.stats.income));
         }
         None
     }
 
     pub fn bond_payment(&self) -> f64 {
-        let r = crate::calendar::weekly(bond_rate(self.year_f()) / 12.0);
-        BOND_SIZE * r / (1.0 - (1.0 + r).powi(-(BOND_WEEKS as i32)))
+        let amt = self.bond_size();
+        let r = self.effective_bond_rate() / crate::calendar::WEEKS as f64;
+        amt * r / (1.0 - (1.0 + r).powi(-(BOND_WEEKS as i32)))
     }
 
     /// Sell an issue of bonds; a message for the player.
@@ -122,53 +218,122 @@ impl Game {
         if let Some(why) = self.bond_refused() {
             return why;
         }
-        let r = bond_rate(self.year_f());
-        let payment = self.bond_payment();
-        self.credit.bonds.push(Bond { owed: BOND_SIZE, payment, rate: crate::calendar::weekly(r / 12.0), weeks_left: BOND_WEEKS });
-        self.money += BOND_SIZE;
-        let msg = format!("The town sells ${BOND_SIZE:.0} of bonds at {:.1}%: ${payment:.0} a week for {BOND_WEEKS} weeks. Owed on bonds: ${:.0}.", r * 100.0, self.debt());
+        let amt = self.bond_size();
+        let (grade, _) = self.credit_rating();
+        let annual = self.effective_bond_rate();
+        let r = annual / crate::calendar::WEEKS as f64;
+        let payment = amt * r / (1.0 - (1.0 + r).powi(-(BOND_WEEKS as i32)));
+        self.credit.bonds.push(Bond { owed: amt, payment, rate: r, weeks_left: BOND_WEEKS });
+        self.money += amt;
+        if let Some(m) = self.history.last_money.as_mut() {
+            *m += amt;
+        }
+        let msg = format!("The town sells ${amt:.0} of bonds ({grade}) at {:.1}% APR: ${payment:.0} a week for {BOND_WEEKS} weeks. Owed on bonds: ${:.0}.", annual * 100.0, self.debt());
         self.say(&msg);
         msg
     }
 
-    /// Pay off the bond with the most left on it, if the money is there.
+    /// Pay off the highest-rate/largest bond early, or prepay in $1,000 increments.
     pub fn repay_bond(&mut self) -> String {
         let bonds = &self.credit.bonds;
-        let Some(k) = (0..bonds.len()).max_by(|&a, &b| bonds[a].owed.total_cmp(&bonds[b].owed)) else {
+        let Some(k) = (0..bonds.len()).max_by(|&a, &b| bonds[a].rate.total_cmp(&bonds[b].rate).then_with(|| bonds[a].owed.total_cmp(&bonds[b].owed))) else {
             return "The town owes nothing on bonds".into();
         };
         let owed = self.credit.bonds[k].owed;
-        if self.money < owed {
-            return format!("Paying off a bond takes ${owed:.0}");
+        if self.money >= owed {
+            self.money -= owed;
+            if let Some(m) = self.history.last_money.as_mut() {
+                *m -= owed;
+            }
+            self.credit.bonds.remove(k);
+            let msg = format!("Bond paid off early: ${owed:.0}. Owed on bonds: ${:.0}.", self.debt());
+            self.say(&msg);
+            return msg;
         }
-        self.money -= owed;
-        self.credit.bonds.remove(k);
-        let msg = format!("Bond paid off early: ${owed:.0}. Owed on bonds: ${:.0}.", self.debt());
-        self.say(&msg);
-        msg
+        if self.money >= 1_000.0 {
+            let pay = ((self.money / 1_000.0).floor() * 1_000.0).min(owed);
+            self.money -= pay;
+            if let Some(m) = self.history.last_money.as_mut() {
+                *m -= pay;
+            }
+            let b = &mut self.credit.bonds[k];
+            b.owed = (b.owed - pay).max(0.0);
+            b.payment *= b.owed / owed.max(1.0);
+            let rem = b.owed;
+            let msg = format!("Paid down ${pay:.0} on a municipal bond (${rem:.0} remaining on it, ${:.0} total debt).", self.debt());
+            self.say(&msg);
+            return msg;
+        }
+        format!("Paying off or paying down a bond takes at least $1,000 (${owed:.0} owed)")
     }
 
-    /// Step the services' budget down (-1) or up (+1).
+    /// Funding share for one department (falls back to unified service budget if unset).
+    pub fn dept_budget(&self, d: Dept) -> f32 {
+        self.town.depts.map_or(self.town.service_budget, |a| a[d as usize])
+    }
+
+    fn sync_service_budget_mean(&mut self) {
+        if let Some(a) = self.town.depts {
+            self.town.service_budget = (a.iter().sum::<f32>()) / 4.0;
+        }
+    }
+
+    /// Step one department's funding down (-1) or up (+1).
+    pub fn adjust_dept_budget(&mut self, d: Dept, dir: i32) -> f32 {
+        if self.credit.receivership {
+            self.town.depts = Some([SERVICE_BUDGETS[0]; 4]);
+            self.town.service_budget = SERVICE_BUDGETS[0];
+            return SERVICE_BUDGETS[0];
+        }
+        let cur = self.dept_budget(d);
+        let mut a = self.town.depts.unwrap_or([self.town.service_budget; 4]);
+        let now = SERVICE_BUDGETS.iter().position(|&b| (b - cur).abs() < 0.01).unwrap_or(2) as i32;
+        let k = (now + dir).clamp(0, 2) as usize;
+        a[d as usize] = SERVICE_BUDGETS[k];
+        self.town.depts = Some(a);
+        self.sync_service_budget_mean();
+        SERVICE_BUDGETS[k]
+    }
+
+    /// Cycle one department's funding: 100% -> 75% -> 50% -> 100%.
+    pub fn cycle_dept_budget(&mut self, d: Dept) -> f32 {
+        if self.credit.receivership {
+            return self.adjust_dept_budget(d, -1);
+        }
+        let cur = self.dept_budget(d);
+        let mut a = self.town.depts.unwrap_or([self.town.service_budget; 4]);
+        let now = SERVICE_BUDGETS.iter().position(|&b| (b - cur).abs() < 0.01).unwrap_or(2);
+        let next = if now == 0 { 2 } else { now - 1 };
+        a[d as usize] = SERVICE_BUDGETS[next];
+        self.town.depts = Some(a);
+        self.sync_service_budget_mean();
+        SERVICE_BUDGETS[next]
+    }
+
+    /// Step all departments' service budgets down (-1) or up (+1).
     pub fn adjust_service_budget(&mut self, dir: i32) -> f32 {
         if self.credit.receivership {
             self.town.service_budget = SERVICE_BUDGETS[0];
+            self.town.depts = Some([SERVICE_BUDGETS[0]; 4]);
             return self.town.service_budget;
         }
-        let now = SERVICE_BUDGETS.iter().position(|&b| (b - self.town.service_budget).abs() < 0.01).unwrap_or(2) as i32;
+        let now = SERVICE_BUDGETS.iter().position(|&b| (b - self.town.service_budget).abs() < 0.12).unwrap_or(2) as i32;
         let k = (now + dir).clamp(0, 2) as usize;
         self.town.service_budget = SERVICE_BUDGETS[k];
+        self.town.depts = Some([SERVICE_BUDGETS[k]; 4]);
         self.town.service_budget
     }
 
     /// The week's fares, and the costs of running the town and of
     /// credit: (fares, town hall, bonds, overdraft).
     pub(crate) fn credit_lines(&self) -> (f64, f64, f64, f64) {
+        let idx = era::prosperity(self.year_f()) as f64;
         let fares: f64 = if self.offers.franchise {
             0.0
         } else {
-            self.net.segs.iter().enumerate().filter(|(_, g)| (g.tram || g.bus) && g.riders > 0.0).map(|(s, g)| g.riders as f64 * length(&self.net.bez(s)) as f64 * FARE).sum()
+            self.net.segs.iter().enumerate().filter(|(_, g)| (g.tram || g.bus) && g.riders > 0.0).map(|(s, g)| g.riders as f64 * length(&self.net.bez(s)) as f64 * FARE * idx).sum()
         };
-        let municipal = MUNICIPAL_PER_RESIDENT * self.population() as f64;
+        let municipal = MUNICIPAL_PER_RESIDENT * idx * self.population() as f64;
         let bonds: f64 = self.credit.bonds.iter().map(|b| b.payment).sum();
         let overdraft = (-self.money).max(0.0) * OVERDRAFT_RATE;
         (fares, municipal, bonds, overdraft)
@@ -210,7 +375,7 @@ impl Game {
         if self.credit.receivership {
             format!(", IN RECEIVERSHIP (ceiling -${:.0})", -self.ruin_at())
         } else if let Some(m) = self.notice_left() {
-            format!(", CREDITORS in {m} mo")
+            format!(", CREDITORS in {m} wk")
         } else if self.money < 0.0 {
             ", overdrawn".into()
         } else if let Some(m) = self.months_to_broke().filter(|&m| m < 36.0) {
@@ -263,7 +428,12 @@ impl Game {
             self.credit.notice_until = None;
             self.credit.receivership = true;
             self.town.service_budget = SERVICE_BUDGETS[0];
-            self.town.tax_pct = self.town.tax_pct.max(crate::sim::BASE_TAX_PCT + 2.0).min(crate::sim::MAX_TAX_PCT);
+            self.town.depts = Some([SERVICE_BUDGETS[0]; 4]);
+            let floor = crate::sim::BASE_TAX_PCT + 2.0;
+            self.town.tax_pct = self.town.tax_pct.max(floor).min(crate::sim::MAX_TAX_PCT);
+            if let Some(b) = self.town.biz_tax_pct.as_mut() {
+                *b = (*b).max(floor).min(crate::sim::MAX_TAX_PCT);
+            }
             self.say(&format!(
                 "RECEIVERSHIP: the creditors take over the town's books. Services are cut to half, the tax is raised and can't be cut, and no bonds are sold until the town owes less than ${:.0}. Owing ${:.0} ends the town.",
                 -insolvent, -ruin
@@ -278,7 +448,7 @@ impl Game {
                     let m = self.months_to_broke().unwrap_or(0.0);
                     self.say(&format!("The treasurer warns: the town is losing ${:.0} a week. At this rate the money runs out in about {:.0} weeks.", -self.trend(), m.ceil()));
                 }
-                2 => self.say(&format!("The town is overdrawn. The bank charges {:.1}% a week on what's owed; at -${:.0} the creditors step in.", crate::calendar::weekly(OVERDRAFT_RATE) * 100.0, -self.insolvent_at())),
+                2 => self.say(&format!("The town is overdrawn. The bank charges {:.2}% a week ({:.0}% APR) on what's owed; at -${:.0} the creditors step in.", OVERDRAFT_RATE * 100.0, OVERDRAFT_ANNUAL_RATE * 100.0, -self.insolvent_at())),
                 _ => {}
             }
         }
@@ -299,7 +469,7 @@ impl Game {
             Some(format!("Ruined: the town owes {}, past its debt ceiling of {}. The creditors take it over.", crate::records::dollars(-self.money), crate::records::dollars(-self.ruin_at())))
         } else if peak >= 400 && (pop as f32) < peak as f32 * 0.3 {
             Some(format!("Collapse: population fell to {pop} from a peak of {peak}."))
-        } else if self.week >= founded + 120 && pop < 50 {
+        } else if self.week >= founded + crate::calendar::weeks_in(120) && pop < 50 {
             Some(format!("Ghost town: only {pop} residents in {}.", self.year()))
         } else {
             None
@@ -356,5 +526,43 @@ mod tests {
         g.money = g.ruin_at() - 1.0;
         g.finance_week();
         assert!(g.credit.collapsed.as_deref().is_some_and(|r| r.starts_with("Ruined")), "{:?}", g.credit.collapsed);
+    }
+
+    #[test]
+    fn bonds_apr_dynamic_size_credit_rating_prepay_and_overdraft() {
+        assert_eq!(BOND_WEEKS, 520);
+        let mut g = Game::open(9);
+        assert_eq!(g.bond_size(), 5_000.0);
+        g.year_set(2020);
+        assert!(g.bond_size() > 5_000.0, "late-era bond size scales up: {}", g.bond_size());
+
+        g.year_set(1915);
+        g.town.stats.income = 500.0;
+        g.money = 2_000.0;
+        assert_eq!(g.credit_rating().0, "AAA");
+        let apr = g.effective_bond_rate();
+        assert!((apr - 0.04).abs() < 1e-6, "AAA in 1915 = 4.5% - 0.5% = 4.0%, got {apr}");
+        g.issue_bond();
+        let b = &g.credit.bonds[0];
+        let owed_before = b.owed;
+        assert!((b.rate * 52.0 - apr).abs() < 1e-6, "bond weekly rate matches annual APR / 52");
+        let pmt_before = b.payment;
+
+        // Partial prepayment of $2,000 reduces owed and scheduled weekly payment proportionally.
+        g.money = 2_400.0;
+        let msg = g.repay_bond();
+        assert!(msg.contains("Paid down $2000"), "{msg}");
+        assert!((g.credit.bonds[0].owed - (owed_before - 2_000.0)).abs() < 1e-6);
+        assert!(g.credit.bonds[0].payment < pmt_before * ((owed_before - 2_000.0) / owed_before + 0.05));
+
+        // Overdrawn town gets BBB rating and 12% APR overdraft unscaled by WEEK_PAY.
+        g.money = -10_000.0;
+        assert_eq!(g.credit_rating().0, "BBB");
+        let (_, _, _, od) = g.credit_lines();
+        assert!((od - 10_000.0 * OVERDRAFT_RATE).abs() < 1e-6);
+        let mut l = crate::records::Ledger::default();
+        l.overdraft = od;
+        let lw = l.weekly();
+        assert!((lw.overdraft - od).abs() < 1e-6, "overdraft charge must not be halved by WEEK_PAY");
     }
 }

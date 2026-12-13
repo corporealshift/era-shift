@@ -139,6 +139,7 @@ impl Game {
             s.county = true;
         }
         g.refresh_plots();
+        g.history.last_money = Some(g.money);
         g
     }
 

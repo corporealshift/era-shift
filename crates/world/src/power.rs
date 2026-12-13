@@ -330,6 +330,8 @@ impl Game {
         }
         // The town's own plants sell what they make and burn their fuel;
         // the company's keep their rates and pay their own way.
+        let idx = crate::era::prosperity(self.year_f()) as f64;
+        let works_scale = 0.5 + 0.5 * self.dept_budget(crate::finance::Dept::Works) as f64;
         for &w in &plants {
             let s = &self.services[w];
             if s.private {
@@ -337,8 +339,8 @@ impl Game {
             }
             let kind = PLANTS[s.tech.min(WIND) as usize];
             let out = book.out[w] as f64;
-            book.sales += POWER_RATE * out;
-            book.costs += kind.fixed + kind.fuel * out;
+            book.sales += POWER_RATE * idx * out;
+            book.costs += kind.fixed * (0.65 + 0.35 * idx) * works_scale + kind.fuel * out;
         }
         self.power = book;
     }
@@ -442,7 +444,8 @@ impl Game {
                 Err(_) => t += &format!("; the electric company's (it keeps the rates): buying it out costs ${:.0}", (s.cost() * BUYOUT_SHARE * crate::net::price_index(self.year())).round()),
             }
         } else {
-            let net = crate::calendar::weekly(POWER_RATE * out as f64 - kind.fixed - kind.fuel * out as f64);
+            let idx = crate::era::prosperity(self.year_f()) as f64;
+            let net = crate::calendar::weekly(POWER_RATE * idx * out as f64 - kind.fixed * (0.65 + 0.35 * idx) - kind.fuel * out as f64);
             t += &format!("; ${net:+.0} a week");
         }
         if !s.private && s.staffing() < SHORT_STAFFED {

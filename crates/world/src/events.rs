@@ -246,7 +246,7 @@ impl Game {
                 site(nearest(sites, false))
             }
             OfferKind::UrbanRenewal if (1955..1972).contains(&y) && pop >= 800 => {
-                let aged = self.plots.iter().enumerate().filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= 300 && (b.abandoned || b.condition < 0.45))).count();
+                let aged = self.plots.iter().enumerate().filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= crate::calendar::weeks_in(300) && (b.abandoned || b.condition < 0.45))).count();
                 (aged >= 3).then_some((None, None))
             }
             OfferKind::OfficePark if (1975..2000).contains(&y) && pop >= 1200 => Some((None, None)),
@@ -420,7 +420,7 @@ impl Game {
                     .plots
                     .iter()
                     .enumerate()
-                    .filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= 300 && (b.abandoned || b.condition < 0.45)))
+                    .filter(|&(k, p)| !self.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= crate::calendar::weeks_in(300) && (b.abandoned || b.condition < 0.45)))
                     .map(|(k, p)| {
                         let b = p.building.unwrap();
                         let score = if b.abandoned { -1.0 } else { b.condition };
@@ -657,7 +657,7 @@ mod tests {
         let house_idx = (0..g.plots.len()).find(|&j| j != k && g.owns(g.plots[j].centre)).unwrap();
         let mut h = Building::new(BKind::Detached, 0);
         h.occ = 4;
-        h.age_weeks = 150;
+        h.age_weeks = crate::calendar::weeks_in(150);
         g.plots[house_idx].building = Some(h);
         g.plots[house_idx].st.desir = 0.15;
 

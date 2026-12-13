@@ -15,8 +15,14 @@ struct Data {
     months_in: u32,
     last: Ledger,
     this: Ledger,
-    tax_pct: f32,
-    service_budget: f32,
+    capex_last: f64,
+    capex_this: f64,
+    res_tax: f32,
+    biz_tax: f32,
+    depts: [f32; 4],
+    credit_grade: &'static str,
+    bond_apr: f64,
+    debt_service_ratio: f64,
     debt: f64,
     coverage: Vec<(&'static str, f32, f32)>,
     /// (name and place, runs on, eras behind, wear, staff, wanted)
@@ -26,16 +32,24 @@ struct Data {
 
 impl Data {
     fn of(g: &Game) -> Data {
+        use era_world::finance::Dept;
         let y = (g.week / era_world::calendar::WEEKS) as usize;
         let book = |k: Option<usize>| k.and_then(|k| g.history.books.get(k)).cloned().unwrap_or_default();
+        let (credit_grade, _) = g.credit_rating();
         Data {
             card: g.report_card(),
             year: g.year(),
             months_in: g.month_of_year() + 1,
             last: book(y.checked_sub(1)),
             this: book(Some(y)),
-            tax_pct: g.town.tax_pct,
-            service_budget: g.town.service_budget,
+            capex_last: g.history.capex_last_year,
+            capex_this: g.history.capex_year,
+            res_tax: g.res_tax(),
+            biz_tax: g.biz_tax(),
+            depts: Dept::ALL.map(|d| g.dept_budget(d)),
+            credit_grade,
+            bond_apr: g.effective_bond_rate() * 100.0,
+            debt_service_ratio: g.debt_service_ratio(),
             debt: g.debt(),
             coverage: g.coverage_shares(),
             rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
@@ -193,7 +207,7 @@ fn chart(title: &str, lines: &[Line], recs: &[Record], fmt: fn(f32) -> String, w
     col.add_child(&rect);
     // The years.
     let mut years = HBoxContainer::new_alloc();
-    let year = |m: u32| format!("{}", START_YEAR + (m / 12) as i32);
+    let year = |w: u32| format!("{}", START_YEAR + (w / era_world::calendar::WEEKS) as i32);
     let (a, b) = (recs.first().map(|r| r.week).unwrap_or(0), recs.last().map(|r| r.week).unwrap_or(0));
     let mut spacer = Control::new_alloc();
     spacer.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
@@ -453,7 +467,7 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
 
 fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
-    out.push(chart("Each week (one a month shown)", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
+    out.push(chart("Each week (monthly avg)", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
     out.push(chart("The town's money", &[line("in hand", GREEN, recs, |r| r.money), line("bonds owed", RED, recs, |r| r.debt)], recs, money, W_FULL, 120));
     // The books: last year in full, this year so far.
     let (this, last) = (&w.this, &w.last);
@@ -473,20 +487,35 @@ fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
             cells.push(if v < 0.0 { format!("[color=#c62828]{}[/color]", money(v as f32)) } else { money(v as f32) });
         }
     }
-    cells.push("[b]Net[/b]".into());
+    cells.push("[b]Operating net[/b]".into());
     for l in [last, this] {
         let v = (l.income() - l.expenses()) as f32;
         let c = if v < 0.0 { "#c62828" } else { "#2e7d32" };
         cells.push(format!("[b][color={c}]{}[/color][/b]", money(v)));
     }
+    if w.capex_last >= 1.0 || w.capex_this >= 1.0 {
+        cells.push("Capital spending".into());
+        cells.push(money(-(w.capex_last as f32)));
+        cells.push(money(-(w.capex_this as f32)));
+    }
     out.push(table(3, &cells, 13));
+    let tax_s = if (w.res_tax - w.biz_tax).abs() < 0.1 {
+        format!("Tax {:.0}%", w.res_tax)
+    } else {
+        format!("Tax Homes {:.0}% / Biz {:.0}%", w.res_tax, w.biz_tax)
+    };
     out.push(
         label(
             &format!(
-                "Tax {:.0}%, services funded at {:.0}%, bonds owed {}.",
-                w.tax_pct,
-                w.service_budget * 100.0,
-                money(w.debt as f32)
+                "{tax_s}  |  Safety {:.0}%  Civic {:.0}%  Works {:.0}%  Transit {:.0}%  |  Rating {} ({:.1}% APR), Debt {} ({:.0}% svc)",
+                w.depts[0] * 100.0,
+                w.depts[1] * 100.0,
+                w.depts[2] * 100.0,
+                w.depts[3] * 100.0,
+                w.credit_grade,
+                w.bond_apr,
+                money(w.debt as f32),
+                w.debt_service_ratio * 100.0,
             ),
             13,
         )

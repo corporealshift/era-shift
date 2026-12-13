@@ -669,8 +669,13 @@ impl EraCity {
         }
         let debt = if g.debt() > 0.0 { format!(", bonds ${:.0}", g.debt()) } else { String::new() };
         let budget = if g.town.service_budget < 0.99 { format!("    Services {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
+        let tax_str = if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
+            format!("Tax {:.0}%", g.res_tax())
+        } else {
+            format!("Tax {:.0}/{:.0}%", g.res_tax(), g.biz_tax())
+        };
         let mut top = format!(
-            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/wk{}{debt})    Tax {:.0}%{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
+            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/wk{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
             era_world::calendar::day_of(g.week),
             MONTHS[g.month_of_year() as usize],
             g.year(),
@@ -681,7 +686,6 @@ impl EraCity {
             g.money,
             net,
             g.money_outlook(),
-            g.town.tax_pct,
             st.jobs,
             st.avg_commute,
         );
@@ -757,8 +761,12 @@ impl EraCity {
         if key == Key::F6 || key == Key::F7 {
             if let Some(g) = self.free.as_mut() {
                 g.adjust_tax(if key == Key::F6 { -1.0 } else { 1.0 });
-                let t = g.town.tax_pct;
-                self.show_toast(&format!("Tax {t:.0}%"));
+                let msg = if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
+                    format!("Tax {:.0}%", g.res_tax())
+                } else {
+                    format!("Tax Homes {:.0}% / Biz {:.0}%", g.res_tax(), g.biz_tax())
+                };
+                self.show_toast(&msg);
             }
             return true;
         }

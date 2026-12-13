@@ -78,6 +78,12 @@ impl Graph {
     /// `car_min`: minutes a unit by car in free flow (`HORSE_MIN` for the
     /// services before the motor age); `jam`: slow cars by volume.
     pub fn new(net: &Net, car_min: f32, jam: bool) -> Graph {
+        Self::new_with_transit(net, car_min, jam, 1.0)
+    }
+
+    /// Build the routing graph with a transit department funding scale (`0.5..=1.0`).
+    pub fn new_with_transit(net: &Net, car_min: f32, jam: bool, transit_budget: f32) -> Graph {
+        let transit_scale = 1.0 / (0.65 + 0.35 * transit_budget.clamp(0.5, 1.0));
         let n = net.nodes.len();
         let mut adj = vec![Vec::new(); n];
         let mut cost = Vec::with_capacity(net.segs.len());
@@ -101,9 +107,9 @@ impl Graph {
             let car = l * car_min * car_factor(g.way) * jamf * rough * (1.0 + crate::wear::WORN_CAR_COST * g.wear);
             // Streetcars share the lane and jam with traffic; buses use paved roads with stops at each end.
             let ride = if g.tram {
-                l * RIDE_MIN * jamf.min(3.5)
+                l * RIDE_MIN * jamf.min(3.5) * transit_scale
             } else if g.bus {
-                l * (RIDE_MIN * 1.2) * jamf.min(6.0)
+                l * (RIDE_MIN * 1.2) * jamf.min(6.0) * transit_scale
             } else {
                 f32::INFINITY
             };

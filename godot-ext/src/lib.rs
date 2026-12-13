@@ -636,6 +636,7 @@ pub struct EraCity {
     hover_info: Option<Gd<Label>>,
     log: Option<Gd<Label>>,
     budget_label: Option<Gd<Label>>,
+    dept_buttons: Vec<Gd<Button>>,
     toast: Option<Gd<Label>>,
     toast_panel: Option<Gd<PanelContainer>>,
     /// The cursor's preview of a build: cost, upkeep, what it clears.
@@ -891,6 +892,7 @@ impl INode3D for EraCity {
             hover_info: None,
             log: None,
             budget_label: None,
+            dept_buttons: Vec::new(),
             toast: None,
             tip: None,
             tip_panel: None,
@@ -1551,6 +1553,40 @@ impl EraCity {
     }
 
     #[func]
+    pub fn res_tax_down(&mut self) {
+        self.res_tax_by(-1.0);
+    }
+
+    #[func]
+    pub fn res_tax_up(&mut self) {
+        self.res_tax_by(1.0);
+    }
+
+    #[func]
+    pub fn biz_tax_down(&mut self) {
+        self.biz_tax_by(-1.0);
+    }
+
+    #[func]
+    pub fn biz_tax_up(&mut self) {
+        self.biz_tax_by(1.0);
+    }
+
+    #[func]
+    pub fn cycle_dept(&mut self, index: i32) {
+        let Some(d) = era_world::finance::Dept::ALL.get(index.max(0) as usize).copied() else { return };
+        let Some(g) = self.free.as_mut() else { return };
+        let pct = g.cycle_dept_budget(d);
+        let msg = if g.credit.receivership {
+            "In receivership: creditors hold all departments at 50%".to_string()
+        } else {
+            format!("{} funding: {:.0}%", d.name(), pct * 100.0)
+        };
+        self.synth.play(sound::Sfx::Click);
+        self.show_toast(&msg);
+    }
+
+    #[func]
     pub fn toggle_reports(&mut self) {
         let on = !self.reports_open();
         self.show_reports(on);
@@ -1615,7 +1651,37 @@ impl EraCity {
     fn tax_by(&mut self, d: f32) {
         let Some(g) = self.free.as_mut() else { return };
         g.adjust_tax(d);
-        let msg = if g.credit.receivership && d < 0.0 { "In receivership: the creditors won't let the tax be cut".to_string() } else { format!("Tax {:.0}%", g.town.tax_pct) };
+        let msg = if g.credit.receivership && d < 0.0 {
+            "In receivership: the creditors won't let the tax be cut".to_string()
+        } else if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
+            format!("Tax {:.0}%", g.res_tax())
+        } else {
+            format!("Tax Homes {:.0}% / Biz {:.0}%", g.res_tax(), g.biz_tax())
+        };
+        self.synth.play(sound::Sfx::Click);
+        self.show_toast(&msg);
+    }
+
+    fn res_tax_by(&mut self, d: f32) {
+        let Some(g) = self.free.as_mut() else { return };
+        let t = g.adjust_res_tax(d);
+        let msg = if g.credit.receivership && d < 0.0 {
+            "In receivership: the creditors won't let residential tax be cut".to_string()
+        } else {
+            format!("Homes tax {:.0}%", t)
+        };
+        self.synth.play(sound::Sfx::Click);
+        self.show_toast(&msg);
+    }
+
+    fn biz_tax_by(&mut self, d: f32) {
+        let Some(g) = self.free.as_mut() else { return };
+        let t = g.adjust_biz_tax(d);
+        let msg = if g.credit.receivership && d < 0.0 {
+            "In receivership: the creditors won't let business tax be cut".to_string()
+        } else {
+            format!("Business tax {:.0}%", t)
+        };
         self.synth.play(sound::Sfx::Click);
         self.show_toast(&msg);
     }
@@ -2190,10 +2256,10 @@ impl EraCity {
         self.budget_label = Some(budget);
         let mut levers = HBoxContainer::new_alloc();
         for (text, method, tip) in [
-            ("Bonds  F10", "issue_bond", "Sell $5,000 of municipal bonds, repaid over ten years"),
-            ("Repay  F11", "repay_bond", "Pay off the largest bond early"),
-            ("Services −  F3", "services_down", "Cut the police, fire, school and hospital budgets"),
-            ("+  F4", "services_up", "Restore service budgets"),
+            ("Bonds F10", "issue_bond", "Sell municipal bonds (10-year term, rate based on credit rating)"),
+            ("Repay F11", "repay_bond", "Pay off the costliest bond or pay down $1,000 principal"),
+            ("Svc − F3", "services_down", "Cut all department budgets"),
+            ("+ F4", "services_up", "Restore all department budgets"),
         ] {
             let mut b = Button::new_alloc();
             b.set_text(text);
@@ -2204,6 +2270,37 @@ impl EraCity {
             levers.add_child(&b);
         }
         budget_box.add_child(&levers);
+        let mut tax_row = HBoxContainer::new_alloc();
+        for (text, method, tip) in [
+            ("Homes −", "res_tax_down", "Lower residential property tax rate"),
+            ("+", "res_tax_up", "Raise residential property tax rate"),
+            ("Biz −", "biz_tax_down", "Lower commercial & industrial tax rate"),
+            ("+", "biz_tax_up", "Raise commercial & industrial tax rate"),
+        ] {
+            let mut b = Button::new_alloc();
+            b.set_text(text);
+            b.set_tooltip_text(tip);
+            b.add_theme_font_size_override("font_size", 13);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            tax_row.add_child(&b);
+        }
+        budget_box.add_child(&tax_row);
+        let mut dept_grid = GridContainer::new_alloc();
+        dept_grid.set_columns(2);
+        for (idx, d) in era_world::finance::Dept::ALL.into_iter().enumerate() {
+            let mut b = Button::new_alloc();
+            b.set_text(&format!("{}: 100%", d.name()));
+            b.set_tooltip_text(&format!("Cycle {} budget (100% -> 75% -> 50%)", d.name()));
+            b.add_theme_font_size_override("font_size", 12);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+            let call = Callable::from_object_method(&self.to_gd(), "cycle_dept").bind(&[Variant::from(idx as i32)]);
+            b.connect("pressed", &call);
+            dept_grid.add_child(&b);
+            self.dept_buttons.push(b);
+        }
+        budget_box.add_child(&dept_grid);
         self.add_section(&mut col, "Budget", budget_box.upcast());
         let mut grid = GridContainer::new_alloc();
         grid.set_columns(2);
@@ -4498,6 +4595,13 @@ impl EraCity {
             };
             l.add_theme_color_override("font_color", c);
         }
+        let dept_labels: [String; 4] = {
+            let g = self.free.as_ref().unwrap();
+            era_world::finance::Dept::ALL.map(|d| format!("{}: {:.0}%", d.name(), g.dept_budget(d) * 100.0))
+        };
+        for (b, txt) in self.dept_buttons.iter_mut().zip(dept_labels.iter()) {
+            b.set_text(txt);
+        }
         if let Some(l) = self.budget_label.as_mut() {
             l.set_text(&budget);
             l.add_theme_color_override("font_color", match alarm {
@@ -4618,20 +4722,36 @@ fn sentence(s: &str) -> String {
 /// The side panel's budget: last week's books by line, the debt, and
 /// where the town stands with its creditors.
 fn budget_text(g: &Game) -> String {
+    use era_world::finance::{OVERDRAFT_ANNUAL_RATE, OVERDRAFT_RATE};
     use era_world::records::dollars;
     let l = &g.history.ledger;
-    let mut s = format!("{} in, {} out a week (trend {:+.0})\n", dollars(l.income()), dollars(l.expenses()), g.trend());
-    for (name, v) in l.lines() {
-        s += &format!("  {name}: {}\n", dollars(v));
+    let inc = l.income();
+    let exp = l.expenses();
+    let mut s = format!("{} in, {} out /wk (net {:+.0}, trend {:+.0})\n", dollars(inc), dollars(exp), inc - exp, g.trend());
+    if g.history.capex_year >= 1.0 || g.history.capex_last_year >= 1.0 {
+        s += &format!("CapEx YTD: {} (last yr: {})\n", dollars(g.history.capex_year), dollars(g.history.capex_last_year));
     }
-    s += &format!("Tax {:.0}%   Services {:.0}%", g.town.tax_pct, g.town.service_budget * 100.0);
-    s += &format!("\nBonds owed {} of {}", dollars(g.debt()), dollars(g.credit_limit()));
+    for (name, v) in l.lines() {
+        let base = if v >= 0.0 { inc } else { exp };
+        let pct = if base >= 1.0 { (v.abs() / base * 100.0).round() } else { 0.0 };
+        s += &format!("  {name}: {} ({pct:.0}%)\n", dollars(v));
+    }
+    s += &format!("Tax: Homes {:.0}%  Biz {:.0}%  (Avg svc {:.0}%)\n", g.res_tax(), g.biz_tax(), g.town.service_budget * 100.0);
+    let (grade, _) = g.credit_rating();
+    s += &format!(
+        "Rating: {grade} ({:.1}% APR)  Next bond {}\nBonds owed {} of {} (Debt svc {:.0}%)",
+        g.effective_bond_rate() * 100.0,
+        dollars(g.bond_size()),
+        dollars(g.debt()),
+        dollars(g.credit_limit()),
+        g.debt_service_ratio() * 100.0,
+    );
     if g.credit.receivership {
         s += &format!("\nIN RECEIVERSHIP: the creditors hold the books until the town owes less than {}; owing {} ends it.", dollars(-g.insolvent_at()), dollars(-g.ruin_at()));
     } else if let Some(m) = g.notice_left() {
         s += &format!("\nCREDITORS' NOTICE: {m} weeks to get above {}", dollars(g.insolvent_at()));
     } else if g.money < 0.0 {
-        s += &format!("\nOverdrawn: {:.1}% a week interest; notice at {}", era_world::calendar::weekly(era_world::finance::OVERDRAFT_RATE) * 100.0, dollars(g.insolvent_at()));
+        s += &format!("\nOverdrawn: {:.2}%/wk ({:.0}% APR); notice at {}", OVERDRAFT_RATE * 100.0, OVERDRAFT_ANNUAL_RATE * 100.0, dollars(g.insolvent_at()));
     }
     s
 }

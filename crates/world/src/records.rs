@@ -86,7 +86,7 @@ impl Ledger {
             repairs: w(self.repairs),
             municipal: w(self.municipal),
             bonds: self.bonds,
-            overdraft: w(self.overdraft),
+            overdraft: self.overdraft,
             power: w(self.power),
             plants: w(self.plants),
             fees: w(self.fees),
@@ -137,6 +137,9 @@ pub struct Record {
     pub backlog: f32,
     pub behind: f32,
     pub debt: f32,
+    /// Capital spending during the month ending at this record.
+    #[serde(default)]
+    pub capex: f32,
 }
 
 /// Civic and historical milestones earned over a century of city building.
@@ -204,6 +207,23 @@ pub struct History {
     /// Milestones reached and the year each was unlocked.
     #[serde(default)]
     pub milestones: Vec<(Milestone, i32)>,
+    /// Running sums for monthly-averaged weekly records.
+    #[serde(default)]
+    pub month_income_sum: f64,
+    #[serde(default)]
+    pub month_expense_sum: f64,
+    #[serde(default)]
+    pub month_weeks: u32,
+    /// Non-operating capital & project spending tracked week-to-week.
+    #[serde(default)]
+    pub capex_month: f64,
+    #[serde(default)]
+    pub capex_year: f64,
+    #[serde(default)]
+    pub capex_last_year: f64,
+    /// Cash balance after the previous week's operating + financing step.
+    #[serde(default)]
+    pub last_money: Option<f64>,
 }
 
 /// The valley's picture (SNAP_PX square, RGB) at the start of a decade.
@@ -386,14 +406,20 @@ impl Game {
     fn record(&self) -> Record {
         let st = &self.town.stats;
         let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+        let (avg_in, avg_out) = if self.history.month_weeks > 0 {
+            let n = self.history.month_weeks as f64;
+            (self.history.month_income_sum / n, self.history.month_expense_sum / n)
+        } else {
+            (st.income, st.expenses)
+        };
         Record {
             week: self.week,
             pop: st.pop,
             jobs: st.jobs,
             housing: st.housing,
             money: self.money as f32,
-            income: st.income as f32,
-            expenses: st.expenses as f32,
+            income: avg_in as f32,
+            expenses: avg_out as f32,
             unemployment: self.unemployment(),
             vacancy: self.vacancy(),
             crime: st.crime,
@@ -405,12 +431,13 @@ impl Game {
             backlog: self.wear_backlog() as f32,
             behind: self.modernise_bill() as f32,
             debt: self.debt() as f32,
+            capex: self.history.capex_month as f32,
         }
     }
 
     /// Each week, after the budget: the week's accounts into the year's
-    /// books, and as each week begins the town's numbers into the records
-    /// (twelve a year, as when a tick was a month).
+    /// books, and as each month begins the town's monthly-averaged numbers
+    /// into the records (twelve a year).
     pub(crate) fn record_week(&mut self) {
         // As each decade begins, a picture of the valley for the timeline.
         if self.new_year() && self.year() % 10 == 0 && self.week > 0 {
@@ -421,10 +448,20 @@ impl Game {
         if self.history.records.last().is_some_and(|l| l.week >= self.week) {
             self.history.records.clear();
             self.history.books.clear();
+            self.history.month_income_sum = 0.0;
+            self.history.month_expense_sum = 0.0;
+            self.history.month_weeks = 0;
+            self.history.capex_month = 0.0;
+            self.history.capex_year = 0.0;
+            self.history.capex_last_year = 0.0;
         }
         if self.month_begins().is_some() {
             let r = self.record();
             self.history.records.push(r);
+            self.history.month_income_sum = 0.0;
+            self.history.month_expense_sum = 0.0;
+            self.history.month_weeks = 0;
+            self.history.capex_month = 0.0;
         }
         let h = &mut self.history;
         let year = (self.week / crate::calendar::WEEKS) as usize;
@@ -586,5 +623,29 @@ impl Game {
             out.push((1, format!("{short} public building(s) short of staff.")));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monthly_records_average_cashflow_and_track_capex() {
+        let mut g = Game::open(9);
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        let before = g.money;
+        let plan = g.build_way(&straight([x, y], [x + 12.0, y]), crate::net::Way::Street, false);
+        assert!(plan.problem.is_none());
+        let street_cost = before - g.money;
+        assert!(street_cost > 100.0);
+        // Issuing a bond adds cash without corrupting CapEx tracking.
+        g.issue_bond();
+        for _ in 0..=crate::calendar::week_of_month(1) {
+            g.week_tick();
+        }
+        assert!(g.history.capex_year >= street_cost - 1.0, "capex_year={} vs street={street_cost}", g.history.capex_year);
+        assert!(!g.history.records.is_empty());
+        assert!(g.history.records[0].capex as f64 >= street_cost - 1.0);
     }
 }

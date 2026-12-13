@@ -590,6 +590,74 @@ impl Game {
         Ok(cost)
     }
 
+    /// Gently terrace a service's footprint to match the street's height along
+    /// its front edge, easing smoothly back into surrounding terrain so the
+    /// building and its grounds never cut steeply or float on a hillside.
+    pub(crate) fn lay_terrace(&mut self, site: &Site) {
+        let c = site.corners;
+        let along = sub(c[1], c[0]);
+        let wide = len(along).max(1e-3);
+        let e = mul(along, 1.0 / wide);
+        let back = mul(site.face, -0.15);
+        let (l, r) = (mul(e, -0.15), mul(e, 0.15));
+        let poly = [add(c[0], l), add(c[1], r), add(add(c[2], r), back), add(add(c[3], l), back)];
+
+        const NS: usize = 8;
+        let front_y: Vec<f32> = (0..=NS)
+            .map(|k| {
+                let q = lerp(c[0], c[1], k as f32 / NS as f32);
+                self.street_y(q).unwrap_or_else(|| self.map.height(q))
+            })
+            .collect();
+        let target = |p: P| {
+            let u = (dot(sub(p, c[0]), along) / (wide * wide)).clamp(0.0, 1.0);
+            let x = u * NS as f32;
+            let i = (x.floor() as usize).min(NS - 1);
+            front_y[i] + (front_y[i + 1] - front_y[i]) * (x - i as f32)
+        };
+
+        let f = &self.map.ground.height;
+        let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(a, b), q| {
+            ([a[0].min(q[0]), a[1].min(q[1])], [b[0].max(q[0]), b[1].max(q[1])])
+        });
+        let cell = |x: f32, n: usize| ((x / f.step).floor().max(0.0) as usize).min(n - 1);
+        let mut most = 0.0f32;
+        for j in cell(lo[1], f.ny)..=cell(hi[1] + f.step, f.ny) {
+            for i in cell(lo[0], f.nx)..=cell(hi[0] + f.step, f.nx) {
+                let p = f.pos(i, j);
+                if crate::ground::poly_distance(&poly, p) <= 0.0 {
+                    most = most.max((f.at(i, j) - target(p)).abs());
+                }
+            }
+        }
+        let bank = (most / 0.35).clamp(0.55, 1.6);
+        let i0 = ((lo[0] - bank) / f.step).floor().max(0.0) as usize;
+        let j0 = ((lo[1] - bank) / f.step).floor().max(0.0) as usize;
+        let i1 = (((hi[0] + bank) / f.step).ceil() as usize).min(f.nx - 1);
+        let j1 = (((hi[1] + bank) / f.step).ceil() as usize).min(f.ny - 1);
+        let mut set = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let p = f.pos(i, j);
+                let d = crate::ground::poly_distance(&poly, p);
+                if d >= bank
+                    || f.at(i, j) < crate::water::WATER_LEVEL
+                    || self.on_way(p, crate::game::VERGE)
+                    || self.services.iter().any(|o| inside(&o.corners, p))
+                    || self.plots.iter().any(|pl| pl.building.is_some() && inside(&pl.poly, p))
+                {
+                    continue;
+                }
+                let t = if d <= 0.0 { 1.0 } else { 1.0 - d / bank };
+                set.push((j * f.nx + i, target(p), t * t * (3.0 - 2.0 * t)));
+            }
+        }
+        let f = &mut self.map.ground.height;
+        for (k, y, t) in set {
+            f.v[k] = (f.v[k] + (y - f.v[k]) * t).max(crate::water::WATER_LEVEL + 0.01);
+        }
+    }
+
     /// A port's quay: the ground over its site, and on back to the water's
     /// edge, made flat at the street's height: cut down where the bank
     /// rises behind the street, made up where it falls away to the water
@@ -674,5 +742,27 @@ mod tests {
         g.bulldoze_at(s.centre());
         assert!(g.services.is_empty());
         assert!(g.plots.len() >= before - 1);
+    }
+
+    #[test]
+    fn service_terrace_levels_site_to_street_without_disturbing_road() {
+        let mut g = Game::open(4);
+        g.money = 1e6;
+        g.own_all();
+        g.town.fire_unlocked = true;
+        g.year_set(1925);
+        let a = [crate::OX as f32 + 14.0, crate::OY as f32 + 18.0];
+        let b = [crate::OX as f32 + 28.0, crate::OY as f32 + 18.0];
+        g.build_way(&straight(a, b), Way::Street, false);
+        let road_mid_before = g.map.height([crate::OX as f32 + 16.0, crate::OY as f32 + 18.0]);
+        g.build_service(Service::Fire, [crate::OX as f32 + 16.0, crate::OY as f32 + 17.0]).unwrap();
+        let s = g.services.iter().find(|s| s.kind == Service::Fire).unwrap();
+        let road_mid_after = g.map.height([crate::OX as f32 + 16.0, crate::OY as f32 + 18.0]);
+        assert!((road_mid_before - road_mid_after).abs() < 1e-4, "road height changed on terracing");
+        let front_mid = lerp(s.corners[0], s.corners[1], 0.5);
+        let back_mid = lerp(s.corners[3], s.corners[2], 0.5);
+        let y_front = g.street_y(front_mid).unwrap_or_else(|| g.map.height(front_mid));
+        let y_site_back = g.map.height(lerp(s.centre(), back_mid, 0.5));
+        assert!((y_front - y_site_back).abs() < 0.08, "site was not terraced near street level: front={y_front:.3}, back={y_site_back:.3}");
     }
 }

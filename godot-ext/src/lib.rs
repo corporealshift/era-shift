@@ -3311,7 +3311,8 @@ impl EraCity {
         let all = self.free_zone.is_some() || self.free_service == Some(era_world::services::Service::HistoricDistrict);
         let (pk, zoned) = {
             let game = self.free.as_ref().unwrap();
-            (era_art::freetown::key(game, all), game.plots.iter().filter(|p| p.cleared()).count() + 1000 * game.services.len())
+            let raw = era_art::freetown::key(game, all);
+            (raw ^ self.free_ground.unwrap_or(0).rotate_left(17), game.plots.iter().filter(|p| p.cleared()).count() + 1000 * game.services.len())
         };
         if self.free_plots_key != Some(pk) {
             let game = self.free.as_ref().unwrap();

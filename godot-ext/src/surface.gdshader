@@ -141,11 +141,19 @@ void vertex() {
 	if (reach > 0.0 && VERTEX.y < reach) {
 		vec3 o = MODEL_MATRIX[3].xyz;
 		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float g = reach > 1500.0 ? ground_at(w.xz) : INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
+		bool has_heights = textureSize(heights, 0).x > 1;
+		float plane_g = INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
+		float g = (reach > 1500.0 || (reach < 100.0 && has_heights)) ? ground_at(w.xz) : plane_g;
 		float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
 		float shift = g - o.y;
 		if (reach < 100.0) {
-			shift = min(shift - (VERTEX.y <= 0.001 ? 0.03 : 0.0), 0.0);
+			if (VERTEX.y <= 0.002) {
+				shift = min(shift - 0.10, -0.02);
+			} else if (VERTEX.y <= 0.0095) {
+				shift = shift + 0.004;
+			} else {
+				shift = 0.0;
+			}
 		}
 		VERTEX.y += shift / sy;
 	}
@@ -838,7 +846,7 @@ void fragment() {
 	// Hillside retaining foundations: any wall skirt stretched below `base_y`
 	// turns into coursed stone masonry with a crisp water-table coping ledge.
 	float below_base = is_bldg > 0.5 ? (base_y - wp.y) : 0.0;
-	if (below_base > 0.014 && abs(wn.y) < 0.5 && code != GLASS && code != BARK && code != LEAVES && code != FOLIAGE) {
+	if (below_base > 0.014 && abs(wn.y) < 0.5 && code != BARK && code != LEAVES && code != FOLIAGE) {
 		vec2 fuv = wall_uv();
 		vec4 fb = bond_relief(fuv, vec2(0.095, 0.046), 0.005);
 		float fd = detail(0.036);

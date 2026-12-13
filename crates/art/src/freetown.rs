@@ -25,7 +25,12 @@ pub fn zone_colour(z: Zone) -> Rgba {
     }
 }
 
-const FORECOURT: Rgba = with([0.58, 0.55, 0.50, 1.0], mat::PAVING);
+const PAVE_STONE: Rgba = with([0.56, 0.53, 0.48, 1.0], mat::PAVING);
+const PAVE_CONC: Rgba = with([0.58, 0.57, 0.54, 1.0], mat::CONCRETE);
+const PAVE_SETTS: Rgba = with([0.46, 0.44, 0.41, 1.0], mat::SETTS);
+const PAVE_GRAVEL: Rgba = with([0.49, 0.46, 0.41, 1.0], mat::BALLAST);
+const PAVE_ASPHALT: Rgba = with([0.30, 0.30, 0.32, 1.0], mat::ASPHALT);
+const PAVE_PATH: Rgba = with([0.52, 0.48, 0.42, 1.0], mat::DIRT);
 
 /// A building's points this close to its base (its walls' feet, doorsteps,
 /// paths) follow the ground down where it falls away under it.
@@ -60,15 +65,107 @@ fn ground_plane(g: &Game, foot: &[P], o: P) -> (f32, f32, f32) {
     (gx, gz, mh - gx * mx - gz * mz)
 }
 
-/// Stand a building on the ground under its outline: its floor at the
-/// ground's height under its middle, its walls' feet carried down the
-/// slope to the ground wherever it falls away below that, and set into
-/// the ground where it rises. Nothing floats, and no plinth is needed.
+/// Cached structural wall box [x0, x1, z0, z1] and front doors [(cx, z, w)] for a model.
+#[derive(Clone)]
+struct ModelFront {
+    wall: Option<[f32; 4]>,
+    doors: Vec<(f32, f32, f32)>,
+}
+
+fn model_front(m: Model) -> ModelFront {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<HashMap<Model, ModelFront>>> = LazyLock::new(Default::default);
+    if let Some(f) = CACHE.lock().unwrap().get(&m) {
+        return f.clone();
+    }
+    let mesh = m.build();
+    let mut b = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+    let mut any = false;
+    for (p, &c) in mesh.positions.iter().zip(&mesh.colors) {
+        let code = crate::mesh::code_of(c);
+        if p[1] > 0.05 && !matches!(code, mat::BARK | mat::LEAVES | mat::FOLIAGE) {
+            b = [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[2]), b[3].max(p[2])];
+            any = true;
+        }
+    }
+    let mut doors: Vec<(f32, f32, f32)> = mesh
+        .doors
+        .iter()
+        .filter(|d| d.along_x && d.plane > -0.15)
+        .map(|d| (0.5 * (d.u[0] + d.u[1]), d.plane, d.u[1] - d.u[0]))
+        .collect();
+    doors.sort_by(|a, c| a.0.total_cmp(&c.0));
+    let front = ModelFront { wall: any.then_some(b), doors };
+    CACHE.lock().unwrap().insert(m, front.clone());
+    front
+}
+
+/// Stand a building on the ground under its outline: its floor stays near or
+/// slightly above the uphill ground across its structural walls (so doors and
+/// windows are never buried), while its foundation walls extend down into the
+/// actual heightmap on downhill slopes.
 pub fn stand(inst: &mut Instance, g: &Game, foot: &[P]) {
     let o = [inst.pos[0], inst.pos[2]];
-    let (gx, gz, h0) = ground_plane(g, foot, o);
-    inst.pos[1] = h0;
-    inst.ground = [gx, gz, h0, HUG];
+    let (gx, gz, h_plane) = ground_plane(g, foot, o);
+    let mut h_min = f32::MAX;
+    let mut h_max = f32::MIN;
+    let mut h_sum = 0.0f32;
+    let mut n = 0usize;
+    let mut h_front_max = f32::MIN;
+    let mut h_front_mid = h_plane;
+
+    let wall = if matches!(inst.model, Model::Port | Model::Lighthouse | Model::Park(..)) {
+        None
+    } else {
+        model_front(inst.model).wall
+    };
+    if let Some([x0, x1, z0, z1]) = wall {
+        let (sx, sz) = (inst.scale[0].max(0.05), inst.scale[2].max(0.05));
+        for ix in 0..4 {
+            let lx = (x0 + (x1 - x0) * ix as f32 / 3.0) * sx;
+            for iz in 0..4 {
+                let lz = (z0 + (z1 - z0) * iz as f32 / 3.0) * sz;
+                let w = rot_y([lx, 0.0, lz], inst.yaw);
+                let h = ground_y(&g.map, o[0] + w[0], o[1] + w[2]);
+                h_min = h_min.min(h);
+                h_max = h_max.max(h);
+                h_sum += h;
+                n += 1;
+                if iz == 3 {
+                    h_front_max = h_front_max.max(h);
+                }
+            }
+        }
+        let fm = rot_y([0.5 * (x0 + x1) * sx, 0.0, z1 * sz], inst.yaw);
+        h_front_mid = ground_y(&g.map, o[0] + fm[0], o[1] + fm[2]);
+    } else if !foot.is_empty() {
+        for &q in foot {
+            let h = ground_y(&g.map, q[0], q[1]);
+            h_min = h_min.min(h);
+            h_max = h_max.max(h);
+            h_sum += h;
+            n += 1;
+        }
+        let fm = if foot.len() >= 2 { lerp(foot[0], foot[1], 0.5) } else { o };
+        h_front_mid = ground_y(&g.map, fm[0], fm[1]);
+        h_front_max = h_front_mid;
+    }
+
+    let base_y = if n == 0 {
+        h_plane
+    } else {
+        let h_avg = h_sum / n as f32;
+        let relief = h_max - h_min;
+        if relief < 0.015 {
+            h_avg
+        } else {
+            let sink = (relief * 0.12).min(0.012);
+            let max_step = if inst.model == Model::FireStation { 0.07 } else { 0.14 };
+            (h_max - sink).min(h_front_mid + max_step).max(h_front_max - 0.006)
+        }
+    };
+    inst.pos[1] = base_y;
+    inst.ground = [gx, gz, base_y, HUG];
 }
 
 /// Stand a service's model: a graded landmark flat on its pad (the
@@ -101,14 +198,9 @@ pub fn drape(inst: &mut Instance, g: &Game) {
     inst.ground = [0.0, 0.0, h, DRAPE];
 }
 
-/// Lay grounds on the ground under their outline: paved car parks and
-/// empty lots draped over it, anything else on its plane.
-fn lay_grounds(inst: &mut Instance, g: &Game, foot: &[P]) {
-    if matches!(inst.model, Model::Grounds(crate::models::GROUNDS_PARKING | crate::models::GROUNDS_DEAD_LOT | crate::models::GROUNDS_MALL_LOT)) {
-        drape(inst, g);
-    } else {
-        lay(inst, g, foot);
-    }
+/// Lay grounds draped over the terrain heightmap.
+fn lay_grounds(inst: &mut Instance, g: &Game, _foot: &[P]) {
+    drape(inst, g);
 }
 
 /// The outline of square k of n across a service's site.
@@ -398,13 +490,12 @@ fn out_back(g: &Game, k: usize, b: &era_world::plots::Building, m: Model, base: 
         stand(&mut gi, g, &[local(gx - hw, back), local(gx + hw, back), local(gx + hw, door), local(gx - hw, door)]);
         gi.tint = base.tint;
         out.push(gi);
-        // The drive, from the apron to the front of the plot.
+        // The drive, draped over the terrain from the apron to the front of the plot.
         let (z0, z1) = (door - 0.02, 0.48);
         let at = local(x, 0.5 * (z0 + z1));
         let mut di = Instance::new(Model::Drive(era), [at[0], 0.0, at[1]], p.yaw());
         di.scale[2] = z1 - z0;
-        let dw = crate::models::DRIVE_HALF[era as usize];
-        lay(&mut di, g, &[local(x - dw, z0), local(x + dw, z0), local(x + dw, z1), local(x - dw, z1)]);
+        drape(&mut di, g);
         out.push(di);
     } else {
         let c = add(p.centre, mul(p.face, -1.0));
@@ -516,7 +607,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         if let Some(&(look, var)) = parks.get(&k) {
             let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
-            lay(&mut park, g, &p.foot);
+            drape(&mut park, g);
             park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
             out.push(park);
             // A deep plot: more of the park behind, square by square as
@@ -531,7 +622,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
                 }
                 let more = 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8;
                 let mut park = Instance::new(Model::Park(look, more), [c[0], 0.0, c[1]], p.yaw());
-                lay(&mut park, g, &foot);
+                drape(&mut park, g);
                 park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
                 out.push(park);
             }
@@ -705,8 +796,9 @@ pub fn sign_at(g: &Game, p: &Plot, m: Model) -> Option<(Instance, Option<Instanc
     }
     let sign = crate::shops::shop_sign(plot_id(p), m)?;
     let yaw = p.yaw();
-    let y = ground_y(&g.map, p.centre[0], p.centre[1]);
-    let c = [p.centre[0], y, p.centre[1]];
+    let mut base = Instance::new(m, [p.centre[0], 0.0, p.centre[1]], yaw);
+    stand(&mut base, g, &p.foot);
+    let c = base.pos;
     // Signs stand end-on to the street, so passing traffic reads them: the
     // board's +X runs out from the shop towards the road.
     let turn = yaw - std::f32::consts::FRAC_PI_2;
@@ -934,18 +1026,278 @@ fn landmark_look(d: f32) -> u8 {
     }
 }
 
-/// Plots: zoned ones staked out (and paved in front of shops and mills),
-/// and with `all`, every bare plot's outline (while zoning).
+/// Subdivided ground-draped quad over (p00, p10, p11, p01) at `dy` above
+/// terrain, with a small vertical skirt down into the ground so slopes never
+/// leave an air gap.
+#[allow(clippy::too_many_arguments)]
+fn draped_quad(m: &mut Mesh, g: &Game, p00: P, p10: P, p11: P, p01: P, dy: f32, col: Rgba) {
+    let w = dist(p00, p10).max(dist(p01, p11));
+    let d = dist(p00, p01).max(dist(p10, p11));
+    let nx = (w / 0.16).ceil().clamp(2.0, 14.0) as usize;
+    let nz = (d / 0.16).ceil().clamp(2.0, 14.0) as usize;
+    let mut grid = Vec::with_capacity((nx + 1) * (nz + 1));
+    for j in 0..=nz {
+        let v = j as f32 / nz as f32;
+        let a = lerp(p00, p01, v);
+        let b = lerp(p10, p11, v);
+        for i in 0..=nx {
+            let u = i as f32 / nx as f32;
+            let q = lerp(a, b, u);
+            let y = ground_y(&g.map, q[0], q[1]) + dy;
+            grid.push([q[0], y, q[1]]);
+        }
+    }
+    let idx = |i: usize, j: usize| j * (nx + 1) + i;
+    for j in 0..nz {
+        for i in 0..nx {
+            let q00 = grid[idx(i, j)];
+            let q10 = grid[idx(i + 1, j)];
+            let q11 = grid[idx(i + 1, j + 1)];
+            let q01 = grid[idx(i, j + 1)];
+            let inside = [0.25 * (q00[0] + q10[0] + q11[0] + q01[0]), 0.25 * (q00[1] + q10[1] + q11[1] + q01[1]) - 1.0, 0.25 * (q00[2] + q10[2] + q11[2] + q01[2])];
+            m.quad_out(q00, q10, q11, q01, col, inside);
+        }
+    }
+    let mid = grid[idx(nx / 2, nz / 2)];
+    let inside = [mid[0], mid[1] - 0.05, mid[2]];
+    let side = darken(col, 0.84);
+    let skirt = 0.032;
+    for i in 0..nx {
+        for (a, b) in [(grid[idx(i, 0)], grid[idx(i + 1, 0)]), (grid[idx(i + 1, nz)], grid[idx(i, nz)])] {
+            m.quad_out([a[0], a[1] - skirt, a[2]], [b[0], b[1] - skirt, b[2]], b, a, side, inside);
+        }
+    }
+    for j in 0..nz {
+        for (a, b) in [(grid[idx(0, j + 1)], grid[idx(0, j)]), (grid[idx(nx, j)], grid[idx(nx, j + 1)])] {
+            m.quad_out([a[0], a[1] - skirt, a[2]], [b[0], b[1] - skirt, b[2]], b, a, side, inside);
+        }
+    }
+}
+
+/// Draped frontage for a built plot: walk-up paths, driveways, and commercial/
+/// industrial forecourts connecting the building cleanly to its street edge.
+fn plot_frontage(m: &mut Mesh, g: &Game, k: usize, p: &Plot) {
+    let Some(b) = p.building else { return };
+    if b.ruin || p.parking || p.green {
+        return;
+    }
+    if b.kind == BKind::Farmstead && g.crop(k) != era_world::farms::Crop::Farmstead {
+        return;
+    }
+    let Some(mod_base) = model(p, g.year()) else { return };
+    let wide = b.wide > 1;
+    let drawn = garage_drive(g, k, &b, mod_base).map_or(mod_base, |(h, _)| Model::Driven(h));
+    let mf = model_front(drawn);
+    let wall = mf.wall.unwrap_or(if wide { [-0.88, 0.88, -0.34, 0.28] } else { [-0.30, 0.30, -0.24, 0.20] });
+    let yaw = p.yaw();
+    let fwd = p.face;
+    let rx3 = rot_y([1.0, 0.0, 0.0], yaw);
+    let right = [rx3[0], rx3[2]];
+    let u0 = dot(sub(p.front[0], p.centre), right);
+    let u1 = dot(sub(p.front[1], p.centre), right);
+    let (f_left, f_right, u_min, u_max) = if u0 <= u1 { (p.front[0], p.front[1], u0, u1) } else { (p.front[1], p.front[0], u1, u0) };
+    let local = |lx: f32, lz: f32| add(p.centre, add(mul(right, lx), mul(fwd, lz)));
+    let front_at = |lx: f32| {
+        if u_max - u_min > 0.1 {
+            let t = ((lx - u_min) / (u_max - u_min)).clamp(0.0, 1.0);
+            add(lerp(f_left, f_right, t), mul(fwd, 0.015))
+        } else {
+            local(lx, 0.515)
+        }
+    };
+    let span_lim = |lx: f32| lx.clamp(u_min + 0.02, u_max - 0.02);
+    let band = |m: &mut Mesh, x0: f32, x1: f32, z_in: f32, dy: f32, col: Rgba| {
+        let (x0, x1) = (span_lim(x0.min(x1)), span_lim(x0.max(x1)));
+        if x1 - x0 > 0.02 {
+            draped_quad(m, g, local(x0, z_in), local(x1, z_in), front_at(x1), front_at(x0), dy, col);
+        }
+    };
+    let year = g.year();
+    let walk_col = if year < 1945 { PAVE_STONE } else { PAVE_CONC };
+    let drive_col = if year < 1945 { PAVE_GRAVEL } else { PAVE_CONC };
+    let path_col = if year < 1915 && matches!(drawn, Model::Cottage(..) | Model::Cabin(..)) { PAVE_PATH } else { walk_col };
+
+    match b.zone() {
+        Zone::Com => {
+            let col = if matches!(drawn, Model::Retail(0..=2, ..) | Model::Diner(_) | Model::DriveIn(_)) {
+                PAVE_ASPHALT
+            } else if year < 1930 {
+                PAVE_STONE
+            } else {
+                PAVE_CONC
+            };
+            let z_in = wall[3].clamp(0.05, 0.40) - 0.04;
+            let has_internal_lot = matches!(drawn, Model::Retail(0..=2, ..));
+            if has_internal_lot {
+                band(m, u_min + 0.02, u_max - 0.02, 0.46, 0.0125, col);
+            } else {
+                band(m, wall[0].min(-0.44), wall[1].max(0.44), z_in, 0.0125, col);
+            }
+            if p.corner != 0 && !wide && !has_internal_lot {
+                let s = if p.corner > 0 { 1.0 } else { -1.0 };
+                let (sx0, sx1) = if s > 0.0 { (wall[1] - 0.02, 0.49) } else { (-0.49, wall[0] + 0.02) };
+                if sx1 - sx0 > 0.04 {
+                    draped_quad(m, g, local(sx0, wall[2].max(-0.38)), local(sx1, wall[2].max(-0.38)), local(sx1, wall[3].min(0.42)), local(sx0, wall[3].min(0.42)), 0.0125, col);
+                }
+            }
+        }
+        Zone::Ind => {
+            let col = if year < 1925 { PAVE_SETTS } else if matches!(drawn, Model::Works(0..=2, ..)) { PAVE_ASPHALT } else { PAVE_GRAVEL };
+            let z_in = wall[3].clamp(0.05, 0.40) - 0.04;
+            band(m, u_min + 0.03, u_max - 0.03, z_in, 0.0125, col);
+        }
+        Zone::Farm => {
+            band(m, -0.09, 0.09, 0.10, 0.0125, PAVE_GRAVEL);
+        }
+        Zone::Res => {
+            let dense_urban = matches!(drawn, Model::Tenement(..) | Model::Apartment(..) | Model::Block(..) | Model::Tower(..) | Model::GardenApt(..))
+                || matches!(drawn, Model::Wide(4 | 5, ..));
+            if dense_urban {
+                let z_in = wall[3].clamp(0.12, 0.42) - 0.03;
+                band(m, wall[0].min(-0.42), wall[1].max(0.42), z_in, 0.0125, walk_col);
+                for &(dx, dz, _) in &mf.doors {
+                    band(m, dx - 0.06, dx + 0.06, (dz - 0.01).min(0.42), 0.015, PAVE_STONE);
+                }
+                return;
+            }
+            if matches!(drawn, Model::Rowhouse(..) | Model::Victorian(..) | Model::Townhouse(..) | Model::MillHouse(1, ..)) {
+                if mf.doors.is_empty() {
+                    band(m, -0.06, 0.06, wall[3].clamp(0.10, 0.40), 0.015, walk_col);
+                } else {
+                    for &(dx, dz, _) in &mf.doors {
+                        band(m, dx - 0.04, dx + 0.04, (dz - 0.01).min(0.42), 0.015, walk_col);
+                    }
+                }
+                return;
+            }
+            // Single-family home: walk-up path from primary front door + driveway.
+            let (dx, dz) = mf.doors.first().map(|d| (d.0, d.1)).unwrap_or((0.5 * (wall[0] + wall[1]), wall[3]));
+            let pz = (dz - 0.01).clamp(0.06, 0.42);
+            let hw = if wide { 0.06 } else { 0.042 };
+            band(m, dx - hw, dx + hw, pz, 0.015, path_col);
+            let lz1 = (pz + 0.08).min(0.46);
+            draped_quad(m, g, local(dx - hw * 1.45, pz), local(dx + hw * 1.45, pz), local(dx + hw * 1.45, lz1), local(dx - hw * 1.45, lz1), 0.015, path_col);
+
+            if let Some((_, gx)) = garage_drive(g, k, &b, mod_base) {
+                band(m, gx - 0.065, gx + 0.065, 0.45, 0.0125, drive_col);
+            } else if drawn.build().own_parking {
+                // Model draws its own internal driveway/garage approach to ~0.48: bridge cleanly to street curb.
+                band(m, 0.08, 0.45, 0.45, 0.0125, drive_col);
+            } else if year >= 1920 && !wide {
+                // Standard plot home in motor age: add a neat side driveway on whichever side has room.
+                let (wx0, wx1) = (wall[0], wall[1]);
+                let cottage_tree_right = matches!(drawn, Model::Cottage(..));
+                let (dx0, dx1) = if 0.46 - wx1 >= 0.16 && !cottage_tree_right {
+                    ((wx1 + 0.03).clamp(0.16, 0.30), (wx1 + 0.17).min(0.44))
+                } else if wx0 + 0.46 >= 0.16 {
+                    ((wx0 - 0.17).max(-0.44), (wx0 - 0.03).clamp(-0.30, -0.16))
+                } else if 0.46 - wx1 >= 0.14 {
+                    ((wx1 + 0.02).clamp(0.08, 0.24), (wx1 + 0.15).min(0.24))
+                } else {
+                    (0.0, 0.0)
+                };
+                if dx1 - dx0 >= 0.10 {
+                    band(m, dx0, dx1, 0.04, 0.0125, drive_col);
+                }
+            }
+        }
+    }
+}
+
+/// Draped aprons, forecourts and walk-up paths for placed services so fire
+/// stations, schools, police stations, hospitals and civic landmarks connect
+/// smoothly into their streets and grounds.
+fn service_frontage(m: &mut Mesh, g: &Game) {
+    use era_world::services::Service;
+    let year = g.year();
+    let walk_col = if year < 1945 { PAVE_STONE } else { PAVE_CONC };
+    let apron_col = if year < 1925 { PAVE_SETTS } else { PAVE_CONC };
+
+    for s in &g.services {
+        if matches!(s.kind, Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict | Service::Port | Service::Lighthouse | Service::CountyFair | Service::DriveIn | Service::Stadium | Service::WaterTower) {
+            continue;
+        }
+        let yaw = s.yaw();
+        let fwd = s.face;
+        let rx3 = rot_y([1.0, 0.0, 0.0], yaw);
+        let right = [rx3[0], rx3[2]];
+        let pt = |base: P, lx: f32, lz: f32| add(base, add(mul(right, lx), mul(fwd, lz)));
+        let sq = s.squares();
+        let quad_in = |m: &mut Mesh, base: P, x0: f32, z0: f32, x1: f32, z1: f32, dy: f32, col: Rgba| {
+            draped_quad(m, g, pt(base, x0, z0), pt(base, x1, z0), pt(base, x1, z1), pt(base, x0, z1), dy, col);
+        };
+
+        match s.kind {
+            Service::Fire => {
+                // Wide flared engine-bay apron straight to the street + tower entry walk.
+                draped_quad(m, g, pt(sq[0], -0.42, 0.24), pt(sq[0], 0.24, 0.24), pt(sq[0], 0.28, 0.515), pt(sq[0], -0.46, 0.515), 0.0125, apron_col);
+                quad_in(m, sq[0], 0.24, 0.24, 0.36, 0.515, 0.0145, walk_col);
+            }
+            Service::School => {
+                // Front terrace + wide entrance walk + path connecting over to the playing field.
+                quad_in(m, sq[0], -0.36, 0.18, 0.36, 0.32, 0.014, walk_col);
+                quad_in(m, sq[0], -0.18, 0.30, 0.18, 0.515, 0.0145, walk_col);
+                if sq.len() >= 2 {
+                    let dir_to_field = dot(sub(sq[1], sq[0]), right);
+                    if dir_to_field > 0.0 {
+                        quad_in(m, sq[0], 0.34, 0.18, 1.05, 0.30, 0.014, walk_col);
+                    } else {
+                        quad_in(m, sq[0], -1.05, 0.18, -0.34, 0.30, 0.014, walk_col);
+                    }
+                }
+            }
+            Service::Police => {
+                quad_in(m, sq[0], -0.16, 0.20, 0.16, 0.515, 0.0145, walk_col);
+                quad_in(m, sq[0], 0.20, -0.06, 0.46, 0.515, 0.0125, apron_col);
+            }
+            Service::Hospital | Service::Sanatorium => {
+                let base = if s.sanatorium { s.centre() } else { sq[0] };
+                quad_in(m, base, -0.20, 0.26, 0.20, 0.515, 0.0145, walk_col);
+                quad_in(m, base, 0.18, 0.14, 0.46, 0.515, 0.0125, apron_col);
+                if !s.sanatorium && sq.len() >= 2 {
+                    let dir_to_g = dot(sub(sq[1], sq[0]), right);
+                    if dir_to_g > 0.0 {
+                        quad_in(m, sq[0], 0.40, 0.22, 1.05, 0.34, 0.014, walk_col);
+                    } else {
+                        quad_in(m, sq[0], -1.05, 0.22, -0.40, 0.34, 0.014, walk_col);
+                    }
+                }
+            }
+            Service::Depot => {
+                quad_in(m, sq[0], -0.46, 0.26, 0.46, 0.515, 0.0125, apron_col);
+            }
+            Service::Waterworks | Service::SewageWorks | Service::GrainElevator => {
+                quad_in(m, sq[0], -0.26, 0.14, 0.26, 0.515, 0.0125, PAVE_GRAVEL);
+            }
+            Service::Courthouse | Service::Museum => {
+                quad_in(m, s.centre(), -0.32, 0.24, 0.32, 0.515, 0.0145, walk_col);
+            }
+            Service::GrandStation | Service::OperaHouse | Service::MoviePalace | Service::College => {
+                let d_half = 0.5 * s.kind.depth();
+                quad_in(m, s.centre(), -0.45, d_half - 0.16, 0.45, d_half + 0.015, 0.0145, walk_col);
+            }
+            Service::Power | Service::SteelWorks => {
+                let d_half = 0.5 * s.kind.depth();
+                quad_in(m, s.centre(), -0.35, d_half - 0.22, 0.35, d_half + 0.015, 0.0125, PAVE_GRAVEL);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Plots: zoned ones staked out, every built plot and service fitted with
+/// terrain-draped frontage (paths, driveways, forecourts and aprons), and with
+/// `all`, every bare plot's outline (while zoning).
 pub fn plots(g: &Game, all: bool) -> Mesh {
     let mut m = Mesh::new();
-    for p in &g.plots {
+    for (k, p) in g.plots.iter().enumerate() {
         let c = centroid(&p.poly);
         let n = p.poly.len();
         match (p.zone, p.building) {
             (Some(z), None) => {
                 let col = zone_colour(z);
-                for k in 0..n {
-                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                for j in 0..n {
+                    let (a, b) = (p.poly[j], p.poly[(j + 1) % n]);
                     outline(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.03, col);
                     // A stake at each corner.
                     let q = lerp(a, c, 0.05);
@@ -953,26 +1305,17 @@ pub fn plots(g: &Game, all: bool) -> Mesh {
                     m.block([q[0] - 0.012, y, q[1] - 0.012], [q[0] + 0.012, y + 0.08, q[1] + 0.012], darken(col, 0.8));
                 }
             }
-            (_, Some(b)) => {
-                if matches!(b.kind.zone(), Zone::Com | Zone::Ind) {
-                    // A paved forecourt between the front and the building.
-                    let y = |q: P| ground_y(&g.map, q[0], q[1]) + 0.008;
-                    let [f0, f1] = p.front;
-                    let (b0, b1) = (p.foot[0], p.foot[1]);
-                    if dist(f0, b0) > 0.02 || dist(f1, b1) > 0.02 {
-                        m.quad_out([f0[0], y(f0), f0[1]], [f1[0], y(f1), f1[1]], [b1[0], y(b1), b1[1]], [b0[0], y(b0), b0[1]], FORECOURT, [f0[0], y(f0) - 1.0, f0[1]]);
-                    }
-                }
-            }
+            (_, Some(_)) => plot_frontage(&mut m, g, k, p),
             (None, None) if all => {
-                for k in 0..n {
-                    let (a, b) = (p.poly[k], p.poly[(k + 1) % n]);
+                for j in 0..n {
+                    let (a, b) = (p.poly[j], p.poly[(j + 1) % n]);
                     outline(&mut m, g, lerp(a, c, 0.03), lerp(b, c, 0.03), c, 0.018, if snowy(g) { BARE_IN_SNOW } else { BARE });
                 }
             }
             _ => {}
         }
     }
+    service_frontage(&mut m, g);
     historic_edges(&mut m, g);
     // The town line: posts and a rope along the edge of its land, and a
     // painted band just inside it, red-brown to read on grass and on snow;
@@ -1071,6 +1414,7 @@ pub fn key(g: &Game, all: bool) -> u64 {
     }
     eat(g.offers.fair_until.is_some() as u64);
     eat(snowy(g) as u64);
+    eat(((g.year() >= 1915) as u64) | (((g.year() >= 1920) as u64) << 1) | (((g.year() >= 1925) as u64) << 2) | (((g.year() >= 1930) as u64) << 3) | (((g.year() >= 1945) as u64) << 4));
     for (k, &o) in g.land.owned.iter().enumerate() {
         eat((k as u64) << 1 | o as u64);
     }
@@ -1265,11 +1609,11 @@ pub fn services(g: &Game) -> Vec<Instance> {
             }
             continue;
         }
-        // The main building on its square (a park, being a lawn with
-        // trees, lies on the ground whole), and its grounds beside it.
+        // The main building on its square (a park lies draped on the ground
+        // whole), and its grounds beside it.
         let mut main = Instance::new(m, at(sq[0]), s.yaw());
         if s.kind == Service::Park {
-            lay(&mut main, g, &square_of(s, 0, sq.len()));
+            drape(&mut main, g);
         } else {
             stand(&mut main, g, &square_of(s, 0, sq.len()));
         }
@@ -2071,5 +2415,62 @@ mod add_on_tests {
                 assert!(d >= 0.9, "tree placed too close ({d:.2}) to bus stop at {:?}", st.pos);
             }
         }
+    }
+
+    #[test]
+    fn fire_and_school_sit_above_front_slope_and_grounds_drape() {
+        use era_world::net::Way;
+        use era_world::services::Service;
+        let mut g = Game::open(4);
+        g.money = 1e6;
+        g.own_all();
+        g.town.fire_unlocked = true;
+        g.year_set(1925);
+        let a = [era_world::OX as f32 + 14.0, era_world::OY as f32 + 18.0];
+        let b = [era_world::OX as f32 + 28.0, era_world::OY as f32 + 18.0];
+        let p = g.build_way(&era_world::geom::straight(a, b), Way::Street, false);
+        assert!(p.problem.is_none(), "{:?}", p.problem);
+        g.build_service(Service::Fire, [era_world::OX as f32 + 16.0, era_world::OY as f32 + 17.0]).unwrap();
+        g.build_service(Service::School, [era_world::OX as f32 + 21.0, era_world::OY as f32 + 17.0]).unwrap();
+
+        let insts = services(&g);
+        let fire = insts.iter().find(|i| i.model == Model::FireStation).expect("fire station drawn");
+        let school = insts.iter().find(|i| i.model == Model::School).expect("school drawn");
+        let field = insts.iter().find(|i| i.model == Model::Grounds(crate::models::GROUNDS_FIELD)).expect("school field drawn");
+        assert!((field.ground[3] - DRAPE).abs() < 1e-3, "playing field should drape over terrain, got {}", field.ground[3]);
+
+        let fire_site = g.services.iter().find(|s| s.kind == Service::Fire).unwrap();
+        let school_site = g.services.iter().find(|s| s.kind == Service::School).unwrap();
+        let fire_front = lerp(fire_site.corners[0], fire_site.corners[1], 0.5);
+        let school_front = lerp(school_site.corners[0], school_site.corners[1], 0.5);
+        assert!(fire.pos[1] >= ground_y(&g.map, fire_front[0], fire_front[1]) - 0.01, "fire station sunk below street");
+        assert!(school.pos[1] >= ground_y(&g.map, school_front[0], school_front[1]) - 0.01, "school sunk below street");
+    }
+
+    #[test]
+    fn frontage_generates_paths_and_aprons_for_homes_shops_and_services() {
+        use era_world::net::Way;
+        use era_world::plots::Building;
+        use era_world::services::Service;
+        let mut g = Game::open(9);
+        g.net = Default::default();
+        g.plots.clear();
+        g.money = 1e6;
+        g.own_all();
+        g.town.fire_unlocked = true;
+        g.year_set(1930);
+        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        g.build_way(&straight([a, b], [a + 14.0, b]), Way::Street, false);
+        g.plots[0].building = Some(Building::new(BKind::Cottage, 0));
+        g.plots[1].building = Some(Building::new(BKind::Shop, 0));
+        g.plots[2].building = Some(Building::new(BKind::Mill, 0));
+        g.build_service(Service::Fire, [a + 8.0, b + 1.2]).unwrap();
+        g.build_service(Service::School, [a + 11.0, b + 1.2]).unwrap();
+
+        let m = plots(&g, false);
+        assert!(m.positions.len() > 200, "expected rich subdivided frontage geometry, got {} verts", m.positions.len());
+        let lum = |c: &Rgba| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        let paint = mat::alpha(mat::PAINT);
+        assert!(m.colors.iter().all(|c| c[3] == paint || lum(c) <= 0.6), "non-paint colors must stay darker than snow threshold");
     }
 }

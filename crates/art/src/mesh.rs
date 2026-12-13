@@ -370,6 +370,53 @@ impl Mesh {
         }
     }
 
+    /// Subdivided ground-hugging pad from (x0, z0) to (x1, z1) at top height
+    /// `y` with a skirt down to `y - 0.035`. Respects `keep_clear`, cutting back
+    /// across any driveway channel just like `flat` and low `cuboid` calls.
+    pub fn pad(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
+        let (ax0, ax1) = (x0.min(x1), x0.max(x1));
+        let (az0, az1) = (z0.min(z1), z0.max(z1));
+        if ax1 - ax0 < 1e-4 || az1 - az0 < 1e-4 {
+            return;
+        }
+        if let Some([cx0, cx1, ..]) = self.on_clear([ax0, 0.0, az0], [ax1, y, az1]) {
+            self.cleared.push(([ax0.max(cx0), 0.0, az0], [ax1.min(cx1), y, az1], false));
+            self.nest += 1;
+            if ax0 < cx0 - 0.005 {
+                self.pad(ax0, az0, cx0, az1, y, color);
+            }
+            if ax1 > cx1 + 0.005 {
+                self.pad(cx1, az0, ax1, az1, y, color);
+            }
+            self.nest -= 1;
+            return;
+        }
+        let nx = ((ax1 - ax0) / 0.16).ceil().clamp(2.0, 12.0) as usize;
+        let nz = ((az1 - az0) / 0.16).ceil().clamp(2.0, 12.0) as usize;
+        let at = |i: usize, j: usize| -> (f32, f32) {
+            (ax0 + (ax1 - ax0) * i as f32 / nx as f32, az0 + (az1 - az0) * j as f32 / nz as f32)
+        };
+        for i in 0..nx {
+            for j in 0..nz {
+                let ((a, b), (c, d)) = (at(i, j), at(i + 1, j + 1));
+                self.quad_out([a, y, b], [c, y, b], [c, y, d], [a, y, d], color, [0.5 * (a + c), y - 1.0, 0.5 * (b + d)]);
+            }
+        }
+        let mid = [0.5 * (ax0 + ax1), y, 0.5 * (az0 + az1)];
+        let bot = y - 0.035;
+        let side = darken(color, 0.85);
+        for k in 0..nx {
+            for (p, q) in [(at(k, 0), at(k + 1, 0)), (at(k, nz), at(k + 1, nz))] {
+                self.quad_out([p.0, bot, p.1], [q.0, bot, q.1], [q.0, y, q.1], [p.0, y, p.1], side, mid);
+            }
+        }
+        for k in 0..nz {
+            for (p, q) in [(at(0, k), at(0, k + 1)), (at(nx, k), at(nx, k + 1))] {
+                self.quad_out([p.0, bot, p.1], [q.0, bot, q.1], [q.0, y, q.1], [p.0, y, p.1], side, mid);
+            }
+        }
+    }
+
     pub fn flat(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Rgba) {
         if let Some([cx0, cx1, ..]) = self.on_clear([x0, y, z0], [x1, y, z1]) {
             // Cut back to either side.

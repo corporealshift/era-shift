@@ -131,7 +131,7 @@ pub(super) fn garden_apt(m: &mut Mesh, var: u8, lvl: u8) {
     let lower = BRICKS[(var as usize + 2) % 4];
     let upper = SEVENTIES[var as usize % 4];
     let accent = SEVENTIES[(var as usize + 2) % 4];
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.004, 0.3), LAWN);
+    m.pad(-0.48, -0.48, 0.48, 0.3, 0.004, LAWN);
     // The long wing across the back and a short wing down the left.
     let wings = [(-0.46, -0.44, 0.46, -0.16), (-0.46, -0.16, -0.22, 0.26)];
     for (i, &(x0, z0, x1, z1)) in wings.iter().enumerate() {
@@ -254,7 +254,7 @@ pub(super) fn townhomes(m: &mut Mesh, var: u8, lvl: u8) {
         }
         m.windows(v(a, fh, z0), v(b, h, z0 + 0.001), floors - 1, 2, 0, WINDOW);
     }
-    m.block(v(-0.48, 0.0, z1), v(0.48, 0.003, 0.48), LAWN);
+    m.pad(-0.48, z1, 0.48, 0.48, 0.004, LAWN);
     tree(m, var, 0.38, 0.4, 0.4);
 }
 
@@ -379,17 +379,17 @@ pub(super) fn diner(m: &mut Mesh, var: u8) {
     m.cuboid(v(-0.04, 0.0, z1), v(0.06, yt - 0.01, z1 + 0.06), CHROME, CHROME);
     door(m, 0.01, z1 + 0.06, 0.05, 0.1, GLASS);
     // Lot and a couple of cars.
-    m.block(v(-0.48, 0.0, 0.18), v(0.48, 0.004, 0.48), with([0.62, 0.58, 0.50, 1.0], mat::DIRT));
+    m.pad(-0.48, 0.18, 0.48, 0.48, 0.004, with([0.62, 0.58, 0.50, 1.0], mat::DIRT));
     later_car(m, -0.3, 0.33, true, var);
     later_car(m, 0.28, 0.33, true, var + 1);
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.003, -0.2), LAWN);
+    m.pad(-0.48, -0.48, 0.48, -0.2, 0.004, LAWN);
 }
 
 /// A drive-in burger stand: a small glass-fronted kitchen under a big
 /// cantilevered canopy, carhop stalls under covered bays each side.
 pub(super) fn drive_in(m: &mut Mesh, var: u8) {
     let roof = [[0.92, 0.30, 0.22, 1.0], [0.95, 0.75, 0.20, 1.0], [0.25, 0.60, 0.65, 1.0], [0.95, 0.55, 0.65, 1.0]][var as usize % 4];
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.004, 0.48), LOT);
+    m.pad(-0.48, -0.48, 0.48, 0.48, 0.004, LOT);
     // The stand.
     let (x0, x1, z0, z1) = (-0.12, 0.12, -0.3, -0.08);
     m.cuboid(v(x0, 0.0, z0), v(x1, 0.11, z1), [0.96, 0.95, 0.92, 1.0], [0.96, 0.95, 0.92, 1.0]);
@@ -497,7 +497,7 @@ pub(super) fn cabin(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
             later_car(m, 0.38, 0.32, true, var);
         }
     }
-    m.block(v(-0.06, 0.0, 0.2), v(0.0, 0.004, 0.48), with([0.6, 0.55, 0.45, 1.0], mat::DIRT)); // path
+    m.pad(-0.06, 0.2, 0.0, 0.48, 0.004, with([0.6, 0.55, 0.45, 1.0], mat::DIRT)); // path
     tree(m, var.wrapping_add(3), -0.36, -0.36, 0.7);
     tree(m, var.wrapping_add(5), 0.35, -0.36, 0.65);
 }
@@ -533,7 +533,7 @@ pub(super) fn boathouse(m: &mut Mesh, era: u8) {
 /// portico and wings (1915-44); 2 a modern house cantilevered off the
 /// slope in glass and stone (postwar on).
 pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.003, 0.48), LAWN);
+    m.pad(-0.48, -0.48, 0.48, 0.48, 0.004, LAWN);
     let fh = 0.14;
     match era {
         0 => {
@@ -606,7 +606,7 @@ pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
             m.block(v(-0.42, 0.26, -0.24), v(0.34, 0.275, 0.16), TAR);
             m.cuboid(v(0.12, 0.0, -0.1), v(0.42, 0.13, 0.1), FIELDSTONE, FIELDSTONE);
             door(m, 0.2, 0.1, 0.12, 0.1, [0.85, 0.85, 0.83, 1.0]);
-            m.block(v(0.12, 0.0, 0.1), v(0.42, 0.004, 0.48), CONCRETE);
+            m.pad(0.12, 0.1, 0.42, 0.48, 0.004, CONCRETE);
             if lvl >= 2 {
                 m.block(v(-0.4, 0.0, 0.2), v(-0.06, 0.009, 0.4), CONCRETE);
                 m.block(v(-0.37, 0.0, 0.23), v(-0.09, 0.012, 0.37), WATER_BLUE);
@@ -618,7 +618,7 @@ pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
     if era < 2 {
         m.cuboid(v(-0.47, 0.0, 0.42), v(-0.08, 0.05, 0.46), HEDGE, HEDGE);
         m.cuboid(v(0.08, 0.0, 0.42), v(0.47, 0.05, 0.46), HEDGE, HEDGE);
-        m.block(v(-0.06, 0.0, 0.25), v(0.06, 0.004, 0.48), with([0.72, 0.68, 0.6, 1.0], mat::DIRT));
+        m.pad(-0.06, 0.25, 0.06, 0.48, 0.004, with([0.72, 0.68, 0.6, 1.0], mat::DIRT));
     }
     tree(m, var, -0.35, -0.36, 0.75);
     tree(m, var.wrapping_add(2), 0.35, -0.35, 0.7);
@@ -669,7 +669,7 @@ pub(super) fn mill_house(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
         }
     }
     for x in [-0.2f32, 0.2] {
-        m.block(v(x - 0.025, 0.0, 0.2), v(x + 0.025, 0.003, 0.48), with([0.55, 0.50, 0.42, 1.0], mat::DIRT));
+        m.pad(x - 0.025, 0.2, x + 0.025, 0.48, 0.004, with([0.55, 0.50, 0.42, 1.0], mat::DIRT));
     }
 }
 
@@ -837,7 +837,7 @@ pub(super) fn is_house(&(lo, hi, solid): &(V3, V3, bool)) -> bool {
 /// length), its middle at the origin.
 pub(super) fn drive(m: &mut Mesh, era: u8) {
     let dw = DRIVE_HALF[era as usize];
-    m.block(v(-dw, 0.0, -0.5), v(dw, 0.004, 0.5), if era == 0 { CINDER } else { CONCRETE });
+    m.pad(-dw, -0.5, dw, 0.5, 0.009, if era == 0 { CINDER } else { CONCRETE });
 }
 
 /// The cinder of a motor-age drive.

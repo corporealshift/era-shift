@@ -216,6 +216,12 @@ impl Game {
         }
         if crate::civic::graded(site.kind) {
             self.lay_pad(&site);
+        } else if !matches!(
+            site.kind,
+            Service::Port | Service::Lighthouse | Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict
+        ) && !(site.kind == Service::Power && site.tech == HYDRO)
+        {
+            self.lay_terrace(&site);
         }
         if site.kind == Service::Airport {
             self.town.air_grant = false;

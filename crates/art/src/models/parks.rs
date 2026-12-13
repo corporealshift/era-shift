@@ -34,7 +34,7 @@ const LINE: Rgba = with([0.94, 0.94, 0.90, 1.0], mat::PAINT);
 const TOP: f32 = 0.012;
 
 pub(crate) fn park(m: &mut Mesh, look: u8, var: u8) {
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, TOP, 0.48), LAWN);
+    m.sheet(-0.48, -0.48, 0.48, 0.48, TOP, 12, 0.04, LAWN);
     match (look.min(PARK_LOOKS - 1), var % PARK_VARIANTS) {
         // The town green: a soldiers' monument, the flag, elms.
         (0, 0) => {
@@ -46,7 +46,7 @@ pub(crate) fn park(m: &mut Mesh, look: u8, var: u8) {
             put(m, PROP_BENCH, -0.16, 0.0, std::f32::consts::FRAC_PI_2);
         }
         (0, 1) => {
-            m.block(v(-0.48, TOP, 0.34), v(0.48, TOP + 0.004, 0.42), GRAVEL);
+            m.pad(-0.48, 0.34, 0.48, 0.42, TOP + 0.004, GRAVEL);
             for (k, (x, z)) in [(-0.3, -0.28), (0.05, -0.34), (0.32, -0.12), (-0.12, 0.02), (0.22, 0.18), (-0.34, 0.16)].into_iter().enumerate() {
                 tree_in(m, k as u8 % 3, x, z, 1.0 + 0.1 * (k % 2) as f32);
             }
@@ -74,7 +74,7 @@ pub(crate) fn park(m: &mut Mesh, look: u8, var: u8) {
         }
         (1, 1) => {
             // The promenade: a broad walk between rows of trees.
-            m.block(v(-0.48, TOP, -0.08), v(0.48, TOP + 0.004, 0.08), GRAVEL);
+            m.pad(-0.48, -0.08, 0.48, 0.08, TOP + 0.004, GRAVEL);
             for x in [-0.36f32, -0.12, 0.12, 0.36] {
                 for z in [-0.22f32, 0.22] {
                     tree_in(m, 0, x, z, 0.95);
@@ -151,8 +151,8 @@ fn put(m: &mut Mesh, k: u8, x: f32, z: f32, yaw: f32) {
 
 fn cross_paths(m: &mut Mesh, w: f32, c: Rgba) {
     let h = 0.5 * w;
-    m.block(v(-h, TOP, -0.48), v(h, TOP + 0.004, 0.48), c);
-    m.block(v(-0.48, TOP, -h), v(0.48, TOP + 0.004, h), c);
+    m.pad(-h, -0.48, h, 0.48, TOP + 0.004, c);
+    m.pad(-0.48, -h, 0.48, h, TOP + 0.004, c);
 }
 
 fn corner_trees(m: &mut Mesh, d: f32, s: f32) {
@@ -361,10 +361,10 @@ fn pool(m: &mut Mesh) {
 /// A jogging loop round the edge, with stations to stretch at.
 fn jogging_loop(m: &mut Mesh) {
     let (a, b, w) = (0.36, 0.43, with([0.66, 0.42, 0.34, 1.0], mat::DIRT));
-    m.block(v(-b, TOP, -b), v(b, TOP + 0.004, -a), w);
-    m.block(v(-b, TOP, a), v(b, TOP + 0.004, b), w);
-    m.block(v(-b, TOP, -a), v(-a, TOP + 0.004, a), w);
-    m.block(v(a, TOP, -a), v(b, TOP + 0.004, a), w);
+    m.pad(-b, -b, b, -a, TOP + 0.004, w);
+    m.pad(-b, a, b, b, TOP + 0.004, w);
+    m.pad(-b, -a, -a, a, TOP + 0.004, w);
+    m.pad(a, -a, b, a, TOP + 0.004, w);
     for (x, z) in [(-0.46f32, -0.1f32), (0.46, 0.12)] {
         m.beam(v(x, 0.0, z - 0.03), v(x, 0.07, z - 0.03), 0.003, FENCE);
         m.beam(v(x, 0.0, z + 0.03), v(x, 0.07, z + 0.03), 0.003, FENCE);
@@ -374,11 +374,12 @@ fn jogging_loop(m: &mut Mesh) {
 
 /// Two tennis courts behind a fence.
 fn tennis(m: &mut Mesh) {
-    m.block(v(-0.46, 0.0, -0.42), v(0.46, TOP + 0.004, 0.42), CLAY);
+    m.sheet(-0.46, -0.42, 0.46, 0.42, TOP + 0.004, 8, 0.02, CLAY);
     let y = TOP + 0.004;
     for (x0, x1) in [(-0.42f32, -0.04f32), (0.04, 0.42)] {
-        m.block(v(x0, y, -0.38), v(x1, y + 0.002, 0.38), COURT);
-        let l = |m: &mut Mesh, a: [f32; 2], b: [f32; 2]| m.block(v(a[0], y + 0.002, a[1]), v(b[0], y + 0.003, b[1]), LINE);
+        m.sheet(x0, -0.38, x1, 0.38, y + 0.003, 6, 0.004, COURT);
+        let y = y + 0.001;
+        let l = |m: &mut Mesh, a: [f32; 2], b: [f32; 2]| m.pad(a[0], a[1], b[0], b[1], y + 0.003, LINE);
         let t = 0.004;
         l(m, [x0, -0.38], [x1, -0.38 + t]);
         l(m, [x0, 0.38 - t], [x1, 0.38]);
@@ -407,9 +408,9 @@ fn tennis(m: &mut Mesh) {
 /// A basketball court inside the loop.
 fn basketball(m: &mut Mesh) {
     let y = TOP;
-    m.block(v(-0.26, y, -0.18), v(0.26, y + 0.004, 0.18), LOT);
+    m.sheet(-0.26, -0.18, 0.26, 0.18, y + 0.004, 4, 0.006, LOT);
     let y = y + 0.004;
-    let l = |m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32| m.block(v(x0, y, z0), v(x1, y + 0.001, z1), LINE);
+    let l = |m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32| m.pad(x0, z0, x1, z1, y + 0.0015, LINE);
     l(m, -0.25, -0.17, 0.25, -0.166);
     l(m, -0.25, 0.166, 0.25, 0.17);
     l(m, -0.25, -0.17, -0.246, 0.17);
@@ -429,7 +430,7 @@ fn basketball(m: &mut Mesh) {
 /// A soccer pitch inside the loop.
 fn soccer(m: &mut Mesh) {
     let y = TOP + 0.001;
-    let l = |m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32| m.block(v(x0, y, z0), v(x1, y + 0.002, z1), LINE);
+    let l = |m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32| m.pad(x0, z0, x1, z1, y + 0.0025, LINE);
     l(m, -0.3, -0.28, 0.3, -0.276);
     l(m, -0.3, 0.276, 0.3, 0.28);
     l(m, -0.3, -0.28, -0.296, 0.28);
@@ -484,7 +485,7 @@ fn quarter_pipe(m: &mut Mesh, xe: f32, s: f32, z0: f32, z1: f32, y: f32, r: f32,
 fn skate_park(m: &mut Mesh) {
     let c = with([0.70, 0.70, 0.68, 1.0], mat::CONCRETE);
     let y = TOP;
-    m.block(v(-0.44, 0.0, -0.36), v(0.44, y + 0.004, 0.3), c);
+    m.sheet(-0.44, -0.36, 0.44, 0.3, y + 0.004, 8, 0.02, c);
     let y = y + 0.004;
     quarter_pipe(m, 0.38, 1.0, -0.3, 0.24, y, 0.08, c);
     quarter_pipe(m, -0.38, -1.0, -0.3, 0.24, y, 0.08, c);

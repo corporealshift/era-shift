@@ -901,7 +901,7 @@ fn picket_fence(m: &mut Mesh, x0: f32, x1: f32, z: f32, color: Rgba) {
 /// Garden beds: rows of flowers or vegetables.
 fn garden(m: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, var: u8) {
     let soil = rgb(0.38, 0.28, 0.18);
-    m.block(v(x0, 0.0, z0), v(x1, 0.008, z1), soil);
+    m.pad(x0, z0, x1, z1, 0.008, soil);
     let rows = ((z1 - z0) / 0.05) as usize;
     let flower = [
         rgb(0.85, 0.3, 0.35),
@@ -1342,8 +1342,8 @@ fn suburban(m: &mut Mesh, var: u8, lvl: u8) {
     }
     // Lawn, a path to the street, and a clipped hedge along the front.
     let lawn = with(rgb(0.36, 0.58, 0.28), mat::GRASS);
-    m.block(v(-0.47, 0.0, 0.27), v(0.47, 0.004, 0.44), lawn);
-    m.block(v(cx - 0.03, 0.0, pz + 0.04), v(cx + 0.03, 0.006, 0.47), rgb(0.66, 0.62, 0.55));
+    m.pad(-0.47, 0.27, 0.47, 0.44, 0.004, lawn);
+    m.pad(cx - 0.03, pz + 0.04, cx + 0.03, 0.47, 0.006, rgb(0.66, 0.62, 0.55));
     let hedge = with(rgb(0.22, 0.40, 0.18), mat::FOLIAGE);
     for (a, b) in [(-0.47f32, cx - 0.06), (cx + 0.06, 0.47)] {
         m.block(v(a, 0.0, 0.43), v(b, 0.05, 0.47), hedge);
@@ -1405,10 +1405,10 @@ fn cottage(m: &mut Mesh, var: u8, lvl: u8) {
     for (a, b) in [(-0.47f32, cx - 0.05), (cx + 0.05, 0.47)] {
         m.block(v(a, 0.0, 0.445), v(b, 0.04, 0.455), pick);
     }
-    m.block(v(cx - 0.03, 0.0, 0.3), v(cx + 0.03, 0.003, 0.445), rgb(0.62, 0.56, 0.46)); // path
+    m.pad(cx - 0.03, 0.3, cx + 0.03, 0.445, 0.004, rgb(0.62, 0.56, 0.46)); // path
     // Kitchen garden behind: rows of greens on dug earth.
     let earth = with(rgb(0.36, 0.27, 0.19), mat::DIRT);
-    m.block(v(0.08, 0.0, -0.44), v(0.44, 0.006, -0.12), earth);
+    m.pad(0.08, -0.44, 0.44, -0.12, 0.006, earth);
     for k in 0..5 {
         let x = 0.12 + 0.07 * k as f32;
         let green = with(if k % 2 == 0 { rgb(0.30, 0.52, 0.22) } else { rgb(0.42, 0.58, 0.26) }, mat::FOLIAGE);
@@ -1489,17 +1489,13 @@ fn detached(m: &mut Mesh, var: u8, lvl: u8) {
     m.own_parking = true;
     if lvl == 1 {
         // Gravel drive, no garage yet: the car sits outside.
-        m.block(
-            v(0.2, 0.0, -0.1),
-            v(0.38, 0.006, 0.5),
-            rgb(0.66, 0.62, 0.54),
-        );
+        m.pad(0.2, -0.1, 0.38, 0.5, 0.006, with(rgb(0.66, 0.62, 0.54), mat::BALLAST));
     } else {
         let garage = mix(wall, TRIM, 0.3);
         m.cuboid(v(0.2, 0.0, -0.08), v(0.42, 0.14, 0.2), garage, garage);
         m.gable(0.19, -0.1, 0.43, 0.22, 0.14, 0.07, true, roof, garage);
         door(m, 0.31, 0.2, 0.16, 0.11, mix(garage, DARK_WOOD, 0.5));
-        m.block(v(0.22, 0.0, 0.2), v(0.4, 0.008, 0.5), drive);
+        m.pad(0.22, 0.2, 0.4, 0.5, 0.008, with(drive, mat::CONCRETE));
     }
     if lvl == 3 {
         // Clipped hedge along the front and a chimney.
@@ -1609,17 +1605,9 @@ fn bungalow(m: &mut Mesh, var: u8, lvl: u8) {
             m.cuboid(v(0.22, 0.0, -0.12), v(0.42, 0.13, 0.14), garage, garage);
             m.gable(0.21, -0.13, 0.43, 0.15, 0.13, 0.06, true, roof, garage);
             door(m, 0.32, 0.14, 0.14, 0.1, mix(garage, DARK_WOOD, 0.5));
-            m.block(
-                v(0.24, 0.0, 0.14),
-                v(0.4, 0.008, 0.5),
-                rgb(0.62, 0.60, 0.56),
-            );
+            m.pad(0.24, 0.14, 0.4, 0.5, 0.008, with(rgb(0.62, 0.60, 0.56), mat::CONCRETE));
         } else {
-            m.block(
-                v(0.22, 0.0, -0.06),
-                v(0.38, 0.006, 0.5),
-                rgb(0.66, 0.62, 0.54),
-            );
+            m.pad(0.22, -0.06, 0.38, 0.5, 0.006, with(rgb(0.66, 0.62, 0.54), mat::BALLAST));
         }
     }
     if var % 2 == 0 {
@@ -2506,7 +2494,7 @@ fn hospital(m: &mut Mesh) {
     m.block(v(-0.015, 0.325, 0.261), v(0.015, 0.445, 0.27), red);
     flagpole(m, 0.0, -0.05, 0.75, red);
     // Ambulance bay
-    m.block(v(0.2, 0.0, 0.18), v(0.44, 0.006, 0.46), rgb(0.6, 0.6, 0.58));
+    m.pad(0.20, 0.18, 0.44, 0.48, 0.006, with(rgb(0.56, 0.55, 0.52), mat::CONCRETE));
 }
 
 fn steel_works(m: &mut Mesh) {
@@ -2773,11 +2761,7 @@ fn asylum(m: &mut Mesh) {
     m.block(v(0.07, 0.0, 0.38), v(0.49, 0.1, 0.42), wall);
     m.block(v(-0.49, 0.0, -0.49), v(-0.46, 0.1, 0.42), wall);
     m.block(v(0.46, 0.0, -0.49), v(0.49, 0.1, 0.42), wall);
-    m.block(
-        v(-0.5, 0.0, -0.5),
-        v(0.5, 0.008, 0.38),
-        rgb(0.40, 0.55, 0.32),
-    );
+    m.pad(-0.5, -0.5, 0.5, 0.38, 0.008, with(rgb(0.40, 0.55, 0.32), mat::GRASS));
 }
 
 /// The railway depot: a brick station house with a clock, its platform
@@ -2848,7 +2832,7 @@ fn fire_station(m: &mut Mesh) {
     m.cuboid(v(0.2, 0.0, -0.32), v(0.4, 0.85, -0.12), brick, brick);
     m.windows(v(0.2, 0.3, -0.32), v(0.4, 0.85, -0.12), 2, 1, 1, WINDOW);
     m.hip(0.18, -0.34, 0.42, -0.1, 0.85, 0.1, SLATE);
-    m.block(v(-0.36, 0.0, z1), v(0.2, 0.004, 0.5), rgb(0.55, 0.55, 0.53)); // apron
+    m.pad(-0.38, z1, 0.22, 0.5, 0.006, with(rgb(0.55, 0.54, 0.51), mat::CONCRETE)); // apron
 }
 
 fn school(m: &mut Mesh) {
@@ -4670,8 +4654,9 @@ fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     m.own_parking = true;
     let paint = CAR_PAINT[k as usize % 4];
     let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
-    m.block(v(x - hx, 0.01, z - hz), v(x + hx, 0.045, z + hz), paint);
-    m.block(v(x - hx * 0.8, 0.045, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
+    m.block(v(x - hx * 0.96, 0.006, z - hz * 0.92), v(x + hx * 0.96, 0.015, z + hz * 0.92), WHEEL);
+    m.block(v(x - hx, 0.014, z - hz), v(x + hx, 0.046, z + hz), paint);
+    m.block(v(x - hx * 0.8, 0.046, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
 }
 
 /// The glass of a car, parked or on the move: dark, not lit up at night
@@ -4680,11 +4665,11 @@ const CAR_GLASS: Rgba = with([0.14, 0.17, 0.22, 1.0], mat::METAL);
 
 /// A painted parking lot with cars along the front (z from z0 to 0.5).
 fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
-    m.block(v(x0, 0.0, z0), v(x1, 0.005, 0.49), LOT);
+    m.pad(x0, z0, x1, 0.49, 0.006, LOT);
     let n = 5;
     for k in 0..n {
         let x = x0 + (x1 - x0) * (k as f32 + 0.5) / n as f32;
-        m.block(v(x - 0.002 + 0.04, 0.005, z0 + 0.02), v(x + 0.002 + 0.04, 0.007, z0 + 0.14), TRIM);
+        m.pad(x - 0.002 + 0.04, z0 + 0.02, x + 0.002 + 0.04, z0 + 0.14, 0.008, TRIM);
         if (k as u8 + seed) % 2 == 0 && (k as u8) < cars {
             later_car(m, x, z0 + 0.08, true, k as u8 + seed);
         }
@@ -4694,7 +4679,7 @@ fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
 /// Houses by later style.
 fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let l = lvl as f32;
-    m.block(v(-0.48, 0.0, 0.2), v(0.48, 0.004, 0.48), LAWN);
+    m.pad(-0.48, 0.2, 0.48, 0.48, 0.004, LAWN);
     if var >= 3 {
         later_house_alt(m, s, var, lvl);
         return;
@@ -4714,7 +4699,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                     m.gable(x - 0.045, 0.0, x + 0.045, 0.1, 0.27, 0.04, true, roof, wall);
                 }
                 door(m, -0.03, z1, 0.05, 0.12, POP[var as usize % 4]);
-                m.block(v(0.24, 0.0, -0.05), v(0.38, 0.006, 0.48), CONCRETE);
+                m.pad(0.24, -0.05, 0.38, 0.48, 0.006, CONCRETE);
             } else {
                 // Ranch: long and low, a picture window, a carport.
                 let w = 0.22 + 0.03 * l;
@@ -4731,7 +4716,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                         m.block(v(px, 0.0, pz), v(px + 0.012, 0.13, pz + 0.012), TRIM);
                     }
                 }
-                m.block(v(cx, 0.0, -0.1), v(cx + 0.18, 0.006, 0.48), CONCRETE);
+                m.pad(cx, -0.1, cx + 0.18, 0.48, 0.006, CONCRETE);
                 later_car(m, cx + 0.09, 0.05, true, var + lvl);
                 m.block(v(0.28, 0.0, 0.36), v(0.3, 0.06, 0.37), TRIM); // mailbox
             }
@@ -4752,7 +4737,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.gable(xm, -0.18, x1 + 0.02, 0.14, 0.25, 0.05, false, roof, wall);
             // Double garage under the raised wing.
             m.block(v(xm + 0.03, 0.0, 0.12), v(x1 - 0.03, 0.1, 0.126), mix(wall, DARK_WOOD, 0.5));
-            m.block(v(xm + 0.02, 0.0, 0.12), v(x1 - 0.02, 0.006, 0.48), CONCRETE);
+            m.pad(xm + 0.02, 0.12, x1 - 0.02, 0.48, 0.006, CONCRETE);
             later_car(m, xm + 0.08, 0.3, true, var + 2);
             if lvl >= 2 {
                 later_car(m, x1 - 0.08, 0.3, true, var + 3);
@@ -4782,7 +4767,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.cuboid(v(x1, 0.0, -0.06), v(x1 + gw, 0.15, 0.2), wall, wall);
             m.gable(x1, -0.08, x1 + gw + 0.01, 0.22, 0.15, 0.07, true, roof, wall);
             m.block(v(x1 + 0.03, 0.0, 0.2), v(x1 + gw - 0.03, 0.11, 0.206), TRIM);
-            m.block(v(x1 + 0.02, 0.0, 0.2), v(x1 + gw - 0.02, 0.006, 0.48), CONCRETE);
+            m.pad(x1 + 0.02, 0.2, x1 + gw - 0.02, 0.48, 0.006, CONCRETE);
             later_car(m, x1 + gw * 0.5, 0.36, true, var + lvl + 1);
             tree(m, var, -0.4, 0.36, 0.5);
             tree(m, var.wrapping_add(3), 0.4, -0.38, 0.7);
@@ -4810,7 +4795,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.cuboid(v(-0.14, 0.17, -0.2), v(0.22, 0.32, 0.16), wood, TAR);
                 m.block(v(-0.28, 0.03, 0.12), v(-0.04, 0.15, 0.126), WINDOW);
                 m.block(v(-0.1, 0.2, 0.16), v(0.18, 0.3, 0.166), WINDOW);
-                m.block(v(0.1, 0.0, -0.1), v(0.26, 0.006, 0.48), CONCRETE);
+                m.pad(0.1, -0.1, 0.26, 0.48, 0.006, CONCRETE);
                 later_car(m, 0.18, 0.3, true, var + 1);
                 m.block(v(0.2, 0.32, -0.16), v(0.21, 0.33, 0.12), TRIM);
                 // Solar panels on the roof.
@@ -4841,7 +4826,7 @@ fn later_block(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             }
             m.block(v(-0.06, h, -0.02), v(0.06, h + 0.04, 0.06), wall);
             door(m, 0.0, z1, 0.08, 0.13, TRIM);
-            m.block(v(-0.48, 0.0, 0.26), v(0.48, 0.004, 0.48), LAWN);
+            m.pad(-0.48, 0.26, 0.48, 0.48, 0.004, LAWN);
             tree(m, var, -0.36, 0.38, 0.6);
             tree(m, var.wrapping_add(1), 0.36, 0.38, 0.6);
         }
@@ -5008,7 +4993,7 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.block(v(x0 - 0.006, y + 0.04, z0), v(x0, y + 0.14, z1), MIRROR);
             }
             m.cuboid(v(-0.08, 0.0, z1), v(0.08, h + 0.03, z1 + 0.05), STUCCO[2], TAR);
-            m.block(v(-0.4, 0.0, 0.02), v(-0.22, 0.004, 0.1), LAWN);
+            m.pad(-0.4, 0.02, -0.22, 0.1, 0.004, LAWN);
             later_lot(m, -0.2, 0.48, 0.06, 4, var);
             tree(m, var, -0.32, 0.1, 0.5);
         }
@@ -5033,7 +5018,7 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                     m.block(v(x, 0.0, z1), v(x + 0.08, 0.1, z1 + 0.006), PANELS[1]);
                 }
                 m.block(v(x0, h - 0.04, z1), v(x1, h - 0.02, z1 + 0.006), POP[var as usize % 4]);
-                m.block(v(-0.48, 0.0, 0.06), v(0.48, 0.005, 0.49), LOT);
+                m.pad(-0.48, 0.06, 0.48, 0.49, 0.006, LOT);
                 for k in 0..lvl {
                     let x = -0.3 + 0.28 * k as f32;
                     m.block(v(x - 0.035, 0.0, 0.1), v(x + 0.035, 0.1, 0.36), TRIM);
@@ -5123,7 +5108,7 @@ fn school_gen(m: &mut Mesh, k: u8) {
             m.cuboid(v(-0.08, 0.0, -0.08), v(0.08, 0.24, 0.0), BRICKS[1], TAR);
             door(m, 0.0, 0.0, 0.08, 0.13, TRIM);
             flagpole(m, 0.2, 0.08, 0.36, [0.7, 0.15, 0.15, 1.0]);
-            m.block(v(-0.48, 0.0, 0.1), v(0.1, 0.005, 0.48), LOT);
+            m.pad(-0.48, 0.1, 0.1, 0.48, 0.005, LOT);
             for k in 0..3 {
                 let x = -0.4 + 0.16 * k as f32;
                 m.block(v(x - 0.04, 0.0, 0.18), v(x + 0.04, 0.08, 0.42), bus);
@@ -5136,16 +5121,16 @@ fn school_gen(m: &mut Mesh, k: u8) {
             m.cuboid(v(0.14, 0.0, -0.44), v(0.46, 0.26, -0.06), SEVENTIES[0], TAR); // gym
             m.block(v(0.16, 0.18, -0.06), v(0.44, 0.22, -0.054), WINDOW);
             door(m, -0.18, 0.04, 0.1, 0.11, MIRROR);
-            m.block(v(-0.48, 0.0, 0.12), v(0.48, 0.005, 0.48), LAWN);
-            m.block(v(0.1, 0.005, 0.2), v(0.44, 0.008, 0.44), rgb(0.62, 0.36, 0.26)); // running track
-            m.block(v(0.14, 0.008, 0.24), v(0.4, 0.01, 0.4), LAWN);
+            m.pad(-0.48, 0.12, 0.48, 0.48, 0.005, LAWN);
+            m.pad(0.1, 0.2, 0.44, 0.44, 0.008, with(rgb(0.62, 0.36, 0.26), mat::DIRT)); // running track
+            m.pad(0.14, 0.24, 0.4, 0.4, 0.009, LAWN);
         }
         _ => {
             m.cuboid(v(-0.46, 0.0, -0.46), v(-0.04, 0.34, -0.1), GLASS, LAWN);
             m.cuboid(v(-0.04, 0.0, -0.46), v(0.46, 0.2, -0.16), PANELS[2], TAR);
             m.windows(v(-0.04, 0.0, -0.46), v(0.46, 0.2, -0.16), 1, 5, 3, WINDOW);
             m.block(v(-0.2, 0.34, -0.4), v(0.0, 0.35, -0.2), with([0.12, 0.16, 0.28, 1.0], mat::GLASS)); // solar
-            m.block(v(-0.48, 0.0, -0.06), v(0.48, 0.005, 0.48), with([0.24, 0.56, 0.26, 1.0], mat::GRASS)); // field
+            m.pad(-0.48, -0.06, 0.48, 0.48, 0.005, with([0.24, 0.56, 0.26, 1.0], mat::GRASS)); // field
             for z in [0.0, 0.42] {
                 m.block(v(-0.02, 0.005, z), v(0.02, 0.06, z + 0.02), TRIM); // goals
             }
@@ -5186,30 +5171,33 @@ fn grounds(m: &mut Mesh, k: u8) {
     match k {
         GROUNDS_FIELD => {
             // A playing field: running track round a pitch, goals at the ends.
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), with(rgb(0.58, 0.34, 0.26), mat::DIRT));
-            m.block(v(-0.40, 0.006, -0.42), v(0.40, 0.010, 0.42), LAWN);
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, with(rgb(0.58, 0.34, 0.26), mat::DIRT));
+            m.sheet(-0.40, -0.42, 0.40, 0.42, 0.014, 12, 0.01, LAWN);
             for z in [-0.42f32, 0.0, 0.41] {
-                m.block(v(-0.40, 0.010, z - 0.004), v(0.40, 0.012, z + 0.004), TRIM);
+                m.pad(-0.40, z - 0.004, 0.40, z + 0.004, 0.016, TRIM);
             }
             for z in [-0.36f32, 0.36] {
-                m.block(v(-0.07, 0.01, z - 0.004), v(-0.064, 0.07, z + 0.004), TRIM);
-                m.block(v(0.064, 0.01, z - 0.004), v(0.07, 0.07, z + 0.004), TRIM);
-                m.block(v(-0.07, 0.064, z - 0.004), v(0.07, 0.07, z + 0.004), TRIM);
+                m.block(v(-0.07, 0.014, z - 0.004), v(-0.064, 0.074, z + 0.004), TRIM);
+                m.block(v(0.064, 0.014, z - 0.004), v(0.07, 0.074, z + 0.004), TRIM);
+                m.block(v(-0.07, 0.068, z - 0.004), v(0.07, 0.074, z + 0.004), TRIM);
             }
-            // Bleachers along one side.
-            for r in 0..3 {
-                let y = 0.02 * r as f32;
-                m.block(v(0.42, 0.0, -0.25 + 0.0), v(0.48 - 0.018 * r as f32, 0.03 + y, 0.25), WOOD);
+            // Bleachers along one side, segmented so they follow terrain slopes.
+            for k in 0..4 {
+                let (za, zb) = (-0.25 + 0.125 * k as f32, -0.25 + 0.125 * (k + 1) as f32 - 0.006);
+                for r in 0..3 {
+                    let y = 0.02 * r as f32;
+                    m.block(v(0.42, 0.0, za), v(0.48 - 0.018 * r as f32, 0.034 + y, zb), WOOD);
+                }
             }
         }
         GROUNDS_GREEN => {
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
-            m.block(v(-0.04, 0.008, -0.49), v(0.04, 0.011, 0.49), with(rgb(0.80, 0.74, 0.58), mat::PAVING));
-            m.block(v(-0.49, 0.008, -0.04), v(0.49, 0.011, 0.04), with(rgb(0.80, 0.74, 0.58), mat::PAVING));
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, LAWN);
+            m.pad(-0.04, -0.49, 0.04, 0.49, 0.014, with(rgb(0.80, 0.74, 0.58), mat::PAVING));
+            m.pad(-0.49, -0.04, 0.49, 0.04, 0.014, with(rgb(0.80, 0.74, 0.58), mat::PAVING));
             for (x, z, t) in [(-0.28, -0.28, 0u8), (0.28, -0.26, 1), (-0.26, 0.28, 2), (0.27, 0.3, 0), (-0.1, -0.3, 1)] {
                 tree(m, t, x, z, 1.0);
             }
-            m.cylinder(0.0, 0.0, 0.0, 0.03, 0.12, 8, STONE, STONE); // a statue on its plinth
+            m.cylinder(0.0, 0.0, 0.0, 0.035, 0.12, 8, STONE, STONE); // a statue on its plinth
         }
         GROUNDS_RESERVOIR => {
             let water = with(rgb(0.16, 0.30, 0.40), mat::WATER);
@@ -5262,7 +5250,7 @@ fn grounds(m: &mut Mesh, k: u8) {
         }
         GROUNDS_YARD => {
             // Ore and coke piles, a gantry over a siding.
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), gravel);
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, gravel);
             m.cone(-0.22, -0.18, 0.0, 0.16, 0.2, 10, with(rgb(0.45, 0.22, 0.14), mat::DIRT));
             m.cone(0.2, -0.22, 0.0, 0.13, 0.17, 10, with(rgb(0.14, 0.13, 0.13), mat::DIRT));
             m.cone(-0.05, 0.12, 0.0, 0.1, 0.13, 10, with(rgb(0.52, 0.30, 0.18), mat::DIRT));
@@ -5271,18 +5259,18 @@ fn grounds(m: &mut Mesh, k: u8) {
                 m.block(v(x - 0.015, 0.0, 0.42), v(x + 0.015, 0.3, 0.45), IRON);
             }
             m.block(v(-0.40, 0.28, 0.27), v(0.40, 0.32, 0.46), IRON);
-            m.block(v(-0.49, 0.006, 0.35), v(0.49, 0.012, 0.38), IRON);
+            m.pad(-0.49, 0.35, 0.49, 0.38, 0.015, IRON);
         }
         GROUNDS_CAMPUS => {
             let walk = with(rgb(0.80, 0.74, 0.58), mat::PAVING);
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
-            m.block(v(-0.035, 0.008, -0.3), v(0.035, 0.011, 0.5), walk);
-            m.block(v(-0.31, 0.008, -0.11), v(0.31, 0.011, -0.04), walk);
-            m.cylinder(0.0, -0.075, 0.011, 0.035, 0.05, 8, STONE, STONE);
-            m.cylinder(0.0, -0.075, 0.035, 0.1, 0.012, 6, rgb(0.36, 0.40, 0.36), rgb(0.36, 0.40, 0.36));
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 16, 0.04, LAWN);
+            m.pad(-0.035, -0.3, 0.035, 0.5, 0.014, walk);
+            m.pad(-0.31, -0.11, 0.31, -0.04, 0.014, walk);
+            m.cylinder(0.0, -0.075, 0.014, 0.038, 0.05, 8, STONE, STONE);
+            m.cylinder(0.0, -0.075, 0.038, 0.105, 0.012, 6, rgb(0.36, 0.40, 0.36), rgb(0.36, 0.40, 0.36));
         }
         GROUNDS_WORKS => {
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.006, 0.49), gravel);
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, gravel);
             let post = with(rgb(0.42, 0.44, 0.45), mat::METAL);
             let (e, top) = (0.475f32, 0.07f32);
             let runs = [(v(-e, 0.0, 0.1), v(-e, 0.0, -e)), (v(-e, 0.0, -e), v(e, 0.0, -e)), (v(e, 0.0, -e), v(e, 0.0, 0.1))];
@@ -5320,15 +5308,15 @@ fn grounds(m: &mut Mesh, k: u8) {
         }
         GROUNDS_PLAZA => {
             let paving = with(rgb(0.78, 0.72, 0.62), mat::PAVING);
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), paving);
-            m.cylinder(0.0, 0.0, 0.0, 0.03, 0.16, 12, STONE, with(rgb(0.30, 0.45, 0.55), mat::WATER)); // fountain
-            m.cylinder(0.0, 0.0, 0.03, 0.12, 0.03, 8, STONE, STONE);
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, paving);
+            m.cylinder(0.0, 0.0, 0.0, 0.035, 0.16, 12, STONE, with(rgb(0.30, 0.45, 0.55), mat::WATER)); // fountain
+            m.cylinder(0.0, 0.0, 0.035, 0.125, 0.03, 8, STONE, STONE);
             for (x, z, t) in [(-0.34, -0.34, 1u8), (0.34, -0.34, 2), (-0.34, 0.34, 0), (0.34, 0.34, 1)] {
-                m.block(v(x - 0.07, 0.008, z - 0.07), v(x + 0.07, 0.03, z + 0.07), LAWN);
+                m.block(v(x - 0.07, 0.010, z - 0.07), v(x + 0.07, 0.034, z + 0.07), LAWN);
                 tree(m, t, x, z, 0.9);
             }
             for (x, z) in [(-0.2f32, 0.0f32), (0.2, 0.0)] {
-                m.block(v(x - 0.012, 0.01, z - 0.05), v(x + 0.012, 0.03, z + 0.05), WOOD);
+                m.block(v(x - 0.012, 0.012, z - 0.05), v(x + 0.012, 0.034, z + 0.05), WOOD);
             }
             // Cafe umbrellas.
             for (x, z, c) in [(0.0f32, -0.3f32, 0usize), (0.12, 0.3, 1), (-0.12, 0.3, 2)] {
@@ -5341,7 +5329,7 @@ fn grounds(m: &mut Mesh, k: u8) {
             // Fair: the lawn. (Its tents were here, built in the unit
             // square and drawn stretched 3 by 2 into flat umbrellas; the
             // fair's own model has its pavilions now, at true size.)
-            m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.008, 0.49), LAWN);
+            m.sheet(-0.49, -0.49, 0.49, 0.49, 0.010, 14, 0.04, LAWN);
         }
     }
 }
@@ -5471,7 +5459,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             let trim = TRIM;
             let roof = SLATE;
             let h = 0.36 + 0.06 * l as f32;
-            m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+            m.pad(-0.96, -0.46, 0.96, 0.42, 0.006, LAWN);
             m.cuboid(v(-0.42, 0.0, -0.3), v(0.32, h, 0.12), wall, wall);
             m.windows(v(-0.42, 0.0, -0.3), v(0.32, h, 0.12), 2, 4, 3, WINDOW);
             m.gable(-0.45, -0.33, 0.35, 0.15, h, 0.2, false, roof, wall);
@@ -5497,7 +5485,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             m.cuboid(v(-0.9, 0.0, -0.42), v(-0.6, 0.2, -0.14), wall, wall);
             m.gable(-0.92, -0.44, -0.58, -0.12, 0.2, 0.1, true, roof, wall);
             m.block(v(-0.82, 0.0, -0.139), v(-0.68, 0.14, -0.134), DARK_WOOD);
-            m.block(v(-0.8, 0.0, -0.14), v(-0.7, 0.008, 0.42), rgb(0.62, 0.58, 0.5));
+            m.pad(-0.8, -0.14, -0.7, 0.42, 0.008, with(rgb(0.62, 0.58, 0.5), mat::BALLAST));
             // Iron railings along the street, gate at the path.
             let iron = with(rgb(0.12, 0.12, 0.13), mat::METAL);
             for (a, b) in [(-0.96f32, -0.82f32), (-0.68, -0.02), (0.1, 0.96)] {
@@ -5508,7 +5496,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
                     m.block(v(x - 0.004, 0.0, 0.4), v(x + 0.004, 0.08, 0.41), iron);
                 }
             }
-            m.block(v(-0.02, 0.0, 0.2), v(0.1, 0.008, 0.42), STONE); // front path
+            m.pad(-0.02, 0.2, 0.1, 0.42, 0.008, STONE); // front path
             // Shade trees on the lawn.
             for (x, z) in [(0.7f32, -0.2f32), (0.78, 0.22), (-0.55, 0.22)] {
                 m.cylinder(x, z, 0.0, 0.12, 0.02, 6, DARK_WOOD, DARK_WOOD);
@@ -5522,7 +5510,7 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             let brick = if var == 0 { BRICKS[0] } else { with(rgb(0.9, 0.88, 0.82), mat::PLANKS) };
             let roof = SLATE;
             let h = 0.34 + 0.05 * l as f32;
-            m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+            m.pad(-0.96, -0.46, 0.96, 0.42, 0.006, LAWN);
             m.cuboid(v(-0.36, 0.0, -0.3), v(0.36, h, 0.06), brick, brick);
             m.windows(v(-0.36, 0.0, -0.3), v(0.36, h, 0.06), 2, 5, 2, WINDOW);
             m.hip(-0.39, -0.33, 0.39, 0.09, h, 0.16, roof);
@@ -5546,12 +5534,12 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
             m.cuboid(v(0.72, 0.0, -0.3), v(0.95, 0.17, 0.02), brick, brick);
             m.hip(0.7, -0.32, 0.97, 0.04, 0.17, 0.07, roof);
             m.block(v(0.76, 0.0, 0.021), v(0.91, 0.13, 0.026), rgb(0.42, 0.42, 0.44));
-            let gravel = rgb(0.66, 0.62, 0.54);
-            m.block(v(-0.45, 0.0, 0.24), v(0.45, 0.008, 0.32), gravel);
+            let gravel = with(rgb(0.66, 0.62, 0.54), mat::BALLAST);
+            m.pad(-0.45, 0.24, 0.45, 0.32, 0.008, gravel);
             for x in [-0.45f32, 0.37] {
-                m.block(v(x, 0.0, 0.24), v(x + 0.08, 0.008, 0.42), gravel);
+                m.pad(x, 0.24, x + 0.08, 0.42, 0.008, gravel);
             }
-            m.block(v(0.78, 0.0, 0.02), v(0.9, 0.008, 0.42), gravel);
+            m.pad(0.78, 0.02, 0.9, 0.42, 0.008, gravel);
             // Clipped hedges and a pair of trees.
             let hedge = with(rgb(0.2, 0.4, 0.18), mat::LEAVES);
             m.block(v(-0.96, 0.0, 0.38), v(-0.47, 0.06, 0.42), hedge);
@@ -5579,8 +5567,8 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
                 m.block(v(a - 0.01, h - 0.03, z1 - 0.01), v(b + 0.01, h + 0.02, z1 + 0.01), accent);
             }
             // The court: lawn, a path and a fountain.
-            m.block(v(-0.5, 0.0, -0.1), v(0.5, 0.01, z1), rgb(0.36, 0.58, 0.3));
-            m.block(v(-0.05, 0.0, -0.1), v(0.05, 0.012, z1), STONE);
+            m.pad(-0.5, -0.1, 0.5, z1, 0.008, with(rgb(0.36, 0.58, 0.3), mat::GRASS));
+            m.pad(-0.05, -0.1, 0.05, z1, 0.009, STONE);
             m.cylinder(0.0, 0.12, 0.0, 0.04, 0.07, 10, STONE, GLASS);
             m.block(v(-0.14, 0.17, -0.1), v(0.14, 0.2, -0.02), accent); // canopy
             door(m, 0.0, -0.1 + e, 0.1, 0.15, rgb(0.25, 0.25, 0.27));
@@ -5894,7 +5882,7 @@ fn townhouse(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let n = [3usize, 2, 4][var as usize % 3];
     let uw = 0.9 / n as f32;
     let units: Vec<(f32, f32)> = (0..n).map(|k| (-0.45 + uw * k as f32, -0.45 + uw * (k + 1) as f32)).collect();
-    m.block(v(-0.48, 0.0, z1), v(0.48, 0.004, 0.48), LAWN);
+    m.pad(-0.48, z1, 0.48, 0.48, 0.004, LAWN);
     match s {
         0 => {
             // Brick terrace under one long slate roof, a bay window each.
@@ -5970,7 +5958,7 @@ fn tower(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let fh = 0.15;
     let floors = 10 + 3 * lvl as usize;
     let h = fh * floors as f32;
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.006, 0.48), CONCRETE);
+    m.pad(-0.48, -0.48, 0.48, 0.48, 0.006, CONCRETE);
     match s {
         0 => {
             // Seventies slab: raw concrete, a band of balconies every floor
@@ -6036,7 +6024,7 @@ fn office(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let fh = 0.16;
     let floors = 6 + 3 * lvl as usize;
     let h = fh * floors as f32;
-    m.block(v(-0.48, 0.0, -0.48), v(0.48, 0.006, 0.48), CONCRETE);
+    m.pad(-0.48, -0.48, 0.48, 0.48, 0.006, CONCRETE);
     match s {
         0 => {
             if var >= 3 {
@@ -6139,7 +6127,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.cuboid(v(x1 + 0.08, 0.0, -0.1), v(x1 + 0.28, 0.14, 0.12), wall, wall);
                 m.gable(x1 + 0.07, -0.11, x1 + 0.29, 0.13, 0.14, 0.07, true, roof, wall);
                 m.block(v(x1 + 0.1, 0.0, 0.12), v(x1 + 0.26, 0.1, 0.126), TRIM);
-                m.block(v(x1 + 0.09, 0.0, 0.12), v(x1 + 0.27, 0.006, 0.48), CONCRETE);
+                m.pad(x1 + 0.09, 0.12, x1 + 0.27, 0.48, 0.006, CONCRETE);
                 later_car(m, x1 + 0.18, 0.32, true, var + lvl);
             }
             for x in [-0.28, -0.2] {
@@ -6157,7 +6145,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.gable(x0, z0, x1, z1, 0.0, h, true, roof, wood);
                 m.quad_out(v(x0 + 0.04, 0.0, z1 + 0.004), v(x1 - 0.04, 0.0, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), GLASS, v(0.0, 0.1, 0.0));
                 m.block(v(x0, 0.0, z1), v(x1, 0.02, z1 + 0.14), DARK_WOOD); // deck
-                m.block(v(0.24, 0.0, -0.1), v(0.38, 0.006, 0.48), [0.55, 0.50, 0.42, 1.0]); // gravel
+                m.pad(0.24, -0.1, 0.38, 0.48, 0.006, with([0.55, 0.50, 0.42, 1.0], mat::BALLAST)); // gravel
                 later_car(m, 0.31, 0.3, true, var);
                 tree(m, var, -0.33, -0.3, 0.6);
                 tree(m, var.wrapping_add(2), 0.33, -0.34, 0.6);
@@ -6174,7 +6162,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.quad_out(v(xm - 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.26, z1 + 0.03), v(xm - 0.02, 0.26, z1 + 0.03), TAR, v(0.05, 0.0, 0.0));
                 m.block(v(x0 + 0.04, 0.04, z1), v(x0 + 0.24, 0.14, z1 + 0.006), WINDOW);
                 door(m, xm + 0.06, z1, 0.05, 0.13, POP[var as usize % 4]);
-                m.block(v(xm + 0.12, 0.0, z1), v(x1, 0.006, 0.48), CONCRETE);
+                m.pad(xm + 0.12, z1, x1, 0.48, 0.006, CONCRETE);
                 later_car(m, xm + 0.2, 0.32, true, var + 1);
                 tree(m, var, -0.33, -0.34, 0.6);
             }
@@ -6203,7 +6191,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.cuboid(v(x1, 0.0, -0.12), v(x1 + 0.26, 0.15, 0.1), wall, wall);
                 m.hip(x1 - 0.01, -0.13, x1 + 0.27, 0.11, 0.15, 0.06, roof);
                 m.block(v(x1 + 0.03, 0.0, 0.1), v(x1 + 0.23, 0.1, 0.106), TRIM);
-                m.block(v(x1 + 0.02, 0.0, 0.1), v(x1 + 0.24, 0.006, 0.48), CONCRETE);
+                m.pad(x1 + 0.02, 0.1, x1 + 0.24, 0.48, 0.006, CONCRETE);
                 later_car(m, x1 + 0.13, 0.32, true, var + lvl);
                 tree(m, var, -0.33, 0.34, 0.55);
             } else {
@@ -6225,7 +6213,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                     m.block(v(x, 0.0, z1 + 0.07), v(x + 0.01, 0.09, z1 + 0.08), TRIM);
                 }
                 door(m, -0.02, z1, 0.045, 0.11, POP[var as usize % 4]);
-                m.block(v(0.26, 0.0, -0.06), v(0.4, 0.006, 0.48), CONCRETE);
+                m.pad(0.26, -0.06, 0.4, 0.48, 0.006, CONCRETE);
                 later_car(m, 0.33, 0.3, true, var + lvl);
                 tree(m, var.wrapping_add(1), 0.33, -0.34, 0.6);
             }
@@ -6251,7 +6239,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                     let x = 0.03 + 0.13 * k as f32;
                     m.block(v(x, 0.0, 0.12), v(x + 0.11, 0.11, 0.126), TRIM);
                 }
-                m.block(v(0.0, 0.0, 0.12), v(0.42, 0.006, 0.48), CONCRETE);
+                m.pad(0.0, 0.12, 0.42, 0.48, 0.006, CONCRETE);
                 later_car(m, 0.1, 0.3, true, var);
                 later_car(m, 0.3, 0.34, true, var + 2);
                 m.block(v(-0.46, 0.0, 0.18), v(-0.3, 0.04, 0.22), [0.24, 0.42, 0.22, 1.0]);
@@ -6274,7 +6262,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.cuboid(v(x1 + 0.04, 0.0, -0.12), v(x1 + 0.28, 0.16, 0.1), wall, wall);
                 m.gable(x1 + 0.03, -0.13, x1 + 0.29, 0.11, 0.16, 0.08, true, black, wall);
                 m.block(v(x1 + 0.07, 0.0, 0.1), v(x1 + 0.25, 0.11, 0.106), DARK_WOOD);
-                m.block(v(x1 + 0.06, 0.0, 0.1), v(x1 + 0.26, 0.006, 0.48), CONCRETE);
+                m.pad(x1 + 0.06, 0.1, x1 + 0.26, 0.48, 0.006, CONCRETE);
                 later_car(m, x1 + 0.16, 0.32, true, var + lvl);
                 tree(m, var, -0.33, 0.34, 0.55);
             }
@@ -6287,7 +6275,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
 /// and 3): Tudor, and Spanish colonial.
 fn estate_revival(m: &mut Mesh, var: u8, l: u8) {
     let h = 0.32 + 0.05 * l as f32;
-    m.block(v(-0.96, 0.0, -0.46), v(0.96, 0.006, 0.42), LAWN);
+    m.pad(-0.96, -0.46, 0.96, 0.42, 0.006, LAWN);
     let hedge = with(rgb(0.2, 0.4, 0.18), mat::LEAVES);
     if var == 2 {
         // Tudor revival: stucco and dark half-timber under steep slate
@@ -6361,12 +6349,12 @@ fn back_yard(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
     let pick = (var as usize * 5 + lvl as usize * 3 + s as usize) % 4;
     if s >= 1 && lvl >= 2 && pick < 2 {
         // Pool: concrete surround, blue water, a ladder rail.
-        m.block(v(x0, 0.0, z0), v(x1, 0.008, z1), CONCRETE);
+        m.pad(x0, z0, x1, z1, 0.008, CONCRETE);
         let water = with(rgb(0.22, 0.58, 0.74), mat::WATER);
-        m.block(v(x0 + 0.025, 0.0, z0 + 0.025), v(x1 - 0.025, 0.010, z1 - 0.025), water);
+        m.pad(x0 + 0.025, z0 + 0.025, x1 - 0.025, z1 - 0.025, 0.009, water);
         m.beam(v(x1 - 0.05, 0.010, z1 - 0.03), v(x1 - 0.05, 0.035, z1 - 0.03), 0.003, [0.8, 0.8, 0.82, 1.0]);
         // a lounger
-        m.block(v(x0 + 0.03, 0.0, z1 + 0.01), v(x0 + 0.1, 0.014, z1 + 0.04), [0.92, 0.92, 0.9, 1.0]);
+        m.block(v(x0 + 0.03, 0.010, z1 + 0.01), v(x0 + 0.1, 0.016, z1 + 0.04), [0.92, 0.92, 0.9, 1.0]);
     } else if pick % 2 == 0 {
         // Swing set: two A-frames and a top bar, two seats.
         let c = POP[var as usize % 4];

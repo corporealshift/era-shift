@@ -3394,12 +3394,21 @@ impl EraCity {
             let a: Vec<String> = std::env::args().collect();
             a.iter().position(|x| x == "--gallery-lamps").and_then(|i| a.get(i + 1)).and_then(|n| n.parse().ok())
         });
+        static GALLERY_PAINT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|x| x == "--gallery-paint"));
         for (i, &(m, at, yaw)) in self.gallery.iter().enumerate() {
             let mut inst = era_art::Instance::new(m, [at[0], 0.0, at[1]], yaw);
             let foot = [[at[0] - 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] + 0.5], [at[0] - 0.5, at[1] + 0.5]];
             era_art::freetown::stand(&mut inst, game, &foot);
             if !m.is_structure() {
                 inst.ground = [0.0; 4];
+            }
+            if *GALLERY_PAINT
+                && let era_art::Model::Car(c) = m
+            {
+                let h = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (c as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+                let r = ((h >> 16) as u32 % 10_000) as f32 / 10_000.0;
+                let shade = ((h >> 32) as u32 % 10_000) as f32 / 10_000.0;
+                inst.paint = era_art::freetraffic::car_paint(c, r, shade);
             }
             if let Some(n) = *LAMPS {
                 inst.lamps = (n & 7) | ((i as u8 * 5) % 16) * era_art::scene::BLINK_STEP;

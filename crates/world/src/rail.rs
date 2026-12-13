@@ -3,17 +3,71 @@
 //! live track is a way into town and ships the mills' goods; freight runs
 //! from depots out along the track to the edge.
 
+use crate::era;
 use crate::game::Game;
 use crate::geom::*;
 use crate::net::Way;
-use crate::services::Service;
+use crate::plots::Zone;
+use crate::route;
+use crate::services::{Service, Site};
 use crate::SIZE;
 
-/// Mills within this of a depot ship by rail (the tile game's six tiles).
+/// Base distance within which mills ship by a wayside depot (expanded depots
+/// and grand stations reach further).
 pub const DEPOT_REACH: f32 = 6.0;
 /// A depot stands with the track this near its middle (its goods yard
 /// runs back to the line).
 pub const DEPOT_TRACK: f32 = 2.5;
+
+/// Weekly rail traffic capacity (freight jobs + passenger share) of a station.
+/// Expanding a depot or building a grand station / additional depots increases
+/// how much rail traffic a town can handle without bottlenecks.
+pub fn station_capacity(s: &Site) -> f32 {
+    match s.kind {
+        Service::Depot => [120.0, 220.0, 300.0, 380.0, 460.0, 540.0, 620.0][s.tech.min(6) as usize],
+        Service::RailYard => 480.0,
+        Service::GrandStation => 720.0,
+        _ => 0.0,
+    }
+}
+
+/// Freight collection radius around a station: expanded depots, rail yards,
+/// and grand stations draw goods from a wider district.
+pub fn station_reach(s: &Site) -> f32 {
+    match s.kind {
+        Service::Depot => [6.0, 6.8, 7.2, 7.6, 8.0, 8.3, 8.6][s.tech.min(6) as usize],
+        Service::RailYard => 7.5,
+        Service::GrandStation => 8.0,
+        _ => DEPOT_REACH,
+    }
+}
+
+/// Live traffic load on one railway station this week.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StationLoad {
+    pub freight: f32,
+    pub passengers: f32,
+    pub capacity: f32,
+    pub reach: f32,
+    pub has_street: bool,
+}
+
+impl StationLoad {
+    pub fn total(&self) -> f32 {
+        self.freight + self.passengers
+    }
+
+    pub fn ratio(&self) -> f32 {
+        self.total() / self.capacity.max(1.0)
+    }
+
+    /// Share of freight a mill ships cleanly through this station (1.0 until
+    /// capacity is exceeded, tapering gently when overcrowded).
+    pub fn freight_eff(&self) -> f32 {
+        let r = self.ratio();
+        if r <= 1.0 { 1.0 } else { (1.0 / r).clamp(0.45, 1.0) }
+    }
+}
 
 /// The live railway: for each node joined by track to the map's edge,
 /// the segment toward the edge (u32::MAX at the edge itself).
@@ -102,6 +156,92 @@ impl Rail {
                 Some((k, n, seg))
             })
             .collect()
+    }
+
+    /// Current freight and passenger load on every live railway station.
+    pub fn station_loads(&self, g: &Game) -> Vec<(usize, StationLoad)> {
+        let live = self.depots(g);
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let yf = g.year_f();
+        let ts = era::truck_share(yf);
+        let cs = era::car_share(yf);
+        let ports = g.ports();
+        let mut out: Vec<(usize, StationLoad)> = live
+            .iter()
+            .map(|&(k, _, _)| {
+                let s = &g.services[k];
+                let has_street = matches!(s.kind, Service::Depot | Service::GrandStation)
+                    && route::spot_near(&g.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
+                (
+                    k,
+                    StationLoad {
+                        freight: 0.0,
+                        passengers: 0.0,
+                        capacity: station_capacity(s),
+                        reach: station_reach(s),
+                        has_street,
+                    },
+                )
+            })
+            .collect();
+
+        // Assign each active mill's rail freight to its nearest live station within reach.
+        for p in &g.plots {
+            let Some(b) = p.building else { continue };
+            if b.zone() != Zone::Ind || b.abandoned || b.occ == 0 {
+                continue;
+            }
+            if ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH) {
+                continue;
+            }
+            let tons = b.occ as f32 * (1.0 - ts);
+            if let Some((_, load)) = out
+                .iter_mut()
+                .filter(|(k, l)| dist(g.services[*k].centre(), p.centre) <= l.reach)
+                .min_by(|(ka, la), (kb, lb)| {
+                    let sa = la.ratio() + dist(g.services[*ka].centre(), p.centre) * 0.03;
+                    let sb = lb.ratio() + dist(g.services[*kb].centre(), p.centre) * 0.03;
+                    sa.total_cmp(&sb)
+                })
+            {
+                load.freight += tons;
+            }
+        }
+
+        // Split the town's passenger rail demand across road-connected stations
+        // in proportion to their capacity.
+        let pop = g.population() as f32;
+        let pass_demand = pop * (1.0 - cs * 0.65) * 0.14;
+        let pass_cap: f32 = out.iter().filter(|(_, l)| l.has_street).map(|(_, l)| l.capacity).sum();
+        if pass_cap > 0.0 {
+            for (_, l) in &mut out {
+                if l.has_street {
+                    l.passengers = pass_demand * (l.capacity / pass_cap);
+                }
+            }
+        }
+        out
+    }
+
+    /// Load on a specific service site `k`, if it is a live railway station.
+    pub fn station_load(&self, g: &Game, k: usize) -> Option<StationLoad> {
+        self.station_loads(g).into_iter().find(|&(i, _)| i == k).map(|(_, l)| l)
+    }
+
+    /// Passenger arrival efficiency (1.0 normally; eases down when the town's
+    /// passenger stations are overcrowded, encouraging expansion or extra stations).
+    pub fn rail_passenger_eff(&self, g: &Game) -> f32 {
+        let loads = self.station_loads(g);
+        let pass: Vec<&StationLoad> = loads.iter().map(|(_, l)| l).filter(|l| l.has_street).collect();
+        if pass.is_empty() {
+            return 1.0;
+        }
+        let total_load: f32 = pass.iter().map(|l| l.total()).sum();
+        let total_cap: f32 = pass.iter().map(|l| l.capacity).sum();
+        let r = total_load / total_cap.max(1.0);
+        if r <= 1.0 { 1.0 } else { (1.0 / r).clamp(0.65, 1.0) }
     }
 }
 
@@ -208,5 +348,48 @@ mod tests {
             assert!(g.build_service(Service::Depot, [x + 4.0, y + 1.2]).is_err());
         }
         assert!(Rail::new(&g).toward.iter().any(|t| t.is_some()), "the map's railway is live");
+    }
+
+    #[test]
+    fn overcrowded_depot_relieved_by_expansion_or_second_station() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.own_all();
+        g.net = Default::default();
+        g.plots.clear();
+        g.services.clear();
+        g.map.water = Default::default();
+        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
+        let z = SIZE[1] * 0.5;
+        assert!(g.build_way(&straight([0.5, z], [SIZE[0] - 0.5, z]), Way::Rail, false).problem.is_none());
+        let x = SIZE[0] * 0.5;
+        assert!(g.build_way(&straight([x - 6.0, z + 2.2], [x + 8.0, z + 2.2]), Way::Street, false).problem.is_none());
+        assert!(g.build_service(Service::Depot, [x, z + 1.0]).is_ok());
+        let d0 = g.services.len() - 1;
+        // Pack mills near the depot so freight exceeds a wayside depot's 120 capacity.
+        for p in g.plots.iter_mut().take(8) {
+            p.zone = Some(Zone::Ind);
+            let mut b = crate::plots::Building::new(crate::plots::BKind::Mill, 0);
+            b.occ = 30;
+            p.building = Some(b);
+        }
+        let rail = Rail::new(&g);
+        let l0 = rail.station_load(&g, d0).expect("live depot");
+        assert!(l0.ratio() > 1.0, "single wayside depot should be crowded: {l0:?}");
+        assert!(l0.freight_eff() < 1.0, "crowded depot should throttle freight");
+
+        // Expanding the depot via modernise increases capacity and reach and relieves crowding.
+        g.year_set(1915);
+        assert!(g.upgrade_offer(d0).and_then(|u| u.refused).is_none(), "depot should offer upgrade");
+        g.modernise(d0).unwrap();
+        let l1 = Rail::new(&g).station_load(&g, d0).unwrap();
+        assert!(l1.capacity > l0.capacity && l1.reach > l0.reach, "expanded depot should have higher capacity & reach");
+        assert!(l1.ratio() < l0.ratio(), "expansion should ease station crowding: {l0:?} -> {l1:?}");
+
+        // Adding a second station along the line shares the load further.
+        assert!(g.build_service(Service::Depot, [x + 4.5, z + 1.0]).is_ok());
+        let l2 = Rail::new(&g).station_load(&g, d0).unwrap();
+        assert!(l2.ratio() < l1.ratio(), "second depot should further share traffic load: {l1:?} -> {l2:?}");
     }
 }

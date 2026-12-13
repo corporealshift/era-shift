@@ -316,10 +316,10 @@ struct Work {
 }
 
 /// What the town's trade this week is set by, for `Game::offer`: the
-/// live depots and ports, the segments joined by road to the way in, the
-/// times, and how much freight goes by lorry.
+/// live stations (centre, reach, freight efficiency) and ports, the segments
+/// joined by road to the way in, the times, and how much freight goes by lorry.
 pub(crate) struct Trade<'a> {
-    pub depots: &'a [P],
+    pub depots: &'a [(P, f32, f32)],
     pub ports: &'a [P],
     pub by_road: &'a [bool],
     pub econ: f32,
@@ -712,7 +712,11 @@ impl Game {
         let econ = era::economy(yf);
         let ts = era::truck_share(yf);
         let rail = Rail::new(self);
-        let depots: Vec<P> = rail.depots(self).iter().map(|&(k, _, _)| self.services[k].centre()).collect();
+        let depots: Vec<(P, f32, f32)> = rail
+            .station_loads(self)
+            .into_iter()
+            .map(|(k, l)| (self.services[k].centre(), l.reach, l.freight_eff()))
+            .collect();
         let ports = self.ports();
         let by_road = self.reach_from(false);
         let near8 = crate::hazards::neighbours(self, 8.0);
@@ -755,11 +759,20 @@ impl Game {
         let (econ, ts) = (t.econ, t.ts);
         let mut o = Offer { econ, ..Default::default() };
         if b.zone() == Zone::Ind {
-            o.rail = t.depots.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
+            let rail_eff = t
+                .depots
+                .iter()
+                .filter(|&&(d, reach, _)| dist(d, p.centre) <= reach)
+                .map(|&(_, _, eff)| eff)
+                .fold(0.0f32, f32::max);
+            o.rail = rail_eff > 0.0;
             o.port = t.ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
             o.road = t.by_road[spot.seg];
-            // Shipping holds up better than rail freight once trucks come.
-            o.freight = (if o.rail { 1.0 - 0.5 * ts } else { 0.0 }).max(if o.port { 1.0 - 0.2 * ts } else { 0.0 }).max(if o.road { ts } else { 0.0 });
+            // Shipping holds up better than rail freight once trucks come;
+            // overcrowded stations trim freight until expanded or relieved.
+            o.freight = (if o.rail { (1.0 - 0.5 * ts) * rail_eff } else { 0.0 })
+                .max(if o.port { 1.0 - 0.2 * ts } else { 0.0 })
+                .max(if o.road { ts } else { 0.0 });
             o.jobs = b.cap as f32 * o.freight * (0.5 + 0.5 * b.condition) * econ;
         } else {
             o.shops = b.cap as f32;
@@ -789,6 +802,7 @@ impl Game {
         }
         let rail = Rail::new(self);
         let depots = rail.depots(self);
+        let loads = rail.station_loads(self);
         let ports = self.ports();
         let mut add = vec![0.0f32; self.net.segs.len()];
         for p in &self.plots {
@@ -801,13 +815,27 @@ impl Game {
                 continue;
             }
             let tons = b.occ as f32 * (1.0 - ts) * 0.5;
-            let Some(&(_, n, on)) = depots.iter().filter(|(k, _, _)| dist(self.services[*k].centre(), p.centre) <= DEPOT_REACH).min_by(|a, b| {
-                dist(self.services[a.0].centre(), p.centre).total_cmp(&dist(self.services[b.0].centre(), p.centre))
-            }) else {
+            let Some(&(_, n, on)) = depots
+                .iter()
+                .filter(|(k, _, _)| dist(self.services[*k].centre(), p.centre) <= crate::rail::station_reach(&self.services[*k]))
+                .min_by(|a, b| {
+                    dist(self.services[a.0].centre(), p.centre).total_cmp(&dist(self.services[b.0].centre(), p.centre))
+                })
+            else {
                 continue;
             };
             add[on] += tons * 0.5;
             rail.path_out(self, n, |s| add[s] += tons * 0.5);
+        }
+        // Passenger rail traffic along the track to road-connected stations.
+        for &(k, n, on) in &depots {
+            if let Some((_, load)) = loads.iter().find(|&&(i, _)| i == k)
+                && load.passengers > 0.0
+            {
+                let vol = load.passengers * 0.35;
+                add[on] += vol * 0.5;
+                rail.path_out(self, n, |s| add[s] += vol * 0.5);
+            }
         }
         for (sg, a) in self.net.segs.iter_mut().zip(add) {
             sg.vol += a;
@@ -1555,7 +1583,8 @@ impl Game {
         let res_felt = self.res_tax_felt();
         let draw = (1.0 - (res_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT - 0.015 * (res_felt - 12.0).max(0.0).powi(2)).clamp(0.25, 1.25);
         let work = jobless_draw(unemployed.max(0.0) / pop.max(JOBLESS_TOWN));
-        let mut n = rng.round(((base + scaled) * work + pull) * draw);
+        let rail_eff = Rail::new(self).rail_passenger_eff(self);
+        let mut n = rng.round(((base + scaled) * work + pull) * draw * rail_eff);
         st.arrivals += n;
         for (j, _) in vac {
             if n == 0 {
@@ -1573,7 +1602,7 @@ impl Game {
     /// point.
     fn near_depot(&self, p: P) -> bool {
         let rail = Rail::new(self);
-        rail.depots(self).iter().any(|&(k, _, _)| dist(self.services[k].centre(), p) <= DEPOT_REACH)
+        rail.depots(self).iter().any(|&(k, _, _)| dist(self.services[k].centre(), p) <= crate::rail::station_reach(&self.services[k]))
             || self.ports().iter().any(|&d| dist(d, p) <= DEPOT_REACH)
     }
 

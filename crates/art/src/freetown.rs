@@ -1473,7 +1473,11 @@ pub fn services(g: &Game) -> Vec<Instance> {
             Service::School => Model::School,
             Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
             Service::Hospital => Model::Hospital,
-            Service::Depot => Model::Depot,
+            Service::Depot => Model::Depot(match s.tech {
+                0 => 0,
+                1..=3 => 1,
+                _ => 2,
+            }),
             Service::Waterworks => Model::Waterworks(s.tech.min(2)),
             Service::SewageWorks => Model::SewageWorks,
             Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),

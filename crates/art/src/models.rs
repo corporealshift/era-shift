@@ -15,7 +15,7 @@ pub use air::{APRON, FIELD_LOOKS, LIGHT_PLANE, LIVERIES, PLANE_ERAS, RUNWAY};
 mod cycle;
 mod motor;
 pub use cycle::{CYCLE_FRAMES, CYCLE_LOOKS, CYCLE_STEP};
-pub use motor::{bus_era, car_era, exhaust, loco_era, truck_era, BUS_ERAS, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
+pub use motor::{bus_era, car_era, exhaust, loco_era, truck_era, BOXCARS, BUS_ERAS, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
@@ -64,7 +64,8 @@ pub enum Model {
     /// (0..2), level. Two tiles
     /// wide, centred between them, front toward +Z.
     Wide(u8, u8, u8),
-    Depot,
+    /// Railway depot across expansion tiers: 0 wayside, 1 expanded with goods shed, 2 modern regional hub.
+    Depot(u8),
     Police,
     FireStation,
     School,
@@ -250,7 +251,7 @@ impl Model {
                 | Model::Block(..)
                 | Model::Retail(..)
                 | Model::Works(..)
-                | Model::Depot
+                | Model::Depot(_)
                 | Model::Police
                 | Model::FireStation
                 | Model::School
@@ -319,7 +320,9 @@ impl Model {
         let mut v: Vec<Model> = (0..crate::shops::SIGN_STYLES).flat_map(|s| (0..crate::shops::SIGN_COLOURS).map(move |c| Model::Sign(s, c))).collect();
         v.extend((0..crate::shops::EMBLEMS).map(Model::Emblem));
         v.extend([
-            Model::Depot,
+            Model::Depot(0),
+            Model::Depot(1),
+            Model::Depot(2),
             Model::Police,
             Model::FireStation,
             Model::School,
@@ -424,8 +427,9 @@ impl Model {
             v.push(Model::Tree(k));
         }
         for k in 0..VARIANTS {
-            v.extend([Model::Tree(k), Model::Boxcar(k), Model::ParkedCar(k)]);
+            v.extend([Model::Tree(k), Model::ParkedCar(k)]);
         }
+        v.extend((0..BOXCARS).map(Model::Boxcar));
         v.extend((0..CARS).map(Model::Car));
         v.extend((0..TRUCK_ERAS).map(Model::Truck));
         v.extend((0..BUS_ERAS).map(Model::Bus));
@@ -514,7 +518,7 @@ impl Model {
             }
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
             Model::Works(s, v, l) => later_works(&mut m, s, v, l),
-            Model::Depot => depot(&mut m),
+            Model::Depot(tier) => depot(&mut m, tier),
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),
             Model::School => school(&mut m),
@@ -615,7 +619,7 @@ impl Model {
             Model::Cyclist(k) => cycle::cyclist(&mut m, k / CYCLE_FRAMES, k % CYCLE_FRAMES),
             Model::Streetcar => streetcar(&mut m),
             Model::Locomotive(e) => motor::locomotive(&mut m, e),
-            Model::Boxcar(v) => boxcar(&mut m, v),
+            Model::Boxcar(v) => motor::train_car(&mut m, v),
             Model::Flame => flame(&mut m),
             Model::Alert => {
                 // Two four-sided cones base to base: a diamond on its tip,
@@ -2764,19 +2768,31 @@ fn asylum(m: &mut Mesh) {
     m.pad(-0.5, -0.5, 0.5, 0.38, 0.008, with(rgb(0.40, 0.55, 0.32), mat::GRASS));
 }
 
-/// The railway depot: a brick station house with a clock, its platform
-/// at the back (-z) along the track under deep eaves and a canopy, and a
-/// door and steps at the front onto the street (Kyle: the station goes by
-/// the tracks; it used to turn its platform to the street).
-fn depot(m: &mut Mesh) {
+/// The railway depot across three expansion tiers:
+/// 0: wayside brick station house with clock tower & timber platform canopy.
+/// 1: expanded station with an attached freight goods shed, loading dock & full canopy.
+/// 2: modern regional commuter & freight hub with glazed concourse & cantilevered steel awning.
+fn depot(m: &mut Mesh, tier: u8) {
     let mut d = Mesh::new();
-    depot_facing_platform(&mut d);
+    match tier {
+        0 => depot_facing_platform(&mut d),
+        1 => depot_expanded(&mut d),
+        _ => depot_modern(&mut d),
+    }
     m.append(&d, std::f32::consts::PI, [0.0, 0.0, 0.0]);
-    door(m, 0.0, 0.3, 0.08, 0.15, DARK_WOOD);
-    m.block(v(-0.1, 0.0, 0.3), v(0.1, 0.025, 0.37), STONE); // steps
+    if tier >= 2 {
+        // Wide glazed modern street entrance with canopy
+        let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
+        door(m, 0.0, 0.30, 0.14, 0.16, steel);
+        m.block(v(-0.18, 0.18, 0.30), v(0.18, 0.20, 0.40), steel);
+        m.block(v(-0.16, 0.0, 0.30), v(0.16, 0.025, 0.38), with(rgb(0.68, 0.67, 0.64), mat::CONCRETE));
+    } else {
+        door(m, 0.0, 0.3, 0.08, 0.15, DARK_WOOD);
+        m.block(v(-0.1, 0.0, 0.3), v(0.1, 0.025, 0.37), STONE); // steps
+    }
 }
 
-/// The depot as drawn facing its platform (+z).
+/// Tier 0 wayside depot facing its platform (+z).
 fn depot_facing_platform(m: &mut Mesh) {
     let wall = with(rgb(0.72, 0.55, 0.38), mat::BRICK);
     let roof = rgb(0.25, 0.38, 0.30);
@@ -2793,6 +2809,71 @@ fn depot_facing_platform(m: &mut Mesh) {
     m.cuboid(v(-0.05, 0.3, -0.12), v(0.05, 0.45, -0.02), wall, wall);
     m.block(v(-0.03, 0.38, -0.018), v(0.03, 0.43, -0.012), TRIM);
     m.hip(-0.07, -0.14, 0.07, 0.0, 0.45, 0.08, roof);
+}
+
+/// Tier 1 expanded junction depot: two-storey brick headhouse + attached timber
+/// freight goods shed, raised loading dock with crates, and full-width canopy.
+fn depot_expanded(m: &mut Mesh) {
+    let brick = with(rgb(0.66, 0.36, 0.24), mat::BRICK);
+    let shed_wood = with(rgb(0.48, 0.36, 0.24), mat::PLANKS);
+    let roof = with(rgb(0.22, 0.34, 0.28), mat::SLATE);
+    let crate_c = with(rgb(0.66, 0.52, 0.30), mat::PLANKS);
+    // Main two-storey brick station wing (left/center)
+    m.cuboid(v(-0.44, 0.0, -0.30), v(0.14, 0.30, 0.04), brick, brick);
+    m.windows(v(-0.44, 0.0, -0.30), v(0.14, 0.30, 0.04), 2, 4, 2, WINDOW);
+    door(m, -0.15, 0.04, 0.09, 0.16, DARK_WOOD);
+    m.hip(-0.48, -0.35, 0.18, 0.12, 0.30, 0.12, roof);
+    // Tall clock cupola over headhouse
+    m.cuboid(v(-0.22, 0.38, -0.18), v(-0.08, 0.56, -0.06), brick, brick);
+    m.block(v(-0.19, 0.46, -0.056), v(-0.11, 0.53, -0.050), TRIM);
+    m.hip(-0.24, -0.20, -0.06, -0.04, 0.56, 0.10, roof);
+    // Attached freight goods shed & loading dock (right wing)
+    m.cuboid(v(0.14, 0.04, -0.28), v(0.46, 0.22, 0.08), shed_wood, shed_wood);
+    m.gable(0.12, -0.30, 0.48, 0.12, 0.22, 0.09, false, roof, shed_wood);
+    m.block(v(0.24, 0.05, 0.075), v(0.38, 0.18, 0.092), DARK_WOOD); // freight bay door
+    // Stacked freight crates on the loading dock
+    m.cuboid(v(0.18, 0.045, 0.14), v(0.25, 0.105, 0.21), crate_c, crate_c);
+    m.cuboid(v(0.26, 0.045, 0.15), v(0.32, 0.095, 0.20), darken(crate_c, 0.85), crate_c);
+    m.cuboid(v(0.21, 0.105, 0.15), v(0.27, 0.155, 0.20), crate_c, crate_c);
+    // Extended full-width stone platform & iron-post canopy
+    m.block(v(-0.49, 0.0, 0.04), v(0.49, 0.045, 0.49), STONE);
+    for x in [-0.44f32, -0.22, 0.0, 0.22, 0.44] {
+        m.block(v(x - 0.01, 0.045, 0.38), v(x + 0.01, 0.23, 0.40), IRON);
+    }
+    m.block(v(-0.48, 0.23, 0.12), v(0.48, 0.248, 0.45), roof);
+}
+
+/// Tier 2 modern regional commuter & freight hub: limestone & steel glazed
+/// concourse, twin cantilevered glass-and-steel awnings, lit fascia sign & freight bay.
+fn depot_modern(m: &mut Mesh) {
+    let conc = with(rgb(0.76, 0.75, 0.72), mat::CONCRETE);
+    let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
+    let accent = with(rgb(0.16, 0.38, 0.56), mat::PAINT);
+    let sign = with(rgb(0.96, 0.88, 0.62), mat::BACKLIT);
+    // Wide modern glazed waiting concourse + elevated clock/signal box
+    m.cuboid(v(-0.46, 0.0, -0.30), v(0.18, 0.34, 0.08), conc, steel);
+    m.windows(v(-0.46, 0.04, -0.30), v(0.18, 0.32, 0.08), 2, 5, 2, WINDOW);
+    m.block(v(-0.48, 0.34, -0.32), v(0.20, 0.38, 0.12), steel); // cantilevered flat roof
+    m.block(v(-0.34, 0.30, 0.082), v(0.06, 0.34, 0.095), sign); // illuminated station fascia
+    // Signal & dispatch tower on roof
+    m.cuboid(v(-0.36, 0.38, -0.20), v(-0.14, 0.52, -0.04), steel, steel);
+    m.windows(v(-0.36, 0.40, -0.20), v(-0.14, 0.50, -0.04), 1, 2, 1, WINDOW);
+    // Corrugated metal freight & parcel wing (right) with roll-up doors & clerestory strip
+    m.cuboid(v(0.18, 0.04, -0.28), v(0.48, 0.26, 0.08), accent, steel);
+    m.block(v(0.17, 0.26, -0.29), v(0.49, 0.28, 0.09), steel);
+    let door_m = with(rgb(0.68, 0.70, 0.72), mat::METAL);
+    m.block(v(0.24, 0.05, 0.078), v(0.42, 0.20, 0.092), door_m);
+    m.block(v(0.24, 0.05, -0.292), v(0.42, 0.19, -0.278), door_m);
+    m.block(v(0.20, 0.21, -0.286), v(0.46, 0.245, -0.278), WINDOW);
+    m.block(v(0.476, 0.21, -0.25), v(0.486, 0.245, 0.05), WINDOW);
+    // Full-width concrete platform & cantilevered steel-and-glass canopy
+    m.block(v(-0.495, 0.0, 0.08), v(0.495, 0.05, 0.495), conc);
+    m.block(v(-0.495, 0.05, 0.455), v(0.495, 0.054, 0.490), with(rgb(0.92, 0.76, 0.18), mat::ROADMARK)); // yellow safety strip
+    for x in [-0.42f32, -0.14, 0.14, 0.42] {
+        m.block(v(x - 0.012, 0.05, 0.32), v(x + 0.012, 0.26, 0.345), steel);
+    }
+    m.block(v(-0.49, 0.26, 0.14), v(0.49, 0.28, 0.47), steel);
+    m.block(v(-0.44, 0.28, 0.22), v(0.44, 0.288, 0.39), CAR_GLASS); // skylight strip
 }
 
 fn police(m: &mut Mesh) {
@@ -3367,114 +3448,6 @@ fn streetcar(m: &mut Mesh) {
         for dz in [-0.035f32, 0.035] {
             wheels(m, 0.055, &[z + dz], 0.018);
         }
-    }
-}
-
-fn locomotive(m: &mut Mesh) {
-    // A 4-4-0 American with cowcatcher, balloon stack, sand and steam domes,
-    // bell, headlamp, big driving wheels with rods, and a coal tender.
-    let black = with(rgb(0.09, 0.09, 0.10), mat::METAL);
-    let red = with(rgb(0.55, 0.12, 0.10), mat::PAINT);
-    let brass = with(rgb(0.80, 0.64, 0.30), mat::METAL);
-    m.cuboid(v(-0.06, 0.04, -0.12), v(0.06, 0.065, 0.28), black, black); // frame
-    let mut b = Mesh::new();
-    b.cylinder_x(-0.28, -0.1, 0.13, 0.0, 0.068, 14, black, black); // smokebox side (rotated below)
-    b.cylinder_x(-0.1, 0.12, 0.13, 0.0, 0.07, 14, with(rgb(0.16, 0.20, 0.18), mat::PAINT), black);
-    for x in [-0.06f32, 0.03, 0.1] {
-        b.cylinder_x(x, x + 0.008, 0.13, 0.0, 0.074, 14, brass, brass); // boiler bands
-    }
-    m.append(&b, -std::f32::consts::FRAC_PI_2, [0.0, 0.0, 0.0]);
-    m.cylinder(0.0, 0.29, 0.1, 0.16, 0.03, 10, black, rgb(0.9, 0.9, 0.85)); // smokebox door
-    m.cylinder(0.0, 0.23, 0.19, 0.27, 0.018, 8, black, black); // stack
-    m.cone(0.0, 0.23, 0.26, 0.31, 0.04, 10, black);
-    m.cylinder(0.0, 0.1, 0.19, 0.23, 0.026, 10, brass, brass); // steam dome
-    m.cylinder(0.0, 0.02, 0.19, 0.22, 0.022, 10, brass, brass); // sand dome
-    m.cylinder(0.0, 0.17, 0.2, 0.22, 0.012, 8, brass, brass); // bell
-    m.cuboid(v(-0.02, 0.2, 0.25), v(0.02, 0.24, 0.29), black, black); // headlamp
-    m.block(v(-0.015, 0.205, 0.29), v(0.015, 0.235, 0.292), LAMP_GLOW);
-    // Cab.
-    m.cuboid(v(-0.075, 0.065, -0.12), v(0.075, 0.25, -0.02), with(rgb(0.45, 0.20, 0.12), mat::PLANKS), red);
-    for sx in [-0.0755f32, 0.0755] {
-        m.quad_out(v(sx, 0.16, -0.1), v(sx, 0.16, -0.04), v(sx, 0.22, -0.04), v(sx, 0.22, -0.1), WINDOW, v(0.0, 0.19, -0.07));
-    }
-    m.cuboid(v(-0.085, 0.25, -0.13), v(0.085, 0.262, -0.01), black, black); // cab roof
-    // Cowcatcher.
-    for k in 0..7 {
-        let x = -0.06 + k as f32 * 0.02;
-        m.beam(v(x, 0.065, 0.28), v(x * 0.4, 0.005, 0.34), 0.004, red);
-    }
-    m.beam(v(-0.065, 0.065, 0.28), v(0.065, 0.065, 0.28), 0.006, red);
-    // Pilot truck, drivers, rods.
-    for z in [0.18f32, 0.24] {
-        wheels(m, 0.06, &[z], 0.022);
-    }
-    for z in [-0.06f32, 0.07] {
-        for sx in [-0.068f32, 0.068] {
-            spoked_wheel(m, sx, z, 0.05, 12, with(rgb(0.55, 0.12, 0.10), mat::PAINT));
-        }
-    }
-    for sx in [-0.08f32, 0.08] {
-        m.beam(v(sx, 0.05, -0.06), v(sx, 0.05, 0.07), 0.005, with(rgb(0.7, 0.7, 0.68), mat::METAL));
-        m.cylinder_x(sx.min(sx * 0.8), sx.max(sx * 0.8), 0.07, 0.17, 0.02, 8, black, black); // cylinders
-    }
-    // Tender.
-    let t = -0.27;
-    m.cuboid(v(-0.07, 0.05, t - 0.11), v(0.07, 0.16, t + 0.11), with(rgb(0.16, 0.20, 0.18), mat::PAINT), black);
-    m.blob(v(0.0, 0.165, t + 0.03), [0.055, 0.025, 0.07], rgb(0.08, 0.08, 0.08));
-    m.block(v(-0.071, 0.14, t - 0.11), v(0.071, 0.145, t + 0.11), brass);
-    for z in [t - 0.07, t + 0.07] {
-        wheels(m, 0.06, &[z - 0.03, z + 0.03], 0.022);
-    }
-}
-
-fn boxcar(m: &mut Mesh, var: u8) {
-    let colors = [
-        rgb(0.45, 0.22, 0.15),
-        rgb(0.30, 0.30, 0.32),
-        rgb(0.50, 0.40, 0.25),
-        rgb(0.25, 0.30, 0.38),
-    ];
-    let c = with(colors[var as usize % 4], mat::PLANKS);
-    let iron = IRON;
-    m.cuboid(v(-0.075, 0.035, -0.19), v(0.075, 0.045, 0.19), iron, iron); // underframe
-    match var % 4 {
-        2 => {
-            // Open coal hopper, heaped.
-            m.cuboid(v(-0.075, 0.045, -0.18), v(0.075, 0.15, 0.18), c, c);
-            m.blob(v(0.0, 0.15, 0.0), [0.068, 0.03, 0.16], rgb(0.08, 0.08, 0.08));
-            for z in [-0.12f32, -0.04, 0.04, 0.12] {
-                for sx in [-0.077f32, 0.073] {
-                    m.block(v(sx, 0.045, z), v(sx + 0.004, 0.15, z + 0.008), iron); // ribs
-                }
-            }
-        }
-        3 => {
-            // Tank car.
-            let mut b = Mesh::new();
-            let tank = with(rgb(0.12, 0.12, 0.13), mat::METAL);
-            b.cylinder_x(-0.18, 0.18, 0.1, 0.0, 0.06, 14, tank, tank);
-            m.append(&b, -std::f32::consts::FRAC_PI_2, [0.0, 0.0, 0.0]);
-            m.cylinder(0.0, 0.0, 0.16, 0.18, 0.025, 10, tank, tank);
-            m.block(v(-0.08, 0.06, -0.19), v(0.08, 0.065, 0.19), with(rgb(0.4, 0.32, 0.22), mat::PLANKS)); // walkway
-        }
-        _ => {
-            m.cuboid(v(-0.075, 0.045, -0.18), v(0.075, 0.2, 0.18), c, darken(c, 0.8));
-            m.cuboid(v(-0.078, 0.2, -0.185), v(0.078, 0.21, 0.185), with(darken(colors[var as usize % 4], 0.7), mat::TARROOF), with(darken(colors[var as usize % 4], 0.7), mat::TARROOF));
-            m.block(v(-0.015, 0.21, -0.18), v(0.015, 0.215, 0.18), with(rgb(0.4, 0.32, 0.22), mat::PLANKS)); // roof walk
-            for sx in [-0.0765f32, 0.0765] {
-                m.quad_out(v(sx, 0.05, -0.04), v(sx, 0.05, 0.04), v(sx, 0.185, 0.04), v(sx, 0.185, -0.04), darken(c, 0.7), v(0.0, 0.12, 0.0)); // door
-                m.block(v(sx - 0.002, 0.185, -0.05), v(sx + 0.002, 0.19, 0.05), iron); // door rail
-                for y in [0.07f32, 0.1, 0.13, 0.16] {
-                    m.block(v(sx - 0.002, y, 0.16), v(sx + 0.002, y + 0.004, 0.175), iron); // ladder
-                }
-            }
-            // A chalked road number.
-            m.block(v(0.0765, 0.15, -0.14), v(0.077, 0.165, -0.08), rgb(0.85, 0.82, 0.75));
-        }
-    }
-    for z in [-0.12f32, 0.12] {
-        m.block(v(-0.06, 0.02, z - 0.045), v(0.06, 0.035, z + 0.045), iron);
-        wheels(m, 0.058, &[z - 0.03, z + 0.03], 0.02);
     }
 }
 
@@ -4567,9 +4540,24 @@ const MIRROR: Rgba = with([0.30, 0.42, 0.50, 1.0], mat::GLASS);
 const LAWN: Rgba = with([0.30, 0.52, 0.26, 1.0], mat::GRASS);
 const LOT: Rgba = with([0.30, 0.30, 0.31, 1.0], mat::ASPHALT);
 
+const LOT_CAR_PAINT: [Rgba; 12] = [
+    with([0.72, 0.14, 0.14, 1.0], mat::PAINT),
+    with([0.16, 0.30, 0.56, 1.0], mat::PAINT),
+    with([0.84, 0.85, 0.86, 1.0], mat::PAINT),
+    with([0.16, 0.38, 0.26, 1.0], mat::PAINT),
+    with([0.88, 0.74, 0.24, 1.0], mat::PAINT),
+    with([0.24, 0.54, 0.56, 1.0], mat::PAINT),
+    with([0.48, 0.14, 0.20, 1.0], mat::PAINT),
+    with([0.82, 0.42, 0.16, 1.0], mat::PAINT),
+    with([0.46, 0.48, 0.52, 1.0], mat::PAINT),
+    with([0.78, 0.72, 0.58, 1.0], mat::PAINT),
+    with([0.12, 0.13, 0.15, 1.0], mat::PAINT),
+    with([0.42, 0.58, 0.76, 1.0], mat::PAINT),
+];
+
 fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     m.own_parking = true;
-    let paint = CAR_PAINT[k as usize % 4];
+    let paint = LOT_CAR_PAINT[(k as usize * 5 + 3) % LOT_CAR_PAINT.len()];
     let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
     m.block(v(x - hx * 0.96, 0.006, z - hz * 0.92), v(x + hx * 0.96, 0.015, z + hz * 0.92), WHEEL);
     m.block(v(x - hx, 0.014, z - hz), v(x + hx, 0.046, z + hz), paint);

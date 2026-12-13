@@ -418,19 +418,79 @@ const WALK_SPEED: f32 = 0.13;
 /// Cycling pace.
 const CYCLE_SPEED: f32 = 0.3;
 
-/// Cars' colours by era (`models::car_era`), with how common each was.
+/// Cars' colours by era (`models::car_era`), with how common each was:
+/// every car body (`Model::Car(0..20)`) is repainted at random from its era's
+/// full range so identical models appear in varied colours across traffic and parking.
 const CAR_COLOURS: [&[([f32; 3], f32)]; 5] = [
-    // To 1925: mostly black.
-    &[([0.07, 0.07, 0.08], 6.0), ([0.15, 0.25, 0.18], 1.0), ([0.36, 0.11, 0.10], 1.0), ([0.14, 0.17, 0.30], 1.0), ([0.30, 0.22, 0.15], 1.0)],
-    // The thirties: black, maroon, green, navy; some tan, grey and cream.
-    &[([0.07, 0.07, 0.08], 3.0), ([0.38, 0.12, 0.12], 2.0), ([0.16, 0.27, 0.20], 2.0), ([0.14, 0.18, 0.32], 2.0), ([0.58, 0.50, 0.38], 1.0), ([0.36, 0.37, 0.38], 1.0), ([0.86, 0.82, 0.68], 0.6)],
-    // The fifties: turquoise, pink, yellow, mint, sky blue, red, cream.
-    &[([0.33, 0.70, 0.68], 2.0), ([0.90, 0.60, 0.64], 1.2), ([0.94, 0.86, 0.52], 1.2), ([0.62, 0.84, 0.68], 1.0), ([0.50, 0.68, 0.86], 1.6), ([0.74, 0.14, 0.13], 1.6), ([0.92, 0.89, 0.80], 1.0), ([0.08, 0.08, 0.09], 0.8), ([0.20, 0.30, 0.52], 0.8)],
-    // 1965-94: browns, harvest gold, avocado, burgundy, orange, navy,
-    // powder blue, white, beige, red, silver.
-    &[([0.44, 0.29, 0.17], 2.0), ([0.80, 0.62, 0.22], 1.6), ([0.46, 0.51, 0.24], 1.2), ([0.46, 0.11, 0.15], 1.6), ([0.86, 0.42, 0.14], 0.8), ([0.14, 0.18, 0.34], 1.0), ([0.56, 0.68, 0.80], 1.0), ([0.90, 0.89, 0.85], 1.6), ([0.78, 0.70, 0.56], 1.0), ([0.70, 0.12, 0.11], 1.0), ([0.66, 0.67, 0.70], 0.8), ([0.16, 0.30, 0.22], 0.6)],
-    // From 1995: silver, white, black and grey, some blue and red.
-    &[([0.72, 0.73, 0.76], 5.0), ([0.92, 0.92, 0.90], 4.0), ([0.07, 0.07, 0.08], 3.0), ([0.40, 0.41, 0.43], 2.0), ([0.13, 0.19, 0.34], 2.0), ([0.62, 0.09, 0.09], 2.0), ([0.15, 0.28, 0.20], 0.7), ([0.74, 0.68, 0.56], 0.7), ([0.42, 0.58, 0.74], 0.7)],
+    // To 1925: black, dark forest green, oxblood maroon, midnight navy, chestnut brown, slate blue, cream.
+    &[
+        ([0.08, 0.08, 0.09], 2.8),
+        ([0.14, 0.28, 0.18], 1.6),
+        ([0.42, 0.11, 0.10], 1.6),
+        ([0.13, 0.18, 0.34], 1.5),
+        ([0.34, 0.23, 0.14], 1.2),
+        ([0.24, 0.32, 0.38], 1.0),
+        ([0.84, 0.79, 0.66], 0.8),
+    ],
+    // The thirties: black, burgundy, emerald, navy, tan, steel grey, cream, dusty blue, olive.
+    &[
+        ([0.08, 0.08, 0.09], 1.8),
+        ([0.42, 0.12, 0.13], 2.0),
+        ([0.15, 0.30, 0.20], 1.8),
+        ([0.13, 0.20, 0.36], 1.8),
+        ([0.62, 0.52, 0.38], 1.4),
+        ([0.38, 0.40, 0.42], 1.3),
+        ([0.86, 0.82, 0.68], 1.1),
+        ([0.28, 0.42, 0.56], 1.2),
+        ([0.32, 0.36, 0.20], 1.0),
+    ],
+    // The fifties: turquoise, coral pink, butter yellow, mint, sky blue, cherry red, cream, black, royal blue, tangerine.
+    &[
+        ([0.30, 0.72, 0.68], 1.8),
+        ([0.90, 0.56, 0.62], 1.4),
+        ([0.94, 0.84, 0.44], 1.4),
+        ([0.56, 0.84, 0.66], 1.3),
+        ([0.44, 0.66, 0.88], 1.6),
+        ([0.78, 0.14, 0.13], 1.7),
+        ([0.92, 0.89, 0.80], 1.1),
+        ([0.09, 0.09, 0.10], 0.9),
+        ([0.18, 0.32, 0.58], 1.2),
+        ([0.90, 0.46, 0.24], 1.0),
+    ],
+    // 1965-94: saddle brown, harvest gold, avocado, burgundy, burnt orange, navy,
+    // powder blue, cream white, beige, bright red, silver, forest green, mustard.
+    &[
+        ([0.44, 0.29, 0.17], 1.5),
+        ([0.82, 0.64, 0.20], 1.5),
+        ([0.44, 0.52, 0.22], 1.3),
+        ([0.48, 0.11, 0.16], 1.5),
+        ([0.86, 0.40, 0.12], 1.2),
+        ([0.14, 0.20, 0.38], 1.3),
+        ([0.52, 0.68, 0.84], 1.3),
+        ([0.90, 0.89, 0.84], 1.4),
+        ([0.78, 0.70, 0.54], 1.1),
+        ([0.74, 0.13, 0.12], 1.4),
+        ([0.66, 0.68, 0.72], 1.1),
+        ([0.15, 0.34, 0.22], 1.1),
+        ([0.72, 0.54, 0.18], 1.0),
+    ],
+    // From 1995: lively mix of silver, pearl white, jet black, gunmetal, cobalt blue,
+    // crimson red, emerald green, metallic teal, champagne, burnt orange, sunlit yellow, slate blue.
+    &[
+        ([0.74, 0.75, 0.78], 2.0),
+        ([0.92, 0.92, 0.90], 2.0),
+        ([0.08, 0.08, 0.10], 1.6),
+        ([0.38, 0.40, 0.44], 1.4),
+        ([0.14, 0.26, 0.54], 1.8),
+        ([0.72, 0.11, 0.12], 1.8),
+        ([0.14, 0.38, 0.24], 1.3),
+        ([0.16, 0.48, 0.52], 1.3),
+        ([0.78, 0.70, 0.56], 1.1),
+        ([0.84, 0.38, 0.14], 1.0),
+        ([0.90, 0.74, 0.20], 0.9),
+        ([0.38, 0.54, 0.72], 1.3),
+        ([0.46, 0.14, 0.22], 1.2),
+    ],
 ];
 
 /// Lorries' colours by era (`models::truck_era`).
@@ -461,6 +521,11 @@ fn paint_pick(kind: Kind, r: f32, shade: f32) -> Option<[f32; 3]> {
     }
     let k = 0.92 + 0.14 * shade;
     Some([(pick[0] * k).min(1.0), (pick[1] * k).min(1.0), (pick[2] * k).min(1.0)])
+}
+
+/// Random era-appropriate paint for a `Model::Car(model)` instance (`r` and `shade` in `0..1`).
+pub fn car_paint(model: u8, r: f32, shade: f32) -> Option<[f32; 3]> {
+    paint_pick(Kind::Car(model), r, shade)
 }
 
 /// A vehicle whose time is past in `year`: a car or lorry older than any
@@ -562,11 +627,13 @@ struct Vehicle {
     runround: Option<Box<RunRound>>,
     /// A train: in an engine shed now.
     in_shed: Option<InShed>,
+    /// A train: its four cars (`Model::Boxcar(id)`), ordered from the engine back.
+    consist: [u8; 4],
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0] }
     }
 
     /// Cars, lorries, buses and carts: they ease in and out of their speed.
@@ -679,7 +746,23 @@ impl FreeTraffic {
         // sim's commuters and trucks drive (their volume on each segment).
         let busy: f32 = g.net.segs.iter().enumerate().filter(|(s, sg)| sg.way.is_road() && *s < self.tracks.len()).map(|(s, sg)| sg.vol * self.tracks[s].len()).sum();
         let want_cars = ((road_len / 12.0 + busy / 30.0) as usize).min(600);
-        let want_trains = if rail_len > 20.0 { 1 + (rail_len / 150.0) as usize } else { 0 };
+        // Scale train traffic with track length, active stations, rail freight/passenger
+        // volume and town population so larger cities see lively rail activity.
+        let stations = g
+            .services
+            .iter()
+            .filter(|s| matches!(s.kind, era_world::services::Service::Depot | era_world::services::Service::GrandStation | era_world::services::Service::RailYard))
+            .count();
+        let rail_vol: f32 = g.net.segs.iter().filter(|s| s.way == Way::Rail).map(|s| s.vol).sum();
+        let pop_trains = (g.population() as f32 / 900.0) as usize;
+        let freight_trains = (rail_vol / 80.0) as usize;
+        let want_trains = if rail_len > 20.0 {
+            (1 + (rail_len / 90.0) as usize + stations.min(4) / 2 + pop_trains.min(3) + freight_trains.min(3))
+                .min((rail_len / 14.0).max(1.0) as usize)
+                .min(8)
+        } else {
+            0
+        };
         // Streetcars: one for every 10 units of line, more as they fill.
         let tram_segs: Vec<usize> = (0..self.tracks.len()).filter(|&s| self.tracks[s].tram && self.tracks[s].len() > 0.3).collect();
         let tram_len: f32 = tram_segs.iter().map(|&s| self.tracks[s].len()).sum();
@@ -779,6 +862,7 @@ impl FreeTraffic {
                     let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
                     if train {
                         v.trail = laid_trail(&self.tracks[seg], fwd, s);
+                        v.consist = self.pick_consist(g, year);
                     }
                     v.paint = self.paint_for(kind);
                     v.blink = (self.rand() * 16.0) as u8 % 16;
@@ -1096,6 +1180,45 @@ impl FreeTraffic {
         self.vehicles.push(v);
     }
 
+    /// Pick a 4-car train consist suited to the year and the town's stations:
+    /// passenger express coaches (Pullman clerestory before 1950, streamlined
+    /// stainless after) or era-matched freight consists with boxcars, reefers,
+    /// coal hoppers, tankers, lumber flatcars, steel coil gondolas, covered
+    /// grain hoppers, double-stack containers, auto racks, and cabooses.
+    fn pick_consist(&mut self, g: &Game, year: i32) -> [u8; 4] {
+        use era_world::services::Service;
+        let has_grand = g.services.iter().any(|s| s.kind == Service::GrandStation);
+        let has_depot = g.services.iter().any(|s| matches!(s.kind, Service::Depot | Service::GrandStation));
+        let pass_chance = if has_grand {
+            0.48
+        } else if has_depot && g.population() >= 150 {
+            0.34
+        } else {
+            0.18
+        };
+        if self.rand() < pass_chance {
+            let coach = if year < 1950 { 9 } else { 10 };
+            return [coach, coach, coach, coach];
+        }
+        let mut pick_from = |pool: &[u8]| pool[(self.rand() * pool.len() as f32) as usize % pool.len()];
+        if year < 1950 {
+            let pool = [0, 1, 2, 3, 4, 5];
+            [pick_from(&pool), pick_from(&pool), pick_from(&pool), 11]
+        } else if year < 1985 {
+            let pool: &[u8] = if year >= 1975 {
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8]
+            } else if year >= 1965 {
+                &[0, 1, 2, 3, 4, 5, 6, 8]
+            } else {
+                &[0, 1, 2, 3, 4, 5, 6]
+            };
+            [pick_from(pool), pick_from(pool), pick_from(pool), 11]
+        } else {
+            let pool = [7, 7, 8, 6, 3, 5, 1, 2];
+            [pick_from(&pool), pick_from(&pool), pick_from(&pool), pick_from(&pool)]
+        }
+    }
+
     /// Where someone sets out from: the front of a building or a public
     /// place, chosen by how many people come and go there.
     fn setting_out(&mut self, g: &Game) -> Option<P> {
@@ -1212,8 +1335,8 @@ impl FreeTraffic {
             // (seconds to the next, grey, thickness, size from and to,
             // life, rise), or none now.
             let what: Option<PuffKind> = match model {
-                Model::Locomotive(0) if v.moving => Some((0.09, 0.0, 0.8, (0.7, 2.6), 2.4, 0.3)),
-                Model::Locomotive(0) => Some((0.7, 0.92, 0.5, (0.4, 1.4), 2.0, 0.22)),
+                Model::Locomotive(0 | 1) if v.moving => Some((0.09, 0.0, 0.8, (0.7, 2.6), 2.4, 0.3)),
+                Model::Locomotive(0 | 1) => Some((0.7, 0.92, 0.5, (0.4, 1.4), 2.0, 0.22)),
                 Model::Locomotive(_) if v.moving => Some((0.3, 0.3, 0.45, (0.4, 1.4), 1.4, 0.25)),
                 Model::Truck(0 | 1) if pulling => Some((0.22, 0.42, 0.6, (0.3, 1.0), 1.1, 0.1)),
                 Model::Truck(0 | 1) if v.moving => Some((0.75, 0.6, 0.4, (0.25, 0.8), 1.0, 0.08)),
@@ -1977,7 +2100,8 @@ impl FreeTraffic {
             for c in 1..=4u8 {
                 let near = 0.5 * c as f32 + 0.2;
                 let back = if v.pushed { TRAIN_LEN - near } else { near };
-                let m = Model::Boxcar(if v.flipped { (5 - c) % 4 } else { c % 4 });
+                let idx = if v.flipped { (4 - c) as usize } else { (c - 1) as usize };
+                let m = Model::Boxcar(v.consist[idx]);
                 let Some(q) = trail_at(&v.trail, head, back) else { break };
                 let ahead = trail_at(&v.trail, head, back - 0.12).unwrap_or(q);
                 let behind = trail_at(&v.trail, head, back + 0.12).unwrap_or(q);
@@ -2338,7 +2462,9 @@ mod tests {
         }
         // A thirties car is gone by the sixties; steam goes in the fifties.
         assert!(stale(Kind::Car(CAR_BODIES), 1963) && !stale(Kind::Car(CAR_BODIES), 1950));
-        assert!(stale(Kind::Train(0), 1960) && !stale(Kind::Train(0), 1950));
+        assert!(stale(Kind::Train(0), 1935) && !stale(Kind::Train(0), 1925));
+        assert!(stale(Kind::Train(1), 1960) && !stale(Kind::Train(1), 1950));
+        assert!(stale(Kind::Train(2), 1995) && !stale(Kind::Train(2), 1985));
     }
 
     #[test]
@@ -2451,5 +2577,40 @@ mod tests {
         assert_eq!(on.iter().map(|o| o.cars + o.lorries).sum::<u32>(), along);
         assert!(on.iter().all(|o| o.queued[0] + o.queued[1] <= o.cars + o.lorries));
         assert!(on.iter().any(|o| o.queued[0] + o.queued[1] > 0), "no queue on four short streets");
+    }
+
+    #[test]
+    fn busy_rail_town_runs_more_trains_and_varied_consists() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.year_set(1960);
+        // Push rail volume up as a busy industrial/passenger city would have.
+        for sg in g.net.segs.iter_mut().filter(|s| s.way == Way::Rail) {
+            sg.vol = 120.0;
+        }
+        let mut t = FreeTraffic::new(7);
+        for _ in 0..40 {
+            t.update(&g, 0.05);
+        }
+        let trains: Vec<&Vehicle> = t.vehicles.iter().filter(|v| matches!(v.kind, Kind::Train(_))).collect();
+        assert!(trains.len() >= 3, "busy rail line should spawn multiple trains, got {}", trains.len());
+        let unique_cars: HashSet<u8> = trains.iter().flat_map(|v| v.consist).collect();
+        assert!(unique_cars.len() >= 4, "trains should carry varied railcars, got {unique_cars:?}");
+    }
+
+    #[test]
+    fn cars_spawn_in_varied_random_colours_per_model() {
+        for model in 0..crate::models::CARS {
+            let mut swatches: HashSet<[u8; 3]> = HashSet::new();
+            for k in 0..40 {
+                let p = car_paint(model, (k as f32 + 0.5) / 40.0, 0.5).expect("car must get random paint");
+                swatches.insert([(p[0] * 20.0) as u8, (p[1] * 20.0) as u8, (p[2] * 20.0) as u8]);
+            }
+            assert!(
+                swatches.len() >= 6,
+                "car model {model} should appear in a varied range of colours, only got {}",
+                swatches.len()
+            );
+        }
     }
 }

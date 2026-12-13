@@ -311,7 +311,7 @@ pub(super) fn drive_in(m: &mut Mesh, open: bool) {
         m.quad_out(v(x - 0.02, y, sz + 0.062), v(x, y - 0.02, sz + 0.062), v(x + 0.02, y, sz + 0.062), v(x, y + 0.02, sz + 0.062), [0.98, 0.86, 0.40, 1.0], v(x, y, sz - 1.0));
     }
     // Rows curving round the screen, with posts and cars.
-    let cars = [CAR_PAINT[0], CAR_PAINT[1], CAR_PAINT[2], CAR_PAINT[3], with([0.85, 0.82, 0.74, 1.0], mat::PAINT)];
+    let cars = LOT_CAR_PAINT;
     let mut k = 0usize;
     for row in 0..6 {
         let r = 0.5 + 0.22 * row as f32;

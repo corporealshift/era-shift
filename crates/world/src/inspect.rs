@@ -328,20 +328,43 @@ impl Game {
             }
             t
         } else if s.kind.is_landmark() {
-            self.landmark_info(k)
+            let mut t = self.landmark_info(k);
+            if s.kind == Service::GrandStation {
+                let rail = crate::rail::Rail::new(self);
+                if let Some(load) = rail.station_load(self, k) {
+                    let pct = (load.ratio() * 100.0).round();
+                    if load.ratio() > 1.0 {
+                        t += &format!("; Crowded: {:.0} / {:.0} rail capacity ({pct:.0}%) — build another station along the line", load.total(), load.capacity);
+                    } else {
+                        t += &format!("; Traffic: {:.0} / {:.0} rail capacity ({pct:.0}%), freight reach {:.1}", load.total(), load.capacity, load.reach);
+                    }
+                }
+            }
+            t
         } else if s.kind == Service::Depot {
             let rail = crate::rail::Rail::new(self);
-            let live = rail.depots(self).iter().any(|d| d.0 == k);
+            let load = rail.station_load(self, k);
+            let live = load.is_some();
             let street = crate::route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
-            format!(
-                "{}: {}",
+            let tier = crate::modern::tech_name(Service::Depot, s.tech);
+            let mut t = format!(
+                "{}: {} ({tier})",
                 s.kind.name(),
                 match (live, street) {
                     (true, true) => "goods ship from here, and it's a way into town",
                     (true, false) => "goods ship from here; no street reaches its front yet, so no one comes into town by it",
                     (false, _) => "the track here doesn't reach the map's edge",
                 }
-            )
+            );
+            if let Some(load) = load {
+                let pct = (load.ratio() * 100.0).round();
+                if load.ratio() > 1.0 {
+                    t += &format!("; Crowded: {:.0} / {:.0} capacity ({pct:.0}%) — expand this station or build another along the line", load.total(), load.capacity);
+                } else {
+                    t += &format!("; Traffic: {:.0} / {:.0} capacity ({pct:.0}%), freight reach {:.1}", load.total(), load.capacity, load.reach);
+                }
+            }
+            t
         } else {
             use crate::modern::*;
             let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
@@ -470,7 +493,11 @@ impl Game {
         let spot = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
         let yf = self.year_f();
         let rail = crate::rail::Rail::new(self);
-        let depots: Vec<P> = rail.depots(self).iter().map(|&(j, _, _)| self.services[j].centre()).collect();
+        let depots: Vec<(P, f32, f32)> = rail
+            .station_loads(self)
+            .into_iter()
+            .map(|(j, l)| (self.services[j].centre(), l.reach, l.freight_eff()))
+            .collect();
         let near: Vec<(usize, f32)> = (0..self.plots.len())
             .filter(|&j| j != k && self.plots[j].building.is_some())
             .map(|j| (j, dist(p.centre, self.plots[j].centre)))
@@ -545,7 +572,7 @@ impl Game {
         let summary = self.site_summary(k);
         let body = summary.split_once(": ").map_or(summary.as_str(), |(_, b)| b);
         for l in lines_of(body) {
-            if l.starts_with("OUT OF DATE") || l.starts_with("The town wants") {
+            if l.starts_with("OUT OF DATE") || l.starts_with("The town wants") || l.starts_with("Crowded") {
                 out.problems.push(l);
             } else {
                 out.lines.push(l);

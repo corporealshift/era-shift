@@ -18,7 +18,8 @@ pub const CAR_BODIES: u8 = 4;
 /// Every car model: `Model::Car(0..CARS)`.
 pub const CARS: u8 = CAR_ERAS * CAR_BODIES;
 pub const TRUCK_ERAS: u8 = 4;
-pub const LOCO_ERAS: u8 = 2;
+pub const LOCO_ERAS: u8 = 4;
+pub const BOXCARS: u8 = 12;
 pub const BUS_ERAS: u8 = 3;
 
 /// The era of a bus built in `year`.
@@ -36,9 +37,11 @@ pub fn truck_era(year: i32) -> u8 {
     [1936, 1961, 1991].iter().filter(|&&y| year >= y).count() as u8
 }
 
-/// Steam until 1950, diesel after.
+/// Four locomotive eras: 1885–1924 American 4-4-0 steam, 1925–49 heavy
+/// streamlined 4-6-2 Pacific steam, 1950–84 streamlined F7 diesel, 1985+ modern
+/// wide-cab freight diesel.
 pub fn loco_era(year: i32) -> u8 {
-    if year < 1950 { 0 } else { 1 }
+    [1925, 1950, 1985].iter().filter(|&&y| year >= y).count() as u8
 }
 
 /// Where a vehicle's smoke or steam comes out (model space), if it makes
@@ -46,8 +49,10 @@ pub fn loco_era(year: i32) -> u8 {
 /// motorcar's tailpipe.
 pub fn exhaust(model: Model) -> Option<V3> {
     match model {
-        Model::Locomotive(0) => Some([0.0, 0.31, 0.23]),
-        Model::Locomotive(_) => Some([0.0, 0.215, 0.02]),
+        Model::Locomotive(0) => Some([0.0, 0.31, 0.225]),
+        Model::Locomotive(1) => Some([0.0, 0.275, 0.235]),
+        Model::Locomotive(2) => Some([0.0, 0.242, -0.02]),
+        Model::Locomotive(_) => Some([0.0, 0.248, -0.02]),
         Model::Truck(0) => Some([0.045, 0.03, -0.205]),
         Model::Truck(1) => Some([0.05, 0.03, -0.215]),
         Model::Truck(2) => Some([0.07, 0.24, 0.07]),
@@ -567,25 +572,27 @@ fn quad_headlamps(m: &mut Mesh, x: f32, y: f32, z: f32, w: f32, h: f32) {
     }
 }
 
-/// Modern swept wrap-around 3D projector headlamp housings sitting cleanly proud
-/// of the tapered aero front corners.
-fn aero_headlamps(m: &mut Mesh, x_in: f32, x_out: f32, y: f32, h: f32, z_in: f32, z_out: f32) {
+/// Modern flush 3D projector headlamp clusters with dark bezel, bright lens and
+/// integrated outer corner marker, sized strictly inside the nose width so they
+/// sit clean and continuous with zero fender clipping or boxy overhang.
+fn aero_headlamps(m: &mut Mesh, x_in: f32, x_out: f32, y: f32, h: f32, z_in: f32, _z_out: f32) {
+    let x_end = x_in + (x_out - x_in) * 0.78;
+    let x_sig = x_in + (x_out - x_in) * 0.62;
     for sx in [-1.0f32, 1.0] {
-        let inside = v(0.0, y + h * 0.5, z_out - 0.04);
-        // Proud wrap-around dark projector bezel clearing the curved nose corner
-        let ai = sx * x_in;
-        let bi = sx * (x_out + 0.001);
-        let zi = z_in + 0.0045;
-        let zo = z_in - 0.0025;
-        let z_wrap = z_out - 0.009;
-        // Front-angled bezel face + side wrap return
-        m.quad_out(v(ai, y - 0.001, zi), v(bi, y, zo), v(bi, y + h, zo - 0.002), v(ai, y + h - 0.001, zi - 0.002), DARK, inside);
-        m.quad_out(v(bi, y, zo), v(sx * (x_out + 0.004), y + 0.002, z_wrap), v(sx * (x_out + 0.003), y + h + 0.001, z_wrap - 0.002), v(bi, y + h, zo - 0.002), DARK, inside);
-        // Bright glowing projector / DRL strip proud of the bezel
-        let al = sx * (x_in + 0.002);
-        let bl = sx * (x_out + 0.0022);
-        m.quad_out(v(al, y + 0.0012, zi + 0.0014), v(bl, y + 0.002, zo + 0.0014), v(bl, y + h - 0.0018, zo - 0.0005), v(al, y + h - 0.0022, zi - 0.0005), LAMP_GLOW, inside);
-        m.quad_out(v(bl, y + 0.002, zo + 0.0014), v(sx * (x_out + 0.0048), y + 0.003, z_wrap + 0.002), v(sx * (x_out + 0.0038), y + h - 0.001, z_wrap), v(bl, y + h - 0.0018, zo - 0.0005), LAMP_GLOW, inside);
+        // Dark projector housing recessed cleanly back into the nose fascia.
+        let a_h = (sx * x_in).min(sx * x_end);
+        let b_h = (sx * x_in).max(sx * x_end);
+        m.block(v(a_h, y - 0.001, z_in - 0.010), v(b_h, y + h, z_in + 0.0022), DARK);
+
+        // Main clear glowing headlamp lens (inner ~80% of the cluster).
+        let a_l = (sx * (x_in + 0.0014)).min(sx * x_sig);
+        let b_l = (sx * (x_in + 0.0014)).max(sx * x_sig);
+        m.block(v(a_l, y + 0.0010, z_in + 0.0005), v(b_l, y + h - 0.0012, z_in + 0.0032), LAMP_GLOW);
+
+        // Outer amber corner marker / reflector integrated into the same housing.
+        let a_s = (sx * (x_sig + 0.0008)).min(sx * (x_end - 0.0010));
+        let b_s = (sx * (x_sig + 0.0008)).max(sx * (x_end - 0.0010));
+        m.block(v(a_s, y + 0.0012, z_in - 0.004), v(b_s, y + h - 0.0014, z_in + 0.0029), SIGNAL_LAMP);
     }
 }
 
@@ -1902,46 +1909,798 @@ pub(super) fn bus(m: &mut Mesh, era: u8) {
     m.flat(-0.064, -0.23, 0.064, 0.22, 0.0025, [0.04, 0.04, 0.05, 1.0]);
 }
 
-pub(super) fn locomotive(m: &mut Mesh, era: u8) {
-    if era == 0 {
-        super::locomotive(m);
-        return;
+/// Detailed 2-axle railway bogie with cast steel sideframes, bolster springs & flanged wheels.
+fn rail_truck_2(m: &mut Mesh, zc: f32, r: f32) {
+    let steel = with([0.20, 0.21, 0.23, 1.0], mat::METAL);
+    m.block(v(-0.058, 0.018, zc - 0.044), v(0.058, 0.036, zc + 0.044), DARK);
+    for sx in [-0.064f32, 0.064] {
+        // Arched cast sideframe + bolster spring block
+        m.block(v(sx - 0.004, 0.017, zc - 0.048), v(sx + 0.004, 0.029, zc + 0.048), steel);
+        m.block(v(sx - 0.005, 0.016, zc - 0.011), v(sx + 0.005, 0.035, zc + 0.011), darken(steel, 0.85));
     }
-    // A diesel road switcher: a long hood behind the cab, a short nose in
-    // front, walkways with handrails, two three-axle trucks.
-    let paint = with([0.20, 0.24, 0.42, 1.0], mat::PAINT);
-    let stripe = with([0.92, 0.74, 0.18, 1.0], mat::PAINT);
-    let grey = with([0.36, 0.37, 0.39, 1.0], mat::METAL);
-    m.cuboid(v(-0.075, 0.045, -0.31), v(0.075, 0.068, 0.31), DARK, grey); // frame and walkway
-    m.cuboid(v(-0.05, 0.068, -0.29), v(0.05, 0.19, 0.12), paint, grey); // long hood
-    m.cuboid(v(-0.07, 0.068, 0.12), v(0.07, 0.25, 0.215), paint, grey); // cab
-    m.cuboid(v(-0.072, 0.25, 0.115), v(0.072, 0.258, 0.22), grey, grey);
-    m.cuboid(v(-0.045, 0.068, 0.215), v(0.045, 0.165, 0.295), paint, grey); // short nose
-    for sx in [-1.0f32, 1.0] {
-        let x = sx * 0.0705;
-        m.quad_out(v(x, 0.18, 0.13), v(x, 0.18, 0.205), v(x, 0.235, 0.205), v(x, 0.235, 0.13), CAR_GLASS, v(0.0, 0.2, 0.17));
-        let hx = sx * 0.0505;
-        m.quad_out(v(hx, 0.1, -0.285), v(hx, 0.1, 0.115), v(hx, 0.112, 0.115), v(hx, 0.112, -0.285), stripe, v(0.0, 0.13, -0.08));
-        let nx = sx * 0.0455;
-        m.quad_out(v(nx, 0.1, 0.215), v(nx, 0.1, 0.29), v(nx, 0.112, 0.29), v(nx, 0.112, 0.215), stripe, v(0.0, 0.13, 0.25));
-        // Handrails along the walkway.
-        let rx = sx * 0.07;
-        m.beam(v(rx, 0.13, -0.3), v(rx, 0.13, 0.115), 0.0025, stripe);
-        for z in [-0.3f32, -0.17, -0.04, 0.09] {
-            m.beam(v(rx, 0.068, z), v(rx, 0.13, z), 0.0022, stripe);
+    for dz in [-0.031f32, 0.031] {
+        m.cylinder_x(-0.058, 0.058, r, zc + dz, 0.005, 6, DARK, DARK);
+        for sx in [-0.056f32, 0.056] {
+            m.cylinder_x(sx - 0.006, sx + 0.006, r, zc + dz, r, 12, steel, DARK);
+            m.cylinder_x(sx - 0.007, sx + 0.007, r, zc + dz, r * 0.62, 10, DARK, SILVER);
         }
     }
-    m.quad_out(v(-0.06, 0.18, 0.2155), v(0.06, 0.18, 0.2155), v(0.06, 0.235, 0.2155), v(-0.06, 0.235, 0.2155), CAR_GLASS, v(0.0, 0.2, 0.17));
-    m.block(v(-0.012, 0.14, 0.294), v(0.012, 0.158, 0.3), LAMP_GLOW);
-    m.block(v(-0.06, 0.07, 0.3), v(0.06, 0.09, 0.31), stripe); // pilot
-    // Exhaust stacks and fans on the hood.
-    m.cylinder(0.0, 0.02, 0.19, 0.205, 0.012, 8, DARK, DARK);
-    for z in [-0.22f32, -0.12] {
-        m.cylinder(0.0, z, 0.19, 0.196, 0.035, 10, grey, DARK);
+}
+
+/// Heavy 3-axle diesel locomotive bogie with sideframes, traction motor boxes & wheels.
+fn rail_truck_3(m: &mut Mesh, zc: f32, r: f32) {
+    let steel = with([0.22, 0.23, 0.25, 1.0], mat::METAL);
+    m.block(v(-0.060, 0.018, zc - 0.074), v(0.060, 0.040, zc + 0.074), DARK);
+    for sx in [-0.066f32, 0.066] {
+        m.block(v(sx - 0.0045, 0.018, zc - 0.078), v(sx + 0.0045, 0.034, zc + 0.078), steel);
+        for dz in [-0.025f32, 0.025] {
+            m.block(v(sx - 0.0055, 0.017, zc + dz - 0.009), v(sx + 0.0055, 0.038, zc + dz + 0.009), darken(steel, 0.8));
+        }
     }
-    // Trucks: a frame and three axles each.
-    for zc in [-0.2f32, 0.2] {
-        m.block(v(-0.066, 0.02, zc - 0.075), v(0.066, 0.045, zc + 0.075), DARK);
-        wheels(m, 0.06, &[zc - 0.05, zc, zc + 0.05], 0.022);
+    for dz in [-0.050f32, 0.0, 0.050] {
+        m.cylinder_x(-0.060, 0.060, r, zc + dz, 0.0055, 6, DARK, DARK);
+        for sx in [-0.058f32, 0.058] {
+            m.cylinder_x(sx - 0.0065, sx + 0.0065, r, zc + dz, r, 12, steel, DARK);
+            m.cylinder_x(sx - 0.0075, sx + 0.0075, r, zc + dz, r * 0.60, 10, DARK, SILVER);
+        }
+    }
+}
+
+/// Front & rear knuckle couplers at ±z_end.
+fn couplers(m: &mut Mesh, z_back: f32, z_front: f32, y: f32) {
+    let iron = with([0.16, 0.16, 0.18, 1.0], mat::METAL);
+    m.block(v(-0.010, y - 0.006, z_back - 0.020), v(0.010, y + 0.006, z_back + 0.004), iron);
+    m.block(v(-0.010, y - 0.006, z_front - 0.004), v(0.010, y + 0.006, z_front + 0.020), iron);
+}
+
+/// Four locomotive eras:
+/// 0: 1885–1924 4-4-0 American Steam Locomotive with coal tender.
+/// 1: 1925–1949 Heavy Streamlined 4-6-2 Pacific Steam Locomotive with tender.
+/// 2: 1950–1984 Streamlined F7 Warbonnet Diesel with sculpted bulldog nose.
+/// 3: 1985+ Modern Wide-Cab Intermodal Freight Diesel.
+pub(super) fn locomotive(m: &mut Mesh, era: u8) {
+    match era {
+        0 => loco_american_440(m),
+        1 => loco_pacific_462(m),
+        2 => loco_f7_diesel(m),
+        _ => loco_modern_diesel(m),
+    }
+}
+
+/// 1885–1924 American 4-4-0 Steam Locomotive: properly aligned boiler & smokebox
+/// via `cylinder_z`, gleaming brass bands & domes, flared balloon stack, ornate
+/// brass lantern headlamp, slatted red cowcatcher, red-spoked driving wheels
+/// with side rods & cylinders, mahogany cab, and heaped coal tender.
+fn loco_american_440(m: &mut Mesh) {
+    let iron = with([0.11, 0.11, 0.12, 1.0], mat::METAL);
+    let jacket = with([0.16, 0.24, 0.21, 1.0], mat::PAINT);
+    let red = with([0.62, 0.14, 0.12, 1.0], mat::PAINT);
+    let wood_cab = with([0.46, 0.19, 0.12, 1.0], mat::PLANKS);
+
+    // Main locomotive steel frame & side running boards with handrails.
+    m.cuboid(v(-0.056, 0.042, -0.13), v(0.056, 0.068, 0.275), iron, iron);
+    for sx in [-1.0f32, 1.0] {
+        let bx = sx * 0.068;
+        m.block(v(bx.min(sx * 0.054), 0.095, -0.02), v(bx.max(sx * 0.054), 0.103, 0.24), red);
+        m.beam(v(sx * 0.072, 0.155, -0.02), v(sx * 0.072, 0.155, 0.24), 0.0022, BRASS);
+        for z in [0.02f32, 0.12, 0.22] {
+            m.beam(v(sx * 0.066, 0.142, z), v(sx * 0.072, 0.155, z), 0.0018, BRASS);
+        }
+    }
+
+    // Smooth cylindrical boiler (-0.02..+0.19) + black smokebox (+0.19..+0.268) + convex front door!
+    let from_b = m.vertex_count();
+    m.cylinder_z(0.0, 0.136, -0.025, 0.190, 0.066, 16, jacket, iron);
+    m.cylinder_z(0.0, 0.136, 0.188, 0.268, 0.065, 16, iron, iron);
+    // Forward-facing smokebox front door & brass number plate
+    m.cylinder_z(0.0, 0.136, 0.266, 0.278, 0.050, 14, darken(iron, 0.85), iron);
+    m.cylinder_z(0.0, 0.136, 0.277, 0.283, 0.018, 10, BRASS, BRASS);
+    // Gleaming brass boiler bands
+    for z in [0.015f32, 0.085, 0.155, 0.188] {
+        m.cylinder_z(0.0, 0.136, z, z + 0.007, 0.069, 16, BRASS, BRASS);
+    }
+    m.smooth_normals_range(from_b, 0.45);
+
+    // Flared diamond/balloon smokestack, brass steam dome, sand dome, bell & lantern headlamp.
+    m.cylinder(0.0, 0.225, 0.196, 0.268, 0.017, 12, iron, DARK);
+    m.cone(0.0, 0.225, 0.258, 0.308, 0.036, 12, iron);
+    m.cylinder(0.0, 0.225, 0.302, 0.312, 0.022, 12, BRASS, DARK);
+    let from_d = m.vertex_count();
+    m.cylinder(0.0, 0.055, 0.198, 0.242, 0.025, 12, BRASS, BRASS);
+    m.sphere(v(0.0, 0.242, 0.055), [0.025, 0.016, 0.025], BRASS, 12, 5);
+    m.cylinder(0.0, 0.132, 0.198, 0.236, 0.022, 12, BRASS, BRASS);
+    m.sphere(v(0.0, 0.236, 0.132), [0.022, 0.013, 0.022], BRASS, 12, 5);
+    m.smooth_normals_range(from_d, 0.45);
+    // Brass bell in yoke
+    m.cylinder(0.0, 0.178, 0.202, 0.222, 0.010, 10, BRASS, BRASS);
+    // Ornate brass box headlamp on front shelf
+    m.block(v(-0.022, 0.195, 0.246), v(0.022, 0.203, 0.282), iron);
+    m.cuboid(v(-0.018, 0.203, 0.248), v(0.018, 0.242, 0.280), iron, BRASS);
+    m.cylinder_z(0.0, 0.223, 0.278, 0.286, 0.015, 12, BRASS, LAMP_GLOW);
+
+    // Warm mahogany cab with arched crowned roof & glazed windows.
+    m.cuboid(v(-0.074, 0.068, -0.125), v(0.074, 0.242, -0.020), wood_cab, red);
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.075;
+        for (z0, z1) in [(-0.112f32, -0.074f32), (-0.066, -0.028)] {
+            m.quad_out(v(x, 0.162, z0), v(x, 0.162, z1), v(x, 0.224, z1), v(x, 0.224, z0), CAR_GLASS, v(0.0, 0.19, -0.07));
+        }
+    }
+    m.quad_out(v(-0.064, 0.18, -0.019), v(0.064, 0.18, -0.019), v(0.064, 0.226, -0.019), v(-0.064, 0.226, -0.019), CAR_GLASS, v(0.0, 0.2, -0.08));
+    // Crowned cab roof overhanging rear
+    let cab_roof = [
+        Station { z: -0.140, y_bot: 0.242, w_bot: 0.082, y_mid: 0.248, w_mid: 0.082, y_top: 0.252, w_top: 0.074, y_crown: 0.264 },
+        Station { z: -0.010, y_bot: 0.242, w_bot: 0.082, y_mid: 0.248, w_mid: 0.082, y_top: 0.252, w_top: 0.074, y_crown: 0.264 },
+    ];
+    loft_body(m, &cab_roof, red, red, 0.45);
+
+    // Ornate slatted crimson cowcatcher & pilot beam.
+    m.block(v(-0.068, 0.056, 0.270), v(0.068, 0.074, 0.286), red);
+    for k in 0..7 {
+        let x = -0.058 + k as f32 * 0.0193;
+        m.beam(v(x, 0.062, 0.284), v(x * 0.18, 0.012, 0.342), 0.0032, red);
+    }
+    m.beam(v(-0.060, 0.012, 0.282), v(0.0, 0.012, 0.344), 0.0038, red);
+    m.beam(v(0.060, 0.012, 0.282), v(0.0, 0.012, 0.344), 0.0038, red);
+
+    // 4-4-0 running gear: 2-axle pilot truck, 2 pairs of big red-spoked drivers, steam cylinders & rods.
+    for z in [0.185f32, 0.245] {
+        for sx in [-0.056f32, 0.056] {
+            m.cylinder_x(sx - 0.006, sx + 0.006, 0.022, z, 0.022, 12, iron, red);
+        }
+    }
+    for z in [-0.052f32, 0.072] {
+        for sx in [-0.065f32, 0.065] {
+            spoked_wheel(m, sx, z, 0.048, 12, red);
+        }
+    }
+    for sx in [-1.0f32, 1.0] {
+        let rx = sx * 0.076;
+        // Side coupling rod + main rod + horizontal steam cylinder
+        m.beam(v(rx, 0.048, -0.052), v(rx, 0.048, 0.072), 0.0042, SILVER);
+        m.beam(v(rx, 0.052, 0.072), v(rx, 0.064, 0.185), 0.0035, SILVER);
+        m.cylinder_z(sx * 0.064, 0.066, 0.180, 0.242, 0.021, 12, iron, BRASS);
+    }
+
+    // Coupled Coal Tender (-0.365..-0.145) with brass pinstripe, coal heap & two 2-axle trucks.
+    m.block(v(-0.020, 0.052, -0.155), v(0.020, 0.064, -0.125), iron); // drawbar
+    m.cuboid(v(-0.068, 0.044, -0.362), v(0.068, 0.058, -0.146), iron, iron);
+    m.cuboid(v(-0.066, 0.058, -0.358), v(0.066, 0.162, -0.150), jacket, DARK);
+    for sx in [-0.067f32, 0.067] {
+        m.beam(v(sx, 0.146, -0.356), v(sx, 0.146, -0.152), 0.0022, BRASS);
+        m.beam(v(sx, 0.072, -0.356), v(sx, 0.072, -0.152), 0.0020, BRASS);
+    }
+    // Heaped dark coal load
+    m.blob(v(0.0, 0.164, -0.235), [0.054, 0.028, 0.085], DARK);
+    m.blob(v(0.015, 0.172, -0.205), [0.036, 0.020, 0.045], DARK);
+    m.block(v(-0.014, 0.162, -0.340), v(0.014, 0.174, -0.312), iron); // water hatch
+    m.cylinder_z(0.0, 0.132, -0.368, -0.358, 0.007, 8, iron, TAIL_LAMP);
+    couplers(m, -0.362, 0.285, 0.052);
+    rail_truck_2(m, -0.310, 0.020);
+    rail_truck_2(m, -0.198, 0.020);
+}
+
+/// 1925–1949 Heavy Streamlined 4-6-2 Pacific Steam Locomotive: sleek gunmetal
+/// skyline-cased boiler, bullet smokebox nose, three pairs of large spoked
+/// driving wheels with valve gear, steel cab, and heavy riveted coal tender.
+fn loco_pacific_462(m: &mut Mesh) {
+    let steel = with([0.14, 0.15, 0.17, 1.0], mat::METAL);
+    let dark_steel = with([0.09, 0.10, 0.11, 1.0], mat::METAL);
+    let accent = with([0.62, 0.16, 0.14, 1.0], mat::PAINT);
+
+    m.cuboid(v(-0.058, 0.042, -0.13), v(0.058, 0.068, 0.295), dark_steel, dark_steel);
+    // Streamlined skirted running boards with brushed silver pinstripe
+    for sx in [-1.0f32, 1.0] {
+        let bx = sx * 0.072;
+        m.block(v(bx.min(sx * 0.056), 0.098, -0.03), v(bx.max(sx * 0.056), 0.114, 0.285), steel);
+        m.beam(v(sx * 0.073, 0.108, -0.03), v(sx * 0.073, 0.108, 0.285), 0.0022, SILVER);
+    }
+
+    // Heavy cylindrical boiler + tapered streamlined bullet nose + Art Deco skyline casing!
+    let from_b = m.vertex_count();
+    m.cylinder_z(0.0, 0.142, -0.03, 0.275, 0.069, 16, steel, dark_steel);
+    m.cylinder_z(0.0, 0.142, 0.272, 0.305, 0.056, 16, dark_steel, dark_steel);
+    m.cylinder_z(0.0, 0.142, 0.303, 0.314, 0.038, 14, dark_steel, dark_steel);
+    m.smooth_normals_range(from_b, 0.42);
+    // Recessed centered nose headlight & glowing lens
+    m.cylinder_z(0.0, 0.142, 0.310, 0.320, 0.017, 12, CHROME, LAMP_GLOW);
+    // Streamlined skyline casing along top of boiler covering stack & domes
+    let sky = [
+        Station { z: -0.025, y_bot: 0.195, w_bot: 0.032, y_mid: 0.220, w_mid: 0.030, y_top: 0.242, w_top: 0.022, y_crown: 0.248 },
+        Station { z: 0.235, y_bot: 0.195, w_bot: 0.032, y_mid: 0.220, w_mid: 0.030, y_top: 0.242, w_top: 0.022, y_crown: 0.248 },
+        Station { z: 0.275, y_bot: 0.195, w_bot: 0.026, y_mid: 0.212, w_mid: 0.022, y_top: 0.222, w_top: 0.014, y_crown: 0.226 },
+    ];
+    loft_body(m, &sky, dark_steel, steel, 0.42);
+    m.cylinder(0.0, 0.235, 0.244, 0.270, 0.015, 10, dark_steel, DARK); // low streamlined stack
+
+    // Modern enclosed steel cab with curved roof & twin windows.
+    m.cuboid(v(-0.075, 0.068, -0.130), v(0.075, 0.246, -0.022), steel, dark_steel);
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.076;
+        for (z0, z1) in [(-0.115f32, -0.076f32), (-0.068, -0.030)] {
+            m.quad_out(v(x, 0.168, z0), v(x, 0.168, z1), v(x, 0.228, z1), v(x, 0.228, z0), CAR_GLASS, v(0.0, 0.19, -0.07));
+        }
+        m.beam(v(x, 0.108, -0.128), v(x, 0.108, -0.024), 0.0022, SILVER);
+    }
+    let cab_roof = [
+        Station { z: -0.138, y_bot: 0.246, w_bot: 0.080, y_mid: 0.252, w_mid: 0.080, y_top: 0.256, w_top: 0.070, y_crown: 0.266 },
+        Station { z: -0.016, y_bot: 0.246, w_bot: 0.080, y_mid: 0.252, w_mid: 0.080, y_top: 0.256, w_top: 0.070, y_crown: 0.266 },
+    ];
+    loft_body(m, &cab_roof, dark_steel, dark_steel, 0.45);
+
+    // Swept Art Deco pilot shroud
+    let pilot = [
+        Station { z: 0.280, y_bot: 0.015, w_bot: 0.066, y_mid: 0.045, w_mid: 0.066, y_top: 0.074, w_top: 0.062, y_crown: 0.076 },
+        Station { z: 0.342, y_bot: 0.012, w_bot: 0.022, y_mid: 0.032, w_mid: 0.020, y_top: 0.050, w_top: 0.016, y_crown: 0.052 },
+    ];
+    loft_body(m, &pilot, dark_steel, steel, 0.45);
+
+    // 4-6-2 running gear: pilot wheels, 3 pairs of large red-spoked drivers, heavy rods & cylinders.
+    for z in [0.225f32, 0.272] {
+        for sx in [-0.056f32, 0.056] {
+            m.cylinder_x(sx - 0.006, sx + 0.006, 0.021, z, 0.021, 12, dark_steel, SILVER);
+        }
+    }
+    for z in [-0.058f32, 0.038, 0.134] {
+        for sx in [-0.065f32, 0.065] {
+            spoked_wheel(m, sx, z, 0.044, 12, accent);
+        }
+    }
+    for sx in [-1.0f32, 1.0] {
+        let rx = sx * 0.076;
+        m.beam(v(rx, 0.044, -0.058), v(rx, 0.044, 0.134), 0.0044, SILVER);
+        m.beam(v(rx, 0.048, 0.134), v(rx, 0.064, 0.225), 0.0038, SILVER);
+        m.cylinder_z(sx * 0.066, 0.064, 0.205, 0.268, 0.022, 12, dark_steel, SILVER);
+    }
+
+    // Heavy riveted coal tender (-0.37..-0.145) with silver stripe & coal heap.
+    m.block(v(-0.020, 0.052, -0.155), v(0.020, 0.064, -0.125), dark_steel);
+    m.cuboid(v(-0.070, 0.044, -0.370), v(0.070, 0.058, -0.146), dark_steel, dark_steel);
+    m.cuboid(v(-0.069, 0.058, -0.366), v(0.069, 0.182, -0.150), steel, DARK);
+    for sx in [-0.0705f32, 0.0705] {
+        m.beam(v(sx, 0.108, -0.364), v(sx, 0.108, -0.152), 0.0024, SILVER);
+        m.beam(v(sx, 0.172, -0.364), v(sx, 0.172, -0.152), 0.0020, accent);
+    }
+    m.blob(v(0.0, 0.184, -0.230), [0.056, 0.030, 0.088], DARK);
+    m.cylinder_z(0.0, 0.150, -0.374, -0.364, 0.007, 8, dark_steel, TAIL_LAMP);
+    couplers(m, -0.370, 0.340, 0.050);
+    rail_truck_2(m, -0.314, 0.020);
+    rail_truck_2(m, -0.200, 0.020);
+}
+
+/// 1950–1984 Mid-Century Streamlined F7 / E-Unit Warbonnet Diesel: sculpted
+/// bulldog nose (`loft_body`), crimson & stainless-steel livery with gold
+/// pinstripe, twin wrap-around cab windscreens, porthole side windows, Mars
+/// beacon + headlight, rooftop cooling fans & air horns, and 2-axle Blomberg bogies.
+fn loco_f7_diesel(m: &mut Mesh) {
+    let crimson = with([0.72, 0.14, 0.14, 1.0], mat::PAINT);
+    let silver = with([0.78, 0.80, 0.82, 1.0], mat::METAL);
+    let gold = with([0.92, 0.74, 0.18, 1.0], mat::PAINT);
+    let dark = with([0.14, 0.15, 0.17, 1.0], mat::METAL);
+
+    // Sculpted rear stainless-steel carbody (-0.31..+0.13)
+    let rear_st = [
+        Station { z: -0.310, y_bot: 0.052, w_bot: 0.073, y_mid: 0.140, w_mid: 0.075, y_top: 0.214, w_top: 0.071, y_crown: 0.236 },
+        Station { z: 0.130, y_bot: 0.052, w_bot: 0.073, y_mid: 0.140, w_mid: 0.075, y_top: 0.214, w_top: 0.071, y_crown: 0.236 },
+    ];
+    loft_body(m, &rear_st, silver, silver, 0.40);
+
+    // Sculpted crimson Warbonnet cab & iconic rounded bulldog nose (+0.125..+0.328)
+    let nose_st = [
+        Station { z: 0.125, y_bot: 0.052, w_bot: 0.0735, y_mid: 0.140, w_mid: 0.0755, y_top: 0.214, w_top: 0.0715, y_crown: 0.2365 },
+        Station { z: 0.218, y_bot: 0.052, w_bot: 0.073, y_mid: 0.140, w_mid: 0.075, y_top: 0.210, w_top: 0.068, y_crown: 0.230 },
+        Station { z: 0.258, y_bot: 0.052, w_bot: 0.071, y_mid: 0.125, w_mid: 0.073, y_top: 0.168, w_top: 0.066, y_crown: 0.180 },
+        Station { z: 0.308, y_bot: 0.054, w_bot: 0.064, y_mid: 0.112, w_mid: 0.066, y_top: 0.148, w_top: 0.056, y_crown: 0.160 },
+        Station { z: 0.328, y_bot: 0.060, w_bot: 0.044, y_mid: 0.098, w_mid: 0.048, y_top: 0.130, w_top: 0.036, y_crown: 0.140 },
+    ];
+    loft_body(m, &nose_st, crimson, crimson, 0.35);
+
+    // Twin wrap-around cab windscreens & side cab windows + stainless portholes & fluted ribs.
+    let inside = v(0.0, 0.18, 0.16);
+    for sx in [-1.0f32, 1.0] {
+        // Raked divided windscreen (proud of the sculpted bulldog nose slope)
+        m.quad_out(
+            v(sx * 0.006, 0.172, 0.262),
+            v(sx * 0.056, 0.172, 0.251),
+            v(sx * 0.052, 0.212, 0.223),
+            v(sx * 0.005, 0.214, 0.233),
+            CAR_GLASS,
+            inside,
+        );
+        // Side cab window
+        let x = sx * 0.0762;
+        m.quad_out(v(x, 0.170, 0.155), v(x, 0.170, 0.212), v(x, 0.210, 0.212), v(x, 0.210, 0.155), CAR_GLASS, v(0.0, 0.19, 0.18));
+        // Classic chrome-rimmed porthole windows along engine room
+        for z in [-0.215f32, -0.105, 0.005] {
+            let px0 = sx * 0.074;
+            let px1 = sx * 0.077;
+            m.cylinder_x(px0.min(px1), px0.max(px1), 0.168, z, 0.016, 12, CHROME, CAR_GLASS);
+        }
+        // Gold-and-crimson sweeping livery stripe along the stainless flanks
+        m.quad_out(v(x, 0.088, -0.305), v(x, 0.088, 0.132), v(x, 0.104, 0.132), v(x, 0.104, -0.305), crimson, v(0.0, 0.10, -0.08));
+        m.beam(v(x, 0.105, -0.305), v(x, 0.105, 0.280), 0.0020, gold);
+        m.beam(v(x, 0.087, -0.305), v(x, 0.087, 0.295), 0.0018, gold);
+        // Stainless-steel intake grille band below roof
+        m.quad_out(v(x, 0.192, -0.290), v(x, 0.192, 0.110), v(x, 0.210, 0.110), v(x, 0.210, -0.290), darken(silver, 0.72), v(0.0, 0.20, -0.08));
+    }
+
+    // Iconic twin nose headlights (upper Mars beacon + lower headlight), front plow pilot & grab irons.
+    m.cylinder_z(0.0, 0.150, 0.305, 0.326, 0.014, 12, CHROME, LAMP_GLOW);
+    m.cylinder_z(0.0, 0.114, 0.316, 0.334, 0.013, 12, CHROME, LAMP_GLOW);
+    let pilot = [
+        Station { z: 0.295, y_bot: 0.016, w_bot: 0.068, y_mid: 0.036, w_mid: 0.068, y_top: 0.054, w_top: 0.068, y_crown: 0.056 },
+        Station { z: 0.342, y_bot: 0.014, w_bot: 0.038, y_mid: 0.030, w_mid: 0.036, y_top: 0.048, w_top: 0.032, y_crown: 0.050 },
+    ];
+    loft_body(m, &pilot, crimson, dark, 0.45);
+
+    // Rooftop cooling fans, exhaust stacks & dual brass air horns.
+    for z in [-0.245f32, -0.145, -0.055, 0.055] {
+        m.cylinder(0.0, z, 0.232, 0.242, 0.032, 12, silver, dark);
+    }
+    m.cylinder(0.0, -0.005, 0.232, 0.245, 0.010, 8, dark, DARK);
+    for sx in [-0.016f32, 0.016] {
+        m.cylinder_z(sx, 0.241, 0.135, 0.168, 0.0045, 8, BRASS, DARK);
+    }
+    // Underframe fuel tank slung between the two 2-axle Blomberg trucks.
+    m.cuboid(v(-0.056, 0.020, -0.090), v(0.056, 0.054, 0.090), dark, dark);
+    couplers(m, -0.310, 0.336, 0.044);
+    rail_truck_2(m, -0.195, 0.022);
+    rail_truck_2(m, 0.195, 0.022);
+}
+
+/// 1985+ Modern Wide-Cab Intermodal Freight Diesel (GE Evolution / SD70 style):
+/// sculpted angular safety cab, tilted windscreens, navy/yellow/silver livery,
+/// flared rear radiator wings, safety-yellow walkway handrails, ditch lights &
+/// heavy 3-axle radial trucks.
+fn loco_modern_diesel(m: &mut Mesh) {
+    let navy = with([0.15, 0.21, 0.38, 1.0], mat::PAINT);
+    let yellow = with([0.94, 0.74, 0.14, 1.0], mat::PAINT);
+    let grey = with([0.34, 0.36, 0.40, 1.0], mat::METAL);
+    let dark = with([0.14, 0.15, 0.17, 1.0], mat::METAL);
+
+    // Heavy frame sill & walkways
+    m.cuboid(v(-0.076, 0.046, -0.325), v(0.076, 0.068, 0.325), dark, grey);
+    // Safety-yellow sill stripe along full frame
+    for sx in [-0.0768f32, 0.0768] {
+        m.beam(v(sx, 0.058, -0.322), v(sx, 0.058, 0.322), 0.0032, yellow);
+    }
+
+    // Sculpted angular wide-nose safety cab (+0.11..+0.315)
+    let cab_st = [
+        Station { z: 0.110, y_bot: 0.068, w_bot: 0.072, y_mid: 0.155, w_mid: 0.074, y_top: 0.236, w_top: 0.068, y_crown: 0.250 },
+        Station { z: 0.215, y_bot: 0.068, w_bot: 0.072, y_mid: 0.155, w_mid: 0.074, y_top: 0.236, w_top: 0.068, y_crown: 0.248 },
+        Station { z: 0.242, y_bot: 0.068, w_bot: 0.071, y_mid: 0.130, w_mid: 0.072, y_top: 0.172, w_top: 0.066, y_crown: 0.178 },
+        Station { z: 0.305, y_bot: 0.068, w_bot: 0.066, y_mid: 0.118, w_mid: 0.068, y_top: 0.158, w_top: 0.058, y_crown: 0.164 },
+        Station { z: 0.318, y_bot: 0.070, w_bot: 0.050, y_mid: 0.112, w_mid: 0.052, y_top: 0.148, w_top: 0.044, y_crown: 0.152 },
+    ];
+    loft_body(m, &cab_st, navy, grey, 0.55);
+
+    // High-visibility yellow nose cap & front anti-climber plow
+    m.block(v(-0.052, 0.072, 0.304), v(0.052, 0.148, 0.320), yellow);
+    m.block(v(-0.070, 0.056, 0.316), v(0.070, 0.076, 0.332), yellow);
+    let plow = [
+        Station { z: 0.305, y_bot: 0.015, w_bot: 0.068, y_mid: 0.032, w_mid: 0.068, y_top: 0.048, w_top: 0.068, y_crown: 0.048 },
+        Station { z: 0.338, y_bot: 0.013, w_bot: 0.034, y_mid: 0.028, w_mid: 0.032, y_top: 0.044, w_top: 0.030, y_crown: 0.044 },
+    ];
+    loft_body(m, &plow, dark, dark, 0.5);
+
+    // Tilted dual front windscreens, side cab windows, headlights & ditch lights
+    let inside = v(0.0, 0.19, 0.16);
+    for sx in [-1.0f32, 1.0] {
+        // Tilted front windscreens sitting cleanly proud of the angled safety cab
+        m.quad_out(
+            v(sx * 0.006, 0.176, 0.249),
+            v(sx * 0.059, 0.176, 0.245),
+            v(sx * 0.057, 0.228, 0.223),
+            v(sx * 0.006, 0.230, 0.227),
+            CAR_GLASS,
+            inside,
+        );
+        let x = sx * 0.0748;
+        m.quad_out(v(x, 0.178, 0.125), v(x, 0.178, 0.205), v(x, 0.226, 0.205), v(x, 0.226, 0.125), CAR_GLASS, v(0.0, 0.20, 0.16));
+        // Lower ditch lights on pilot deck
+        m.block(v(sx * 0.044 - 0.006, 0.078, 0.318), v(sx * 0.044 + 0.006, 0.090, 0.326), LAMP_GLOW);
+    }
+    // Twin vertical nose headlights + illuminated number boards above cab glass
+    m.block(v(-0.010, 0.118, 0.319), v(0.010, 0.140, 0.325), LAMP_GLOW);
+    m.block(v(-0.052, 0.232, 0.216), v(0.052, 0.244, 0.222), PLATE_BG);
+
+    // Long stepped engine hood (-0.30..+0.11) + flared rear radiator wings (-0.29..-0.14)
+    m.cuboid(v(-0.048, 0.068, -0.302), v(0.048, 0.220, 0.112), navy, grey);
+    m.cuboid(v(-0.068, 0.168, -0.292), v(0.068, 0.224, -0.142), navy, grey); // flared radiator wings
+    // Dynamic brake blister + exhaust stack + rooftop AC unit + horn cluster
+    m.cuboid(v(-0.056, 0.162, 0.005), v(0.056, 0.224, 0.092), navy, grey);
+    m.cylinder(0.0, -0.020, 0.220, 0.242, 0.014, 10, dark, DARK);
+    m.cuboid(v(-0.028, 0.246, 0.135), v(0.028, 0.260, 0.185), SILVER, SILVER); // cab HVAC
+    for z in [-0.250f32, -0.185] {
+        m.cylinder(0.0, z, 0.224, 0.232, 0.034, 12, grey, DARK);
+    }
+
+    // Safety-yellow livery stripes, radiator louvers & walkway handrails along both sides
+    for sx in [-1.0f32, 1.0] {
+        let hx = sx * 0.049;
+        m.quad_out(v(hx, 0.110, -0.298), v(hx, 0.110, 0.108), v(hx, 0.128, 0.108), v(hx, 0.128, -0.298), yellow, v(0.0, 0.12, -0.09));
+        let wx = sx * 0.069;
+        m.quad_out(v(wx, 0.176, -0.284), v(wx, 0.176, -0.150), v(wx, 0.214, -0.150), v(wx, 0.214, -0.284), DARK, v(0.0, 0.19, -0.21));
+        // Walkway handrails & stanchions
+        let rx = sx * 0.072;
+        m.beam(v(rx, 0.134, -0.318), v(rx, 0.134, 0.112), 0.0024, yellow);
+        m.beam(v(rx, 0.102, -0.318), v(rx, 0.102, 0.112), 0.0018, yellow);
+        for z in [-0.315f32, -0.215, -0.115, -0.015, 0.085] {
+            m.beam(v(rx, 0.068, z), v(rx, 0.134, z), 0.0022, yellow);
+        }
+    }
+
+    // Slung fuel tank & heavy 3-axle radial trucks
+    m.cuboid(v(-0.056, 0.018, -0.105), v(0.056, 0.048, 0.105), dark, dark);
+    couplers(m, -0.325, 0.332, 0.048);
+    rail_truck_3(m, -0.205, 0.022);
+    rail_truck_3(m, 0.205, 0.022);
+}
+
+/// Twelve distinct railway cars (`Model::Boxcar(0..BOXCARS)`):
+/// 0: Oxide-red wooden boxcar
+/// 1: Cream/yellow steel reefer (refrigerator car)
+/// 2: Open coal / ore hopper (sloped bays, heaped coal)
+/// 3: Pressurized steel tank car (smooth barrel, dome, catwalk, railings)
+/// 4: Timber flatcar with strapped lumber & crates
+/// 5: Steel gondola with rolled steel coils
+/// 6: Covered cylindrical grain hopper (1950+)
+/// 7: Double-stack intermodal container well car (1975+)
+/// 8: Bi-level auto rack with miniature cars inside (1965+)
+/// 9: Clerestory wooden passenger coach (1885–1949, lit windows at night)
+/// 10: Streamlined stainless-steel passenger coach (1950+, lit windows at night)
+/// 11: Cupola caboose with observation dome & glowing rear markers
+pub(super) fn train_car(m: &mut Mesh, var: u8) {
+    let iron = with([0.16, 0.17, 0.19, 1.0], mat::METAL);
+    let kind = var % BOXCARS;
+    // Shared underframe, couplers & two 2-axle bogies (well car lowers its center deck).
+    if kind != 7 {
+        m.cuboid(v(-0.074, 0.036, -0.195), v(0.074, 0.048, 0.195), iron, iron);
+        m.cuboid(v(-0.028, 0.026, -0.065), v(0.028, 0.038, 0.065), DARK, DARK); // brake gear
+    }
+    couplers(m, -0.195, 0.195, 0.042);
+    rail_truck_2(m, -0.125, 0.020);
+    rail_truck_2(m, 0.125, 0.020);
+
+    match kind {
+        0 => {
+            // Classic Oxide-Red Wooden Boxcar
+            let red = with([0.48, 0.18, 0.13, 1.0], mat::PLANKS);
+            let roof = with([0.28, 0.24, 0.22, 1.0], mat::TARROOF);
+            m.cuboid(v(-0.074, 0.048, -0.186), v(0.074, 0.194, 0.186), red, roof);
+            // Peaked roof + timber catwalk
+            let r_st = [
+                Station { z: -0.190, y_bot: 0.194, w_bot: 0.078, y_mid: 0.200, w_mid: 0.078, y_top: 0.205, w_top: 0.074, y_crown: 0.216 },
+                Station { z: 0.190, y_bot: 0.194, w_bot: 0.078, y_mid: 0.200, w_mid: 0.078, y_top: 0.205, w_top: 0.074, y_crown: 0.216 },
+            ];
+            loft_body(m, &r_st, roof, roof, 0.55);
+            m.block(v(-0.016, 0.215, -0.188), v(0.016, 0.220, 0.188), WOODY);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0755;
+                // Recessed sliding freight door + iron rails
+                m.quad_out(v(x, 0.052, -0.042), v(x, 0.052, 0.042), v(x, 0.186, 0.042), v(x, 0.186, -0.042), darken(red, 0.72), v(0.0, 0.12, 0.0));
+                m.beam(v(x, 0.188, -0.068), v(x, 0.188, 0.068), 0.0022, iron);
+                m.beam(v(x, 0.052, -0.068), v(x, 0.052, 0.068), 0.0020, iron);
+                // End ladder rungs & reporting mark stripe
+                for y in [0.068f32, 0.098, 0.128, 0.158, 0.184] {
+                    m.beam(v(x, y, 0.158), v(x, y, 0.178), 0.0018, iron);
+                }
+                m.quad_out(v(x, 0.148, -0.150), v(x, 0.148, -0.088), v(x, 0.166, -0.088), v(x, 0.166, -0.150), CREAM, v(0.0, 0.15, -0.12));
+            }
+            m.cylinder_z(0.025, 0.178, -0.193, -0.186, 0.014, 8, iron, iron); // handbrake wheel
+        }
+        1 => {
+            // Cream & Amber Steel Reefer (Refrigerator Car) with roof ice hatches
+            let reefer = with([0.90, 0.78, 0.38, 1.0], mat::PAINT);
+            let band = with([0.52, 0.16, 0.12, 1.0], mat::PAINT);
+            m.cuboid(v(-0.074, 0.048, -0.186), v(0.074, 0.194, 0.186), reefer, band);
+            let r_st = [
+                Station { z: -0.190, y_bot: 0.194, w_bot: 0.078, y_mid: 0.200, w_mid: 0.078, y_top: 0.205, w_top: 0.074, y_crown: 0.216 },
+                Station { z: 0.190, y_bot: 0.194, w_bot: 0.078, y_mid: 0.200, w_mid: 0.078, y_top: 0.205, w_top: 0.074, y_crown: 0.216 },
+            ];
+            loft_body(m, &r_st, band, band, 0.55);
+            // Four ice-bunker roof hatches
+            for z in [-0.145f32, 0.145] {
+                for sx in [-0.036f32, 0.036] {
+                    m.block(v(sx - 0.018, 0.208, z - 0.018), v(sx + 0.018, 0.218, z + 0.018), iron);
+                }
+            }
+            m.block(v(-0.014, 0.215, -0.186), v(0.014, 0.220, 0.186), WOODY);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0755;
+                m.quad_out(v(x, 0.048, -0.184), v(x, 0.048, 0.184), v(x, 0.074, 0.184), v(x, 0.074, -0.184), band, v(0.0, 0.06, 0.0));
+                m.quad_out(v(x, 0.056, -0.036), v(x, 0.056, 0.036), v(x, 0.182, 0.036), v(x, 0.182, -0.036), darken(reefer, 0.88), v(0.0, 0.12, 0.0));
+                // Vertical stiffener ribs & latch bars
+                for z in [-0.14f32, -0.08, 0.08, 0.14] {
+                    m.beam(v(x, 0.050, z), v(x, 0.196, z), 0.0020, darken(reefer, 0.85));
+                }
+                m.beam(v(x, 0.060, -0.004), v(x, 0.180, -0.004), 0.0018, iron);
+                m.beam(v(x, 0.060, 0.004), v(x, 0.180, 0.004), 0.0018, iron);
+            }
+        }
+        2 => {
+            // Open Coal / Ore Hopper with sloped bottom bays, exterior steel ribs & heaped coal
+            let hull_c = with([0.24, 0.25, 0.27, 1.0], mat::METAL);
+            // Hollowed open hopper body walls
+            m.cuboid(v(-0.074, 0.050, -0.184), v(0.074, 0.142, 0.184), hull_c, DARK);
+            // Twin tapered bottom hopper chutes between the bogies
+            for z in [-0.042f32, 0.042] {
+                let bay = [
+                    Station { z: z - 0.036, y_bot: 0.022, w_bot: 0.034, y_mid: 0.036, w_mid: 0.052, y_top: 0.052, w_top: 0.070, y_crown: 0.052 },
+                    Station { z: z + 0.036, y_bot: 0.022, w_bot: 0.034, y_mid: 0.036, w_mid: 0.052, y_top: 0.052, w_top: 0.070, y_crown: 0.052 },
+                ];
+                loft_body(m, &bay, darken(hull_c, 0.85), DARK, 0.65);
+            }
+            // Top rim flange + exterior structural steel ribs
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0755;
+                m.beam(v(x, 0.144, -0.186), v(x, 0.144, 0.186), 0.0036, iron);
+                for z in [-0.145f32, -0.087, -0.029, 0.029, 0.087, 0.145] {
+                    m.beam(v(x, 0.050, z), v(x, 0.144, z), 0.0026, iron);
+                }
+            }
+            // Sculpted multi-hump coal heap
+            for (z, ry) in [(-0.095f32, 0.032f32), (0.0, 0.038), (0.095, 0.032)] {
+                m.blob(v(0.0, 0.140, z), [0.064, ry, 0.078], DARK);
+            }
+        }
+        3 => {
+            // Pressurized Steel Tank Car: smooth `cylinder_z` tank, dome caps, bolsters, catwalk & railings
+            let tank = with([0.13, 0.14, 0.16, 1.0], mat::METAL);
+            let stripe = with([0.86, 0.68, 0.16, 1.0], mat::PAINT);
+            let from_t = m.vertex_count();
+            m.cylinder_z(0.0, 0.114, -0.172, 0.172, 0.060, 16, tank, tank);
+            m.sphere(v(0.0, 0.114, -0.170), [0.060, 0.060, 0.024], tank, 14, 6);
+            m.sphere(v(0.0, 0.114, 0.170), [0.060, 0.060, 0.024], tank, 14, 6);
+            // Yellow hazard stripe band around center of tank
+            m.cylinder_z(0.0, 0.114, -0.045, 0.045, 0.0612, 16, stripe, stripe);
+            // Top expansion dome & safety valves
+            m.cylinder(0.0, 0.0, 0.170, 0.194, 0.024, 12, tank, tank);
+            m.cylinder(0.0, 0.0, 0.194, 0.204, 0.010, 8, SILVER, SILVER);
+            m.smooth_normals_range(from_t, 0.42);
+            // Twin saddle bolsters + side timber catwalk + end safety handrails
+            for z in [-0.118f32, 0.118] {
+                m.cuboid(v(-0.064, 0.048, z - 0.016), v(0.064, 0.078, z + 0.016), iron, iron);
+            }
+            m.block(v(-0.078, 0.050, -0.192), v(0.078, 0.056, 0.192), WOODY);
+            for sx in [-0.076f32, 0.076] {
+                m.beam(v(sx, 0.098, -0.188), v(sx, 0.098, 0.188), 0.0018, SILVER);
+                for z in [-0.186f32, -0.09, 0.0, 0.09, 0.186] {
+                    m.beam(v(sx, 0.056, z), v(sx, 0.098, z), 0.0018, SILVER);
+                }
+            }
+        }
+        4 => {
+            // Timber Flatcar with Strapped Sawn Lumber & Shipping Crates
+            let deck = with([0.46, 0.34, 0.22, 1.0], mat::PLANKS);
+            let lumber = with([0.78, 0.62, 0.36, 1.0], mat::PLANKS);
+            let crate_c = with([0.62, 0.48, 0.28, 1.0], mat::PLANKS);
+            m.cuboid(v(-0.078, 0.048, -0.192), v(0.078, 0.058, 0.192), deck, deck);
+            // Side iron stakes along the flatcar deck
+            for sx in [-0.076f32, 0.076] {
+                for z in [-0.155f32, -0.075, 0.005, 0.085, 0.155] {
+                    m.beam(v(sx, 0.056, z), v(sx, 0.135, z), 0.0024, iron);
+                }
+            }
+            // Strapped golden lumber stack (rear half)
+            m.cuboid(v(-0.062, 0.058, -0.168), v(0.062, 0.128, 0.025), lumber, lumber);
+            for z in [-0.130f32, -0.070, -0.010] {
+                m.block(v(-0.064, 0.058, z - 0.003), v(0.064, 0.131, z + 0.003), iron); // tie straps
+            }
+            // Framed wooden freight crates (front half)
+            m.cuboid(v(-0.060, 0.058, 0.045), v(0.010, 0.128, 0.160), crate_c, crate_c);
+            m.cuboid(v(0.015, 0.058, 0.050), v(0.062, 0.112, 0.155), darken(crate_c, 0.88), crate_c);
+        }
+        5 => {
+            // Ribbed Steel Gondola carrying Rolled Steel Coils
+            let gond = with([0.36, 0.22, 0.18, 1.0], mat::METAL);
+            m.cuboid(v(-0.074, 0.048, -0.186), v(0.074, 0.062, 0.186), iron, DARK);
+            // Four low ribbed steel walls
+            m.cuboid(v(-0.074, 0.058, -0.186), v(-0.066, 0.118, 0.186), gond, gond);
+            m.cuboid(v(0.066, 0.058, -0.186), v(0.074, 0.118, 0.186), gond, gond);
+            m.cuboid(v(-0.074, 0.058, -0.186), v(0.074, 0.118, -0.178), gond, gond);
+            m.cuboid(v(-0.074, 0.058, 0.178), v(0.074, 0.118, 0.186), gond, gond);
+            for sx in [-0.0755f32, 0.0755] {
+                m.beam(v(sx, 0.118, -0.186), v(sx, 0.118, 0.186), 0.0028, iron);
+                for z in [-0.14f32, -0.07, 0.0, 0.07, 0.14] {
+                    m.beam(v(sx, 0.058, z), v(sx, 0.118, z), 0.0024, iron);
+                }
+            }
+            // Four gleaming rolled steel coils cradled inside
+            for z in [-0.120f32, -0.040, 0.040, 0.120] {
+                m.cylinder_x(-0.052, 0.052, 0.098, z, 0.032, 12, SILVER, darken(SILVER, 0.7));
+                m.cylinder_x(-0.054, 0.054, 0.098, z, 0.012, 8, DARK, DARK);
+            }
+        }
+        6 => {
+            // Covered Cylindrical Grain Hopper (1950+): curved silver-cream bulk body & roof hatches
+            let body_c = with([0.82, 0.80, 0.74, 1.0], mat::METAL);
+            let accent = with([0.22, 0.36, 0.54, 1.0], mat::PAINT);
+            let cyl_st = [
+                Station { z: -0.182, y_bot: 0.064, w_bot: 0.044, y_mid: 0.128, w_mid: 0.074, y_top: 0.188, w_top: 0.054, y_crown: 0.206 },
+                Station { z: 0.182, y_bot: 0.064, w_bot: 0.044, y_mid: 0.128, w_mid: 0.074, y_top: 0.188, w_top: 0.054, y_crown: 0.206 },
+            ];
+            loft_body(m, &cyl_st, body_c, body_c, 0.38);
+            // Exterior structural ring ribs & blue livery stripe
+            for sx in [-1.0f32, 1.0] {
+                m.beam(v(sx * 0.075, 0.128, -0.178), v(sx * 0.075, 0.128, 0.178), 0.0040, accent);
+                for z in [-0.12f32, -0.04, 0.04, 0.12] {
+                    m.beam(v(sx * 0.074, 0.090, z), v(sx * 0.074, 0.168, z), 0.0022, darken(body_c, 0.8));
+                }
+            }
+            // Three bottom discharge chutes + 4 circular roof loading hatches
+            for z in [-0.088f32, 0.0, 0.088] {
+                m.cuboid(v(-0.036, 0.028, z - 0.024), v(0.036, 0.064, z + 0.024), darken(body_c, 0.75), iron);
+            }
+            m.block(v(-0.016, 0.205, -0.178), v(0.016, 0.210, 0.178), iron);
+            for z in [-0.12f32, -0.04, 0.04, 0.12] {
+                m.cylinder(0.0, z, 0.204, 0.215, 0.015, 10, SILVER, DARK);
+            }
+        }
+        7 => {
+            // Double-Stack Intermodal Container Well Car (1975+)
+            let well = with([0.78, 0.56, 0.14, 1.0], mat::PAINT);
+            let cont_lo = with([0.14, 0.34, 0.62, 1.0], mat::METAL);
+            let cont_hi = with([0.72, 0.24, 0.16, 1.0], mat::METAL);
+            // End truck decks + lowered center steel well tub
+            m.cuboid(v(-0.074, 0.038, -0.195), v(0.074, 0.056, -0.115), well, well);
+            m.cuboid(v(-0.074, 0.038, 0.115), v(0.074, 0.056, 0.195), well, well);
+            m.cuboid(v(-0.076, 0.022, -0.125), v(0.076, 0.034, 0.125), well, DARK);
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.074;
+                m.cuboid(v(x.min(x - sx * 0.008), 0.024, -0.150), v(x.max(x - sx * 0.008), 0.088, 0.150), well, well);
+            }
+            // Lower corrugated shipping container (cobalt blue)
+            m.cuboid(v(-0.066, 0.034, -0.155), v(0.066, 0.128, 0.155), cont_lo, darken(cont_lo, 0.85));
+            // Upper corrugated shipping container (terracotta red, slightly longer overhang)
+            m.cuboid(v(-0.066, 0.130, -0.175), v(0.066, 0.224, 0.175), cont_hi, darken(cont_hi, 0.85));
+            // Vertical corrugation ribs on both containers
+            for sx in [-0.067f32, 0.067] {
+                for k in 0..9 {
+                    let z = -0.140 + k as f32 * 0.035;
+                    m.beam(v(sx, 0.038, z), v(sx, 0.124, z), 0.0018, darken(cont_lo, 0.78));
+                    m.beam(v(sx, 0.134, z), v(sx, 0.220, z), 0.0018, darken(cont_hi, 0.78));
+                }
+            }
+        }
+        8 => {
+            // Bi-Level Auto Rack (1965+): yellow perforated side screens with miniature cars inside
+            let rack = with([0.90, 0.72, 0.16, 1.0], mat::PAINT);
+            let roof = with([0.74, 0.76, 0.78, 1.0], mat::METAL);
+            // Corner posts, mid-deck floor & corrugated roof
+            m.cuboid(v(-0.074, 0.130, -0.186), v(0.074, 0.136, 0.186), iron, DARK); // upper car deck
+            m.cuboid(v(-0.076, 0.224, -0.190), v(0.076, 0.232, 0.190), roof, roof);
+            for sx in [-0.073f32, 0.073] {
+                for z in [-0.184f32, -0.092, 0.0, 0.092, 0.184] {
+                    m.beam(v(sx, 0.048, z), v(sx, 0.226, z), 0.0036, rack);
+                }
+                // Perforated horizontal rack rails (leaving clear glimpses of cars inside!)
+                for y in [0.062f32, 0.096, 0.146, 0.184, 0.214] {
+                    m.beam(v(sx, y, -0.186), v(sx, y, 0.186), 0.0042, rack);
+                }
+            }
+            // Four miniature colorful cars visible inside upper & lower decks
+            let minis = [
+                (-0.085f32, 0.050f32, with([0.72, 0.16, 0.16, 1.0], mat::PAINT)),
+                (0.085, 0.050, with([0.18, 0.36, 0.62, 1.0], mat::PAINT)),
+                (-0.085, 0.138, with([0.86, 0.86, 0.84, 1.0], mat::PAINT)),
+                (0.085, 0.138, with([0.22, 0.50, 0.34, 1.0], mat::PAINT)),
+            ];
+            for (z, y, col) in minis {
+                m.cuboid(v(-0.048, y + 0.008, z - 0.068), v(0.048, y + 0.036, z + 0.068), col, col);
+                m.cuboid(v(-0.042, y + 0.036, z - 0.035), v(0.042, y + 0.060, z + 0.030), CAR_GLASS, col);
+            }
+        }
+        9 => {
+            // Clerestory Wooden Passenger Coach (1885–1949): Pullman green, gold trim,
+            // raised clerestory roof, warm lit windows at night, open end vestibules & railings!
+            let pullman = with([0.14, 0.28, 0.20, 1.0], mat::PAINT);
+            let roof = with([0.18, 0.18, 0.19, 1.0], mat::TARROOF);
+            // Main coach body (-0.160..+0.160) leaving open end vestibule balconies
+            m.cuboid(v(-0.075, 0.048, -0.160), v(0.075, 0.192, 0.160), pullman, roof);
+            // Overhanging arched main roof + raised clerestory monitor with vents
+            let r_st = [
+                Station { z: -0.192, y_bot: 0.190, w_bot: 0.079, y_mid: 0.194, w_mid: 0.079, y_top: 0.198, w_top: 0.072, y_crown: 0.208 },
+                Station { z: 0.192, y_bot: 0.190, w_bot: 0.079, y_mid: 0.194, w_mid: 0.079, y_top: 0.198, w_top: 0.072, y_crown: 0.208 },
+            ];
+            loft_body(m, &r_st, roof, roof, 0.45);
+            let clere = [
+                Station { z: -0.156, y_bot: 0.204, w_bot: 0.038, y_mid: 0.214, w_mid: 0.038, y_top: 0.220, w_top: 0.032, y_crown: 0.228 },
+                Station { z: 0.156, y_bot: 0.204, w_bot: 0.038, y_mid: 0.214, w_mid: 0.038, y_top: 0.220, w_top: 0.032, y_crown: 0.228 },
+            ];
+            loft_body(m, &clere, pullman, roof, 0.45);
+            // Warm glowing passenger windows along both sides + gold pinstripe
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0762;
+                m.beam(v(x, 0.104, -0.158), v(x, 0.104, 0.158), 0.0018, BRASS);
+                m.beam(v(x, 0.178, -0.158), v(x, 0.178, 0.158), 0.0018, BRASS);
+                for k in 0..6 {
+                    let z0 = -0.145 + k as f32 * 0.050;
+                    m.quad_out(v(x, 0.114, z0), v(x, 0.114, z0 + 0.036), v(x, 0.168, z0 + 0.036), v(x, 0.168, z0), WINDOW, v(0.0, 0.14, z0 + 0.018));
+                }
+            }
+            // Open end vestibule railings & corner posts
+            for sz in [-1.0f32, 1.0] {
+                let z = sz * 0.188;
+                for sx in [-0.070f32, 0.070] {
+                    m.beam(v(sx, 0.048, z), v(sx, 0.192, z), 0.0022, iron);
+                }
+                m.beam(v(-0.070, 0.098, z), v(0.070, 0.098, z), 0.0022, BRASS);
+            }
+        }
+        10 => {
+            // Streamlined Stainless-Steel Passenger Coach (1950+): fluted silver body,
+            // royal-blue window band, panoramic lit windows & curved aero roof
+            let silver = with([0.78, 0.80, 0.83, 1.0], mat::METAL);
+            let stripe = with([0.16, 0.34, 0.64, 1.0], mat::PAINT);
+            let coach_st = [
+                Station { z: -0.188, y_bot: 0.048, w_bot: 0.073, y_mid: 0.128, w_mid: 0.076, y_top: 0.196, w_top: 0.070, y_crown: 0.218 },
+                Station { z: 0.188, y_bot: 0.048, w_bot: 0.073, y_mid: 0.128, w_mid: 0.076, y_top: 0.196, w_top: 0.070, y_crown: 0.218 },
+            ];
+            loft_body(m, &coach_st, silver, silver, 0.38);
+            // Dark rubber inter-car end diaphragms
+            for sz in [-1.0f32, 1.0] {
+                m.cuboid(v(-0.044, 0.056, (sz * 0.188).min(sz * 0.198)), v(0.044, 0.196, (sz * 0.188).max(sz * 0.198)), DARK, DARK);
+            }
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0765;
+                // Royal blue window stripe + panoramic warmly lit windows
+                m.quad_out(v(x, 0.108, -0.182), v(x, 0.108, 0.182), v(x, 0.172, 0.182), v(x, 0.172, -0.182), stripe, v(0.0, 0.14, 0.0));
+                let xw = sx * 0.0774;
+                for k in 0..5 {
+                    let z0 = -0.160 + k as f32 * 0.066;
+                    m.quad_out(v(xw, 0.118, z0), v(xw, 0.118, z0 + 0.052), v(xw, 0.164, z0 + 0.052), v(xw, 0.164, z0), WINDOW, v(0.0, 0.14, z0 + 0.025));
+                }
+                // Fluted stainless lower skirt line
+                m.beam(v(x, 0.078, -0.184), v(x, 0.078, 0.184), 0.0020, darken(silver, 0.85));
+            }
+        }
+        _ => {
+            // Iconic Railway-Red Cupola Caboose (1885–1984): raised glazed observation cupola,
+            // yellow end handrails, open balconies, stovepipe chimney & glowing red markers!
+            let red = with([0.74, 0.16, 0.14, 1.0], mat::PAINT);
+            let yellow = with([0.92, 0.74, 0.18, 1.0], mat::PAINT);
+            let roof = with([0.22, 0.22, 0.24, 1.0], mat::TARROOF);
+            // Main caboose body (-0.145..+0.145) with open front & rear balconies
+            m.cuboid(v(-0.074, 0.048, -0.145), v(0.074, 0.186, 0.145), red, roof);
+            let r_st = [
+                Station { z: -0.182, y_bot: 0.184, w_bot: 0.078, y_mid: 0.188, w_mid: 0.078, y_top: 0.192, w_top: 0.072, y_crown: 0.202 },
+                Station { z: 0.182, y_bot: 0.184, w_bot: 0.078, y_mid: 0.188, w_mid: 0.078, y_top: 0.192, w_top: 0.072, y_crown: 0.202 },
+            ];
+            loft_body(m, &r_st, roof, roof, 0.45);
+            // Raised center observation cupola
+            m.cuboid(v(-0.068, 0.196, -0.052), v(0.068, 0.252, 0.052), red, roof);
+            let cup_r = [
+                Station { z: -0.058, y_bot: 0.250, w_bot: 0.074, y_mid: 0.254, w_mid: 0.074, y_top: 0.258, w_top: 0.066, y_crown: 0.266 },
+                Station { z: 0.058, y_bot: 0.250, w_bot: 0.074, y_mid: 0.254, w_mid: 0.074, y_top: 0.258, w_top: 0.066, y_crown: 0.266 },
+            ];
+            loft_body(m, &cup_r, roof, roof, 0.45);
+            // Glazed side & cupola windows + thin iron stovepipe chimney
+            for sx in [-1.0f32, 1.0] {
+                let x = sx * 0.0752;
+                for z in [-0.095f32, 0.095] {
+                    m.quad_out(v(x, 0.112, z - 0.022), v(x, 0.112, z + 0.022), v(x, 0.158, z + 0.022), v(x, 0.158, z - 0.022), WINDOW, v(0.0, 0.13, z));
+                }
+                let cx = sx * 0.0692;
+                m.quad_out(v(cx, 0.212, -0.036), v(cx, 0.212, 0.036), v(cx, 0.242, 0.036), v(cx, 0.242, -0.036), WINDOW, v(0.0, 0.22, 0.0));
+            }
+            for sz in [-1.0f32, 1.0] {
+                let cz = sz * 0.053;
+                m.quad_out(v(-0.044, 0.214, cz), v(0.044, 0.214, cz), v(0.044, 0.242, cz), v(-0.044, 0.242, cz), WINDOW, v(0.0, 0.22, 0.0));
+            }
+            m.cylinder(0.030, 0.095, 0.198, 0.248, 0.007, 8, iron, DARK);
+            // Yellow end safety balconies, railings & glowing red rear markers
+            for sz in [-1.0f32, 1.0] {
+                let z = sz * 0.184;
+                for sx in [-0.070f32, 0.070] {
+                    m.beam(v(sx, 0.048, z), v(sx, 0.184, z), 0.0024, yellow);
+                }
+                m.beam(v(-0.070, 0.098, z), v(0.070, 0.098, z), 0.0024, yellow);
+            }
+            for sx in [-0.064f32, 0.064] {
+                m.cylinder_z(sx, 0.168, -0.192, -0.180, 0.007, 8, iron, TAIL_LAMP);
+            }
+        }
     }
 }

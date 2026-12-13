@@ -194,8 +194,9 @@ pub const DEEP: usize = 51;
 pub const LOOP: usize = 52;
 pub const SHED: usize = 53;
 pub const BUS: usize = 54;
+pub const KERB: usize = 55;
 #[cfg(test)]
-pub const COUNT: usize = 55;
+pub const COUNT: usize = 56;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -744,6 +745,23 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             c.circle(0.28, 0.76, 0.11, accent);
             c.circle(0.72, 0.76, 0.11, accent);
             c.line((0.04, 0.88), (0.96, 0.88), 0.05, soft);
+        }
+        KERB => {
+            // A street from above: a sidewalk down each side, cars nosed
+            // in at an angle along the left kerb, nose to tail along the
+            // right, and the bay lines between them.
+            c.rect(0.0, 0.0, 0.12, 1.0, soft);
+            c.rect(0.88, 0.0, 1.0, 1.0, soft);
+            c.rect(0.12, 0.0, 0.88, 1.0, ink);
+            for y in [0.08, 0.38, 0.68] {
+                c.line((0.13, y + 0.02), (0.4, y + 0.22), 0.025, soft);
+                c.poly(&[(0.15, y + 0.1), (0.21, y + 0.04), (0.42, y + 0.2), (0.36, y + 0.26)], accent);
+            }
+            for y in [0.06, 0.54] {
+                c.rect(0.72, y, 0.85, y + 0.36, accent);
+                c.line((0.7, y - 0.03), (0.87, y - 0.03), 0.025, soft);
+            }
+            c.line((0.5, 0.0), (0.5, 1.0), 0.03, soft);
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

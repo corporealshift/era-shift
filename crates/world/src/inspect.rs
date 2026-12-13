@@ -230,7 +230,7 @@ impl Game {
         let motor = self.year() >= crate::era::SHIFT_YEAR;
         let surf = g.surface() as usize;
         let (cap_f, rough) = if motor { (crate::modern::SURFACE_CAPACITY[surf], crate::modern::SURFACE_CAR_COST[surf]) } else { (1.0, 1.0) };
-        let cap = crate::route::capacity(g.way) * cap_f * (1.0 - crate::wear::WORN_CAPACITY * g.wear);
+        let cap = crate::route::capacity_of(&g) * cap_f * (1.0 - crate::wear::WORN_CAPACITY * g.wear);
         let jam = crate::route::congestion_factor(g.vol, cap);
         let worn = 1.0 + crate::wear::WORN_CAR_COST * g.wear;
         let slow = jam * rough * worn;
@@ -252,7 +252,7 @@ impl Game {
                 g.vol / cap
             );
             if !g.county {
-                p += ". A wider road, another way round or a streetcar line would take the load";
+                p += if g.kerb.on() { ". Taking up its parking, a wider road, another way round or a streetcar line would take the load" } else { ". A wider road, another way round or a streetcar line would take the load" };
             } else if let Some((to, y)) = crate::county::next_widening(g.way) {
                 let n = to.name().to_lowercase();
                 p += &if y <= self.year() { format!(". The county widens it to {} {n} in January, if nothing stands in the way", if n.starts_with('a') { "an" } else { "a" }) } else { format!(". The county widens it to {} {n} from {y}", if n.starts_with('a') { "an" } else { "a" }) };
@@ -283,6 +283,19 @@ impl Game {
             out.lines.push(format!("A streetcar line: {:.0} rides along it a week{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         } else if g.bus {
             out.lines.push(format!("A bus line: {:.0} rides along it a week{}", g.riders, if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+        }
+        let k = g.kerb;
+        if k.on() {
+            let mut l = format!("{}: {} spaces, {:.0} taken; it takes {:.0}% of what the road carries", sentence(&k.describe()), k.spaces, k.taken(), (1.0 - k.capacity_factor(g.way)) * 100.0);
+            if k.meters {
+                l += &format!("; the meters bring ${:.1} a week", crate::calendar::weekly(k.taken() as f64 * crate::kerb::METER_FEE * crate::era::prosperity(self.year_f()) as f64));
+            }
+            out.lines.push(l);
+            if k.want > k.spaces as f32 + 0.5 {
+                out.lines.push(format!("{:.0} cars want to park along it, more than its spaces", k.want));
+            }
+        } else if self.year() >= crate::kerb::KERB_YEAR && crate::kerb::Style::Parallel.fits(g.way) && !g.county && !raised {
+            out.lines.push("No street parking (Shift+P lays it)".into());
         }
         if g.way != Way::Expressway && !raised {
             out.lines.push(sentence(&format!("{} surface{}", crate::modern::SURFACE_NAMES[surf], if g.sewer { ", a sewer under it" } else { "" })));

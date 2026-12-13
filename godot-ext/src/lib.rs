@@ -765,6 +765,9 @@ pub struct EraCity {
     free_raised: bool,
     /// The road tool lays deep plots (Shift+D).
     free_deep: bool,
+    /// The street parking tool's style (Shift+P again) and meters (M).
+    free_kerb_style: era_world::kerb::Style,
+    free_kerb_meters: bool,
     /// The rail tool lays run-round loops at the ends of lines (Shift+L).
     free_loop: bool,
     /// The rail tool builds engine sheds over the ends of lines (`free_ui`'s Shed).
@@ -985,6 +988,8 @@ impl INode3D for EraCity {
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_deep: false,
+            free_kerb_style: era_world::kerb::Style::Parallel,
+            free_kerb_meters: false,
             free_loop: false,
             free_shed: false,
             free_dozer: false,
@@ -1141,6 +1146,10 @@ impl INode3D for EraCity {
                 "L" => Some(Key::L),
                 "T" => Some(Key::T),
                 "P" => Some(Key::P),
+                "^P" => {
+                    self.take_kerb_tool();
+                    None
+                }
                 "B" => Some(Key::B),
                 "E" => Some(Key::E),
                 "=" => Some(Key::EQUAL),
@@ -3848,6 +3857,28 @@ impl EraCity {
                         self.show_toast("Run-round loop: click near the end of a railway line, on the side the loop should go");
                     }
                 }
+                Key::P if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    // Street parking; again, its next style.
+                    if self.free_line == Some(free_ui::FreeAct::Kerb) {
+                        self.free_kerb_style = self.free_kerb_style.next();
+                        let fits = if self.free_kerb_style == era_world::kerb::Style::Parallel { "streets and wider" } else { "avenues and wider" };
+                        self.show_toast(&format!("{} parking ({fits}): {} spaces a unit of kerb", self.free_kerb_style.name(), (1.0 / self.free_kerb_style.spacing()).round()));
+                    } else {
+                        if let Some(why) = self.free.as_ref().filter(|g| g.year() < era_world::kerb::KERB_YEAR).map(|_| format!("Street parking comes with the motor age, in {}", era_world::kerb::KERB_YEAR)) {
+                            self.show_toast(&why);
+                            return true;
+                        }
+                        self.take_kerb_tool();
+                    }
+                }
+                Key::M if self.free_line == Some(free_ui::FreeAct::Kerb) && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    if self.free.as_ref().is_some_and(|g| g.year() < era_world::kerb::METER_YEAR) {
+                        self.show_toast(&format!("Parking meters come in {}", era_world::kerb::METER_YEAR));
+                    } else {
+                        self.free_kerb_meters = !self.free_kerb_meters;
+                        self.show_toast(if self.free_kerb_meters { "Meters: the next parking laid is metered, and brings the town a little for each space taken" } else { "No meters on the next parking laid" });
+                    }
+                }
                 Key::E if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
                     self.free_shed = !self.free_shed;
                     if self.free_shed {
@@ -4220,6 +4251,27 @@ impl EraCity {
                     }
                     return true;
                 }
+                Some(free_ui::FreeAct::Kerb) => {
+                    let (style, meters) = (self.free_kerb_style, self.free_kerb_meters);
+                    match self.free.as_mut().map(|g| g.lay_kerb(p, style, mb.is_shift_pressed(), meters)) {
+                        Some(Ok(plan)) => {
+                            self.synth.play(if plan.take_up { sound::Sfx::Bulldoze } else { sound::Sfx::Pave });
+                            let what = if plan.take_up {
+                                if plan.kerb.on() { "Parking taken up on that side".to_string() } else { "Parking taken up".to_string() }
+                            } else {
+                                let d = plan.kerb.describe();
+                                format!("{}{}: {} spaces, ${:.0}", d[..1].to_uppercase(), &d[1..], plan.kerb.spaces, plan.cost)
+                            };
+                            self.show_toast(&what);
+                        }
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
                 Some(free_ui::FreeAct::Pave) => {
                     match self.free.as_mut().map(|g| g.pave(p)) {
                         Some(Ok((cost, what))) => {
@@ -4528,6 +4580,20 @@ impl EraCity {
                         Err(why) => why,
                     };
                     format!("Widen (W): {what}")
+                } else if self.free_line == Some(free_ui::FreeAct::Kerb) {
+                    let shift = godot::classes::Input::singleton().is_key_pressed(Key::SHIFT);
+                    let what = match g.plan_kerb(p, self.free_kerb_style, shift, self.free_kerb_meters) {
+                        Ok(plan) => plan.text(),
+                        Err(why) => why,
+                    };
+                    let meters = if g.year() < era_world::kerb::METER_YEAR {
+                        String::new()
+                    } else if self.free_kerb_meters {
+                        ", metered (M: none)".into()
+                    } else {
+                        ", no meters (M: metered)".into()
+                    };
+                    format!("Street parking (Shift+P: {}{meters}; shift-click both sides):\n{what}", self.free_kerb_style.name().to_lowercase())
                 } else if self.free_line == Some(free_ui::FreeAct::Pave) {
                     let what = match g.plan_pave(p) {
                         Ok((_, surf, cost)) => format!("{} for ${cost:.0}", era_world::modern::SURFACE_NAMES[surf as usize]),

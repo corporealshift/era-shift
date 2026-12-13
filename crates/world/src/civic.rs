@@ -323,7 +323,7 @@ impl Game {
             }
             let bz = self.net.bez(k);
             if (0..=4).any(|i| dist(eval(&bz, i as f32 / 4.0), c) <= STADIUM_ROADS) {
-                room += (crate::route::capacity(sg.way) - sg.vol).max(0.0);
+                room += (crate::route::capacity_of(sg) - sg.vol).max(0.0);
             }
         }
         room += self.plots.iter().filter(|p| p.parking && dist(p.centre, c) <= STADIUM_ROADS + 1.0).count() as f32 * STADIUM_LOT;

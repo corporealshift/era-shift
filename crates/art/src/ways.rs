@@ -9,6 +9,7 @@ use crate::mesh::{darken, mat, mix, with, Mesh, Rgba, V3};
 use crate::terrain::{hash01, ASPHALT, BALLAST, BOARDWALK, COBBLE, DIRT, MACADAM, RUT, SETTS, SIDEWALK, STEEL, TIE};
 use era_world::game::Game;
 use era_world::geom::*;
+use era_world::kerb::{KerbNode, Style};
 use era_world::net::{closest_on, Bed, Junction, Net, Sample, Way};
 
 const ROAD_Y: f32 = 0.006;
@@ -188,12 +189,16 @@ pub fn ways(g: &Game) -> Mesh {
     let (js, spans) = drawn_spans(net);
     let profiles: Vec<Vec<Sample>> = (0..net.segs.len()).map(|s| net.profile(&g.map, s)).collect();
     let tapers = taper_ends(net, &js);
+    let kerb_nodes = net.segs.iter().any(|x| x.kerb.on()).then(|| net.kerb_nodes());
     for s in 0..net.segs.len() {
         let way = net.segs[s].way;
         if way == Way::Rail {
             rail(&mut m, g, s, &profiles[s]);
         } else {
             road(&mut m, net, s, spans[s], &profiles[s], (tapers.get(&(s, true)).copied(), tapers.get(&(s, false)).copied()));
+            if let Some(kn) = kerb_nodes.as_ref().filter(|_| net.segs[s].kerb.on()) {
+                kerb_bays(&mut m, net, s, &profiles[s], kn);
+            }
         }
         structures(&mut m, net, s, &profiles[s]);
     }
@@ -454,6 +459,80 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
             }
         }
         along += step;
+    }
+}
+
+/// A parking meter's post and head.
+const METER: Rgba = with([0.24, 0.26, 0.28, 1.0], mat::METAL);
+
+/// Where street parking's bays lie along segment s, as `kerb_run` gives
+/// them and centred in it: (first bay's start, bays a side, the kerb a
+/// bay takes).
+pub fn kerb_bays_at(net: &Net, s: usize, nodes: &[KerbNode]) -> Option<(f32, usize, f32)> {
+    let st = net.segs[s].kerb.style;
+    let (from, to) = net.kerb_run(s, nodes, st)?;
+    let n = ((to - from) / st.spacing()).floor() as usize;
+    (n > 0).then(|| (from + ((to - from) - n as f32 * st.spacing()) * 0.5, n, st.spacing()))
+}
+
+/// A painted line flat on a way from a to b, w wide.
+fn mark_line(m: &mut Mesh, a: V3, b: V3, w: f32, col: Rgba) {
+    let d = norm([b[0] - a[0], b[2] - a[2]]);
+    let n = mul(left(d), w * 0.5);
+    let below = [a[0], a[1].min(b[1]) - 1.0, a[2]];
+    m.quad_out([a[0] + n[0], a[1], a[2] + n[1]], [a[0] - n[0], a[1], a[2] - n[1]], [b[0] - n[0], b[1], b[2] - n[1]], [b[0] + n[0], b[1], b[2] + n[1]], col, below);
+}
+
+/// Street parking along segment s: its bays' lines painted on the road
+/// (none on dirt), angled for diagonal parking, and where it's metered a
+/// meter at the kerb by each bay.
+fn kerb_bays(m: &mut Mesh, net: &Net, s: usize, pr: &[Sample], nodes: &[KerbNode]) {
+    let g = net.segs[s];
+    let k = g.kerb;
+    let st = k.style;
+    let Some((from, n, step)) = kerb_bays_at(net, s, nodes) else { return };
+    let b = net.bez(s);
+    let len = length(&b);
+    let hin = g.way.half() - g.way.sidewalk();
+    let depth = st.depth();
+    let paint = seg_surface(&g) != Surface::Dirt;
+    // How far a diagonal bay's line runs along the kerb as it comes out.
+    let slant = if st == Style::Diagonal { depth / st.angle().tan() } else { 0.0 };
+    for (side, on) in [(1.0f32, k.left), (-1.0, k.right)] {
+        if !on {
+            continue;
+        }
+        // Traffic on this side runs a to b on the right, b to a on the left.
+        let ahead = -side;
+        let pt = |x: f32, o: f32, dy: f32| -> V3 {
+            let t = param_at(&b, x.clamp(0.0, len), false);
+            let p = off(eval(&b, t), norm(tangent(&b, t)), side * o);
+            at(p, draw_y(prof_at(pr, t).0) + dy)
+        };
+        if paint {
+            for i in 0..=n {
+                let x = from + i as f32 * step;
+                mark_line(m, pt(x, hin - 0.01, MARK_Y), pt(x - ahead * slant, hin - depth, MARK_Y), 0.014, LINE);
+            }
+            if st == Style::Parallel {
+                let end = from + n as f32 * step;
+                let mut x = from;
+                while x < end - 1e-3 {
+                    let x1 = (x + 0.25).min(end);
+                    mark_line(m, pt(x, hin - depth, MARK_Y), pt(x1, hin - depth, MARK_Y), 0.012, LINE);
+                    x = x1;
+                }
+            }
+        }
+        if k.meters {
+            let walk = g.way.sidewalk();
+            for i in 0..n {
+                let x = from + (i as f32 + 0.5) * step;
+                let foot = pt(x, hin + walk * 0.3, if paint { 0.02 } else { 0.012 });
+                m.block([foot[0] - 0.006, foot[1], foot[2] - 0.006], [foot[0] + 0.006, foot[1] + 0.07, foot[2] + 0.006], METER);
+                m.block([foot[0] - 0.012, foot[1] + 0.07, foot[2] - 0.012], [foot[0] + 0.012, foot[1] + 0.095, foot[2] + 0.012], METER);
+            }
+        }
     }
 }
 
@@ -992,6 +1071,8 @@ pub fn key(g: &Game) -> u64 {
     }
     for s in &g.net.segs {
         mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50) ^ ((s.bus as u64) << 52));
+        let k = &s.kerb;
+        mixk((k.style as u64) | (k.left as u64) << 2 | (k.right as u64) << 3 | (k.meters as u64) << 4);
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
     }
     // Services: building one can grade the ground (an airport's field, a

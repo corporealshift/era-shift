@@ -50,6 +50,12 @@ pub fn capacity(w: Way) -> f32 {
     }
 }
 
+/// What a road carries before it slows, less what its street parking
+/// takes (`kerb.rs`).
+pub fn capacity_of(g: &crate::net::Seg) -> f32 {
+    capacity(g.way) * g.kerb.capacity_factor(g.way)
+}
+
 pub fn congestion_factor(vol: f32, cap: f32) -> f32 {
     let r = (vol / cap).max(0.0);
     (1.0 + 0.15 * r.powi(4)).min(8.0)
@@ -103,7 +109,7 @@ impl Graph {
             let surf = g.surface() as usize;
             let (cap_f, rough) = if car_min <= CAR_MIN { (crate::modern::SURFACE_CAPACITY[surf], crate::modern::SURFACE_CAR_COST[surf]) } else { (1.0, 1.0) };
             let worn = 1.0 - crate::wear::WORN_CAPACITY * g.wear;
-            let jamf = if jam { congestion_factor(g.vol, capacity(g.way) * cap_f * worn) } else { 1.0 };
+            let jamf = if jam { congestion_factor(g.vol, capacity_of(g) * cap_f * worn) } else { 1.0 };
             let car = l * car_min * car_factor(g.way) * jamf * rough * (1.0 + crate::wear::WORN_CAR_COST * g.wear);
             // Streetcars share the lane and jam with traffic; buses use paved roads with stops at each end.
             let ride = if g.tram {

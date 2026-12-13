@@ -131,7 +131,7 @@ impl Drag {
             Drag::Crime => "crime",
             Drag::Tax => "high taxes",
             Drag::School => "no school near",
-            Drag::Cars => "no room for cars",
+            Drag::Cars => "no room for cars (street parking or a parking lot near it would help)",
             Drag::Street => "an unpaved street",
             Drag::Potholes => "potholes out front",
             Drag::Mall => "a mall drawing trade away",
@@ -656,6 +656,7 @@ impl Game {
         self.compute_sewers(&spots, &site_spots);
         self.compute_water(&spots, &site_spots);
         self.compute_power(&spots, &site_spots);
+        self.kerb_week(&spots);
         self.desirability(&spots);
         self.land_value();
         self.migration(&mut st, &mut rng);
@@ -1234,9 +1235,9 @@ impl Game {
                 Some(sp) => {
                     let t = time(if zone == Zone::Res { &to_jobs } else { &to_homes }, sp);
                     let sg = &self.net.segs[sp.seg];
-                    let jam = route::congestion_factor(sg.vol, route::capacity(sg.way));
+                    let jam = route::congestion_factor(sg.vol, route::capacity_of(sg));
                     if era2 && sg.vol > 1.0 {
-                        poll += 0.12 * (sg.vol / route::capacity(sg.way)).min(2.0);
+                        poll += 0.12 * (sg.vol / route::capacity_of(sg)).min(2.0);
                     }
                     ((1.0 - t / COMMUTE_BUDGET).clamp(0.0, 1.0), ((jam - 1.0) / 3.0).clamp(0.0, 1.0) * 0.3)
                 }
@@ -1296,15 +1297,22 @@ impl Game {
             if era2 {
                 let strength = cs / 0.7;
                 let parking = self.car_ready_plot(k, spots[k].map(|s| s.seg));
+                // Street parking out front: room for some of the cars (all,
+                // where there are spaces enough).
+                let kerb = spots[k].map_or(0.0, |sp| self.net.segs[sp.seg].kerb.room_for(zone));
                 let cars = match p.building.map(|b| b.kind) {
-                    Some(k) if k.car_obsolete() => strength * if parking { 0.04 } else { 0.22 },
+                    Some(k) if k.car_obsolete() => strength * if parking { 0.04 } else { 0.22 - 0.18 * kerb },
                     Some(BKind::Detached) => -0.05,
                     Some(BKind::Cottage) => -0.03, // a yard with room for the car
-                    Some(BKind::Store) if !parking => 0.1 * strength,
+                    Some(BKind::Store) if !parking => 0.1 * strength * (1.0 - kerb),
                     _ => 0.0,
                 };
                 d -= cars;
                 why[Drag::Cars as usize] += cars.max(0.0);
+                // Drivers stop at the shops they can park outside.
+                if zone == Zone::Com && p.building.is_some() {
+                    d += crate::kerb::KERB_SHOP * strength * kerb;
+                }
             }
             if zone == Zone::Ind {
                 d += 0.5 * pollution;
@@ -2049,6 +2057,7 @@ impl Game {
         l.services = self.utilities_upkeep() * self.dept_budget(crate::finance::Dept::Works) as f64 * payroll;
         (l.power, l.plants) = (self.power.sales, self.power.costs);
         l.fees = self.air.fees;
+        l.meters = self.meter_income();
         l.repairs = self.town.repairs;
         (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
         // Streetcar track and bus lines, wherever they run.

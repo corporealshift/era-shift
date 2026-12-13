@@ -31,11 +31,21 @@ struct Track {
     way: Way,
     tram: bool,
     bus: bool,
+    /// How far street parking reaches out from the kerb on the right of
+    /// travel, going b to a and a to b (by `fwd`): 0, none.
+    park: [f32; 2],
     /// (t, distance from the start of the stretch, drawn height) along it.
     table: Vec<(f32, f32, f32)>,
 }
 
 impl Track {
+    /// Lanes going the way `fwd` says: an avenue's kerb lane is taken by
+    /// cars parked along it.
+    fn lanes(&self, fwd: bool) -> usize {
+        let n = self.way.lanes();
+        if n >= 2 && self.park[fwd as usize] > 0.0 { n - 1 } else { n }
+    }
+
     fn len(&self) -> f32 {
         self.table.last().map(|q| q.1).unwrap_or(0.0)
     }
@@ -113,7 +123,11 @@ impl Track {
             let w = self.way.sidewalk();
             if w > 0.0 { self.way.half() - w - 0.04 } else { self.way.half() - 0.05 }
         } else {
-            self.way.lane_offset(lane)
+            // Clear of cars parked along a street's kerb (but on the rails
+            // where a streetcar runs: everything keeps to them).
+            let o = self.way.lane_offset(lane);
+            let park = self.park[fwd as usize];
+            if park > 0.0 && self.way.lanes() == 1 && !self.tram { o.min(self.way.half() - self.way.sidewalk() - park - 0.075) } else { o }
         };
         (add(eval(&self.bez, t), mul(right(d), o)), d, y)
     }
@@ -427,6 +441,28 @@ const TRUCK_COLOURS: [&[([f32; 3], f32)]; 4] = [
     &[([0.92, 0.92, 0.92], 6.0), ([0.94, 0.80, 0.20], 1.0), ([0.72, 0.73, 0.75], 2.0), ([0.66, 0.12, 0.10], 1.0), ([0.18, 0.30, 0.56], 1.0)],
 ];
 
+/// A car's or lorry's paint (see `FreeTraffic::paint_for`), chosen by r
+/// and lightened or darkened by `shade` (both 0..1).
+fn paint_pick(kind: Kind, r: f32, shade: f32) -> Option<[f32; 3]> {
+    let list: &[([f32; 3], f32)] = match kind {
+        Kind::Car(m) => CAR_COLOURS[(m / CAR_BODIES) as usize % CAR_COLOURS.len()],
+        Kind::Truck(e) => TRUCK_COLOURS[e as usize % TRUCK_COLOURS.len()],
+        _ => return None,
+    };
+    let total: f32 = list.iter().map(|c| c.1).sum();
+    let mut r = r * total;
+    let mut pick = list[0].0;
+    for &(c, w) in list {
+        pick = c;
+        r -= w;
+        if r <= 0.0 {
+            break;
+        }
+    }
+    let k = 0.92 + 0.14 * shade;
+    Some([(pick[0] * k).min(1.0), (pick[1] * k).min(1.0), (pick[2] * k).min(1.0)])
+}
+
 /// A vehicle whose time is past in `year`: a car or lorry older than any
 /// still about (built more than sixteen or twenty years ago), a steam
 /// engine once the diesels have taken over.
@@ -602,6 +638,10 @@ pub struct FreeTraffic {
     sheds: Vec<RunShed>,
     shed_of: HashMap<(usize, bool), usize>,
     shed_key: u64,
+    /// Cars parked along the kerbs (`era_world::kerb`), and what they
+    /// were placed from.
+    parked: Vec<Instance>,
+    parked_key: u64,
 }
 
 impl FreeTraffic {
@@ -625,6 +665,12 @@ impl FreeTraffic {
             self.key = key;
             self.shed_key = shed_key;
             self.rebuild(g);
+        }
+        // The parked cars: again each week, or when the parking changes.
+        let parked_key = g.net.segs.iter().filter(|x| x.kerb.on()).fold(self.key ^ (g.week as u64) << 40, |h, x| h.wrapping_mul(0x100_0000_01b3) ^ (x.kerb.fill * 256.0) as u64);
+        if parked_key != self.parked_key {
+            self.parked_key = parked_key;
+            self.parked = self.park_cars(g);
         }
         // Enough vehicles for the roads there are.
         let road_len: f32 = self.tracks.iter().filter(|t| t.way.is_road()).map(|t| t.len()).sum();
@@ -664,7 +710,7 @@ impl FreeTraffic {
             let seg = bus_segs[(self.rand() * bus_segs.len() as f32) as usize % bus_segs.len()];
             let s = self.rand() * self.tracks[seg].len();
             let fwd = self.rand() < 0.5;
-            let lane = self.tracks[seg].way.lanes() - 1;
+            let lane = self.tracks[seg].lanes(fwd) - 1;
             let kind = Kind::Bus(crate::models::bus_era(year));
             let (back, front) = kind.reach();
             let free = self.vehicles.iter().filter(|o| !o.kind.afoot() && o.seg == seg && o.fwd == fwd && o.lane == lane).all(|o| {
@@ -705,7 +751,7 @@ impl FreeTraffic {
                     }
                 }
                 let fwd = self.rand() < 0.5;
-                let lanes = self.tracks[seg].way.lanes();
+                let lanes = self.tracks[seg].lanes(fwd);
                 let lane = (self.rand() * lanes as f32) as usize % lanes;
                 let r = self.rand();
                 let kind = if train {
@@ -892,9 +938,9 @@ impl FreeTraffic {
             // kerb.
             _ if v.kind.afoot() => v.lane,
             // Turning right keeps to the outside lane, left the inside.
-            Turn::Right => nt.way.lanes() - 1,
+            Turn::Right => nt.lanes(l.to.at_a) - 1,
             Turn::Left => 0,
-            _ => v.lane.min(nt.way.lanes() - 1),
+            _ => v.lane.min(nt.lanes(l.to.at_a) - 1),
         };
         let (p1, d1, y1) = nt.pose(l.to.at_a, lane, 0.0);
         let gap = dist(p0, p1).max(0.05);
@@ -1099,23 +1145,8 @@ impl FreeTraffic {
     /// browns and golds, silver and white later), a little lighter or
     /// darker one to the next.
     fn paint_for(&mut self, kind: Kind) -> Option<[f32; 3]> {
-        let list: &[([f32; 3], f32)] = match kind {
-            Kind::Car(m) => CAR_COLOURS[(m / CAR_BODIES) as usize % CAR_COLOURS.len()],
-            Kind::Truck(e) => TRUCK_COLOURS[e as usize % TRUCK_COLOURS.len()],
-            _ => return None,
-        };
-        let total: f32 = list.iter().map(|c| c.1).sum();
-        let mut r = self.rand() * total;
-        let mut pick = list[0].0;
-        for &(c, w) in list {
-            pick = c;
-            r -= w;
-            if r <= 0.0 {
-                break;
-            }
-        }
-        let k = 0.92 + 0.14 * self.rand();
-        Some([(pick[0] * k).min(1.0), (pick[1] * k).min(1.0), (pick[2] * k).min(1.0)])
+        let (r, shade) = (self.rand(), self.rand());
+        paint_pick(kind, r, shade)
     }
 
     /// Where a vehicle is drawn: point, heading, height, and how steeply
@@ -1211,6 +1242,67 @@ impl FreeTraffic {
         }
     }
 
+    /// Cars parked along the kerbs: in as many of the bays as the street's
+    /// parking has taken, each car staying a few weeks before another
+    /// comes; nosed in at the angle of the bays, or nose to tail.
+    fn park_cars(&self, g: &Game) -> Vec<Instance> {
+        let net = &g.net;
+        let mut out = Vec::new();
+        if !net.segs.iter().any(|x| x.kerb.on() && x.kerb.fill > 0.0) {
+            return out;
+        }
+        let nodes = net.kerb_nodes();
+        let year = g.year();
+        let mix = |mut h: u64| {
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            h ^ (h >> 31)
+        };
+        let unit = |h: u64| (h >> 40) as f32 / (1u64 << 24) as f32;
+        for s in 0..net.segs.len().min(self.tracks.len()) {
+            let k = net.segs[s].kerb;
+            if !k.on() || k.fill <= 0.0 {
+                continue;
+            }
+            let Some((from, n, step)) = crate::ways::kerb_bays_at(net, s, &nodes) else { continue };
+            let tr = &self.tracks[s];
+            let b = net.bez(s);
+            let len = length(&b);
+            let way = net.segs[s].way;
+            let (st, hin) = (k.style, way.half() - way.sidewalk());
+            let slant = if st == era_world::kerb::Style::Diagonal { st.depth() / st.angle().tan() } else { 0.0 };
+            for (side, on) in [(1.0f32, k.left), (-1.0f32, k.right)] {
+                if !on {
+                    continue;
+                }
+                let ahead = -side;
+                for i in 0..n {
+                    let h = mix((s as u64) << 24 ^ (i as u64) << 2 ^ (side > 0.0) as u64 ^ 0x9e37_79b9);
+                    // Each bay's car stays some six weeks.
+                    let stay = (g.week as u64 + h % 6) / 6;
+                    let h = mix(h ^ stay.wrapping_mul(0x2545_f491_4f6c_dd1d));
+                    if unit(h) >= k.fill {
+                        continue;
+                    }
+                    let x = from + (i as f32 + 0.5) * step - ahead * slant * 0.5;
+                    let t = param_at(&b, x.clamp(0.0, len), false);
+                    let d = norm(tangent(&b, t));
+                    let p = add(eval(&b, t), mul(left(d), side * (hin - st.depth() * 0.5)));
+                    let travel = mul(d, ahead);
+                    let (sin, cos) = st.angle().sin_cos();
+                    let nose = add(mul(travel, cos), mul(right(travel), sin));
+                    let h2 = mix(h);
+                    let built = year - (unit(h2) * unit(mix(h2)) * 17.0) as i32;
+                    let model = crate::models::car_era(built) * CAR_BODIES + (h2 % CAR_BODIES as u64) as u8;
+                    let mut inst = Instance::new(Model::Car(model), [p[0], tr.y_at_t(t) + 0.006, p[1]], nose[0].atan2(nose[1]));
+                    inst.paint = paint_pick(Kind::Car(model), unit(mix(h2 ^ 7)), unit(mix(h2 ^ 11)));
+                    out.push(inst);
+                }
+            }
+        }
+        out
+    }
+
     fn rebuild(&mut self, g: &Game) {
         let net = &g.net;
         let (_, spans) = crate::ways::drawn_spans(net);
@@ -1231,7 +1323,9 @@ impl FreeTraffic {
                     let kk = pr.partition_point(|q| q.t < t).min(pr.len() - 1);
                     table.push((t, acc, draw_y(pr[kk].y)));
                 }
-                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table }
+                let k = net.segs[s].kerb;
+                let depth = |on: bool| if k.on() && on { k.style.depth() } else { 0.0 };
+                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)] }
             })
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
@@ -1243,7 +1337,7 @@ impl FreeTraffic {
             v.next = None;
             v.signal = 0;
             if v.kind != Kind::Tram && !v.kind.afoot() {
-                v.lane = v.lane.min(self.tracks[v.seg].way.lanes() - 1);
+                v.lane = v.lane.min(self.tracks[v.seg].lanes(v.fwd) - 1);
             }
             v.s = v.s.min(self.tracks[v.seg].len());
             // (A train keeps where it has been: the line it came along is
@@ -1798,7 +1892,7 @@ impl FreeTraffic {
     /// Where every vehicle is, to draw; and the engine sheds, their doors
     /// shut while a train in one is turned.
     pub fn instances(&self) -> Vec<Instance> {
-        let mut out = Vec::new();
+        let mut out = self.parked.clone();
         for (i, sh) in self.sheds.iter().enumerate() {
             out.push(sh.body);
             let open = self.vehicles.iter().filter_map(|v| v.in_shed.filter(|st| st.at == i)).map(|st| shed_doors(st.t)).fold(1.0f32, f32::min);

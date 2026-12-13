@@ -186,6 +186,7 @@ impl Game {
                     s.trucks = c.trucks;
                     s.riders = c.riders;
                     s.wear = c.wear;
+                    (s.kerb.spaces, s.kerb.want, s.kerb.fill) = (c.kerb.spaces, c.kerb.want, c.kerb.fill);
                 }
             }
             self.net = net;
@@ -232,7 +233,8 @@ impl Game {
 /// What the player sets on a way (paving, track, sewer), to tell a way the
 /// build changed from one it only passed.
 fn seg_state(s: &Seg) -> u64 {
-    (s.paved as u64) | (s.tram as u64) << 8 | (s.sewer as u64) << 9 | (s.county as u64) << 10 | (s.bus as u64) << 11
+    let k = &s.kerb;
+    (s.paved as u64) | (s.tram as u64) << 8 | (s.sewer as u64) << 9 | (s.county as u64) << 10 | (s.bus as u64) << 11 | (k.style as u64) << 12 | (k.left as u64) << 14 | (k.right as u64) << 15 | (k.meters as u64) << 16
 }
 
 #[cfg(test)]

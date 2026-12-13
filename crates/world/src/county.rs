@@ -26,7 +26,6 @@ use crate::net::{closest_on, Way};
 use crate::plots::{shared, Plot, MAX_SLOPE};
 use crate::preview::Loss;
 use crate::rail::DEPOT_TRACK;
-use crate::route::capacity;
 use crate::services::Service;
 
 /// The surface the county lays the road in with, from each year.
@@ -122,7 +121,7 @@ impl Game {
     pub fn load_of(&self, s: usize) -> f32 {
         let g = &self.net.segs[s];
         let motor = self.year() >= crate::era::SHIFT_YEAR;
-        g.vol / (capacity(g.way) * if motor { SURFACE_CAPACITY[g.surface() as usize] } else { 1.0 })
+        g.vol / (crate::route::capacity_of(g) * if motor { SURFACE_CAPACITY[g.surface() as usize] } else { 1.0 })
     }
 
     /// The county's work on the road in, each January (see the module).

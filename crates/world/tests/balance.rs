@@ -4,7 +4,10 @@
 //! fills its own, zoning what the town wants, services as the people come,
 //! everything kept up to date each January once it can be paid for, tax
 //! nudged to keep the books level, bonds when the money runs out, and the
-//! offers taken. No streetcars, parking or expressways.
+//! offers taken. No streetcars or expressways; parking lots. With
+//! BALANCE_KERB=1, street parking too, wherever cars want it and the road
+//! keeps room (a town comes out smaller for it on most maps: see the dev
+//! log's street parking).
 //!
 //! `cargo test --release -p era-world --test balance -- --ignored --nocapture`
 //! BALANCE_SEED picks the valley (default 1); BALANCE_CSV writes the yearly
@@ -344,6 +347,8 @@ fn balance_1885_to_2020() {
     let no_power = std::env::var("BALANCE_NO_POWER").is_ok();
     // BALANCE_LANDMARKS=1: build one of each landmark once the town can afford it.
     let landmarks = std::env::var("BALANCE_LANDMARKS").is_ok();
+    // BALANCE_KERB=1: street parking where cars want it.
+    let kerb = std::env::var("BALANCE_KERB").is_ok_and(|v| v == "1");
     // The first streets before the clock starts.
     for _ in 0..4 {
         pl.street(&mut g);
@@ -504,7 +509,7 @@ fn balance_1885_to_2020() {
             if year >= era_world::era::SHIFT_YEAR {
                 let mut jams: Vec<(f32, usize)> = (0..g.net.segs.len())
                     .filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county)
-                    .map(|s| (g.net.segs[s].vol / era_world::route::capacity(g.net.segs[s].way), s))
+                    .map(|s| (g.net.segs[s].vol / era_world::route::capacity_of(&g.net.segs[s]), s))
                     .filter(|j| j.0 > 1.5)
                     .collect();
                 jams.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -562,6 +567,41 @@ fn balance_1885_to_2020() {
                             pl.lots += 1;
                         }
                     }
+                }
+            }
+            // Street parking, a few a quarter, where cars want to park
+            // and the road would still carry its traffic: both sides if
+            // one won't do, meters from 1935 where it fills.
+            if kerb && year >= era_world::kerb::KERB_YEAR {
+                use era_world::kerb::Style;
+                let mut want: Vec<(f32, usize)> = (0..g.net.segs.len())
+                    .filter(|&s| !g.net.segs[s].kerb.on() && !g.net.segs[s].county && matches!(g.net.segs[s].way, Way::Street | Way::Avenue | Way::Boulevard) && g.net.segs[s].kerb.want >= 4.0)
+                    .map(|s| (g.net.segs[s].kerb.want, s))
+                    .collect();
+                want.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let mut laid = 0;
+                for (w, s) in want {
+                    if laid >= 3 || g.money < 2000.0 + RESERVE {
+                        break;
+                    }
+                    let seg = g.net.segs[s];
+                    let style = if seg.way == Way::Street { Style::Parallel } else { Style::Diagonal };
+                    let b = g.net.bez(s);
+                    let (c, d) = (eval(&b, 0.5), norm(tangent(&b, 0.5)));
+                    let side = add(c, mul(left(d), 0.2));
+                    let Ok(one) = g.plan_kerb(side, style, false, false) else { continue };
+                    let both = (one.kerb.spaces as f32) < w;
+                    let meters = year >= era_world::kerb::METER_YEAR && w >= 0.6 * one.kerb.spaces as f32 * if both { 2.0 } else { 1.0 };
+                    let Ok(plan) = g.plan_kerb(side, style, both, meters) else { continue };
+                    if seg.vol > 0.8 * plan.carries.1 || plan.take_up {
+                        continue;
+                    }
+                    if g.lay_kerb(side, style, both, meters).is_ok() {
+                        laid += 1;
+                    }
+                }
+                if laid > 0 {
+                    pl.events.push(format!("parked {laid}"));
                 }
             }
             // Zone what the town wants; mills only where the railway can
@@ -742,6 +782,14 @@ fn balance_1885_to_2020() {
         );
     }
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.week, t0.elapsed().as_secs_f32(), g.credit.collapsed);
+    let parked: Vec<_> = g.net.segs.iter().filter(|s| s.kerb.on()).map(|s| s.kerb).collect();
+    println!(
+        "street parking: {} roads, {} spaces, {:.0} taken; meters ${:.1} a week",
+        parked.len(),
+        parked.iter().map(|k| k.spaces as u32).sum::<u32>(),
+        parked.iter().map(|k| k.taken()).sum::<f32>(),
+        era_world::calendar::weekly(g.meter_income())
+    );
     if let Ok(path) = std::env::var("BALANCE_CSV") {
         let mut out = String::from("year,pop,housing,jobs,jobless,vacant,money,net,tax,demand_h,demand_s,demand_m,buildings,plots,streets,land,services,behind,unpaved,worn,bonds,crime,commute,car,events\n");
         for y in &years {

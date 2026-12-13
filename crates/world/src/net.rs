@@ -227,6 +227,9 @@ pub struct Seg {
     /// back from the road rather than `plots::PLOT_DEPTH`.
     #[serde(default)]
     pub deep: bool,
+    /// Street parking along its kerbs (`kerb.rs`).
+    #[serde(default)]
+    pub kerb: crate::kerb::Kerb,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -487,7 +490,7 @@ impl Net {
         }) {
             return None;
         }
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default() });
         Some(self.segs.len() - 1)
     }
 
@@ -690,6 +693,13 @@ impl Net {
                 if g1.tram != g2.tram || g1.bus != g2.bus || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep {
                     continue;
                 }
+                // Street parking: only the same on both sides of both
+                // (a side is the way's left or right, which one piece may
+                // run the other way round from the other).
+                let both = |k: &crate::kerb::Kerb| !k.on() || (k.left && k.right);
+                if !g1.kerb.same_layout(&g2.kerb) || !both(&g1.kerb) {
+                    continue;
+                }
                 let (px, py, pn) = (self.nodes[x].p, self.nodes[y].p, self.nodes[n].p);
                 if cross(sub(pn, px), norm(sub(py, px))).abs() > 1e-3 {
                     continue;
@@ -701,7 +711,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep, kerb: crate::kerb::Kerb { spaces: g1.kerb.spaces + g2.kerb.spaces, want: g1.kerb.want + g2.kerb.want, ..g1.kerb } });
                 merged = true;
                 break;
             }

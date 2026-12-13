@@ -32,11 +32,14 @@ pub struct Ledger {
     /// Airport landing fees.
     #[serde(default)]
     pub fees: f64,
+    /// Parking meters (`kerb.rs`).
+    #[serde(default)]
+    pub meters: f64,
 }
 
 impl Ledger {
     pub fn income(&self) -> f64 {
-        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants + self.power + self.fees
+        self.homes + self.business + self.produce + self.fares + self.enterprise + self.grants + self.power + self.fees + self.meters
     }
     pub fn expenses(&self) -> f64 {
         self.streets + self.railway + self.tramways + self.services + self.repairs + self.municipal + self.bonds + self.overdraft + self.plants
@@ -53,6 +56,7 @@ impl Ledger {
             ("Grants", self.grants),
             ("Power sales", self.power),
             ("Landing fees", self.fees),
+            ("Parking meters", self.meters),
             ("Streets", -self.streets),
             ("Railway", -self.railway),
             ("Tramways", -self.tramways),
@@ -90,6 +94,7 @@ impl Ledger {
             power: w(self.power),
             plants: w(self.plants),
             fees: w(self.fees),
+            meters: w(self.meters),
         }
     }
 
@@ -111,6 +116,7 @@ impl Ledger {
         self.power += o.power;
         self.plants += o.plants;
         self.fees += o.fees;
+        self.meters += o.meters;
     }
 }
 

@@ -1264,7 +1264,11 @@ fn service_frontage(m: &mut Mesh, g: &Game) {
                 }
             }
             Service::Depot => {
-                quad_in(m, sq[0], -0.46, 0.26, 0.46, 0.515, 0.0125, apron_col);
+                // Stone/concrete walk to street door, gravel freight loading apron on the
+                // goods-shed side (-x), and paved carriage/parking forecourt on the passenger side (+x).
+                quad_in(m, sq[0], -0.14, 0.30, 0.14, 0.515, 0.0150, walk_col);
+                quad_in(m, sq[0], -0.48, 0.22, -0.16, 0.515, 0.0130, PAVE_GRAVEL);
+                quad_in(m, sq[0], 0.16, 0.28, 0.48, 0.515, 0.0130, apron_col);
             }
             Service::Waterworks | Service::SewageWorks | Service::GrainElevator => {
                 quad_in(m, sq[0], -0.26, 0.14, 0.26, 0.515, 0.0125, PAVE_GRAVEL);
@@ -1459,179 +1463,286 @@ fn turned_to_track(g: &Game, s: &era_world::services::Site) -> bool {
     g.net.nearest_on(c, era_world::rail::DEPOT_TRACK + 0.5, |x| x.way == era_world::net::Way::Rail).is_some_and(|(_, _, q, _)| dot(sub(q, c), s.face) > 0.0)
 }
 
-/// The services: the main building on its first unit square, facing its
-/// road, and (two wide) its grounds beside it.
-pub fn services(g: &Game) -> Vec<Instance> {
+/// Whether the town's industry is active enough to keep freight yards busy.
+pub(crate) fn rail_yard_active(g: &Game) -> bool {
+    let ind_jobs: u32 = g.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == era_world::plots::Zone::Ind).map(|b| b.occ as u32).sum();
+    ind_jobs >= 30 || g.services.iter().any(|x| x.kind == era_world::services::Service::SteelWorks && x.staff > 0)
+}
+
+/// Real rolling-stock `Model::Boxcar` instances standing on a freight yard's sidings,
+/// reflecting the era (steam freight -> diesel -> intermodal containers/auto racks) and
+/// the town's current weekly industrial activity (busy boom vs sparse Depression/post-industrial).
+fn rail_yard_cars(g: &Game, s: &era_world::services::Site, mi: &Instance, yard_era: u8) -> Vec<Instance> {
+    let mut out = Vec::new();
+    let ind_jobs: u32 = g.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == era_world::plots::Zone::Ind).map(|b| b.occ as u32).sum();
+    let steel = g.services.iter().any(|x| x.kind == era_world::services::Service::SteelWorks && x.staff > 0);
+    let activity = ind_jobs + if steel { 80 } else { 0 };
+    // Siding slots in true-scale yard local coordinates (middle siding z = +0.02, south z = -0.22)
+    let slots: [(f32, f32); 6] = [
+        (-0.40, 0.02),
+        (0.14, 0.02),
+        (0.68, 0.02),
+        (-0.10, -0.22),
+        (0.44, -0.22),
+        (-0.96, 0.26), // occasional parked cut on west lead when very busy
+    ];
+    let want: usize = if yard_era == 3 {
+        // Quiet post-industrial yard: at most 1 weathered car left on sidings.
+        if activity > 10 { 1 } else { 0 }
+    } else if activity >= 180 {
+        5
+    } else if activity >= 90 {
+        4
+    } else if activity >= 35 {
+        3
+    } else {
+        2
+    };
+    let palette: &[u8] = match yard_era {
+        0 => &[0, 1, 2, 3, 4, 11],       // Steam: boxcar, reefer, coal hopper, tank, lumber flat, caboose
+        1 => &[0, 2, 3, 5, 6, 11],       // Diesel: boxcar, hopper, tank, steel coil gondola, grain hopper, caboose
+        2 => &[7, 8, 6, 3, 5, 0],        // Intermodal: double-stack wells, auto rack, grain hopper, tank, coil, boxcar
+        _ => &[0, 2, 6],                 // Quiet: stray older freight cars
+    };
+    let seed = (g.week / 2) as usize ^ ((s.centre()[0] * 17.0) as usize).wrapping_mul(31);
+    let (sn, cs) = mi.yaw.sin_cos();
+    let car_yaw = mi.yaw + std::f32::consts::FRAC_PI_2;
+    for k in 0..want.min(slots.len()) {
+        let (lx, lz) = slots[(k + seed % 2) % slots.len()];
+        // Skip the lead track slot if we aren't at peak load so the switcher has full run
+        if lz > 0.20 && want < 5 {
+            continue;
+        }
+        let kind = palette[(seed + k * 3) % palette.len()];
+        let wx = mi.pos[0] + cs * lx + sn * lz;
+        let wz = mi.pos[2] - sn * lx + cs * lz;
+        let wy = mi.pos[1] + 0.036;
+        out.push(Instance::new(Model::Boxcar(kind), [wx, wy, wz], car_yaw));
+    }
+    out
+}
+
+/// Waiting commuters/travellers on a station's platform, facing the tracks.
+fn depot_riders(g: &Game, s: &era_world::services::Site, main: &Instance) -> Vec<Instance> {
+    let mut out = Vec::new();
+    let pop = g.population();
+    let base = match s.tech {
+        0 => 2,
+        1..=3 => 3,
+        _ => 4,
+    };
+    let count = if pop >= 1200 {
+        (base + 2).min(6)
+    } else if pop >= 300 {
+        (base + 1).min(5)
+    } else {
+        base
+    };
+    let era = crate::models::car_era(g.year());
+    let (sn, cs) = main.yaw.sin_cos();
+    let seed = (g.week as usize).wrapping_mul(13) ^ (s.centre()[0] as usize * 7);
+    for k in 0..count {
+        let lx = -0.34 + 0.68 * ((k as f32 + 0.5) / count as f32);
+        let lz = -0.34 - 0.04 * ((k % 2) as f32);
+        let wx = main.pos[0] + cs * lx + sn * lz;
+        let wz = main.pos[2] - sn * lx + cs * lz;
+        let look = era * 4 + ((seed + k * 3) % 4) as u8;
+        let ped = Instance::new(Model::Pedestrian(look * crate::models::PED_FRAMES), [wx, main.pos[1] + 0.048, wz], main.yaw + std::f32::consts::PI);
+        out.push(ped);
+    }
+    out
+}
+
+/// All drawn instances for a single service/landmark site (used both by
+/// `services()` for built sites and by `offer_ghost()` so offer previews match
+/// the built landmark's exact model, seating, grounds and orientation).
+pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instance> {
     use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING, GROUNDS_QUAY};
     use era_world::services::Service;
     let mut out = Vec::new();
-    for s in &g.services {
-        let sq = s.squares();
-        let m = match s.kind {
-            Service::Police => Model::Police,
-            Service::Fire => Model::FireStation,
-            Service::School => Model::School,
-            Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
-            Service::Hospital => Model::Hospital,
-            Service::Depot => Model::Depot(match s.tech {
-                0 => 0,
-                1..=3 => 1,
-                _ => 2,
-            }),
-            Service::Waterworks => Model::Waterworks(s.tech.min(2)),
-            Service::SewageWorks => Model::SewageWorks,
-            Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
-            Service::Mall => Model::Mall(g.mall_dead() as u8),
-            Service::TownCentre => Model::TownCentre,
-            Service::SteelWorks => Model::SteelWorks,
-            Service::RailYard => Model::RailYard,
-            Service::Asylum => Model::Asylum,
-            Service::Fairground => Model::Fairground,
-            Service::College => Model::College(s.tech.clamp(1, 6)),
-            Service::Port => Model::Port,
-            Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
-            Service::Airport => Model::Field(era_world::air::airport_look(s.tech)),
-            Service::Airfield => Model::Field(4),
-            Service::GrandStation => Model::GrandStation,
-            Service::Courthouse => Model::Courthouse,
-            Service::WaterTower => Model::WaterTower,
-            Service::OperaHouse => Model::OperaHouse,
-            Service::Museum => Model::Museum((g.draw_of(s.kind) >= 1.1) as u8),
-            Service::MoviePalace => Model::MoviePalace((g.draw_of(s.kind) < 0.5) as u8),
-            Service::CountyFair => Model::CountyFair,
-            Service::Sanatorium => Model::Sanatorium(0),
-            Service::DriveIn => Model::DriveInTheater((g.draw_of(s.kind) < 0.5) as u8),
-            Service::Stadium => Model::Stadium,
-            Service::Lighthouse => Model::Lighthouse,
-            Service::HistoricDistrict => Model::HistoricMarker,
+    let sq = s.squares();
+    let yard_era = crate::models::rail_yard_era(g.year(), rail_yard_active(g));
+    let m = match s.kind {
+        Service::Police => Model::Police,
+        Service::Fire => Model::FireStation,
+        Service::School => Model::School,
+        Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
+        Service::Hospital => Model::Hospital,
+        Service::Depot => Model::Depot(match s.tech {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        }),
+        Service::Waterworks => Model::Waterworks(s.tech.min(2)),
+        Service::SewageWorks => Model::SewageWorks,
+        Service::GrainElevator => Model::GrainElevator((g.year() >= 1915) as u8),
+        Service::Mall => Model::Mall(g.mall_dead() as u8),
+        Service::TownCentre => Model::TownCentre,
+        Service::SteelWorks => Model::SteelWorks,
+        Service::RailYard => Model::RailYard(yard_era),
+        Service::Asylum => Model::Asylum,
+        Service::Fairground => Model::Fairground,
+        Service::College => Model::College(s.tech.clamp(1, 6)),
+        Service::Port => Model::Port,
+        Service::Power => Model::Plant(s.tech.min(crate::models::PLANT_KINDS - 1)),
+        Service::Airport => Model::Field(era_world::air::airport_look(s.tech)),
+        Service::Airfield => Model::Field(4),
+        Service::GrandStation => Model::GrandStation,
+        Service::Courthouse => Model::Courthouse,
+        Service::WaterTower => Model::WaterTower,
+        Service::OperaHouse => Model::OperaHouse,
+        Service::Museum => Model::Museum((g.draw_of(s.kind) >= 1.1) as u8),
+        Service::MoviePalace => Model::MoviePalace((g.draw_of(s.kind) < 0.5) as u8),
+        Service::CountyFair => Model::CountyFair,
+        Service::Sanatorium => Model::Sanatorium(0),
+        Service::DriveIn => Model::DriveInTheater((g.draw_of(s.kind) < 0.5) as u8),
+        Service::Stadium => Model::Stadium,
+        Service::Lighthouse => Model::Lighthouse,
+        Service::HistoricDistrict => Model::HistoricMarker,
+    };
+    let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
+    if matches!(s.kind, Service::Airport | Service::Airfield) {
+        out.extend(airport(g, s));
+        return out;
+    }
+    let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
+    // A mall or town centre spreads over its whole site, its car park
+    // (or square) on the ground under it.
+    if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() || s.sanatorium {
+        let c = s.centre();
+        let (w, d) = (s.kind.width(), s.kind.depth());
+        let grounds = match m {
+            Model::Mall(0) => Some(crate::models::GROUNDS_MALL_LOT),
+            Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
+            Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
+            Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
+            Model::Fairground => Some(crate::models::GROUNDS_FAIR),
+            Model::Asylum => Some(GROUNDS_GREEN),
+            Model::College(_) => Some(crate::models::GROUNDS_CAMPUS),
+            Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
+            Model::GrandStation | Model::OperaHouse | Model::MoviePalace(_) => Some(crate::models::GROUNDS_PLAZA),
+            Model::Courthouse | Model::Museum(_) => Some(GROUNDS_GREEN),
+            Model::Sanatorium(_) => Some(GROUNDS_GREEN),
+            _ => None,
         };
-        let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
-        if matches!(s.kind, Service::Airport | Service::Airfield) {
-            out.extend(airport(g, s));
-            continue;
-        }
-        let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
-        // A mall or town centre spreads over its whole site, its car park
-        // (or square) on the ground under it.
-        if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() || s.sanatorium {
-            let c = s.centre();
-            let (w, d) = (s.kind.width(), s.kind.depth());
-            let grounds = match m {
-                Model::Mall(0) => Some(crate::models::GROUNDS_MALL_LOT),
-                Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
-                Model::TownCentre => Some(crate::models::GROUNDS_PLAZA),
-                Model::SteelWorks => Some(crate::models::GROUNDS_YARD),
-                Model::Fairground => Some(crate::models::GROUNDS_FAIR),
-                Model::Asylum => Some(GROUNDS_GREEN),
-                Model::College(_) => Some(crate::models::GROUNDS_CAMPUS),
-                Model::Plant(_) => Some(crate::models::GROUNDS_WORKS),
-                Model::GrandStation | Model::OperaHouse | Model::MoviePalace(_) => Some(crate::models::GROUNDS_PLAZA),
-                Model::Courthouse | Model::Museum(_) => Some(GROUNDS_GREEN),
-                Model::Sanatorium(_) => Some(GROUNDS_GREEN),
-                _ => None,
-            };
-            if let Some(gk) = grounds {
-                let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
-                gi.scale = [w, 1.0, d];
-                lay_grounds(&mut gi, g, &s.corners);
-                out.push(gi);
-            }
-            // The rail yard's tracks lie along the railway behind it.
-            let mut mi = Instance::new(m, at(c), if m == Model::RailYard || turned_to_track(g, s) { s.yaw() + std::f32::consts::PI } else { s.yaw() });
-            mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
-            // A lighthouse stands on its quay, level with the street (its
-            // back is out over the bank, as a port's is).
-            let [f0, f1, b1, b0] = s.corners;
-            let foot = if s.kind == Service::Lighthouse { vec![f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)] } else { s.corners.to_vec() };
-            stand_service(&mut mi, g, s, &foot);
-            if m == Model::Fairground && g.offers.fair_until.is_none() {
-                mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
-            }
-            // A landmark out of favour looks it; one in its heyday shines.
-            if s.kind.is_landmark() {
-                mi.ground[3] += WEAR_STEP * landmark_look(g.draw_of(s.kind)) as f32;
-            }
-            out.push(mi);
-            continue;
-        }
-        // A port: two warehouses on the street, the quay flat behind them
-        // (the ground is cut to it) out to a stone wall at the water, a
-        // jetty out from the wall behind each, and (once ships call) a
-        // steamer lying across the jetties' heads.
-        if s.kind == Service::Port {
-            let away = mul(s.face, -1.0);
-            let along = norm(sub(s.corners[1], s.corners[0]));
-            let depth = s.kind.depth();
-            let reach = depth + era_world::services::PORT_WATER;
-            let water_y = crate::terrain::WATER_Y;
-            let mut heads: Vec<(P, f32)> = Vec::new();
-            // Where the water starts behind each square: one straight quay
-            // wall along the farther (built out over the shallows where
-            // the shore curves in).
-            let fronts: Vec<P> = sq.iter().map(|&q| add(q, mul(s.face, depth / 2.0))).collect();
-            let wet_at = |front: P| (0..=(reach * 40.0) as usize).map(|i| i as f32 * 0.025).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d))));
-            let wall = fronts.iter().filter_map(|&f| wet_at(f)).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d)))).map(|d| (d - 0.02).max(1.0));
-            for (k, &front) in fronts.iter().enumerate() {
-                // The warehouse and its own strip of quay: the street half
-                // of its square.
-                let [a, b, c, d] = square_of(s, k, sq.len());
-                let mut wh = Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI);
-                stand(&mut wh, g, &[a, b, lerp(b, c, 0.5), lerp(a, d, 0.5)]);
-                let quay_y = wh.pos[1];
-                out.push(wh);
-                let Some(wall) = wall else { continue };
-                // The quay out to the wall.
-                if wall > 1.05 {
-                    let mid = add(front, mul(away, 0.5 * (1.0 + wall)));
-                    let mut qi = Instance::new(Model::Grounds(GROUNDS_QUAY), [mid[0], quay_y, mid[1]], s.yaw() + std::f32::consts::PI);
-                    qi.scale = [1.0, 1.0, wall - 1.0];
-                    out.push(qi);
-                }
-                let edge = add(front, mul(away, wall));
-                out.push(Instance::new(Model::Jetty, [edge[0], quay_y - 0.03, edge[1]], s.yaw() + std::f32::consts::PI));
-                heads.push((add(edge, mul(away, 1.0)), wall));
-            }
-            // The steamer, as long as the two warehouses, alongside the
-            // jetties' heads (or along one jetty, where the water beyond
-            // them is too narrow for it).
-            if s.staff >= era_world::services::PORT_MIN_STAFF && !heads.is_empty() {
-                const SHIP: f32 = 1.5;
-                let beam = 0.16 * SHIP;
-                let far = heads.iter().map(|h| h.1).fold(0.0, f32::max) + 1.0;
-                let mid = lerp(s.corners[0], s.corners[1], 0.5);
-                let across = add(mid, mul(away, far + beam + 0.04));
-                let afloat = |c: P, d: P| [-0.9f32, 0.0, 0.9].iter().all(|&t| [-1.0f32, 1.0].iter().all(|&o| era_world::water::wet(&g.map.ground, add(add(c, mul(d, t)), mul(left(d), o * beam)))));
-                let (c, d) = if afloat(across, along) {
-                    (across, along)
-                } else {
-                    let (h0, _) = heads[0];
-                    (add(add(h0, mul(away, 0.05)), mul(along, -(0.12 + beam + 0.04))), away)
-                };
-                let mut ship = Instance::new(Model::Ship, [c[0], water_y + 0.06, c[1]], d[0].atan2(d[1]));
-                ship.scale = [SHIP; 3];
-                out.push(ship);
-            }
-            continue;
-        }
-        // The main building on its square (a park lies draped on the ground
-        // whole), and its grounds beside it.
-        let mut main = Instance::new(m, at(sq[0]), s.yaw());
-        if s.kind == Service::Park {
-            drape(&mut main, g);
-        } else {
-            stand(&mut main, g, &square_of(s, 0, sq.len()));
-        }
-        out.push(main);
-        if let Some(&q) = sq.get(1) {
-            let k = match s.kind {
-                Service::School => GROUNDS_FIELD,
-                Service::Hospital if g.year() >= 1950 => GROUNDS_PARKING,
-                _ => GROUNDS_GREEN,
-            };
-            let mut gi = Instance::new(Model::Grounds(k), at(q), s.yaw());
-            lay_grounds(&mut gi, g, &square_of(s, 1, sq.len()));
+        if let Some(gk) = grounds {
+            let mut gi = Instance::new(Model::Grounds(gk), at(c), s.yaw());
+            gi.scale = [w, 1.0, d];
+            lay_grounds(&mut gi, g, &s.corners);
             out.push(gi);
         }
+        // The rail yard's tracks lie along the railway behind it.
+        let mut mi = Instance::new(m, at(c), if matches!(m, Model::RailYard(_)) || turned_to_track(g, s) { s.yaw() + std::f32::consts::PI } else { s.yaw() });
+        mi.scale = [w, 1.0 + 0.35 * (w.min(d) - 1.0), d];
+        // A lighthouse stands on its quay, level with the street (its
+        // back is out over the bank, as a port's is).
+        let [f0, f1, b1, b0] = s.corners;
+        let foot = if s.kind == Service::Lighthouse { vec![f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)] } else { s.corners.to_vec() };
+        stand_service(&mut mi, g, s, &foot);
+        if m == Model::Fairground && g.offers.fair_until.is_none() {
+            mi.tint = [0.55, 0.5, 0.45, 1.0]; // closed and decaying
+        }
+        // A landmark out of favour looks it; one in its heyday shines.
+        if s.kind.is_landmark() {
+            mi.ground[3] += WEAR_STEP * landmark_look(g.draw_of(s.kind)) as f32;
+        }
+        if matches!(m, Model::RailYard(_)) {
+            out.extend(rail_yard_cars(g, s, &mi, yard_era));
+        }
+        out.push(mi);
+        return out;
+    }
+    // A port: two warehouses on the street, the quay flat behind them
+    // (the ground is cut to it) out to a stone wall at the water, a
+    // jetty out from the wall behind each, and (once ships call) a
+    // steamer lying across the jetties' heads.
+    if s.kind == Service::Port {
+        let away = mul(s.face, -1.0);
+        let along = norm(sub(s.corners[1], s.corners[0]));
+        let depth = s.kind.depth();
+        let reach = depth + era_world::services::PORT_WATER;
+        let water_y = crate::terrain::WATER_Y;
+        let mut heads: Vec<(P, f32)> = Vec::new();
+        // Where the water starts behind each square: one straight quay
+        // wall along the farther (built out over the shallows where
+        // the shore curves in).
+        let fronts: Vec<P> = sq.iter().map(|&q| add(q, mul(s.face, depth / 2.0))).collect();
+        let wet_at = |front: P| (0..=(reach * 40.0) as usize).map(|i| i as f32 * 0.025).find(|&d| era_world::water::wet(&g.map.ground, add(front, mul(away, d))));
+        let wall = fronts.iter().filter_map(|&f| wet_at(f)).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d)))).map(|d| (d - 0.02).max(1.0));
+        for (k, &front) in fronts.iter().enumerate() {
+            // The warehouse and its own strip of quay: the street half
+            // of its square.
+            let [a, b, c, d] = square_of(s, k, sq.len());
+            let mut wh = Instance::new(m, at(add(front, mul(away, 0.5))), s.yaw() + std::f32::consts::PI);
+            stand(&mut wh, g, &[a, b, lerp(b, c, 0.5), lerp(a, d, 0.5)]);
+            let quay_y = wh.pos[1];
+            out.push(wh);
+            let Some(wall) = wall else { continue };
+            // The quay out to the wall.
+            if wall > 1.05 {
+                let mid = add(front, mul(away, 0.5 * (1.0 + wall)));
+                let mut qi = Instance::new(Model::Grounds(GROUNDS_QUAY), [mid[0], quay_y, mid[1]], s.yaw() + std::f32::consts::PI);
+                qi.scale = [1.0, 1.0, wall - 1.0];
+                out.push(qi);
+            }
+            let edge = add(front, mul(away, wall));
+            out.push(Instance::new(Model::Jetty, [edge[0], quay_y - 0.03, edge[1]], s.yaw() + std::f32::consts::PI));
+            heads.push((add(edge, mul(away, 1.0)), wall));
+        }
+        // The steamer, as long as the two warehouses, alongside the
+        // jetties' heads (or along one jetty, where the water beyond
+        // them is too narrow for it).
+        if s.staff >= era_world::services::PORT_MIN_STAFF && !heads.is_empty() {
+            const SHIP: f32 = 1.5;
+            let beam = 0.16 * SHIP;
+            let far = heads.iter().map(|h| h.1).fold(0.0, f32::max) + 1.0;
+            let mid = lerp(s.corners[0], s.corners[1], 0.5);
+            let across = add(mid, mul(away, far + beam + 0.04));
+            let afloat = |c: P, d: P| [-0.9f32, 0.0, 0.9].iter().all(|&t| [-1.0f32, 1.0].iter().all(|&o| era_world::water::wet(&g.map.ground, add(add(c, mul(d, t)), mul(left(d), o * beam)))));
+            let (c, d) = if afloat(across, along) {
+                (across, along)
+            } else {
+                let (h0, _) = heads[0];
+                (add(add(h0, mul(away, 0.05)), mul(along, -(0.12 + beam + 0.04))), away)
+            };
+            let mut ship = Instance::new(Model::Ship, [c[0], water_y + 0.06, c[1]], d[0].atan2(d[1]));
+            ship.scale = [SHIP; 3];
+            out.push(ship);
+        }
+        return out;
+    }
+    // The main building on its square (a park lies draped on the ground
+    // whole), and its grounds beside it.
+    let main_yaw = if turned_to_track(g, s) { s.yaw() + std::f32::consts::PI } else { s.yaw() };
+    let mut main = Instance::new(m, at(sq[0]), main_yaw);
+    if s.kind == Service::Park {
+        drape(&mut main, g);
+    } else {
+        stand(&mut main, g, &square_of(s, 0, sq.len()));
+    }
+    if s.kind == Service::Depot {
+        out.extend(depot_riders(g, s, &main));
+    }
+    out.push(main);
+    if let Some(&q) = sq.get(1) {
+        let k = match s.kind {
+            Service::School => GROUNDS_FIELD,
+            Service::Hospital if g.year() >= 1950 => GROUNDS_PARKING,
+            _ => GROUNDS_GREEN,
+        };
+        let mut gi = Instance::new(Model::Grounds(k), at(q), s.yaw());
+        lay_grounds(&mut gi, g, &square_of(s, 1, sq.len()));
+        out.push(gi);
+    }
+    out
+}
+
+/// The services: the main building on its first unit square, facing its
+/// road, and (two wide) its grounds beside it.
+pub fn services(g: &Game) -> Vec<Instance> {
+    let mut out = Vec::new();
+    for s in &g.services {
+        out.extend(service_instances(g, s));
     }
     out
 }
@@ -1917,6 +2028,46 @@ pub fn plant_motion(g: &Game, time: f32) -> Vec<Instance> {
                 let (gr, a) = if steam { (0.94, 0.75) } else if kind == 0 { (0.22 + 0.25 * ph, 0.8) } else { (0.55 + 0.2 * ph, 0.55) };
                 i.tint = [gr, gr, gr, a * (1.0 - ph)];
                 out.push(i);
+            }
+        }
+    }
+    // Active freight yards: a shunting switcher locomotive slowly rolling back
+    // and forth along the yard's lead siding, puffing exhaust.
+    let yard_era = crate::models::rail_yard_era(g.year(), rail_yard_active(g));
+    if yard_era < 3 {
+        let loco = Model::Locomotive(crate::models::loco_era(g.year()));
+        for (k, s) in g.services.iter().enumerate().filter(|(_, s)| s.kind == Service::RailYard) {
+            let c = s.centre();
+            let yaw = s.yaw() + std::f32::consts::PI;
+            let mut ref_mi = Instance::new(Model::RailYard(yard_era), [c[0], ground_y(&g.map, c[0], c[1]), c[1]], yaw);
+            ref_mi.scale = [s.kind.width(), 1.0, s.kind.depth()];
+            stand_service(&mut ref_mi, g, s, &s.corners);
+            // Smooth sinusoidal shunt with brief dwell at each end along lead track z = +0.26
+            let ph = time * 0.22 + k as f32 * 1.7;
+            let raw = ph.sin();
+            let lx = (raw * 1.15).clamp(-0.92, 0.92);
+            let lz = 0.26f32;
+            let (sn, cs) = yaw.sin_cos();
+            let wx = ref_mi.pos[0] + cs * lx + sn * lz;
+            let wz = ref_mi.pos[2] - sn * lx + cs * lz;
+            let wy = ref_mi.pos[1] + 0.036;
+            let dir = if ph.cos() >= 0.0 { 1.0 } else { -1.0 };
+            let loco_yaw = yaw + dir * std::f32::consts::FRAC_PI_2;
+            let mut sw = Instance::new(loco, [wx, wy, wz], loco_yaw);
+            sw.scale = [0.88; 3];
+            out.push(sw);
+            // Gentle steam/diesel exhaust puffs rising from the switcher stack
+            if let Some(ex) = crate::models::exhaust(loco) {
+                let p = add3([wx, wy, wz], rot_y([ex[0] * 0.88, ex[1] * 0.88, ex[2] * 0.88], loco_yaw));
+                let steam = matches!(loco, Model::Locomotive(0 | 1));
+                for q in 0..3 {
+                    let sp = (time * 0.45 + q as f32 / 3.0 + k as f32 * 0.29).fract();
+                    let mut puff = Instance::new(Model::Smoke, [p[0] + sp * 0.35, p[1] + 0.02 + sp * 0.35, p[2] + sp * 0.1], 0.0);
+                    puff.scale = [0.45 + sp * if steam { 1.1 } else { 0.65 }; 3];
+                    let gr = if steam { 0.86 } else { 0.38 };
+                    puff.tint = [gr, gr, gr, (if steam { 0.55 } else { 0.32 }) * (1.0 - sp)];
+                    out.push(puff);
+                }
             }
         }
     }
@@ -2254,6 +2405,206 @@ pub fn street_props(g: &Game) -> Vec<Instance> {
     out
 }
 
+/// Preview data for an open special offer (`era_world::events::Offer`):
+/// - `instances`: the proposed landmark/service's exact model instances (drawn
+///   translucent as a ghost in Godot), matching what `accept_offer` builds.
+/// - `overlay`: terrain-draped footprint outline, highway corridor ribbon,
+///   cleared/affected plots (red) and site-less offer highlights.
+/// - `focus`: optional `(world_xz, camera_dist)` to glide the camera to frame the offer.
+pub struct OfferPreview {
+    pub instances: Vec<Instance>,
+    pub overlay: Mesh,
+    pub focus: Option<([f32; 2], f32)>,
+}
+
+/// Fill and outline a polygon on the ground slightly above the terrain surface.
+fn overlay_poly(m: &mut Mesh, g: &Game, poly: &[P], fill: Rgba, border: Rgba, bw: f32) {
+    if poly.len() < 3 {
+        return;
+    }
+    let c = centroid(poly);
+    let y = |q: P| ground_y(&g.map, q[0], q[1]) + 0.065;
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        m.tri_out([c[0], y(c), c[1]], [a[0], y(a), a[1]], [b[0], y(b), b[1]], fill, [c[0], y(c) - 1.0, c[1]]);
+        let n = left(norm(sub(b, a)));
+        let q = |p: P, o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+        let (r0, r1, r2, r3) = (q(a, -bw), q(a, bw), q(b, bw), q(b, -bw));
+        m.quad_out([r0[0], y(a) + 0.008, r0[1]], [r1[0], y(a) + 0.008, r1[1]], [r2[0], y(b) + 0.008, r2[1]], [r3[0], y(b) + 0.008, r3[1]], border, [a[0], y(a) - 1.0, a[1]]);
+    }
+}
+
+/// Draw a terrain-following road ribbon along a bezier curve.
+fn overlay_ribbon(m: &mut Mesh, g: &Game, bz: &Bez, half: f32, elev: (f32, f32), fill: Rgba, centre: Rgba) {
+    let sm = era_world::geom::samples(bz);
+    let y = |p: P, t: f32| {
+        let e = elev.0 + (elev.1 - elev.0) * t;
+        ground_y(&g.map, p[0], p[1]) + 0.065 + e
+    };
+    for w in sm.windows(2) {
+        let (a, c) = (w[0].1, w[1].1);
+        let n = left(norm(sub(c, a)));
+        let q = |p: P, o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+        let (ya, yc) = (y(a, w[0].0), y(c, w[1].0));
+        let (p0, p1, p2, p3) = (q(a, -half), q(a, half), q(c, half), q(c, -half));
+        m.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], fill, [a[0], ya - 1.0, a[1]]);
+        let (r0, r1, r2, r3) = (q(a, -0.05), q(a, 0.05), q(c, 0.05), q(c, -0.05));
+        m.quad_out([r0[0], ya + 0.008, r0[1]], [r1[0], ya + 0.008, r1[1]], [r2[0], yc + 0.008, r2[1]], [r3[0], yc + 0.008, r3[1]], centre, [a[0], ya - 1.0, a[1]]);
+    }
+}
+
+/// Distance from point `p` to line segment `a..b`.
+fn dist_seg(p: P, a: P, b: P) -> f32 {
+    let ab = sub(b, a);
+    let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+    dist(p, add(a, mul(ab, t)))
+}
+
+/// Build the ghost instances, ground footprint/clearance overlay, and camera
+/// focus target for an open special offer (`era_world::events::Offer`).
+pub fn offer_preview(g: &Game, offer: &era_world::events::Offer) -> OfferPreview {
+    use era_world::events::OfferKind;
+    let mut instances = Vec::new();
+    let mut overlay = Mesh::new();
+    let mut focus: Option<([f32; 2], f32)> = None;
+
+    if let Some(mut site) = offer.site.clone() {
+        // Apply the exact site fields `Game::accept_offer` sets so the ghost
+        // renders the exact model (e.g. coal plant for PowerFranchise).
+        if offer.kind == OfferKind::PowerFranchise {
+            site.private = true;
+            site.tech = era_world::power::COAL;
+        }
+        instances = service_instances(g, &site);
+        // World's fair is bright and active when first opened (before fair_until is set).
+        if offer.kind == OfferKind::WorldsFair {
+            for inst in &mut instances {
+                if inst.model == Model::Fairground {
+                    inst.tint = [1.0, 1.0, 1.0, 1.0];
+                }
+            }
+        }
+        // Yellow footprint outline & light fill for the proposed site.
+        overlay_poly(&mut overlay, g, &site.corners, [1.0, 0.82, 0.18, 0.16], [1.0, 0.85, 0.16, 0.96], 0.065);
+        // Highlight any plots that accepting the offer would clear/take over in red.
+        for pl in &g.plots {
+            if era_world::plots::shared(&pl.poly, &site.corners) > 0.05 {
+                overlay_poly(&mut overlay, g, &pl.poly, [0.95, 0.20, 0.14, 0.28], [0.98, 0.22, 0.15, 0.95], 0.045);
+            }
+        }
+        let span = site.kind.width().max(site.kind.depth());
+        focus = Some((site.centre(), (span * 3.6).clamp(8.5, 16.0)));
+        return OfferPreview { instances, overlay, focus };
+    }
+
+    if let Some(line) = offer.line {
+        // Highway offer: yellow boulevard corridor ribbon + red highlights on demolished plots.
+        let bz = straight(line[0], line[1]);
+        let half = era_world::net::Way::Boulevard.half();
+        let elev = {
+            let mut probe = g.clone();
+            probe.land.owned.clear();
+            probe.money = 1e12;
+            probe.plan_way(&bz, era_world::net::Way::Boulevard, false).0.elev
+        };
+        overlay_ribbon(&mut overlay, g, &bz, half, elev, [1.0, 0.78, 0.16, 0.36], [1.0, 0.88, 0.22, 0.95]);
+        let mut hit_xs: Vec<f32> = Vec::new();
+        for pl in &g.plots {
+            if pl.building.is_some() && dist_seg(pl.centre, line[0], line[1]) < half + 0.55 {
+                overlay_poly(&mut overlay, g, &pl.poly, [0.95, 0.20, 0.14, 0.48], [0.98, 0.22, 0.15, 0.95], 0.045);
+                hit_xs.push(pl.centre[0]);
+            }
+        }
+        let cx = if !hit_xs.is_empty() {
+            hit_xs.iter().sum::<f32>() / hit_xs.len() as f32
+        } else {
+            g.town_centre().map(|c| c[0]).unwrap_or(0.5 * (line[0][0] + line[1][0]))
+        };
+        focus = Some(([cx, 0.5 * (line[0][1] + line[1][1])], 22.0));
+        return OfferPreview { instances, overlay, focus };
+    }
+
+    // Site-less offers: highlight affected buildings, historic plots, or transit routes.
+    match offer.kind {
+        OfferKind::UrbanRenewal => {
+            let mut candidates: Vec<(f32, usize)> = g
+                .plots
+                .iter()
+                .enumerate()
+                .filter(|&(k, p)| !g.kept_as_built(k) && p.building.is_some_and(|b| !b.loft && b.age_weeks >= era_world::calendar::weeks_in(300) && (b.abandoned || b.condition < 0.45)))
+                .map(|(k, p)| {
+                    let b = p.building.unwrap();
+                    (if b.abandoned { -1.0 } else { b.condition }, k)
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut sum = [0.0f32; 2];
+            let mut n = 0usize;
+            for &(_, k) in candidates.iter().take(6) {
+                let pl = &g.plots[k];
+                overlay_poly(&mut overlay, g, &pl.poly, [0.95, 0.26, 0.16, 0.45], [1.0, 0.36, 0.18, 0.95], 0.05);
+                sum[0] += pl.centre[0];
+                sum[1] += pl.centre[1];
+                n += 1;
+            }
+            if n > 0 {
+                focus = Some(([sum[0] / n as f32, sum[1] / n as f32], 16.0));
+            }
+        }
+        OfferKind::HistoricGrant => {
+            let mut sum = [0.0f32; 2];
+            let mut n = 0usize;
+            for pl in g.plots.iter().filter(|p| p.historic) {
+                overlay_poly(&mut overlay, g, &pl.poly, [0.76, 0.42, 0.88, 0.36], [0.96, 0.82, 0.30, 0.92], 0.045);
+                sum[0] += pl.centre[0];
+                sum[1] += pl.centre[1];
+                n += 1;
+            }
+            if n > 0 {
+                focus = Some(([sum[0] / n as f32, sum[1] / n as f32], 16.0));
+            }
+        }
+        OfferKind::TransitRevival => {
+            let mut sum = [0.0f32; 2];
+            let mut n = 0usize;
+            for (s, sg) in g.net.segs.iter().enumerate() {
+                if sg.tram || sg.bus {
+                    let bz = g.net.bez(s);
+                    overlay_ribbon(&mut overlay, g, &bz, sg.way.half() * 0.75, (0.0, 0.0), [0.22, 0.82, 0.95, 0.36], [0.98, 0.88, 0.26, 0.92]);
+                    let mid = eval(&bz, 0.5);
+                    sum[0] += mid[0];
+                    sum[1] += mid[1];
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                focus = Some(([sum[0] / n as f32, sum[1] / n as f32], 18.0));
+            }
+        }
+        OfferKind::StreetcarFranchise => {
+            let mut sum = [0.0f32; 2];
+            let mut n = 0usize;
+            for (s, sg) in g.net.segs.iter().enumerate() {
+                if sg.way.is_road() && !matches!(sg.way, era_world::net::Way::Lane | era_world::net::Way::Expressway) && !sg.tram {
+                    let bz = g.net.bez(s);
+                    overlay_ribbon(&mut overlay, g, &bz, 0.14, (0.0, 0.0), [1.0, 0.78, 0.20, 0.30], [1.0, 0.88, 0.25, 0.88]);
+                    let mid = eval(&bz, 0.5);
+                    sum[0] += mid[0];
+                    sum[1] += mid[1];
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                focus = Some(([sum[0] / n as f32, sum[1] / n as f32], 18.0));
+            }
+        }
+        OfferKind::PublicWorks | OfferKind::OfficePark | OfferKind::AirportGrant => {}
+        _ => {}
+    }
+
+    OfferPreview { instances, overlay, focus }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2476,5 +2827,81 @@ mod add_on_tests {
         let lum = |c: &Rgba| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
         let paint = mat::alpha(mat::PAINT);
         assert!(m.colors.iter().all(|c| c[3] == paint || lum(c) <= 0.6), "non-paint colors must stay darker than snow threshold");
+    }
+
+    #[test]
+    fn offer_ghost_placement_matches_built_service() {
+        use era_world::events::{Offer, OfferKind};
+        use era_world::services::Service;
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.own_all();
+        g.year_set(1905);
+        // Place a street near the rail line so landmark_sites finds a valid RailYard & SteelWorks site.
+        let rail_y = g.map.rail[0][1];
+        let a = [era_world::OX + 20.0, rail_y - 2.0];
+        let b = [era_world::OX + 36.0, rail_y - 2.0];
+        let _ = g.build_way(&straight(a, b), era_world::net::Way::Street, false);
+        let site = g
+            .landmark_sites(Service::RailYard)
+            .into_iter()
+            .next()
+            .or_else(|| g.landmark_sites(Service::Asylum).into_iter().next())
+            .expect("expected a valid landmark site");
+        let kind = if site.kind == Service::RailYard { OfferKind::RailYard } else { OfferKind::Asylum };
+        let offer = Offer { kind, site: Some(site.clone()), line: None, week: g.week };
+        let preview = offer_preview(&g, &offer);
+        assert!(!preview.instances.is_empty(), "offer ghost must contain landmark instances");
+        assert!(!preview.overlay.positions.is_empty(), "offer ghost must include footprint outline");
+        assert!(preview.focus.is_some(), "site offer must provide a camera focus target");
+
+        let ghost_main = preview
+            .instances
+            .iter()
+            .find(|i| matches!(i.model, Model::RailYard(_) | Model::Asylum))
+            .expect("main landmark ghost instance");
+
+        // Now accept the offer and verify the built service matches the ghost's placement identically!
+        g.offers.open = Some(offer);
+        g.accept_offer();
+        let built_site = g.services.last().expect("service placed after accept_offer");
+        assert_eq!(built_site.corners, site.corners);
+        assert!((built_site.yaw() - site.yaw()).abs() < 1e-5);
+        let built = service_instances(&g, built_site);
+        let built_main = built
+            .iter()
+            .find(|i| i.model == ghost_main.model)
+            .expect("built landmark instance");
+        assert_eq!(ghost_main.model, built_main.model);
+        assert!((ghost_main.yaw - built_main.yaw).abs() < 1e-5, "ghost yaw {} != built yaw {}", ghost_main.yaw, built_main.yaw);
+        for axis in 0..3 {
+            assert!((ghost_main.pos[axis] - built_main.pos[axis]).abs() < 1e-4, "ghost pos {:?} != built pos {:?}", ghost_main.pos, built_main.pos);
+            assert!((ghost_main.scale[axis] - built_main.scale[axis]).abs() < 1e-4, "ghost scale {:?} != built scale {:?}", ghost_main.scale, built_main.scale);
+        }
+    }
+
+    #[test]
+    fn rail_yard_spawns_real_rolling_stock_switcher_and_depot_riders() {
+        use era_world::services::Service;
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.own_all();
+        g.year_set(1920);
+        let rail_y = g.map.rail[0][1];
+        let a = [era_world::OX + 18.0, rail_y - 2.2];
+        let b = [era_world::OX + 38.0, rail_y - 2.2];
+        let _ = g.build_way(&straight(a, b), era_world::net::Way::Street, false);
+        g.build_service(Service::Depot, [era_world::OX + 22.0, rail_y - 0.8]).unwrap();
+        let yard = g.landmark_sites(Service::RailYard).into_iter().next().expect("rail yard site");
+        g.services.push(yard);
+
+        let insts = services(&g);
+        let boxcars = insts.iter().filter(|i| matches!(i.model, Model::Boxcar(_))).count();
+        let riders = insts.iter().filter(|i| matches!(i.model, Model::Pedestrian(_))).count();
+        assert!(boxcars >= 2, "rail yard should draw real Boxcar rolling stock, got {boxcars}");
+        assert!(riders >= 2, "depot platform should show waiting riders, got {riders}");
+
+        let motion = plant_motion(&g, 2.5);
+        assert!(motion.iter().any(|i| matches!(i.model, Model::Locomotive(_))), "active rail yard should animate a switcher locomotive");
     }
 }

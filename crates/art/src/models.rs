@@ -147,7 +147,10 @@ pub enum Model {
     Plane(u8, u8, bool),
     Hospital,
     SteelWorks,
-    RailYard,
+    /// Freight rail yard by era/state: 0 steam (switch tower, coal stage, water tank, engine house),
+    /// 1 diesel (fuelling rack & sand tower), 2 intermodal (straddle gantry crane & containers),
+    /// 3 quiet/post-industrial (rusted rails, weeds).
+    RailYard(u8),
     /// An engine shed over the end of a line (0 brick, steam age; 1
     /// concrete), and one of its doors (`shed_door`).
     EngineShed(u8),
@@ -267,7 +270,7 @@ impl Model {
                 | Model::Garage
                 | Model::Hospital
                 | Model::SteelWorks
-                | Model::RailYard
+                | Model::RailYard(_)
                 | Model::Fairground
                 | Model::Asylum
                 | Model::Waterworks(_)
@@ -330,7 +333,10 @@ impl Model {
             Model::Jetty,
             Model::Hospital,
             Model::SteelWorks,
-            Model::RailYard,
+            Model::RailYard(0),
+            Model::RailYard(1),
+            Model::RailYard(2),
+            Model::RailYard(3),
             Model::EngineShed(0),
             Model::EngineShed(1),
             Model::ShedDoor(0),
@@ -565,7 +571,7 @@ impl Model {
             Model::HistoricMarker => amenity::historic_marker(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),
-            Model::RailYard => rail_yard(&mut m),
+            Model::RailYard(era) => rail_yard(&mut m, era),
             Model::EngineShed(e) => engine_shed(&mut m, e),
             Model::ShedDoor(e) => shed_door(&mut m, e),
             Model::Fairground => amenity::worlds_fair(&mut m),
@@ -2670,64 +2676,281 @@ fn shed_door(m: &mut Mesh, era: u8) {
     }
 }
 
-fn rail_yard(m: &mut Mesh) {
-    let ballast = rgb(0.46, 0.42, 0.38);
-    m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.015, 0.5), ballast);
-    // Sidings: parallel tracks along X
-    for k in 0..5 {
-        let z = -0.4 + 0.2 * k as f32;
-        for t in 0..10 {
-            let x = -0.47 + 0.1 * t as f32;
-            m.block(
-                v(x, 0.015, z - 0.045),
-                v(x + 0.03, 0.025, z + 0.045),
-                TIE_WOOD,
-            );
-        }
-        for dz in [-0.03, 0.03] {
-            m.block(
-                v(-0.5, 0.025, z + dz - 0.006),
-                v(0.5, 0.035, z + dz + 0.006),
-                rgb(0.55, 0.55, 0.58),
-            );
+/// Freight yard era/state: 0 steam (1885–1949), 1 diesel (1950–69),
+/// 2 intermodal (1970+ active), 3 quiet/post-industrial (2000+ low industry).
+pub fn rail_yard_era(year: i32, active: bool) -> u8 {
+    if year >= 2000 && !active {
+        3
+    } else if year >= 1970 {
+        2
+    } else if year >= 1950 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Draw a straight or diagonal track segment (ties + rails matching main-line
+/// `ways.rs` gauge ±0.075) from `a` to `b` in true-scale yard coordinates.
+fn yard_track(m: &mut Mesh, a: [f32; 2], b: [f32; 2], rail_col: Rgba, ties: bool) {
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let len = dx.hypot(dz);
+    if len < 1e-4 {
+        return;
+    }
+    let dir = [dx / len, dz / len];
+    let right = [-dir[1], dir[0]];
+    if ties {
+        let steps = (len / 0.11).floor().max(1.0) as usize;
+        for k in 0..=steps {
+            let t = k as f32 / steps.max(1) as f32;
+            let cx = a[0] + dx * t;
+            let cz = a[1] + dz * t;
+            let p0 = [(cx - right[0] * 0.13).clamp(-1.48, 1.48), (cz - right[1] * 0.13).clamp(-0.48, 0.48)];
+            let p1 = [(cx + right[0] * 0.13).clamp(-1.48, 1.48), (cz + right[1] * 0.13).clamp(-0.48, 0.48)];
+            let d0 = [dir[0] * 0.018, dir[1] * 0.018];
+            let q0 = v((p0[0] - d0[0]).clamp(-1.49, 1.49), 0.022, (p0[1] - d0[1]).clamp(-0.49, 0.49));
+            let q1 = v((p1[0] - d0[0]).clamp(-1.49, 1.49), 0.022, (p1[1] - d0[1]).clamp(-0.49, 0.49));
+            let q2 = v((p1[0] + d0[0]).clamp(-1.49, 1.49), 0.022, (p1[1] + d0[1]).clamp(-0.49, 0.49));
+            let q3 = v((p0[0] + d0[0]).clamp(-1.49, 1.49), 0.022, (p0[1] + d0[1]).clamp(-0.49, 0.49));
+            m.quad_out(q0, q1, q2, q3, TIE_WOOD, v(cx, 0.0, cz));
         }
     }
-    // Waiting freight cars, a switch tower and a coal stage
-    for (x, z, c) in [
-        (-0.3, -0.4, 0usize),
-        (0.05, -0.4, 1),
-        (-0.1, 0.0, 2),
-        (0.25, 0.2, 3),
-    ] {
-        m.cuboid(
-            v(x - 0.14, 0.05, z - 0.05),
-            v(x + 0.14, 0.15, z + 0.05),
-            BOXCAR_PAINT[c],
-            darken(BOXCAR_PAINT[c], 0.7),
-        );
+    for o in [-0.075f32, 0.075] {
+        let r0 = v((a[0] + right[0] * o).clamp(-1.49, 1.49), 0.032, (a[1] + right[1] * o).clamp(-0.49, 0.49));
+        let r1 = v((b[0] + right[0] * o).clamp(-1.49, 1.49), 0.032, (b[1] + right[1] * o).clamp(-0.49, 0.49));
+        m.beam(r0, r1, 0.010, rail_col);
     }
-    m.cuboid(
-        v(0.34, 0.0, 0.34),
-        v(0.46, 0.22, 0.46),
-        rgb(0.72, 0.55, 0.38),
-        RAIL_GREEN,
-    );
-    m.hip(0.33, 0.33, 0.47, 0.47, 0.22, 0.06, SLATE);
-    m.cuboid(
-        v(-0.48, 0.0, 0.3),
-        v(-0.24, 0.18, 0.46),
-        DARK_WOOD,
-        rgb(0.12, 0.12, 0.12),
-    );
+}
+
+/// Wheel-stop bumper block at the end of a siding.
+fn track_bumper(m: &mut Mesh, x: f32, z: f32) {
+    let steel = with(rgb(0.45, 0.44, 0.42), mat::METAL);
+    let red = with(rgb(0.76, 0.18, 0.14), mat::PAINT);
+    for dz in [-0.075f32, 0.075] {
+        m.beam(v(x - 0.04, 0.024, z + dz), v(x, 0.085, z + dz), 0.008, steel);
+        m.beam(v(x + 0.03, 0.024, z + dz), v(x, 0.085, z + dz), 0.008, steel);
+    }
+    m.block(v(x - 0.016, 0.056, z - 0.10), v(x + 0.016, 0.095, z + 0.10), red);
+}
+
+/// True-scale freight yard (3.0 by 1.0 units, fitted via `civic::fit` so nothing stretches):
+/// connected turnout ladder off the main-line side (+Z) into three full-gauge parallel
+/// sidings with bumpers, plus era-specific yard buildings (steam, diesel, intermodal, quiet).
+/// Rolling stock and the shunting switcher are placed as live `Model::Boxcar`/`Locomotive`
+/// instances in `freetown.rs`.
+fn rail_yard(m: &mut Mesh, era: u8) {
+    let from = m.positions.len();
+    let (w, d) = (3.0f32, 1.0f32);
+    let ballast = if era == 3 {
+        with(rgb(0.44, 0.43, 0.37), mat::BALLAST)
+    } else {
+        with(rgb(0.46, 0.42, 0.38), mat::BALLAST)
+    };
+    let steel = if era == 3 {
+        with(rgb(0.46, 0.28, 0.18), mat::METAL) // rusted rails in quiet post-industrial yard
+    } else {
+        with(rgb(0.60, 0.62, 0.66), mat::METAL)
+    };
+    // Ground-hugging ballast bed across the whole 3×1 yard footprint.
+    m.pad(-1.5, -0.5, 1.5, 0.5, 0.016, ballast);
+
+    // Three full-gauge parallel sidings (z = +0.26 lead/shunt, +0.02 middle, -0.22 yard)
+    // joined to the main-line side (+Z = +0.50) by angled turnout ladders at both ends.
+    let z_lead = 0.26f32;
+    let z_mid = 0.02f32;
+    let z_south = -0.22f32;
+    // Main-line turnout connections entering toward +Z edge (strictly inside 3×1 bounds)
+    yard_track(m, [-1.36, 0.40], [-0.96, z_lead], steel, true);
+    yard_track(m, [1.36, 0.40], [0.96, z_lead], steel, true);
+    // Lead/shunt track running the length of the yard
+    yard_track(m, [-1.30, z_lead], [1.30, z_lead], steel, true);
+    // Ladder turnouts fanning down from the lead track into middle and south sidings
+    yard_track(m, [-0.96, z_lead], [-0.66, z_mid], steel, true);
+    yard_track(m, [-0.66, z_mid], [-0.36, z_south], steel, true);
+    yard_track(m, [0.96, z_lead], [0.70, z_mid], steel, true);
+    // Parallel storage sidings
+    yard_track(m, [-0.66, z_mid], [0.92, z_mid], steel, true);
+    yard_track(m, [-0.36, z_south], [0.82, z_south], steel, true);
+    // Wheel-stop bumpers at dead ends
+    track_bumper(m, -1.32, z_lead);
+    track_bumper(m, 1.32, z_lead);
+    track_bumper(m, 0.94, z_mid);
+    track_bumper(m, 0.84, z_south);
+
+    match era {
+        0 => {
+            // Steam era (1885–1949): brick switch tower, timber coal stage, elevated wooden
+            // water tank with spout, and small brick engine house / yard office.
+            let brick = with(rgb(0.62, 0.34, 0.24), mat::BRICK);
+            let wood = with(rgb(0.48, 0.35, 0.22), mat::PLANKS);
+            let coal = rgb(0.11, 0.11, 0.12);
+
+            // Two-storey interlocking switch tower overlooking the east turnout ladder
+            m.cuboid(v(1.06, 0.016, -0.45), v(1.38, 0.34, -0.18), brick, brick);
+            m.cuboid(v(1.04, 0.19, -0.46), v(1.40, 0.34, -0.17), wood, wood);
+            m.windows(v(1.04, 0.19, -0.46), v(1.40, 0.34, -0.17), 1, 3, 2, WINDOW);
+            m.hip(1.01, -0.49, 1.43, -0.14, 0.34, 0.11, SLATE);
+
+            // Timber coal stage & coal heap on the west side
+            m.cuboid(v(-1.42, 0.016, -0.45), v(-0.98, 0.24, -0.18), DARK_WOOD, DARK_WOOD);
+            m.gable(-1.44, -0.47, -0.96, -0.16, 0.24, 0.09, false, SLATE, DARK_WOOD);
+            m.block(v(-1.12, 0.14, -0.18), v(-1.02, 0.19, -0.08), IRON); // angled chute
+            m.lump(v(-0.84, 0.08, -0.34), [0.13, 0.065, 0.10], 19, coal);
+
+            // Elevated wooden water tank on timber trestle legs with spout
+            let (wx, wz) = (-0.64f32, -0.36f32);
+            for dx in [-0.06f32, 0.06] {
+                for dz in [-0.06f32, 0.06] {
+                    m.block(v(wx + dx - 0.014, 0.016, wz + dz - 0.014), v(wx + dx + 0.014, 0.22, wz + dz + 0.014), DARK_WOOD);
+                }
+            }
+            m.cylinder(wx, wz, 0.22, 0.40, 0.11, 14, wood, wood);
+            for hy in [0.26f32, 0.31, 0.36] {
+                m.cylinder(wx, wz, hy, hy + 0.008, 0.114, 14, IRON, IRON);
+            }
+            m.cone(wx, wz, 0.40, 0.48, 0.125, 14, SLATE);
+            m.beam(v(wx, 0.28, wz + 0.10), v(wx, 0.20, wz + 0.22), 0.012, IRON); // water spout
+
+            // Yard office / light shed on the south-east street frontage
+            m.cuboid(v(0.18, 0.016, -0.46), v(0.76, 0.18, -0.34), brick, brick);
+            m.windows(v(0.18, 0.016, -0.46), v(0.76, 0.18, -0.34), 1, 4, 1, WINDOW);
+            m.gable(0.16, -0.48, 0.78, -0.32, 0.18, 0.07, false, SLATE, brick);
+            m.block(v(0.24, 0.22, -0.42), v(0.29, 0.30, -0.37), brick); // chimney
+        }
+        1 => {
+            // Diesel era (1950–1969): modernised concrete dispatch tower, silver diesel fuel
+            // storage tank, covered fuelling rack canopy, and tall steel sanding tower.
+            let conc = with(rgb(0.74, 0.73, 0.69), mat::CONCRETE);
+            let tank_metal = with(rgb(0.78, 0.80, 0.82), mat::METAL);
+            let steel_blue = with(rgb(0.24, 0.36, 0.48), mat::METAL);
+            let yellow = with(rgb(0.90, 0.72, 0.16), mat::PAINT);
+
+            // Concrete yard dispatch office & tower (east)
+            m.cuboid(v(1.04, 0.016, -0.46), v(1.42, 0.20, -0.18), conc, TAR);
+            m.windows(v(1.04, 0.02, -0.46), v(1.42, 0.20, -0.18), 1, 3, 2, WINDOW);
+            m.cuboid(v(1.14, 0.20, -0.40), v(1.36, 0.38, -0.22), steel_blue, TAR);
+            m.windows(v(1.14, 0.24, -0.40), v(1.36, 0.36, -0.22), 1, 2, 2, WINDOW);
+            m.block(v(1.11, 0.38, -0.43), v(1.39, 0.40, -0.19), steel_blue);
+
+            // Horizontal silver diesel fuel tank on concrete cradles (west)
+            m.cylinder_x(-1.40, -0.96, 0.14, -0.36, 0.095, 14, tank_metal, tank_metal);
+            for cx in [-1.32f32, -1.04] {
+                m.block(v(cx - 0.022, 0.016, -0.43), v(cx + 0.022, 0.08, -0.29), conc);
+            }
+            // Covered diesel fuelling rack beside the track
+            m.block(v(-0.88, 0.016, -0.44), v(-0.46, 0.032, -0.32), conc);
+            for px in [-0.84f32, -0.50] {
+                m.block(v(px - 0.012, 0.032, -0.39), v(px + 0.012, 0.24, -0.37), yellow);
+            }
+            m.block(v(-0.90, 0.24, -0.46), v(-0.44, 0.26, -0.30), steel_blue);
+
+            // Tall steel sanding tower with elevated sand drum & delivery pipes
+            let (sx, sz) = (-0.24f32, -0.38f32);
+            for dx in [-0.045f32, 0.045] {
+                m.block(v(sx + dx - 0.010, 0.016, sz - 0.04), v(sx + dx + 0.010, 0.34, sz + 0.04), IRON);
+            }
+            m.cylinder(sx, sz, 0.30, 0.46, 0.075, 12, tank_metal, tank_metal);
+            m.cone(sx, sz, 0.46, 0.52, 0.082, 12, tank_metal);
+            m.beam(v(sx, 0.32, sz + 0.07), v(sx, 0.18, sz + 0.20), 0.009, yellow);
+        }
+        2 => {
+            // Intermodal era (1970+ active): concrete container apron, towering straddle
+            // gantry crane spanning tracks, stacked shipping containers & floodlight masts.
+            let conc = with(rgb(0.72, 0.72, 0.70), mat::CONCRETE);
+            let crane_y = with(rgb(0.92, 0.72, 0.14), mat::METAL);
+            let crane_b = with(rgb(0.16, 0.34, 0.56), mat::METAL);
+            let containers = [
+                with(rgb(0.72, 0.18, 0.14), mat::METAL),
+                with(rgb(0.18, 0.36, 0.62), mat::METAL),
+                with(rgb(0.84, 0.44, 0.14), mat::METAL),
+                with(rgb(0.18, 0.48, 0.30), mat::METAL),
+            ];
+            // Concrete staging apron along the street side
+            m.pad(-1.46, -0.48, 1.46, -0.30, 0.022, conc);
+
+            // Straddle intermodal gantry crane spanning the south & middle sidings
+            let gx = -0.18f32;
+            for sx in [-0.14f32, 0.14] {
+                for sz in [-0.42f32, 0.14] {
+                    m.block(v(gx + sx - 0.022, 0.022, sz - 0.022), v(gx + sx + 0.022, 0.48, sz + 0.022), crane_y);
+                }
+                // Horizontal cross-girder bridge across the tracks
+                m.block(v(gx + sx - 0.024, 0.45, -0.45), v(gx + sx + 0.024, 0.51, 0.17), crane_y);
+            }
+            // Longitudinal top tie-beams & operator cab trolley
+            m.block(v(gx - 0.16, 0.48, -0.45), v(gx + 0.16, 0.52, -0.40), crane_b);
+            m.block(v(gx - 0.16, 0.48, 0.12), v(gx + 0.16, 0.52, 0.17), crane_b);
+            m.cuboid(v(gx - 0.09, 0.36, -0.22), v(gx + 0.09, 0.46, -0.08), crane_b, crane_b);
+            m.block(v(gx - 0.08, 0.38, -0.078), v(gx + 0.08, 0.44, -0.072), CAR_GLASS);
+            // Spreader cables & suspended orange container mid-lift
+            for sx in [-0.12f32, 0.12] {
+                for sz in [-0.04f32, 0.04] {
+                    m.beam(v(gx + sx * 0.7, 0.45, -0.15 + sz), v(gx + sx, 0.28, -0.15 + sz), 0.005, IRON);
+                }
+            }
+            m.cuboid(v(gx - 0.14, 0.18, -0.20), v(gx + 0.14, 0.28, -0.10), containers[2], containers[2]);
+
+            // Stacked containers on the west staging apron
+            for &(cx, cz, y0, ci) in &[
+                (-1.22f32, -0.40f32, 0.022f32, 0usize),
+                (-1.22, -0.40, 0.118, 1),
+                (-0.84, -0.40, 0.022, 3),
+                (-0.84, -0.40, 0.118, 0),
+                (0.46, -0.40, 0.022, 1),
+                (0.84, -0.40, 0.022, 2),
+            ] {
+                m.cuboid(v(cx - 0.16, y0, cz - 0.052), v(cx + 0.16, y0 + 0.094, cz + 0.052), containers[ci], containers[ci]);
+            }
+
+            // Modern dispatch office (east) & twin floodlight masts
+            m.cuboid(v(1.06, 0.022, -0.46), v(1.42, 0.22, -0.32), conc, TAR);
+            m.windows(v(1.06, 0.04, -0.46), v(1.42, 0.20, -0.32), 1, 3, 1, WINDOW);
+            m.block(v(1.05, 0.22, -0.47), v(1.43, 0.245, -0.31), crane_b);
+            for fx in [-1.42f32, 1.42] {
+                m.cylinder(fx, -0.44, 0.022, 0.56, 0.012, 6, IRON, IRON);
+                m.block(v(fx - 0.05, 0.54, -0.45), v(fx + 0.05, 0.58, -0.42), LAMP_GLOW);
+            }
+        }
+        _ => {
+            // Quiet / Post-industrial era (2000+ low industry): weathered boarded yard office
+            // and overgrown grass/weed tufts poking through the ballast and unused sidings.
+            let old_brick = with(rgb(0.46, 0.36, 0.32), mat::BRICK);
+            let board = with(rgb(0.42, 0.35, 0.26), mat::PLANKS);
+            let weed = with(rgb(0.32, 0.48, 0.22), mat::FOLIAGE);
+            m.cuboid(v(1.06, 0.016, -0.46), v(1.40, 0.20, -0.22), old_brick, TAR);
+            m.hip(1.04, -0.48, 1.42, -0.20, 0.20, 0.08, SLATE);
+            // Boarded-up windows on the quiet office
+            for bx in [1.14f32, 1.28] {
+                m.block(v(bx - 0.035, 0.06, -0.464), v(bx + 0.035, 0.14, -0.456), board);
+                m.block(v(bx - 0.035, 0.06, -0.224), v(bx + 0.035, 0.14, -0.216), board);
+            }
+            // Overgrown weed clumps along the quiet sidings & ballast edges
+            for (k, &(wx, wz)) in [
+                (-1.26f32, -0.36f32),
+                (-0.92, -0.26),
+                (-0.56, -0.38),
+                (-0.18, -0.18),
+                (0.14, -0.36),
+                (0.48, -0.20),
+                (0.76, -0.38),
+                (-0.42, 0.04),
+                (0.32, 0.02),
+                (-0.88, 0.24),
+            ]
+            .iter()
+            .enumerate()
+            {
+                m.lump(v(wx, 0.048, wz), [0.085, 0.036, 0.065], 31 + k as u32 * 7, weed);
+            }
+        }
+    }
+
+    civic::fit(m, from, w, d);
 }
 
 const TIE_WOOD: Rgba = with([0.30, 0.22, 0.16, 1.0], mat::PLANKS);
-const BOXCAR_PAINT: [Rgba; 4] = [
-    with([0.50, 0.20, 0.14, 1.0], mat::PLANKS),
-    with([0.38, 0.30, 0.22, 1.0], mat::PLANKS),
-    with([0.24, 0.28, 0.34, 1.0], mat::PLANKS),
-    with([0.55, 0.42, 0.22, 1.0], mat::PLANKS),
-];
 
 fn asylum(m: &mut Mesh) {
     let stone = with(rgb(0.58, 0.55, 0.50), mat::STONE);
@@ -2781,14 +3004,33 @@ fn depot(m: &mut Mesh, tier: u8) {
     }
     m.append(&d, std::f32::consts::PI, [0.0, 0.0, 0.0]);
     if tier >= 2 {
-        // Wide glazed modern street entrance with canopy
+        // Wide glazed modern street entrance with canopy & accessible concrete ramp
         let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
+        let conc = with(rgb(0.68, 0.67, 0.64), mat::CONCRETE);
         door(m, 0.0, 0.30, 0.14, 0.16, steel);
         m.block(v(-0.18, 0.18, 0.30), v(0.18, 0.20, 0.40), steel);
-        m.block(v(-0.16, 0.0, 0.30), v(0.16, 0.025, 0.38), with(rgb(0.68, 0.67, 0.64), mat::CONCRETE));
+        m.block(v(-0.16, 0.0, 0.30), v(0.16, 0.025, 0.38), conc);
+        // Side accessible concrete ramp with steel handrail
+        let inside_r = v(0.26, 0.0, 0.34);
+        m.quad_out(v(0.16, 0.025, 0.30), v(0.36, 0.002, 0.30), v(0.36, 0.002, 0.38), v(0.16, 0.025, 0.38), conc, inside_r);
+        m.tri_out(v(0.16, 0.0, 0.38), v(0.36, 0.0, 0.38), v(0.16, 0.025, 0.38), conc, v(0.26, 0.01, 0.30));
+        m.tri_out(v(0.16, 0.0, 0.30), v(0.16, 0.025, 0.30), v(0.36, 0.0, 0.30), conc, v(0.26, 0.01, 0.38));
+        m.beam(v(0.16, 0.075, 0.38), v(0.36, 0.050, 0.38), 0.006, steel);
     } else {
         door(m, 0.0, 0.3, 0.08, 0.15, DARK_WOOD);
         m.block(v(-0.1, 0.0, 0.3), v(0.1, 0.025, 0.37), STONE); // steps
+    }
+}
+
+/// Trackside semaphore train-order signal mast at `(x, z)` facing +z.
+fn depot_semaphore(m: &mut Mesh, x: f32, z: f32, dual: bool) {
+    let red = with(rgb(0.80, 0.16, 0.12), mat::PAINT);
+    let yellow = with(rgb(0.92, 0.76, 0.18), mat::PAINT);
+    m.cylinder(x, z, 0.04, 0.40, 0.010, 6, IRON, IRON);
+    m.block(v(x - 0.008, 0.34, z - 0.006), v(x + 0.075, 0.365, z + 0.006), red);
+    m.block(v(x - 0.012, 0.345, z + 0.006), v(x + 0.012, 0.368, z + 0.018), LAMP_GLOW);
+    if dual {
+        m.block(v(x - 0.075, 0.29, z - 0.006), v(x + 0.008, 0.315, z + 0.006), yellow);
     }
 }
 
@@ -2796,15 +3038,28 @@ fn depot(m: &mut Mesh, tier: u8) {
 fn depot_facing_platform(m: &mut Mesh) {
     let wall = with(rgb(0.72, 0.55, 0.38), mat::BRICK);
     let roof = rgb(0.25, 0.38, 0.30);
+    let crate_c = with(rgb(0.64, 0.50, 0.30), mat::PLANKS);
     m.cuboid(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), wall, wall);
     m.windows(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), 1, 5, 2, WINDOW);
-    door(m, 0.0, 0.02, 0.08, 0.15, DARK_WOOD);
+    door(m, -0.06, 0.02, 0.08, 0.15, DARK_WOOD);
+    // Freight room bay door & crates on the right end of the wayside station
+    m.block(v(0.14, 0.04, 0.018), v(0.26, 0.16, 0.032), DARK_WOOD);
+    m.cuboid(v(0.18, 0.04, 0.07), v(0.24, 0.095, 0.13), crate_c, crate_c);
+    m.cuboid(v(0.25, 0.04, 0.08), v(0.30, 0.085, 0.13), darken(crate_c, 0.85), crate_c);
+    // Operator's projecting bay window overlooking the track
+    m.cuboid(v(-0.22, 0.05, 0.02), v(-0.12, 0.16, 0.06), wall, roof);
+    m.block(v(-0.20, 0.08, 0.058), v(-0.14, 0.14, 0.064), WINDOW);
     m.hip(-0.42, -0.38, 0.42, 0.2, 0.22, 0.12, roof); // deep eaves over the platform
     m.block(v(-0.46, 0.0, 0.02), v(0.46, 0.04, 0.48), STONE); // platform
     for x in [-0.38, -0.12, 0.12, 0.38] {
         m.block(v(x - 0.01, 0.04, 0.36), v(x + 0.01, 0.2, 0.38), DARK_WOOD);
     }
     m.block(v(-0.44, 0.2, 0.18), v(0.44, 0.215, 0.42), roof); // platform canopy
+    // Wooden baggage cart with luggage trunks on the platform
+    m.block(v(-0.34, 0.055, 0.14), v(-0.22, 0.070, 0.22), DARK_WOOD);
+    m.cuboid(v(-0.32, 0.070, 0.15), v(-0.26, 0.115, 0.21), with(rgb(0.46, 0.24, 0.14), mat::PLANKS), DARK_WOOD);
+    // Train-order semaphore mast at platform corner
+    depot_semaphore(m, -0.42, 0.42, false);
     // Clock tower
     m.cuboid(v(-0.05, 0.3, -0.12), v(0.05, 0.45, -0.02), wall, wall);
     m.block(v(-0.03, 0.38, -0.018), v(0.03, 0.43, -0.012), TRIM);
@@ -2812,7 +3067,8 @@ fn depot_facing_platform(m: &mut Mesh) {
 }
 
 /// Tier 1 expanded junction depot: two-storey brick headhouse + attached timber
-/// freight goods shed, raised loading dock with crates, and full-width canopy.
+/// freight goods shed, raised loading dock with crates, trackside water tank,
+/// dual semaphore signal, and full-width canopy.
 fn depot_expanded(m: &mut Mesh) {
     let brick = with(rgb(0.66, 0.36, 0.24), mat::BRICK);
     let shed_wood = with(rgb(0.48, 0.36, 0.24), mat::PLANKS);
@@ -2835,6 +3091,17 @@ fn depot_expanded(m: &mut Mesh) {
     m.cuboid(v(0.18, 0.045, 0.14), v(0.25, 0.105, 0.21), crate_c, crate_c);
     m.cuboid(v(0.26, 0.045, 0.15), v(0.32, 0.095, 0.20), darken(crate_c, 0.85), crate_c);
     m.cuboid(v(0.21, 0.105, 0.15), v(0.27, 0.155, 0.20), crate_c, crate_c);
+    // Compact trackside wooden water tank beside the freight end
+    let (wx, wz) = (0.41f32, 0.28f32);
+    for dx in [-0.035f32, 0.035] {
+        for dz in [-0.035f32, 0.035] {
+            m.block(v(wx + dx - 0.008, 0.045, wz + dz - 0.008), v(wx + dx + 0.008, 0.19, wz + dz + 0.008), DARK_WOOD);
+        }
+    }
+    m.cylinder(wx, wz, 0.19, 0.31, 0.065, 12, shed_wood, shed_wood);
+    m.cone(wx, wz, 0.31, 0.36, 0.074, 12, roof);
+    // Dual semaphore signal mast at the opposite platform end
+    depot_semaphore(m, -0.41, 0.43, true);
     // Extended full-width stone platform & iron-post canopy
     m.block(v(-0.49, 0.0, 0.04), v(0.49, 0.045, 0.49), STONE);
     for x in [-0.44f32, -0.22, 0.0, 0.22, 0.44] {
@@ -2844,7 +3111,8 @@ fn depot_expanded(m: &mut Mesh) {
 }
 
 /// Tier 2 modern regional commuter & freight hub: limestone & steel glazed
-/// concourse, twin cantilevered glass-and-steel awnings, lit fascia sign & freight bay.
+/// concourse, twin cantilevered glass-and-steel awnings, lit fascia sign,
+/// platform waiting shelter/bench & freight bay.
 fn depot_modern(m: &mut Mesh) {
     let conc = with(rgb(0.76, 0.75, 0.72), mat::CONCRETE);
     let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
@@ -2869,6 +3137,9 @@ fn depot_modern(m: &mut Mesh) {
     // Full-width concrete platform & cantilevered steel-and-glass canopy
     m.block(v(-0.495, 0.0, 0.08), v(0.495, 0.05, 0.495), conc);
     m.block(v(-0.495, 0.05, 0.455), v(0.495, 0.054, 0.490), with(rgb(0.92, 0.76, 0.18), mat::ROADMARK)); // yellow safety strip
+    // Commuter bench & glazed windbreak screen on the platform
+    m.block(v(-0.36, 0.05, 0.22), v(-0.12, 0.085, 0.26), DARK_WOOD);
+    m.block(v(-0.36, 0.085, 0.21), v(-0.12, 0.18, 0.22), CAR_GLASS);
     for x in [-0.42f32, -0.14, 0.14, 0.42] {
         m.block(v(x - 0.012, 0.05, 0.32), v(x + 0.012, 0.26, 0.345), steel);
     }

@@ -746,9 +746,11 @@ impl EraCity {
             self.load_game();
             return true;
         }
-        if (key == Key::ENTER || key == Key::KP_ENTER || key == Key::BACKSPACE) && self.free.as_ref().is_some_and(|g| g.offers.open.is_some()) {
+        if (key == Key::ENTER || key == Key::KP_ENTER || key == Key::BACKSPACE || key == Key::G) && self.free.as_ref().is_some_and(|g| g.offers.open.is_some()) {
             if key == Key::BACKSPACE {
                 self.decline_offer();
+            } else if key == Key::G {
+                self.show_offer_site();
             } else {
                 self.accept_offer();
             }

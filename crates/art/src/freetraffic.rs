@@ -629,11 +629,15 @@ struct Vehicle {
     in_shed: Option<InShed>,
     /// A train: its four cars (`Model::Boxcar(id)`), ordered from the engine back.
     consist: [u8; 4],
+    /// A train: seconds left stopped at a depot/station platform, and cooldown
+    /// before stopping again.
+    station_pause: f32,
+    station_cool: f32,
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0] }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0], station_pause: 0.0, station_cool: 0.0 }
     }
 
     /// Cars, lorries, buses and carts: they ease in and out of their speed.
@@ -1705,10 +1709,46 @@ impl FreeTraffic {
             Kind::Bus(_) => tr.way.speed() * 0.68 * 0.7,
             _ => tr.way.speed() * 0.7,
         };
+        // A train calling at a depot or grand station: slow on approach, pause
+        // briefly at the platform to load passengers & freight, then pull out.
+        let mut depot_approach = false;
+        if matches!(self.vehicles[k].kind, Kind::Train(_)) && self.vehicles[k].turning.is_none() {
+            if self.vehicles[k].station_pause > 0.0 {
+                self.vehicles[k].station_pause = (self.vehicles[k].station_pause - dt).max(0.0);
+                self.vehicles[k].moving = false;
+                return;
+            }
+            self.vehicles[k].station_cool = (self.vehicles[k].station_cool - dt).max(0.0);
+            if self.vehicles[k].station_cool <= 0.0 {
+                let (p, _, _, _) = self.place(&self.vehicles[k]);
+                let near_station = g
+                    .services
+                    .iter()
+                    .filter(|s| matches!(s.kind, era_world::services::Service::Depot | era_world::services::Service::GrandStation))
+                    .map(|s| dist(s.centre(), p))
+                    .fold(f32::MAX, f32::min);
+                if near_station < 1.35 {
+                    self.vehicles[k].station_pause = 3.2;
+                    self.vehicles[k].station_cool = 14.0;
+                    self.vehicles[k].moving = false;
+                    return;
+                } else if near_station < 3.0 {
+                    depot_approach = true;
+                }
+            }
+        }
         // A train slows to run into an engine shed, and out of it.
+        let v = &self.vehicles[k];
+        let tr = &self.tracks[v.seg];
         let shed_in = matches!(v.kind, Kind::Train(_)) && self.shed_of.contains_key(&(v.seg, v.fwd)) && tr.len() - v.s < SHED_LEN + 1.0;
         let shed_out = matches!(v.kind, Kind::Train(_)) && self.shed_of.contains_key(&(v.seg, !v.fwd)) && v.s < SHED_LEN + 0.5;
-        let top = if shed_in || shed_out { top * SHUNT } else { top };
+        let top = if shed_in || shed_out {
+            top * SHUNT
+        } else if depot_approach {
+            top * 0.55
+        } else {
+            top
+        };
         // (Never past its room: up to the one ahead and no further.)
         let go = (top * v.speed * dt * if v.eases() { v.vel } else { 1.0 }).min(room.max(0.0)).min(cap);
         // The ways on, if it reaches the end of its stretch this time.
@@ -2612,5 +2652,47 @@ mod tests {
                 swatches.len()
             );
         }
+    }
+
+    #[test]
+    fn trains_stop_briefly_at_depots_and_move_on() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.own_all();
+        g.year_set(1920);
+        let rail_y = g.map.rail[0][1];
+        let depot_pos = [era_world::OX + 26.0, rail_y - 0.8];
+        g.build_service(era_world::services::Service::Depot, depot_pos).unwrap();
+        let mut t = FreeTraffic::new(3);
+        t.update(&g, 0.05);
+        // Place a train just upstream of the depot heading toward it.
+        let (seg, _t_seg, q, _) = g.net.nearest_on(depot_pos, 4.0, |s| s.way == Way::Rail).unwrap();
+        let tr = &t.tracks[seg];
+        let s_depot = (0..=400)
+            .map(|i| i as f32 / 400.0 * tr.len())
+            .min_by(|&a, &b| dist(tr.pose(true, 0, a).0, q).total_cmp(&dist(tr.pose(true, 0, b).0, q)))
+            .unwrap();
+        t.vehicles.retain(|v| !matches!(v.kind, Kind::Train(_)));
+        let start_s = (s_depot - 1.6).max(0.1);
+        let mut v = Vehicle::new(Kind::Train(0), seg, true, 0, start_s, 1.0);
+        v.trail = laid_trail(tr, true, start_s);
+        t.vehicles.push(v);
+
+        let mut stopped = false;
+        let mut resumed_past = false;
+        for _ in 0..260 {
+            t.update(&g, 0.05);
+            if let Some(trv) = t.vehicles.iter().find(|v| matches!(v.kind, Kind::Train(_))) {
+                if trv.station_pause > 0.0 {
+                    stopped = true;
+                }
+                if stopped && trv.station_pause <= 0.0 && trv.s > s_depot + 0.8 {
+                    resumed_past = true;
+                    break;
+                }
+            }
+        }
+        assert!(stopped, "train should stop at the depot platform");
+        assert!(resumed_past, "train should resume moving past the depot after pausing");
     }
 }

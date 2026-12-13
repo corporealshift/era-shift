@@ -651,6 +651,13 @@ pub struct EraCity {
     sections: Vec<(Gd<Button>, Gd<Control>, &'static str)>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
+    offer_show_btn: Option<Gd<Button>>,
+    offer_ghost_root: Option<Gd<Node3D>>,
+    offer_ghost_mat: Option<Gd<StandardMaterial3D>>,
+    offer_ghost_key: Option<(era_world::events::OfferKind, u32)>,
+    offer_overlay: Option<ArtMesh>,
+    offer_focus: Option<([f32; 2], f32)>,
+    offer_saved_view: Option<(Vector3, f32, f32, f32)>,
     /// The reports window (F1) and its parts.
     reports: Option<Gd<PanelContainer>>,
     report_tabs: Option<Gd<godot::classes::TabContainer>>,
@@ -911,6 +918,13 @@ impl INode3D for EraCity {
             sections: Vec::new(),
             offer_panel: None,
             offer_labels: Vec::new(),
+            offer_show_btn: None,
+            offer_ghost_root: None,
+            offer_ghost_mat: None,
+            offer_ghost_key: None,
+            offer_overlay: None,
+            offer_focus: None,
+            offer_saved_view: None,
             reports: None,
             report_tabs: None,
             report_title: None,
@@ -1278,6 +1292,40 @@ impl INode3D for EraCity {
                 }
             }
         }
+        // --offer <KindName>: open a specific special offer (for dev-log screenshots
+        // and visual verification of the translucent ghost & camera framing).
+        if let Some(name) = arg("--offer")
+            && let Some(g) = self.free.as_mut()
+        {
+            if let Some(&kind) = era_world::events::OfferKind::ALL.iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(&name)) {
+                let mut site_line = g.offer_site(kind);
+                if site_line.is_none() {
+                    if let Some(svc) = kind.landmark() {
+                        site_line = g.landmark_sites(svc).into_iter().next().map(|s| (Some(s), None));
+                    } else if kind == era_world::events::OfferKind::PowerFranchise {
+                        let mut rich = g.clone();
+                        rich.money = 1e12;
+                        site_line = rich.landmark_sites(era_world::services::Service::Power).into_iter().next().map(|s| (Some(s), None));
+                    } else if kind == era_world::events::OfferKind::Highway {
+                        let c = g.town_centre().unwrap_or([OX as f32 + 32.0, OY as f32 + 32.0]);
+                        site_line = g.highway_line(c).map(|l| (None, Some(l)));
+                    } else {
+                        site_line = Some((None, None));
+                    }
+                }
+                if let Some((site, line)) = site_line {
+                    let week = g.week;
+                    g.offers.open = Some(era_world::events::Offer { kind, site, line, week });
+                    let preview = era_art::freetown::offer_preview(g, g.offers.open.as_ref().unwrap());
+                    if arg("--view").is_none()
+                        && let Some((xz, dist)) = preview.focus
+                    {
+                        self.target = Vector3::new(xz[0], 0.0, xz[1]);
+                        self.dist = dist;
+                    }
+                }
+            }
+        }
         if let Some(path) = arg("--shot") {
             let frames = arg("--shot-frames").and_then(|s| s.parse().ok());
             self.shot = Some((frames.unwrap_or(30), path));
@@ -1496,11 +1544,107 @@ impl EraCity {
     }
 
     #[func]
+    pub fn show_offer_site(&mut self) {
+        if let Some((xz, dist)) = self.offer_focus {
+            self.target = Vector3::new(xz[0], 0.0, xz[1]);
+            self.dist = dist;
+        }
+    }
+
+    /// Clear offer ghost nodes and preview state; when `restore` is true, smoothly
+    /// return the camera to where the player was looking before the offer opened.
+    fn clear_offer_ghost(&mut self, restore: bool) {
+        if let Some(root) = self.offer_ghost_root.as_mut() {
+            for i in (0..root.get_child_count()).rev() {
+                if let Some(mut ch) = root.get_child(i) {
+                    root.remove_child(&ch);
+                    ch.queue_free();
+                }
+            }
+        }
+        self.offer_ghost_key = None;
+        self.offer_overlay = None;
+        self.offer_focus = None;
+        if restore
+            && let Some((t, y, p, d)) = self.offer_saved_view.take()
+        {
+            self.target = t;
+            self.yaw = y;
+            self.pitch = p;
+            self.dist = d;
+        } else {
+            self.offer_saved_view = None;
+        }
+    }
+
+    /// Sync translucent ghost models and ground highlights with `game.offers.open`.
+    fn sync_offer_ghost(&mut self) {
+        let Some(open_offer) = self.free.as_ref().and_then(|g| g.offers.open.clone()) else {
+            if self.offer_ghost_key.is_some() {
+                self.clear_offer_ghost(true);
+            }
+            return;
+        };
+        let wanted_key = Some((open_offer.kind, open_offer.week));
+        if wanted_key != self.offer_ghost_key {
+            if self.offer_saved_view.is_none() {
+                self.offer_saved_view = Some((self.target, self.yaw, self.pitch, self.dist));
+            }
+            let preview = {
+                let g = self.free.as_ref().unwrap();
+                era_art::freetown::offer_preview(g, &open_offer)
+            };
+            if let Some(root) = self.offer_ghost_root.as_mut() {
+                for i in (0..root.get_child_count()).rev() {
+                    if let Some(mut ch) = root.get_child(i) {
+                        root.remove_child(&ch);
+                        ch.queue_free();
+                    }
+                }
+                if let Some(gmat) = self.offer_ghost_mat.as_ref() {
+                    for inst in &preview.instances {
+                        if let Some(mesh) = self.multis.get(&inst.model).and_then(|mm| mm.get_mesh()) {
+                            let mut mi = MeshInstance3D::new_alloc();
+                            mi.set_mesh(&mesh);
+                            mi.set_material_override(gmat);
+                            mi.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                            let (s, c) = inst.yaw.sin_cos();
+                            let [sx, sy, sz] = inst.scale;
+                            let [px, py, pz] = inst.pos;
+                            let (sp, cp) = inst.pitch.sin_cos();
+                            let bx = Vector3::new(c * sx, 0.0, -s * sx);
+                            let by = Vector3::new(-s * sp * sy, cp * sy, -c * sp * sy);
+                            let bz = Vector3::new(s * cp * sz, sp * sz, c * cp * sz);
+                            mi.set_transform(Transform3D::new(Basis::from_cols(bx, by, bz), Vector3::new(px, py, pz)));
+                            root.add_child(&mi);
+                        }
+                    }
+                }
+            }
+            if self.shot.is_none()
+                && let Some((xz, dist)) = preview.focus
+            {
+                self.target = Vector3::new(xz[0], 0.0, xz[1]);
+                self.dist = dist;
+            }
+            self.offer_overlay = Some(preview.overlay);
+            self.offer_focus = preview.focus;
+            self.offer_ghost_key = wanted_key;
+        }
+        if let Some(gmat) = self.offer_ghost_mat.as_mut() {
+            let pulse = 0.62 + 0.12 * (self.clock * 3.0).sin();
+            gmat.set_albedo(rgba(0.55, 0.88, 1.0, pulse));
+            gmat.set_emission_energy_multiplier(0.42 + 0.24 * (0.5 + 0.5 * (self.clock * 3.0).sin()));
+        }
+    }
+
+    #[func]
     pub fn accept_offer(&mut self) {
         self.synth.play(sound::Sfx::Cash);
         if let Some(g) = self.free.as_mut() {
             g.accept_offer();
         }
+        self.clear_offer_ghost(false);
         // An offer can lay ways; builds before it can't be taken back
         // around them.
         self.undo.clear();
@@ -1511,6 +1655,7 @@ impl EraCity {
         if let Some(g) = self.free.as_mut() {
             g.decline_offer();
         }
+        self.clear_offer_ghost(true);
     }
 
 
@@ -1651,6 +1796,7 @@ impl EraCity {
         self.era_card_t = None;
         self.burning_before = 0;
         self.offer_before = false;
+        self.clear_offer_ghost(false);
         self.alarm_before = 0;
         self.acc = 0.0;
         self.autosave_t = 0.0;
@@ -2207,6 +2353,19 @@ impl EraCity {
         hl.set_material_override(&hl_mat);
         self.base_mut().add_child(&hl);
         self.highlight = Some(hl);
+        let mut ghost_mat = StandardMaterial3D::new_gd();
+        ghost_mat.set_flag(Flags::ALBEDO_FROM_VERTEX_COLOR, true);
+        ghost_mat.set_transparency(Transparency::ALPHA);
+        ghost_mat.set_depth_draw_mode(godot::classes::base_material_3d::DepthDrawMode::ALWAYS);
+        ghost_mat.set_albedo(rgba(0.55, 0.88, 1.0, 0.68));
+        ghost_mat.set_feature(godot::classes::base_material_3d::Feature::EMISSION, true);
+        ghost_mat.set_emission(rgba(0.18, 0.60, 0.88, 1.0));
+        ghost_mat.set_emission_energy_multiplier(0.55);
+        ghost_mat.set_render_priority(14);
+        let ghost_root = Node3D::new_alloc();
+        self.base_mut().add_child(&ghost_root);
+        self.offer_ghost_root = Some(ghost_root);
+        self.offer_ghost_mat = Some(ghost_mat);
         self.material = Some(mat);
     }
 
@@ -2385,12 +2544,15 @@ impl EraCity {
         }
         let mut obuttons = HBoxContainer::new_alloc();
         obuttons.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
-        for (text, method) in [("Accept  (Enter)", "accept_offer"), ("Decline  (Backspace)", "decline_offer")] {
+        for (text, method, w) in [("Show me  (G)", "show_offer_site", 136.0), ("Accept  (Enter)", "accept_offer", 172.0), ("Decline  (Backspace)", "decline_offer", 196.0)] {
             let mut b = Button::new_alloc();
             b.set_text(text);
             b.set_focus_mode(godot::classes::control::FocusMode::NONE);
-            b.set_custom_minimum_size(Vector2::new(200.0, 34.0));
+            b.set_custom_minimum_size(Vector2::new(w, 34.0));
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
+            if method == "show_offer_site" {
+                self.offer_show_btn = Some(b.clone());
+            }
             obuttons.add_child(&b);
         }
         ocol.add_child(&obuttons);
@@ -3279,6 +3441,7 @@ impl EraCity {
             }
             self.free_drawn = Some(key);
         }
+        self.sync_offer_ghost();
         // Wear on the streets: its own layer, redrawn as it changes.
         let game = self.free.as_ref().unwrap();
         let wk = era_art::ways::wear_key(game);
@@ -3397,6 +3560,9 @@ impl EraCity {
         static GALLERY_PAINT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|x| x == "--gallery-paint"));
         for (i, &(m, at, yaw)) in self.gallery.iter().enumerate() {
             let mut inst = era_art::Instance::new(m, [at[0], 0.0, at[1]], yaw);
+            if matches!(m, Model::RailYard(_)) {
+                inst.scale = [3.0, 1.0, 1.0];
+            }
             let foot = [[at[0] - 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] - 0.5], [at[0] + 0.5, at[1] + 0.5], [at[0] - 0.5, at[1] + 0.5]];
             era_art::freetown::stand(&mut inst, game, &foot);
             if !m.is_structure() {
@@ -3465,6 +3631,9 @@ impl EraCity {
         // The way being drawn: its centre line (red where it can't be
         // built) and its points; else a small disc under the cursor.
         let mut hm = ArtMesh::new();
+        if let Some(ov) = self.offer_overlay.as_ref() {
+            hm.append(ov, 0.0, [0.0, 0.0, 0.0]);
+        }
         if let Some(b) = self.free_curve() {
             let (plan, _, _) = game.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
             let col = if plan.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
@@ -4862,6 +5031,9 @@ impl EraCity {
         });
         if let Some(p) = self.offer_panel.as_mut() {
             p.set_visible(offer.is_some());
+            if let Some(btn) = self.offer_show_btn.as_mut() {
+                btn.set_visible(self.offer_focus.is_some());
+            }
             if let Some(texts) = offer {
                 for (l, t) in self.offer_labels.iter_mut().zip(texts) {
                     l.set_text(&t);

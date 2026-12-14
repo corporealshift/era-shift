@@ -1,0 +1,227 @@
+//! The ground drawn in chunks (`era_art::freeworld::CHUNK` units square):
+//! each chunk its own mesh, in full detail near the camera and coarser
+//! farther off (`freeworld::STRIDES`), made again only when its own ground
+//! changes or the camera's distance calls for other detail. Chunks are
+//! made on a thread of their own and swapped in when ready; the one shown
+//! stays until then, so nothing goes missing in between. At the start,
+//! and for screenshots, all are made at once.
+
+use std::collections::HashMap;
+use std::sync::{Arc, mpsc};
+
+use era_art::freeworld::{chunk_key, chunks, terrain_chunk, CHUNK};
+use era_art::mesh::Mesh as ArtMesh;
+use era_world::Map;
+use godot::classes::{Material, MeshInstance3D, Node3D};
+use godot::prelude::*;
+
+type ChunkId = (i32, i32);
+
+/// Beyond these distances from the camera's target (plus half the camera's
+/// own distance), a chunk is drawn at the next coarser detail.
+const LOD_AT: [f32; 3] = [96.0, 192.0, 320.0];
+
+/// How much farther than that a chunk has to be before it goes coarser
+/// again (so one at the boundary isn't made over and over).
+const LOD_SLACK: f32 = 12.0;
+
+struct Req {
+    gen_id: u64,
+    chunk: ChunkId,
+    want: (u64, usize),
+    map: Arc<Map>,
+}
+
+struct Done {
+    gen_id: u64,
+    chunk: ChunkId,
+    want: (u64, usize),
+    mesh: ArtMesh,
+}
+
+struct Shown {
+    node: Gd<MeshInstance3D>,
+    /// The content key and detail drawn, and those being made.
+    drawn: Option<(u64, usize)>,
+    making: Option<(u64, usize)>,
+}
+
+pub struct GroundChunks {
+    root: Option<Gd<Node3D>>,
+    shown: HashMap<ChunkId, Shown>,
+    /// The ground the keys were worked out for, the keys, and a copy of
+    /// the map to make chunks from.
+    ground: Option<u64>,
+    keys: HashMap<ChunkId, u64>,
+    map: Option<Arc<Map>>,
+    gen_id: u64,
+    tx: mpsc::Sender<Req>,
+    rx: mpsc::Receiver<Done>,
+}
+
+/// The detail to draw a chunk `d` away at, given the detail it is drawn at.
+fn lod_for(d: f32, now: Option<usize>) -> usize {
+    let lod = LOD_AT.iter().filter(|&&t| d >= t).count();
+    match now {
+        Some(c) if lod > c && d < LOD_AT[c] + LOD_SLACK => c,
+        _ => lod,
+    }
+}
+
+impl GroundChunks {
+    pub fn new() -> Self {
+        let (tx, req_rx) = mpsc::channel::<Req>();
+        let (done_tx, rx) = mpsc::channel::<Done>();
+        let _ = std::thread::Builder::new().name("ground-chunks".into()).spawn(move || {
+            while let Ok(req) = req_rx.recv() {
+                // Only the latest asked for each chunk.
+                let mut pending = vec![req];
+                while let Ok(next) = req_rx.try_recv() {
+                    match pending.iter_mut().find(|r| r.chunk == next.chunk) {
+                        Some(slot) => *slot = next,
+                        None => pending.push(next),
+                    }
+                }
+                for r in pending {
+                    let mesh = terrain_chunk(&r.map, r.chunk, r.want.1);
+                    if done_tx.send(Done { gen_id: r.gen_id, chunk: r.chunk, want: r.want, mesh }).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        GroundChunks { root: None, shown: HashMap::new(), ground: None, keys: HashMap::new(), map: None, gen_id: 1, tx, rx }
+    }
+
+    /// The node the chunks hang from (added to the scene once).
+    pub fn make_root(&mut self) -> Gd<Node3D> {
+        let mut root = Node3D::new_alloc();
+        root.set_name("GroundChunks");
+        self.root = Some(root.clone());
+        root
+    }
+
+    /// Let go of every chunk (a new game or a loaded one).
+    pub fn clear(&mut self) {
+        self.gen_id = self.gen_id.wrapping_add(1);
+        for (_, mut s) in self.shown.drain() {
+            if let Some(root) = self.root.as_mut() {
+                root.remove_child(&s.node);
+            }
+            s.node.queue_free();
+        }
+        self.ground = None;
+        self.keys.clear();
+        self.map = None;
+    }
+
+    /// Bring the chunks up to date with the ground (`ground_key` changes
+    /// when it does) and the camera: its target and distance. `now` makes
+    /// every chunk that needs it at once (screenshots); so does the first
+    /// call after `clear`.
+    pub fn update(&mut self, map: &Map, ground_key: u64, target: [f32; 2], cam_dist: f32, mat: &Gd<Material>, now: bool) {
+        while let Ok(d) = self.rx.try_recv() {
+            if d.gen_id != self.gen_id {
+                continue;
+            }
+            if let Some(s) = self.shown.get_mut(&d.chunk) {
+                s.node.set_mesh(&crate::to_array_mesh(&d.mesh));
+                s.drawn = Some(d.want);
+                if s.making == Some(d.want) {
+                    s.making = None;
+                }
+            }
+        }
+        if self.ground != Some(ground_key) || self.map.is_none() {
+            let (cx, cz) = chunks(map);
+            self.keys = (0..cz).flat_map(|z| (0..cx).map(move |x| (x, z))).map(|c| (c, chunk_key(map, c))).collect();
+            self.map = Some(Arc::new(map.clone()));
+            self.ground = Some(ground_key);
+        }
+        let Some(snapshot) = self.map.clone() else { return };
+        let all_now = now || self.shown.is_empty();
+        let mut make_now: Vec<(ChunkId, (u64, usize))> = Vec::new();
+        for (&c, &key) in &self.keys {
+            let lo = [c.0 as f32 * CHUNK, c.1 as f32 * CHUNK];
+            let dx = (lo[0] - target[0]).max(target[0] - lo[0] - CHUNK).max(0.0);
+            let dz = (lo[1] - target[1]).max(target[1] - lo[1] - CHUNK).max(0.0);
+            let d = dx.hypot(dz) + 0.5 * cam_dist;
+            let s = self.shown.entry(c).or_insert_with(|| {
+                let mut node = MeshInstance3D::new_alloc();
+                node.set_name(&format!("Ground_{}_{}", c.0, c.1));
+                node.set_material_override(mat);
+                if let Some(root) = self.root.as_mut() {
+                    root.add_child(&node);
+                }
+                Shown { node, drawn: None, making: None }
+            });
+            let want = (key, lod_for(d, s.drawn.map(|w| w.1)));
+            if s.drawn == Some(want) || s.making == Some(want) {
+                continue;
+            }
+            if all_now {
+                make_now.push((c, want));
+            } else {
+                s.making = Some(want);
+                let _ = self.tx.send(Req { gen_id: self.gen_id, chunk: c, want, map: snapshot.clone() });
+            }
+        }
+        if make_now.is_empty() {
+            return;
+        }
+        // All at once, across the cores.
+        let made: Vec<(ChunkId, (u64, usize), ArtMesh)> = std::thread::scope(|sc| {
+            let per = make_now.len().div_ceil(std::thread::available_parallelism().map_or(4, |n| n.get()));
+            let handles: Vec<_> = make_now
+                .chunks(per.max(1))
+                .map(|part| {
+                    let m = &snapshot;
+                    sc.spawn(move || part.iter().map(|&(c, w)| (c, w, terrain_chunk(m, c, w.1))).collect::<Vec<_>>())
+                })
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        });
+        for (c, want, mesh) in made {
+            if let Some(s) = self.shown.get_mut(&c) {
+                s.node.set_mesh(&crate::to_array_mesh(&mesh));
+                s.drawn = Some(want);
+                s.making = None;
+            }
+        }
+    }
+}
+
+/// How far beyond the camera's target (plus half the camera's distance)
+/// trees are drawn; farther off the woods show in the ground's colour.
+const TREE_REACH: f32 = 160.0;
+
+/// The trees and scatter, by chunk, so only those near the camera are
+/// sent to be drawn each frame.
+#[derive(Default)]
+pub struct Trees {
+    by_chunk: HashMap<ChunkId, Vec<era_art::Instance>>,
+}
+
+impl Trees {
+    pub fn new(list: Vec<era_art::Instance>) -> Trees {
+        let mut by_chunk: HashMap<ChunkId, Vec<era_art::Instance>> = HashMap::new();
+        for t in list {
+            by_chunk.entry(((t.pos[0] / CHUNK).floor() as i32, (t.pos[2] / CHUNK).floor() as i32)).or_default().push(t);
+        }
+        Trees { by_chunk }
+    }
+
+    /// Those in the chunks near the camera's target.
+    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = &era_art::Instance> {
+        let reach = TREE_REACH + 0.5 * cam_dist;
+        self.by_chunk
+            .iter()
+            .filter(move |(c, _)| {
+                let lo = [c.0 as f32 * CHUNK, c.1 as f32 * CHUNK];
+                let dx = (lo[0] - target[0]).max(target[0] - lo[0] - CHUNK).max(0.0);
+                let dz = (lo[1] - target[1]).max(target[1] - lo[1] - CHUNK).max(0.0);
+                dx.hypot(dz) < reach
+            })
+            .flat_map(|(_, v)| v.iter())
+    }
+}

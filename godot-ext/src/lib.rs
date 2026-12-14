@@ -24,6 +24,7 @@ macro_rules! free_mut {
 mod chunks;
 mod dsp;
 mod free_ui;
+mod ground;
 mod icons;
 mod inspect_ui;
 mod menu;
@@ -649,6 +650,9 @@ pub struct EraCity {
     highlight: Option<Gd<MeshInstance3D>>,
     unowned_node: Option<Gd<MeshInstance3D>>,
     multis: HashMap<Model, Gd<MultiMesh>>,
+    /// Their nodes, hidden while a model has nothing to draw (an empty
+    /// one still costs a draw call in every pass: shadows and all).
+    multi_nodes: HashMap<Model, Gd<MultiMeshInstance3D>>,
     // ui
     ui_root: Option<Gd<Control>>,
     hud: Option<Gd<Label>>,
@@ -805,7 +809,7 @@ pub struct EraCity {
     alarm_before: u8,
     // The free world: the point under the cursor, the drawing tools.
     free_hover: Option<[f32; 2]>,
-    free_trees: Vec<era_art::Instance>,
+    free_trees: ground::Trees,
     free_drawn: Option<u64>,
     /// The ground drawn: its heights' and woods' key.
     free_ground: Option<u64>,
@@ -842,6 +846,8 @@ pub struct EraCity {
     free_rise: era_art::freetown::Rise,
     /// Per-chunk baked static building renderer (worker-thread baking + atomic handoff).
     building_chunks: chunks::ChunkRenderer,
+    /// The ground, drawn in chunks.
+    ground_chunks: ground::GroundChunks,
     last_chime: f32,
     /// Names on the shop signs near the camera, refreshed every few frames.
     sign_labels: Vec<Gd<godot::classes::Label3D>>,
@@ -954,6 +960,7 @@ impl INode3D for EraCity {
             highlight: None,
             unowned_node: None,
             multis: HashMap::new(),
+            multi_nodes: HashMap::new(),
             ui_root: None,
             hud: None,
             top_buttons: None,
@@ -1058,7 +1065,7 @@ impl INode3D for EraCity {
             offer_before: false,
             alarm_before: 0,
             free_hover: None,
-            free_trees: Vec::new(),
+            free_trees: Default::default(),
             free_drawn: None,
             free_ground: None,
             free_way: era_world::net::Way::Street,
@@ -1080,6 +1087,7 @@ impl INode3D for EraCity {
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
             building_chunks: chunks::ChunkRenderer::new(),
+            ground_chunks: ground::GroundChunks::new(),
             last_chime: 0.0,
             sign_labels: Vec::new(),
             sign_tick: 0,
@@ -1897,6 +1905,7 @@ impl EraCity {
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
         self.free_rise = Default::default();
         self.building_chunks.clear();
+        self.ground_chunks.clear();
         self.ui_era = ui_era(g.year());
         // A tick of the town before is let go (its thread ends on its own).
         self.ticking = None;
@@ -2432,6 +2441,8 @@ impl EraCity {
         terrain.set_material_override(&mat);
         self.base_mut().add_child(&terrain);
         self.terrain_node = Some(terrain);
+        let ground_root = self.ground_chunks.make_root();
+        self.base_mut().add_child(&ground_root);
         // Animated sea: one plane just above the baked water. Land sits higher
         // and hides it, so it only shows over the sea and the harbour.
         let mut shader = godot::classes::Shader::new_gd();
@@ -2484,8 +2495,10 @@ impl EraCity {
                 }
                 _ => node.set_material_override(&mat),
             }
+            node.set_visible(false);
             self.base_mut().add_child(&node);
             self.multis.insert(model, mm);
+            self.multi_nodes.insert(model, node);
         }
 
         let mut hl_mat = StandardMaterial3D::new_gd();
@@ -3647,7 +3660,14 @@ impl EraCity {
         // --fps: report the frame rate now and then (free-world timing).
         static FPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--fps"));
         if *FPS && (self.clock % 2.0) < 0.02 && self.clock > 1.0 {
-            godot_print!("[free] fps {:.0}", godot::classes::Engine::singleton().get_frames_per_second());
+            use godot::classes::performance::Monitor;
+            let pf = godot::classes::Performance::singleton();
+            godot_print!(
+                "[free] fps {:.0}, {:.0} draw calls, {:.2} M triangles",
+                godot::classes::Engine::singleton().get_frames_per_second(),
+                pf.get_monitor(Monitor::RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+                pf.get_monitor(Monitor::RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1e6
+            );
         }
         let Some(game) = self.free.as_ref() else { return };
         let key = era_art::ways::key(game);
@@ -3657,14 +3677,16 @@ impl EraCity {
             // road laid levels its bed; paving, track or a sewer don't):
             // it is by far the biggest mesh.
             let gk = ground_key(&game.map);
-            let fresh = (self.free_ground != Some(gk)).then(|| (to_array_mesh(&era_art::freeworld::terrain(&game.map)), to_array_mesh(&era_art::freeworld::surroundings(&game.map))));
+            // (The ground itself is drawn in chunks: see `ground_chunks`.)
+            let fresh = (self.free_ground != Some(gk)).then(|| {
+                let mut around = era_art::freeworld::surroundings(&game.map);
+                around.append(&era_art::freeworld::water_sheet(&game.map), 0.0, [0.0, 0.0, 0.0]);
+                to_array_mesh(&around)
+            });
             let ways = to_array_mesh(&era_art::ways::ways(game));
             let trees = era_art::freeworld::trees(&game.map, &era_art::freetown::clear_mask(game));
             let what = if fresh.is_some() { "ground and ways" } else { "ways" };
-            if let Some((ground, around)) = fresh {
-                if let Some(t) = self.terrain_node.as_mut() {
-                    t.set_mesh(&ground);
-                }
+            if let Some(around) = fresh {
                 if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
                     n.set_mesh(&around);
                 }
@@ -3694,11 +3716,16 @@ impl EraCity {
             if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeWays") {
                 n.set_mesh(&ways);
             }
-            self.free_trees = trees;
+            self.free_trees = ground::Trees::new(trees);
             if *FPS {
                 godot_print!("[free] {what} redrawn in {:.0} ms", t0.elapsed().as_secs_f32() * 1e3);
             }
             self.free_drawn = Some(key);
+        }
+        // The ground's chunks: as the ground changes, and the camera moves.
+        if let (Some(game), Some(mat)) = (self.free.as_ref(), self.terrain_node.as_ref().and_then(|t| t.get_material_override())) {
+            let now = self.shot.is_some() || self.free_selftest.is_some();
+            self.ground_chunks.update(&game.map, self.free_ground.unwrap_or(0), [self.target.x, self.target.z], self.dist, &mat, now);
         }
         self.sync_offer_ghost();
         // Wear on the streets: its own layer, redrawn as it changes.
@@ -3763,7 +3790,7 @@ impl EraCity {
                 n.set_mesh(&mesh);
             }
             if let Some(t) = trees {
-                self.free_trees = t;
+                self.free_trees = ground::Trees::new(t);
                 self.free_trees_zoned = zoned;
             }
             self.free_plots_key = Some(pk);
@@ -3872,7 +3899,7 @@ impl EraCity {
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
-        for inst in self.free_trees.iter().chain(moving.iter()).chain(town.iter()) {
+        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist).chain(moving.iter()).chain(town.iter()) {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;
@@ -3890,6 +3917,9 @@ impl EraCity {
             let n = (buf.len() / 20) as i32;
             if mm.get_instance_count() != n {
                 mm.set_instance_count(n);
+                if let Some(node) = self.multi_nodes.get_mut(model) {
+                    node.set_visible(n > 0);
+                }
             }
             if n > 0 {
                 mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));

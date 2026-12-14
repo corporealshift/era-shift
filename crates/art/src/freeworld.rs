@@ -37,21 +37,114 @@ pub fn surface_y(map: &Map, x: f32, z: f32) -> f32 {
 
 /// The ground: one vertex per height sample, coloured by what the land is
 /// (sand at the water's edge, the beds under water, bare rock on steep
-/// hillsides, darker under woods); and the water surface over it.
+/// hillsides, darker under woods); and the water surface over it. The
+/// whole map at once (tests and pictures; the game draws it in chunks, see
+/// `terrain_chunk`).
 pub fn terrain(map: &Map) -> Mesh {
-    let mut m = Mesh::new();
     let f = map.ground.drawn();
     let shores = shore_distances(map);
-    let shore = |k: usize| shores[k];
-    for j in 0..f.ny {
-        for i in 0..f.nx {
+    let mut m = ground_patch(map, [0, 0], [f.nx - 1, f.ny - 1], 1, false, &|i, j| shores[j * f.nx + i]);
+    // The water: one sheet over the whole map at the water line; dry land
+    // stands above it.
+    m.append(&water_sheet(map), 0.0, [0.0, 0.0, 0.0]);
+    m
+}
+
+/// The water: one sheet over the whole map at the water line; dry land
+/// stands above it.
+pub fn water_sheet(map: &Map) -> Mesh {
+    let mut m = Mesh::new();
+    let size = map.size();
+    m.flat(-0.5, -0.5, size[0] + 0.5, size[1] + 0.5, WATER_Y, WATER);
+    m
+}
+
+/// The side of a square of ground drawn as one mesh, in units.
+pub const CHUNK: f32 = 64.0;
+
+/// Coarser ground for chunks farther off: their samples this many
+/// height samples apart (each a power of two), by `lod`.
+pub const STRIDES: [usize; 4] = [1, 2, 4, 8];
+
+/// The chunks across and down a map.
+pub fn chunks(map: &Map) -> (i32, i32) {
+    let s = map.size();
+    ((s[0] / CHUNK).ceil().max(1.0) as i32, (s[1] / CHUNK).ceil().max(1.0) as i32)
+}
+
+/// A chunk's ground samples: the first and last across and down (the
+/// last shared with the next chunk, so they meet).
+pub fn chunk_samples(map: &Map, (cx, cz): (i32, i32)) -> ([usize; 2], [usize; 2]) {
+    let f = map.ground.drawn();
+    let per = (CHUNK / f.step).round() as usize;
+    let lo = [cx.max(0) as usize * per, cz.max(0) as usize * per];
+    let hi = [(lo[0] + per).min(f.nx - 1), (lo[1] + per).min(f.ny - 1)];
+    (lo, hi)
+}
+
+/// A content key for a chunk's ground: its drawn heights and woods, and
+/// the water (so it is drawn again only when one of those changes there).
+pub fn chunk_key(map: &Map, chunk: (i32, i32)) -> u64 {
+    let f = map.ground.drawn();
+    let (lo, hi) = chunk_samples(map, chunk);
+    let mut h: u64 = 1469598103934665603 ^ water_key(map);
+    let mut mixk = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(1099511628211);
+    };
+    for j in lo[1]..=hi[1] {
+        for v in &f.v[j * f.nx + lo[0]..=j * f.nx + hi[0]] {
+            mixk(v.to_bits() as u64);
+        }
+    }
+    let w = &map.ground.woods;
+    let (x0, x1) = ((lo[0] as f32 * f.step / w.step) as usize, ((hi[0] as f32 * f.step / w.step).ceil() as usize).min(w.nx - 1));
+    let (z0, z1) = ((lo[1] as f32 * f.step / w.step) as usize, ((hi[1] as f32 * f.step / w.step).ceil() as usize).min(w.ny - 1));
+    for j in z0..=z1 {
+        for v in &w.v[j * w.nx + x0..=j * w.nx + x1] {
+            mixk(v.to_bits() as u64);
+        }
+    }
+    h
+}
+
+/// One chunk of the ground, its samples `STRIDES[lod]` apart, with a skirt
+/// hanging down round its edges so no gap shows where it meets a chunk
+/// drawn coarser or finer.
+pub fn terrain_chunk(map: &Map, chunk: (i32, i32), lod: usize) -> Mesh {
+    let (lo, hi) = chunk_samples(map, chunk);
+    let w = &map.water;
+    let f = map.ground.drawn();
+    ground_patch(map, lo, hi, STRIDES[lod.min(STRIDES.len() - 1)], true, &|i, j| w.edge_distance(f.pos(i, j)))
+}
+
+/// How far a chunk's skirt hangs below its edge.
+const SKIRT: f32 = 0.6;
+
+/// The ground over samples lo..=hi (inclusive), every `stride` samples
+/// (and always the last), with `shore(i, j)` the distance from sample
+/// (i, j) to the water's edge; with a skirt round its edges if asked.
+fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt: bool, shore: &dyn Fn(usize, usize) -> f32) -> Mesh {
+    let mut m = Mesh::new();
+    let f = map.ground.drawn();
+    let along = |a: usize, b: usize| -> Vec<usize> {
+        let mut v: Vec<usize> = (a..=b).step_by(stride).collect();
+        if *v.last().unwrap() != b {
+            v.push(b);
+        }
+        v
+    };
+    let (is, js) = (along(lo[0], hi[0]), along(lo[1], hi[1]));
+    let nx = is.len();
+    for &j in &js {
+        for &i in &is {
             let p = f.pos(i, j);
             let h = f.at(i, j);
             let g = f.gradient(p);
             let n = era_art_norm([-g[0], 1.0, -g[1]]);
             let k = j * f.nx + i;
             let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], hash01(k, 1) * 0.15);
-            let d = shore(k);
+            let d = shore(i, j);
             let slope = (g[0] * g[0] + g[1] * g[1]).sqrt();
             let steep = ((slope - 0.42) / 0.38).clamp(0.0, 1.0);
             let c = if h < WATER_LEVEL {
@@ -68,20 +161,56 @@ pub fn terrain(map: &Map) -> Mesh {
             m.colors.push(c);
         }
     }
-    for j in 0..f.ny - 1 {
-        for i in 0..f.nx - 1 {
-            let a = (j * f.nx + i) as u32;
+    for j in 0..js.len() - 1 {
+        for i in 0..nx - 1 {
+            let a = (j * nx + i) as u32;
             let b = a + 1;
-            let d = a + f.nx as u32;
+            let d = a + nx as u32;
             let c = d + 1;
             m.indices.extend_from_slice(&[a, d, b, b, d, c]);
         }
     }
-    // The water: one sheet over the whole map at the water line; dry land
-    // stands above it.
-    let size = map.size();
-    m.flat(-0.5, -0.5, size[0] + 0.5, size[1] + 0.5, WATER_Y, WATER);
+    if skirt {
+        // Round the edge, each vertex again lower down, joined to it.
+        let ring: Vec<usize> = (0..nx)
+            .chain((1..js.len()).map(|j| j * nx + nx - 1))
+            .chain((0..nx - 1).rev().map(|i| (js.len() - 1) * nx + i))
+            .chain((1..js.len() - 1).rev().map(|j| j * nx))
+            .collect();
+        let base = m.positions.len() as u32;
+        for &v in &ring {
+            let p = m.positions[v];
+            m.positions.push([p[0], p[1] - SKIRT, p[2]]);
+            m.normals.push(m.normals[v]);
+            m.colors.push(m.colors[v]);
+        }
+        let n = ring.len();
+        for r in 0..n {
+            let (a, b) = (ring[r] as u32, ring[(r + 1) % n] as u32);
+            let (a2, b2) = (base + r as u32, base + ((r + 1) % n) as u32);
+            // Both faces, so it hides the gap from either side.
+            m.indices.extend_from_slice(&[a, a2, b, b, a2, b2, a, b, a2, b, b2, a2]);
+        }
+    }
     m
+}
+
+/// A key for the water's shape (where it is and how wide the rivers).
+fn water_key(map: &Map) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    let mut mixk = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(1099511628211);
+    };
+    let w = &map.water;
+    for p in w.sea.iter().chain(w.rivers.iter().flat_map(|r| r.line.iter())).chain(w.lakes.iter().flatten()) {
+        mixk(p[0].to_bits() as u64 ^ ((p[1].to_bits() as u64) << 32));
+    }
+    for r in &w.rivers {
+        mixk(r.width.to_bits() as u64 ^ (r.line.len() as u64) << 32);
+    }
+    mixk(w.sea.len() as u64 ^ (w.lakes.len() as u64) << 32);
+    h
 }
 
 /// Floodwater while the river is up: one sheet at the flood's level over
@@ -332,5 +461,36 @@ mod flood_tests {
             }
         }
         assert!(bare > 100, "floodwater over ground with no plot on it: {bare}");
+    }
+
+    #[test]
+    fn the_ground_drawn_in_chunks_is_the_ground_drawn_whole() {
+        // Chunk by chunk at full detail, the same points and colours as
+        // the whole map drawn at once; coarser, fewer of them, still
+        // reaching the chunk's edges.
+        let g = era_world::game::Game::new(1);
+        let f = g.map.ground.drawn();
+        let whole = terrain(&g.map);
+        let (cx, cz) = chunks(&g.map);
+        assert_eq!((cx, cz), (2, 2));
+        let mut seen = 0;
+        for c in (0..cz).flat_map(|z| (0..cx).map(move |x| (x, z))) {
+            let m = terrain_chunk(&g.map, c, 0);
+            let (lo, hi) = chunk_samples(&g.map, c);
+            let n = (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1);
+            for (k, p) in m.positions.iter().take(n).enumerate() {
+                let (i, j) = (lo[0] + k % (hi[0] - lo[0] + 1), lo[1] + k / (hi[0] - lo[0] + 1));
+                let w = j * f.nx + i;
+                assert_eq!((*p, m.colors[k]), (whole.positions[w], whole.colors[w]), "chunk {c:?} sample {i},{j}");
+            }
+            seen += n;
+            let far = terrain_chunk(&g.map, c, 3);
+            assert!(far.positions.len() * 30 < m.positions.len());
+            let edge = |m: &crate::mesh::Mesh, x: f32| m.positions.iter().any(|p| (p[0] - x).abs() < 1e-4);
+            assert!(edge(&far, lo[0] as f32 * f.step) && edge(&far, hi[0] as f32 * f.step));
+        }
+        // Each sample once, but those on the edges between the four
+        // chunks twice and the one in the middle four times.
+        assert_eq!(seen, f.nx * f.ny + f.nx + f.ny + 1);
     }
 }

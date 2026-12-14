@@ -18,7 +18,6 @@ use crate::game::Game;
 use crate::geom::*;
 use crate::net::Net;
 use crate::water::wet;
-use crate::SIZE;
 
 /// How deep a plot runs back from the road's edge.
 pub const PLOT_DEPTH: f32 = 1.0;
@@ -599,9 +598,9 @@ struct Buckets {
 }
 
 impl Buckets {
-    fn new() -> Self {
-        let nx = SIZE[0] as usize + 1;
-        Buckets { nx, cells: vec![Vec::new(); nx * (SIZE[1] as usize + 1)] }
+    fn new(size: P) -> Self {
+        let nx = size[0] as usize + 1;
+        Buckets { nx, cells: vec![Vec::new(); nx * (size[1] as usize + 1)] }
     }
     fn cell(&self, p: P) -> Option<usize> {
         let (x, y) = (p[0].floor(), p[1].floor());
@@ -931,7 +930,7 @@ fn stretches(net: &Net, sm: &[Vec<(f32, P)>]) -> Vec<(usize, Vec<usize>, Vec<P>,
 pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
     let net = &g.net;
     let sm: Vec<Vec<(f32, P)>> = (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect();
-    let mut ways = Buckets::new();
+    let mut ways = Buckets::new(g.map.size());
     for (s, pts) in sm.iter().enumerate() {
         let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
         for &(_, p) in pts.iter().step_by(6) {
@@ -940,7 +939,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
     }
     // Fronted ways near enough for a deep plot to back onto their plots.
     let any_deep = net.segs.iter().any(|g| g.deep);
-    let mut backs = Buckets::new();
+    let mut backs = Buckets::new(g.map.size());
     if any_deep {
         for (s, pts) in sm.iter().enumerate() {
             if net.fronted(s) {
@@ -952,7 +951,7 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
         }
     }
     let mut out: Vec<Plot> = keep.to_vec();
-    let mut taken = Buckets::new();
+    let mut taken = Buckets::new(g.map.size());
     for (id, p) in out.iter().enumerate() {
         for &q in &p.poly {
             taken.add(q, 1, id);
@@ -1484,7 +1483,7 @@ mod tests {
     fn flat_game() -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();

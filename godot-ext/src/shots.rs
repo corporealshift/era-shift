@@ -2,12 +2,13 @@
 //! --ways, --zone, --zone-area, --parking, --parks, --plants, --lay-sewers, --lay-levees,
 //! --trams, --services (--staff), --grow (with --keep-up, --later, --accept-offers),
 //! --river-flood, --ignite, --burnout, --save-free, --month, --own-all, --condition,
-//! --year. Coordinates are in valley units (from OX, OY).
+//! --year. Coordinates are in valley units (from the corner of the valley).
 
 use super::*;
 
 impl EraCity {
     pub(crate) fn setup_free(&mut self, mut map: Game, args: &[String]) -> Game {
+        let [ox, oy] = map.map.valley().0;
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         // --ways "way:x0,z0[,bx,bz],x1,z1[,r];...": build ways (valley
         // coordinates; r: raised), with money enough, for screenshots.
@@ -29,7 +30,7 @@ impl EraCity {
                     v.pop();
                 }
                 let n: Vec<f32> = v.iter().filter_map(|x| x.trim().parse().ok()).collect();
-                let pt = |k: usize| [n[k] + OX as f32, n[k + 1] + OY as f32];
+                let pt = |k: usize| [n[k] + ox, n[k + 1] + oy];
                 let b = match n.len() {
                     4 => era_world::geom::straight(pt(0), pt(2)),
                     6 => era_world::geom::bent(pt(0), pt(2), pt(4)),
@@ -49,7 +50,7 @@ impl EraCity {
                 if n.len() != 2 {
                     continue;
                 }
-                let at = [n[0] + OX as f32, n[1] + OY as f32];
+                let at = [n[0] + ox, n[1] + oy];
                 match map.plot_at(at) {
                     Some(k) => {
                         let (c, cost) = map.zone_side(k, zone);
@@ -69,8 +70,8 @@ impl EraCity {
                 if n.len() != 4 {
                     continue;
                 }
-                let (x0, x1) = (n[0].min(n[2]) + OX as f32, n[0].max(n[2]) + OX as f32);
-                let (z0, z1) = (n[1].min(n[3]) + OY as f32, n[1].max(n[3]) + OY as f32);
+                let (x0, x1) = (n[0].min(n[2]) + ox, n[0].max(n[2]) + ox);
+                let (z0, z1) = (n[1].min(n[3]) + oy, n[1].max(n[3]) + oy);
                 let ks: Vec<usize> = (0..map.plots.len()).filter(|&k| {
                     let c = map.plots[k].centre;
                     c[0] >= x0 && c[0] <= x1 && c[1] >= z0 && c[1] <= z1
@@ -88,7 +89,7 @@ impl EraCity {
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2
-                    && let Some(k) = map.plot_at([n[0] + OX as f32, n[1] + OY as f32])
+                    && let Some(k) = map.plot_at([n[0] + ox, n[1] + oy])
                     && map.make_parking(k).is_ok()
                 {
                     laid += 1;
@@ -106,7 +107,7 @@ impl EraCity {
                 if n.len() < 4 {
                     continue;
                 }
-                let at = [n[0] + OX as f32, n[1] + OY as f32];
+                let at = [n[0] + ox, n[1] + oy];
                 let mut k = 0;
                 for p in map.plots.iter_mut().filter(|p| era_world::geom::dist(p.centre, at) <= n[2]) {
                     if let Some(b) = p.building.as_mut() {
@@ -130,7 +131,7 @@ impl EraCity {
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2
-                    && let Some(k) = map.plot_at([n[0] + OX as f32, n[1] + OY as f32])
+                    && let Some(k) = map.plot_at([n[0] + ox, n[1] + oy])
                     && map.make_green(k).is_ok()
                 {
                     laid += 1;
@@ -151,7 +152,7 @@ impl EraCity {
                     map.week = map.week.max((era_world::power::PLANTS[kind as usize].year - 1885) as u32 * era_world::calendar::WEEKS);
                     map.money = 1e9;
                     // The nearest spot it can go to the point given.
-                    let c = [n[1] + OX as f32, n[2] + OY as f32];
+                    let c = [n[1] + ox, n[2] + oy];
                     let near = (0..40).flat_map(|r| (0..(r * 3).max(1)).map(move |a| (r, a))).map(|(r, a)| {
                         let t = a as f32 / (r * 3).max(1) as f32 * std::f32::consts::TAU;
                         [c[0] + 0.4 * r as f32 * t.cos(), c[1] + 0.4 * r as f32 * t.sin()]
@@ -160,7 +161,7 @@ impl EraCity {
                     match at.map(|p| (p, map.build_plant(kind, p))) {
                         Some((p, Ok(_))) => {
                             laid += 1;
-                            godot_print!("[free] plant {kind} at {:.1},{:.1}", p[0] - OX as f32, p[1] - OY as f32);
+                            godot_print!("[free] plant {kind} at {:.1},{:.1}", p[0] - ox, p[1] - oy);
                         }
                         Some((_, Err(why))) => godot_print!("[free] plant {part}: {why}"),
                         None => godot_print!("[free] plant {part}: nowhere near"),
@@ -175,7 +176,7 @@ impl EraCity {
         if let Some(spec) = arg("--lay-sewers") {
             let n = spec.split(';').filter(|part| {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                n.len() == 2 && map.lay_sewer([n[0] + OX as f32, n[1] + OY as f32]).is_ok()
+                n.len() == 2 && map.lay_sewer([n[0] + ox, n[1] + oy]).is_ok()
             }).count();
             godot_print!("[free] laid sewers under {n} stretches");
         }
@@ -183,7 +184,7 @@ impl EraCity {
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 4 {
-                    let r = map.build_levee([n[0] + OX as f32, n[1] + OY as f32], [n[2] + OX as f32, n[3] + OY as f32]);
+                    let r = map.build_levee([n[0] + ox, n[1] + oy], [n[2] + ox, n[3] + oy]);
                     godot_print!("[free] levee {n:?}: {r:?}");
                 }
             }
@@ -194,7 +195,7 @@ impl EraCity {
             let mut laid = 0;
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if n.len() == 2 && map.toggle_tram([n[0] + OX as f32, n[1] + OY as f32]).is_ok() {
+                if n.len() == 2 && map.toggle_tram([n[0] + ox, n[1] + oy]).is_ok() {
                     laid += 1;
                 }
             }
@@ -206,7 +207,7 @@ impl EraCity {
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
-                    let pt = [n[0] + OX as f32, n[1] + OY as f32];
+                    let pt = [n[0] + ox, n[1] + oy];
                     let _ = map.pave(pt);
                     if map.toggle_bus(pt).is_ok() {
                         laid += 1;
@@ -228,7 +229,7 @@ impl EraCity {
                     map.week = map.week.max(15 * era_world::calendar::WEEKS);
                     map.town.fire_unlocked = true;
                     map.town.college_unlocked = true;
-                    let at = [n[0] + OX as f32, n[1] + OY as f32];
+                    let at = [n[0] + ox, n[1] + oy];
                     // A historic district: the plots within 4.5 units painted in.
                     if kind == era_world::services::Service::HistoricDistrict {
                         map.year_set(map.year().max(era_world::civic::HISTORIC_YEAR));
@@ -269,7 +270,7 @@ impl EraCity {
                             let k = it.next()?.to_lowercase();
                             let kind = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k)))?;
                             let n: Vec<f32> = it.next()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                            (n.len() == 2).then(|| (y, kind, [n[0] + OX as f32, n[1] + OY as f32]))
+                            (n.len() == 2).then(|| (y, kind, [n[0] + ox, n[1] + oy]))
                         })
                         .collect()
                 })
@@ -339,7 +340,7 @@ impl EraCity {
             let Some(spec) = arg(flag) else { continue };
             for part in spec.split(';') {
                 let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                let Some(k) = (n.len() == 2).then(|| map.plot_at([n[0] + OX as f32, n[1] + OY as f32])).flatten() else { continue };
+                let Some(k) = (n.len() == 2).then(|| map.plot_at([n[0] + ox, n[1] + oy])).flatten() else { continue };
                 if whole {
                     let r = map.ignite(k, 7);
                     godot_print!("[free] burned out at {n:?}: {r:?}");
@@ -375,7 +376,7 @@ impl EraCity {
         if let Some(m) = arg("--month").and_then(|s| s.parse::<u32>().ok()) {
             map.date_set(map.year(), m.clamp(1, 12) - 1);
         }
-        godot_print!("[free] seed {} ({}): {:?}; rail {:?}..{:?}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary.kind.name(), map.map.summary, map.map.rail[0], map.map.rail[1], map.map.road[1][0] - OX as f32, map.map.road[1][1] - OY as f32);
+        godot_print!("[free] seed {} ({}): {:?}; rail {:?}..{:?}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary.kind.name(), map.map.summary, map.map.rail[0], map.map.rail[1], map.map.road[1][0] - ox, map.map.road[1][1] - oy);
         map
     }
 }

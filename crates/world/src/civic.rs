@@ -727,7 +727,7 @@ mod tests {
     fn flat_town() -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
@@ -864,7 +864,7 @@ mod tests {
     fn a_fairground_by_a_climbing_street_steps_at_its_retaining_wall() {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         // The street climbs along x.
         let f = &mut g.map.ground.height;
         for j in 0..f.ny {

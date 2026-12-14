@@ -199,9 +199,9 @@ mod tests {
         g.plots.clear();
         g.services.clear();
         g.utilities.levees.clear();
-        let c = [crate::OX + 30.0, crate::OY + 30.0];
+        let c = [g.map.valley().0[0] + 30.0, g.map.valley().0[1] + 30.0];
+        let nx = (g.map.size()[0] / crate::ground::STEP).round() as usize + 1;
         for (k, h) in g.map.ground.height.v.iter_mut().enumerate() {
-            let nx = (crate::SIZE[0] / crate::ground::STEP).round() as usize + 1;
             let z = (k / nx) as f32 * crate::ground::STEP;
             *h = 3.0 + 0.3 * (z - c[1]);
         }
@@ -287,7 +287,8 @@ mod tests {
         let q = g.map.ground.height.pos(deep % g.map.ground.height.nx, deep / g.map.ground.height.nx);
         assert_eq!(g.plan_level(q, 1.0).unwrap_err(), "Not in the water");
         // Land the town doesn't own.
-        g.land.owned = vec![false; crate::land::PW * crate::land::PH];
+        let (pw, ph) = g.parcels();
+        g.land.owned = vec![false; pw * ph];
         assert!(g.plan_level(shore, 1.0).unwrap_err().starts_with("The town doesn't own"));
     }
 

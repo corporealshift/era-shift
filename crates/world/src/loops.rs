@@ -105,7 +105,7 @@ impl Game {
     pub fn line_end_near(&self, p: P) -> Option<usize> {
         let net = &self.net;
         (0..net.nodes.len())
-            .filter(|&n| dist(net.nodes[n].p, p) < 3.0 && !crate::rail::on_edge(net.nodes[n].p))
+            .filter(|&n| dist(net.nodes[n].p, p) < 3.0 && !crate::rail::on_edge(self.map.size(), net.nodes[n].p))
             .filter(|&n| {
                 let e = net.ends(n);
                 e.len() == 1 && net.segs[e[0].seg].way == Way::Rail && !net.raised(e[0].seg)
@@ -184,7 +184,7 @@ impl Game {
         let k = 0.4 * LOOP_CROSS;
         plan.curves = vec![[b, add(b, mul(dir, k)), sub(b1, mul(dir, k)), b1], straight(b1, a1), [a1, add(a1, mul(dir, k)), sub(a, mul(dir, k)), a]];
         for c in &plan.curves {
-            if c.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > crate::SIZE[0] || q[1] > crate::SIZE[1]) {
+            if c.iter().any(|&q| !self.map.on_map(q)) {
                 return fail(plan, "That runs off the map");
             }
             if !self.owns_line(c) {
@@ -277,7 +277,7 @@ impl Game {
         }
         let shed = Shed { end: e, dir, built: self.year() };
         let o = shed.outline();
-        if o.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > crate::SIZE[0] || q[1] > crate::SIZE[1]) {
+        if o.iter().any(|&q| !self.map.on_map(q)) {
             return fail(plan, "That runs off the map");
         }
         // Over the shed's ground, a grid of points.
@@ -360,7 +360,7 @@ mod tests {
     fn flat() -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
@@ -444,7 +444,7 @@ mod tests {
     fn no_loop_where_the_line_runs_off_the_map() {
         // The railway goes on past the map's edge: it doesn't end there.
         let mut g = flat();
-        let w = crate::SIZE[0];
+        let w = g.map.size()[0];
         assert!(g.build_way(&straight([w - 20.0, 40.0], [w, 40.0]), Way::Rail, false).problem.is_none());
         assert!(g.plan_loop([w - 1.0, 41.0]).problem.unwrap().contains("end of a railway"));
         assert!(g.plan_loop([w - 19.0, 41.0]).problem.is_none(), "its other end, in the map, takes one");

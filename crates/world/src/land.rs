@@ -6,12 +6,9 @@
 
 use crate::game::Game;
 use crate::geom::*;
-use crate::{OX, OY, SIZE, VH, VW};
 
-/// Parcel side in units, and parcels across the map.
+/// Parcel side in units.
 pub const PARCEL: f32 = 16.0;
-pub const PW: usize = (SIZE[0] / PARCEL) as usize;
-pub const PH: usize = (SIZE[1] / PARCEL) as usize;
 pub const LAND_BASE_COST: f64 = 1_500.0;
 pub const LAND_COST_GROWTH: f64 = 1.15;
 pub const LAND_STEEP: i32 = 12;
@@ -21,21 +18,23 @@ pub const LAND_COST_LATER: f64 = 1.03;
 /// year (None: no cap).
 pub const PURCHASE_CAPS: [(i32, Option<u32>); 6] = [(0, Some(4)), (1915, Some(10)), (1945, Some(18)), (1970, Some(28)), (1985, Some(40)), (2000, None)];
 
-/// The parcel a point is in.
-pub fn parcel_of(p: P) -> Option<usize> {
+/// The parcels across and down a map of the size given.
+pub fn grid(size: P) -> (usize, usize) {
+    ((size[0] / PARCEL) as usize, (size[1] / PARCEL) as usize)
+}
+
+/// The parcel a point is in, on a map of the size given.
+pub fn parcel_of(size: P, p: P) -> Option<usize> {
+    let (pw, ph) = grid(size);
     let (x, y) = ((p[0] / PARCEL).floor(), (p[1] / PARCEL).floor());
-    (x >= 0.0 && y >= 0.0 && (x as usize) < PW && (y as usize) < PH).then(|| y as usize * PW + x as usize)
+    (x >= 0.0 && y >= 0.0 && (x as usize) < pw && (y as usize) < ph).then(|| y as usize * pw + x as usize)
 }
 
-/// A parcel's corners (min, max).
-pub fn parcel_box(k: usize) -> (P, P) {
-    let (x, y) = ((k % PW) as f32 * PARCEL, (k / PW) as f32 * PARCEL);
+/// A parcel's corners (min, max), on a map of the size given.
+pub fn parcel_box(size: P, k: usize) -> (P, P) {
+    let pw = grid(size).0;
+    let (x, y) = ((k % pw) as f32 * PARCEL, (k / pw) as f32 * PARCEL);
     ([x, y], [x + PARCEL, y + PARCEL])
-}
-
-/// Is p in the valley the town started in?
-pub fn in_valley(p: P) -> bool {
-    (OX..OX + VW).contains(&p[0]) && (OY..OY + VH).contains(&p[1])
 }
 
 /// The land the town owns and what it has bought (saved with the game).
@@ -51,13 +50,16 @@ impl Game {
     /// Own only the middle of the map, and the square where the road in
     /// ends (a new game: the free map's road can stop short of the middle).
     pub fn own_middle(&mut self) {
-        let mut owned = vec![false; PW * PH];
-        for py in PH / 2 - 1..=PH / 2 {
-            for px in PW / 2 - 1..=PW / 2 {
-                owned[py * PW + px] = true;
+        let (pw, ph) = self.parcels();
+        let mut owned = vec![false; pw * ph];
+        for py in (ph / 2).saturating_sub(1)..=ph / 2 {
+            for px in (pw / 2).saturating_sub(1)..=pw / 2 {
+                if px < pw && py < ph {
+                    owned[py * pw + px] = true;
+                }
             }
         }
-        if let Some(k) = self.map.road.last().and_then(|&p| parcel_of(p)) {
+        if let Some(k) = self.map.road.last().and_then(|&p| self.parcel_of(p)) {
             owned[k] = true;
         }
         self.land.owned = owned;
@@ -72,7 +74,29 @@ impl Game {
 
     /// Own everything (scripted shots and tests).
     pub fn own_all(&mut self) {
-        self.land.owned = vec![true; PW * PH];
+        let (pw, ph) = self.parcels();
+        self.land.owned = vec![true; pw * ph];
+    }
+
+    /// The parcels across and down this map.
+    pub fn parcels(&self) -> (usize, usize) {
+        grid(self.map.size())
+    }
+
+    /// The parcel a point is in.
+    pub fn parcel_of(&self, p: P) -> Option<usize> {
+        parcel_of(self.map.size(), p)
+    }
+
+    /// A parcel's corners (min, max).
+    pub fn parcel_box(&self, k: usize) -> (P, P) {
+        parcel_box(self.map.size(), k)
+    }
+
+    /// Does the town own the parcel at (x, y) in the grid (none off it)?
+    fn owns_at(&self, x: i32, y: i32) -> bool {
+        let (pw, ph) = self.parcels();
+        x >= 0 && y >= 0 && (x as usize) < pw && (y as usize) < ph && self.owns_parcel(y as usize * pw + x as usize)
     }
 
     pub fn owns_parcel(&self, k: usize) -> bool {
@@ -81,7 +105,7 @@ impl Game {
 
     /// Does the town own the land at p?
     pub fn owns(&self, p: P) -> bool {
-        parcel_of(p).is_none_or(|k| self.owns_parcel(k))
+        self.parcel_of(p).is_none_or(|k| self.owns_parcel(k))
     }
 
     /// Does the town own all of a curve (sampled)?
@@ -111,15 +135,13 @@ impl Game {
     /// Parcels adjacent to owned land that are not yet owned.
     pub fn adjacent_unowned(&self) -> Vec<usize> {
         let mut out = Vec::new();
-        for k in 0..PW * PH {
+        let (pw, ph) = self.parcels();
+        for k in 0..pw * ph {
             if self.owns_parcel(k) {
                 continue;
             }
-            let (px, py) = ((k % PW) as i32, (k / PW) as i32);
-            let next_to = [(0, -1), (0, 1), (-1, 0), (1, 0)].iter().any(|(dx, dy)| {
-                let (x, y) = (px + dx, py + dy);
-                x >= 0 && y >= 0 && (x as usize) < PW && (y as usize) < PH && self.owns_parcel(y as usize * PW + x as usize)
-            });
+            let (px, py) = ((k % pw) as i32, (k / pw) as i32);
+            let next_to = [(0, -1), (0, 1), (-1, 0), (1, 0)].iter().any(|(dx, dy)| self.owns_at(px + dx, py + dy));
             if next_to {
                 out.push(k);
             }
@@ -129,22 +151,21 @@ impl Game {
 
     /// Parcels that can be bought right now.
     pub fn buyable_parcels(&self) -> Vec<usize> {
-        (0..PW * PH).filter(|&k| self.land_refused(k).is_none()).collect()
+        let (pw, ph) = self.parcels();
+        (0..pw * ph).filter(|&k| self.land_refused(k).is_none()).collect()
     }
 
     /// Why parcel k can't be bought now, if it can't.
     pub fn land_refused(&self, k: usize) -> Option<String> {
-        if k >= PW * PH {
+        let (pw, ph) = self.parcels();
+        if k >= pw * ph {
             return Some("That's off the map".into());
         }
         if self.owns_parcel(k) {
             return Some("The town already owns this land".into());
         }
-        let (px, py) = ((k % PW) as i32, (k / PW) as i32);
-        let next_to = [(0, -1), (0, 1), (-1, 0), (1, 0)].iter().any(|(dx, dy)| {
-            let (x, y) = (px + dx, py + dy);
-            x >= 0 && y >= 0 && (x as usize) < PW && (y as usize) < PH && self.owns_parcel(y as usize * PW + x as usize)
-        });
+        let (px, py) = ((k % pw) as i32, (k / pw) as i32);
+        let next_to = [(0, -1), (0, 1), (-1, 0), (1, 0)].iter().any(|(dx, dy)| self.owns_at(px + dx, py + dy));
         if !next_to {
             return Some("The town can only buy land next to its own".into());
         }
@@ -161,7 +182,7 @@ impl Game {
 
     /// Buy the parcel at p: its cost, or why not.
     pub fn buy_land(&mut self, p: P) -> Result<f64, String> {
-        let k = parcel_of(p).ok_or("That's off the map")?;
+        let k = self.parcel_of(p).ok_or("That's off the map")?;
         if let Some(why) = self.land_refused(k) {
             return Err(why);
         }
@@ -181,13 +202,14 @@ impl Game {
         if self.land.owned.is_empty() {
             return out;
         }
-        for k in 0..PW * PH {
+        let (pw, ph) = self.parcels();
+        for k in 0..pw * ph {
             if !self.owns_parcel(k) {
                 continue;
             }
-            let (lo, hi) = parcel_box(k);
-            let (px, py) = ((k % PW) as i32, (k / PW) as i32);
-            let owned = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < PW && (y as usize) < PH && self.owns_parcel(y as usize * PW + x as usize);
+            let (lo, hi) = self.parcel_box(k);
+            let (px, py) = ((k % pw) as i32, (k / pw) as i32);
+            let owned = |x: i32, y: i32| self.owns_at(x, y);
             if !owned(px, py - 1) {
                 out.push([[lo[0], lo[1]], [hi[0], lo[1]]]);
             }
@@ -214,7 +236,7 @@ mod tests {
     fn the_town_builds_on_its_own_land_and_buys_more() {
         let mut g = Game::new(9);
         g.money = 1e6;
-        let mid = [SIZE[0] / 2.0, SIZE[1] / 2.0];
+        let mid = [g.map.size()[0] / 2.0, g.map.size()[1] / 2.0];
         assert!(g.owns(mid) && !g.owns([mid[0] + 40.0, mid[1]]));
         let far = straight([mid[0] + 20.0, mid[1]], [mid[0] + 30.0, mid[1]]);
         assert!(g.plan_way(&far, Way::Street, false).0.problem.is_some(), "not on land the town doesn't own");
@@ -238,10 +260,10 @@ mod tests {
         use crate::services::{place, Service};
         let mut g = Game::new(9);
         g.money = 1e6;
-        let mid = [SIZE[0] / 2.0, SIZE[1] / 2.0];
+        let mid = [g.map.size()[0] / 2.0, g.map.size()[1] / 2.0];
         // The starting valley isn't the town's unless it owns it.
         let out = [mid[0] - 20.0, mid[1]];
-        assert!(in_valley(out) && !g.owns(out) && !g.town_pays(out));
+        assert!(g.map.in_valley(out) && !g.owns(out) && !g.town_pays(out));
         // A street across the owned square, ending at its east edge.
         let edge = mid[0] + PARCEL;
         let st = straight([mid[0] - 10.0, mid[1] + 2.0], [edge - 0.05, mid[1] + 2.0]);

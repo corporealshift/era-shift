@@ -206,7 +206,7 @@ fn looks_in_a_save() {
     let mut by: std::collections::BTreeMap<String, Vec<P>> = Default::default();
     for (k, p) in g.plots.iter().enumerate() {
         let Some(b) = p.building else { continue };
-        let c = [p.centre[0] - crate::OX, p.centre[1] - crate::OY];
+        let c = sub(p.centre, g.map.valley().0);
         let s = match b.setting {
             WATERSIDE => "waterside",
             HILLTOP => "hilltop",

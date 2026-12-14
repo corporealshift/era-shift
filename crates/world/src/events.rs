@@ -287,7 +287,7 @@ impl Game {
     /// through the most town, along the existing streets where it can,
     /// clear of services and buildable.
     pub fn highway_line(&self, centre: P) -> Option<[P; 2]> {
-        let (x0, x1) = (0.5, crate::SIZE[0] - 0.5);
+        let (x0, x1) = (0.5, self.map.size()[0] - 0.5);
         let mut rows: Vec<(f32, [P; 2])> = Vec::new();
         for i in -24..=24 {
             let z = centre[1] + i as f32 * 0.5;

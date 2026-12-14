@@ -497,7 +497,7 @@ mod tests {
     fn town(way: Way) -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();

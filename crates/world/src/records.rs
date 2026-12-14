@@ -263,12 +263,13 @@ impl Game {
     /// woods, water, plots by zone, services and the ways; land the town
     /// doesn't own dimmer.
     pub fn map_pixels(&self, n: usize) -> Vec<u8> {
-        self.area_pixels(n, [0.0, 0.0], crate::SIZE[0])
+        self.area_pixels(n, [0.0, 0.0], self.map.size()[0])
     }
 
     /// The valley the town started in, as a picture (the timeline's).
     pub fn valley_pixels(&self, n: usize) -> Vec<u8> {
-        self.area_pixels(n, [crate::OX, crate::OY], crate::VW)
+        let (o, e) = self.map.valley();
+        self.area_pixels(n, o, e[0])
     }
 
     /// The square from `lo`, `side` units across, as a picture n pixels square.
@@ -521,7 +522,7 @@ impl Game {
             .map(|k| {
                 let s = &self.services[k];
                 ServiceRow {
-                    name: format!("{} {}", s.kind.name(), Game::place_name(s.centre())),
+                    name: format!("{} {}", s.kind.name(), self.place_name(s.centre())),
                     tech: crate::modern::tech_name(s.kind, s.tech.max(crate::modern::tech_floor(s.kind))),
                     behind: self.behind(k),
                     wear: s.wear,

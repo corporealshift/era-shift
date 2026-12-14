@@ -112,7 +112,8 @@ fn spill(g: &Game, p: &era_world::plots::Plot) -> f32 {
 /// The map of night light, `GLOW_STEP` a texel over the whole map: two
 /// bytes a texel, the street lamps' light and the windows' spill.
 pub fn glow(g: &Game, lamps: &[Instance]) -> (usize, usize, Vec<u8>) {
-    let (nx, ny) = ((era_world::SIZE[0] / GLOW_STEP) as usize, (era_world::SIZE[1] / GLOW_STEP) as usize);
+    let size = g.map.size();
+    let (nx, ny) = ((size[0] / GLOW_STEP) as usize, (size[1] / GLOW_STEP) as usize);
     let mut lamp = vec![0.0f32; nx * ny];
     let mut win = vec![0.0f32; nx * ny];
     // Add f(point) over the texels within `reach` of a box.
@@ -180,7 +181,7 @@ mod tests {
         use era_world::plots::{BKind, Building};
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
+        g.map.ground = era_world::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
         g.net = Default::default();
         g.plots.clear();

@@ -7,7 +7,7 @@ use crate::geom::*;
 use crate::ground::Field;
 use crate::net::*;
 use crate::water::wet;
-use crate::{Map, SIZE};
+use crate::Map;
 
 pub const START_YEAR: i32 = 1885;
 /// What a new town starts with. It was $20,000 (Kyle: "maybe a good
@@ -124,7 +124,20 @@ impl Game {
     /// A new game in the valley for `seed`, with the railway across it and
     /// the road in from the west edge already there.
     pub fn new(seed: u64) -> Game {
-        let map = Map::new(seed);
+        Game::on(Map::new(seed))
+    }
+
+    /// A new game on flat dry land `size` units across, owning all of it
+    /// (tests, at any size).
+    pub fn flat(seed: u64, size: crate::geom::P) -> Game {
+        let mut g = Game::on(Map::flat(seed, size));
+        g.own_all();
+        g
+    }
+
+    /// A new game on the map given: the town owns the middle, and the
+    /// railway and the road in are laid.
+    pub fn on(map: Map) -> Game {
         let mut g = Game { map, net: Net::default(), money: START_MONEY, week: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
@@ -152,8 +165,9 @@ impl Game {
     }
 
     /// Where a point lies, for messages (valley coordinates).
-    pub fn place_name(p: crate::geom::P) -> String {
-        format!("({:.0}, {:.0})", p[0] - crate::OX, p[1] - crate::OY)
+    pub fn place_name(&self, p: crate::geom::P) -> String {
+        let o = self.map.valley().0;
+        format!("({:.0}, {:.0})", p[0] - o[0], p[1] - o[1])
     }
 
     pub fn year(&self) -> i32 {
@@ -246,7 +260,7 @@ impl Game {
         if !county && !self.owns_line(b) {
             return (fail(plan, "The town doesn't own that land (buy it with the Land tool)".into()), net, vec![]);
         }
-        if b.iter().any(|q| q[0] < 0.0 || q[1] < 0.0 || q[0] > SIZE[0] || q[1] > SIZE[1]) {
+        if b.iter().any(|&q| !self.map.on_map(q)) {
             return (fail(plan, "That runs off the map".into()), net, vec![]);
         }
         let r = min_radius(b);
@@ -666,7 +680,7 @@ impl Game {
     /// Where ways lie: 1 within a way's width (and `margin` more), else 0,
     /// sampled every half unit (for keeping trees and props off them).
     pub fn way_mask(&self, margin: f32) -> Field {
-        let mut f = Field::new(SIZE, 0.5, 0.0);
+        let mut f = Field::new(self.map.size(), 0.5, 0.0);
         for s in 0..self.net.segs.len() {
             let h = self.net.segs[s].way.half() + margin;
             let sm = samples(&self.net.bez(s));

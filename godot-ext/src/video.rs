@@ -7,12 +7,12 @@
 //! streets as the plots run out) while the camera circles, and quit.
 
 use super::*;
-use era_world::geom::straight;
+use era_world::geom::{add, straight};
 use era_world::net::Way;
 use era_world::plots::Zone;
 use era_world::services::Service;
 
-/// The streets, in valley coordinates (from OX, OY), in the order drawn:
+/// The streets, in valley coordinates (from the corner of the valley), in the order drawn:
 /// the first five at the start, then new blocks south of the main street,
 /// then east and north (any the ground won't take are passed over).
 const STREETS: &[[f32; 4]] = &[
@@ -93,8 +93,9 @@ impl Video {
     }
 }
 
-fn v(p: P) -> P {
-    [p[0] + OX, p[1] + OY]
+/// A point in valley coordinates on the map.
+fn v(g: &Game, p: P) -> P {
+    add(p, g.map.valley().0)
 }
 
 /// Unzoned plots joined to the roads, nearest `p` first.
@@ -113,7 +114,7 @@ fn service_spot(g: &Game, s: Service, p: P) -> Option<P> {
 }
 
 fn depot_of(g: &Game) -> P {
-    g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre()).unwrap_or(v(MID))
+    g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre()).unwrap_or(v(&g, MID))
 }
 
 impl EraCity {
@@ -124,13 +125,13 @@ impl EraCity {
         let mut g = g0.clone();
         let mut acts = vec![Act::Wait(20), Act::Key(Key::KEY_2)];
         for s in &STREETS[..FIRST_STREETS] {
-            let (a, b) = (v([s[0], s[1]]), v([s[2], s[3]]));
+            let (a, b) = (v(&g, [s[0], s[1]]), v(&g, [s[2], s[3]]));
             if g.build_way(&straight(a, b), Way::Street, false).problem.is_none() {
                 acts.push(Act::Street(a, b));
             }
         }
         acts.push(Act::Wait(15));
-        let spot = tutorial::depot_spot(&g, v(MID));
+        let spot = tutorial::depot_spot(&g, v(&g, MID));
         godot_print!("[play-video] depot spot {spot:?}");
         if let Some(d) = spot {
             g.build_service(Service::Depot, d).ok();
@@ -138,8 +139,8 @@ impl EraCity {
         }
         let depot = depot_of(&g);
         let mills: Vec<usize> = open_plots(&g, depot).into_iter().take(6).collect();
-        let shops: Vec<usize> = open_plots(&g, v(MAIN)).into_iter().filter(|k| !mills.contains(k)).take(3).collect();
-        let homes: Vec<usize> = open_plots(&g, v([24.0, 30.0])).into_iter().filter(|k| !mills.contains(k) && !shops.contains(k)).take(14).collect();
+        let shops: Vec<usize> = open_plots(&g, v(&g, MAIN)).into_iter().filter(|k| !mills.contains(k)).take(3).collect();
+        let homes: Vec<usize> = open_plots(&g, v(&g, [24.0, 30.0])).into_iter().filter(|k| !mills.contains(k) && !shops.contains(k)).take(14).collect();
         acts.extend([Act::Key(Key::KEY_9), Act::Zone(Zone::Ind, mills), Act::Key(Key::KEY_8), Act::Zone(Zone::Com, shops), Act::Key(Key::KEY_7), Act::Zone(Zone::Res, homes)]);
         acts.extend([Act::Wait(30), Act::Key(Key::SPACE), Act::Grow(12 * 35 + 6), Act::Wait(90), Act::Quit]);
         godot_print!("[play-video] start: {} streets, money left ${:.0}", acts.iter().filter(|a| matches!(a, Act::Street(..))).count(), g.money);
@@ -158,8 +159,8 @@ impl EraCity {
         if let Some(&(s, pop, cash)) = SERVICES.get(vd.services) {
             let near = match s {
                 Service::Power => depot_of(g),
-                Service::Park => v([24.0, 30.0]),
-                _ => v(MID),
+                Service::Park => v(&g, [24.0, 30.0]),
+                _ => v(&g, MID),
             };
             if st.pop >= pop && g.money >= cash {
                 if let Some(p) = service_spot(g, s, near) {
@@ -178,7 +179,7 @@ impl EraCity {
             if d <= 0.25 {
                 continue;
             }
-            let near = [v([24.0, 30.0]), v(MAIN), depot][i];
+            let near = [v(&g, [24.0, 30.0]), v(&g, MAIN), depot][i];
             let ks: Vec<usize> = open_plots(g, near).into_iter().take(if z == Zone::Res { 4 } else { 2 }).collect();
             for k in ks {
                 if g.zone_plot(k, Some(z)).is_some() {
@@ -193,7 +194,7 @@ impl EraCity {
             vd.last_street = g.week;
             while let Some(s) = STREETS.get(vd.next_street) {
                 vd.next_street += 1;
-                let (a, b) = (v([s[0], s[1]]), v([s[2], s[3]]));
+                let (a, b) = (v(&g, [s[0], s[1]]), v(&g, [s[2], s[3]]));
                 if g.clone().build_way(&straight(a, b), Way::Street, false).problem.is_none() {
                     out.extend([Act::Key(Key::KEY_2), Act::Street(a, b), Act::Key(Key::KEY_7)]);
                     break;
@@ -230,7 +231,7 @@ impl EraCity {
         }
         // The camera: over the town, circling slowly once time runs.
         let growing = self.free.as_ref().is_some_and(|g| g.week > 0);
-        let centre = [34.0 + OX, 37.0 + OY];
+        let centre = add([34.0, 37.0], self.valley());
         let y = self.free.as_ref().map(|g| era_art::freeworld::surface_y(&g.map, centre[0], centre[1])).unwrap_or(0.0);
         self.target = Vector3::new(centre[0], y, centre[1]);
         if growing {

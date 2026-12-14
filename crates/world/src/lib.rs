@@ -43,13 +43,6 @@ pub mod water;
 
 use geom::P;
 
-/// The map's extent, in world units (an old tile was one unit).
-pub const SIZE: P = [128.0, 128.0];
-/// The valley in the middle of the map where a town starts, and its size.
-pub const OX: f32 = 32.0;
-pub const OY: f32 = 32.0;
-pub const VW: f32 = 64.0;
-pub const VH: f32 = 64.0;
 
 /// Distinct valley geography archetypes produced by map generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -117,6 +110,38 @@ pub struct Map {
 impl Map {
     pub fn new(seed: u64) -> Map {
         mapgen::generate(seed)
+    }
+
+    /// Flat dry land `size` units across, with no water, railway or road
+    /// in (tests, at any size).
+    pub fn flat(seed: u64, size: P) -> Map {
+        let mut ground = ground::Ground::flat(size);
+        ground.height.v.iter_mut().for_each(|h| *h = water::SHORE);
+        Map { seed, ground, water: Default::default(), rail: Vec::new(), road: Vec::new(), summary: MapSummary { coast_north: false, river: false, lakes: 0, kind: ValleyKind::default(), has_sea: false } }
+    }
+
+    /// The map's extent, in world units (an old tile was one unit).
+    pub fn size(&self) -> P {
+        self.ground.size
+    }
+
+    /// The valley the town starts in: its corner and its extent, the
+    /// middle half of the map.
+    pub fn valley(&self) -> (P, P) {
+        let s = self.size();
+        ([s[0] / 4.0, s[1] / 4.0], [s[0] / 2.0, s[1] / 2.0])
+    }
+
+    /// Is p in the valley the town started in?
+    pub fn in_valley(&self, p: P) -> bool {
+        let (o, e) = self.valley();
+        (o[0]..o[0] + e[0]).contains(&p[0]) && (o[1]..o[1] + e[1]).contains(&p[1])
+    }
+
+    /// Is p on the map?
+    pub fn on_map(&self, p: P) -> bool {
+        let s = self.size();
+        p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= s[0] && p[1] <= s[1]
     }
 
     pub fn height(&self, p: P) -> f32 {

@@ -10,7 +10,6 @@ use crate::net::Way;
 use crate::plots::Zone;
 use crate::route;
 use crate::services::{Service, Site};
-use crate::SIZE;
 
 /// Base distance within which mills ship by a wayside depot (expanded depots
 /// and grand stations reach further).
@@ -75,8 +74,10 @@ pub struct Rail {
     pub toward: Vec<Option<u32>>,
 }
 
-pub(crate) fn on_edge(p: P) -> bool {
-    p[0] < 1.0 || p[1] < 1.0 || p[0] > SIZE[0] - 1.0 || p[1] > SIZE[1] - 1.0
+/// Is p within a unit of the edge of a map of the size given (where a
+/// line runs off the map and goes on)?
+pub fn on_edge(size: P, p: P) -> bool {
+    p[0] < 1.0 || p[1] < 1.0 || p[0] > size[0] - 1.0 || p[1] > size[1] - 1.0
 }
 
 impl Rail {
@@ -92,7 +93,7 @@ impl Rail {
         }
         let mut q = std::collections::VecDeque::new();
         for n in 0..net.nodes.len() {
-            if !at[n].is_empty() && on_edge(net.nodes[n].p) {
+            if !at[n].is_empty() && on_edge(g.map.size(), net.nodes[n].p) {
                 toward[n] = Some(u32::MAX);
                 q.push_back(n);
             }
@@ -262,12 +263,12 @@ mod tests {
         g.plots.clear();
         g.services.clear();
         g.own_all();
-        let z = SIZE[1] * 0.5;
+        let z = g.map.size()[1] * 0.5;
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
-        assert!(g.build_way(&straight([0.5, z], [SIZE[0] - 0.5, z]), Way::Rail, false).problem.is_none());
-        let x = SIZE[0] * 0.5;
+        assert!(g.build_way(&straight([0.5, z], [g.map.size()[0] - 0.5, z]), Way::Rail, false).problem.is_none());
+        let x = g.map.size()[0] * 0.5;
         for (kind, at) in [(Service::Depot, [x, z + 1.0]), (Service::GrandStation, [x + 6.0, z - 1.5])] {
             assert!(g.build_service(kind, at).is_ok(), "{kind:?}: {:?}", crate::services::place(&g, kind, at).err());
             let s = g.services.last().unwrap();
@@ -359,11 +360,11 @@ mod tests {
         g.plots.clear();
         g.services.clear();
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
-        let z = SIZE[1] * 0.5;
-        assert!(g.build_way(&straight([0.5, z], [SIZE[0] - 0.5, z]), Way::Rail, false).problem.is_none());
-        let x = SIZE[0] * 0.5;
+        let z = g.map.size()[1] * 0.5;
+        assert!(g.build_way(&straight([0.5, z], [g.map.size()[0] - 0.5, z]), Way::Rail, false).problem.is_none());
+        let x = g.map.size()[0] * 0.5;
         assert!(g.build_way(&straight([x - 6.0, z + 2.2], [x + 8.0, z + 2.2]), Way::Street, false).problem.is_none());
         assert!(g.build_service(Service::Depot, [x, z + 1.0]).is_ok());
         let d0 = g.services.len() - 1;

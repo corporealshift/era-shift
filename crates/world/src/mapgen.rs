@@ -7,7 +7,16 @@
 use crate::geom::*;
 use crate::ground::{line_distance, poly_distance, Ground};
 use crate::water::{wet, River, Water, SHORE};
-use crate::{Map, MapSummary, ValleyKind, OX, OY, SIZE, VH, VW};
+use crate::{Map, MapSummary, ValleyKind};
+
+/// The classic map: 128 units a side, with a 64-unit valley in the middle
+/// where the town starts (the generator lays out only this size).
+pub const CLASSIC: P = [128.0, 128.0];
+const SIZE: P = CLASSIC;
+const OX: f32 = 32.0;
+const OY: f32 = 32.0;
+const VW: f32 = 64.0;
+const VH: f32 = 64.0;
 
 /// Smooth value noise in 0..1 at (x, y), `scale` units per cell.
 fn value_noise(seed: u64, x: f32, y: f32, scale: f32) -> f32 {

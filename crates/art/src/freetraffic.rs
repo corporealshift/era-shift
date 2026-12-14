@@ -1569,7 +1569,7 @@ impl FreeTraffic {
             let ends = net.ends(e);
             let q = net.nodes[e].p;
             // (Where the line runs off the map, it goes on.)
-            if ends.len() != 1 || !rail(ends[0].seg) || q[0] < 1.0 || q[1] < 1.0 || q[0] > era_world::SIZE[0] - 1.0 || q[1] > era_world::SIZE[1] - 1.0 {
+            if ends.len() != 1 || !rail(ends[0].seg) || era_world::rail::on_edge(g.map.size(), q) {
                 continue;
             }
             let stub = ends[0].seg;
@@ -2185,7 +2185,7 @@ mod tests {
         g.money = 1e6;
         g.net = Default::default();
         g.plots.clear();
-        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([x, z + 5.0], [x + 10.0, z + 5.0]), Way::Street, false);
         g.build_way(&straight([x + 5.0, z], [x + 5.0, z + 10.0]), Way::Street, false);
         g
@@ -2202,7 +2202,7 @@ mod tests {
         g.money = 1e6;
         g.net = Default::default();
         g.plots.clear();
-        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false);
         g.build_way(&straight([x + 8.0, z - 4.0], [x + 8.0, z + 4.0]), Way::Lane, false);
         let mut t = FreeTraffic::new(3);
@@ -2261,13 +2261,13 @@ mod tests {
         // train away tender first, every car where it stood.
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
+        g.map.ground = era_world::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
         g.services.clear();
         g.money = 1e6;
-        let (x, z) = (era_world::OX + 6.0, era_world::OY + 8.0);
+        let (x, z) = (g.map.valley().0[0] + 6.0, g.map.valley().0[1] + 8.0);
         assert!(g.build_way(&straight([x, z], [x + 24.0, z]), Way::Rail, false).problem.is_none());
         g.build_loop([x + 23.0, z + 1.0]).unwrap();
         let mut t = FreeTraffic::new(3);
@@ -2342,13 +2342,13 @@ mod tests {
         // and it comes out with its engine in front, chimney first.
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
+        g.map.ground = era_world::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
         g.services.clear();
         g.money = 1e6;
-        let (x, z) = (era_world::OX + 6.0, era_world::OY + 8.0);
+        let (x, z) = (g.map.valley().0[0] + 6.0, g.map.valley().0[1] + 8.0);
         assert!(g.build_way(&straight([x, z], [x + 16.0, z]), Way::Rail, false).problem.is_none());
         g.build_shed([x + 15.5, z]).unwrap();
         let shed = g.sheds[0];
@@ -2423,7 +2423,7 @@ mod tests {
         g.money = 1e6;
         g.net = Default::default();
         g.plots.clear();
-        let (ox, oz) = (era_world::OX, era_world::OY);
+        let (ox, oz) = (g.map.valley().0[0], g.map.valley().0[1]);
         let p = |x: f32, z: f32| [x + ox, z + oz];
         let a = 29f32.to_radians();
         let dir = [a.cos(), a.sin()];
@@ -2457,7 +2457,7 @@ mod tests {
         g.money = 1e6;
         g.net = Default::default();
         g.plots.clear();
-        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([x, z], [x + 20.0, z]), Way::Rail, false);
         g.build_way(&straight([x + 8.0, z - 4.0], [x + 8.0, z + 4.0]), Way::Lane, false);
         let mut t = FreeTraffic::new(3);
@@ -2661,7 +2661,7 @@ mod tests {
         g.own_all();
         g.year_set(1920);
         let rail_y = g.map.rail[0][1];
-        let depot_pos = [era_world::OX + 26.0, rail_y - 0.8];
+        let depot_pos = [g.map.valley().0[0] + 26.0, rail_y - 0.8];
         g.build_service(era_world::services::Service::Depot, depot_pos).unwrap();
         let mut t = FreeTraffic::new(3);
         t.update(&g, 0.05);

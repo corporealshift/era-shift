@@ -1916,7 +1916,7 @@ impl Game {
                 b.suburb = true;
                 b.cap = SUBURB_CAP;
                 if self.plots.iter().all(|p| !p.building.is_some_and(|b| b.suburb)) {
-                    let at = Game::place_name(self.plots[k].centre);
+                    let at = self.place_name(self.plots[k].centre);
                     self.say(&format!("A streetcar suburb is starting at {at}: clerks and their families build roomy houses on quiet plots out along the line and ride the cars in to work."));
                 }
             }
@@ -1969,7 +1969,7 @@ impl Game {
         }
         if let Some(&k) = fell.first() {
             let b = self.plots[k].building.unwrap();
-            let at = Game::place_name(self.plots[k].centre);
+            let at = self.place_name(self.plots[k].centre);
             let what = b.name().to_lowercase();
             self.say(&if fell.len() == 1 {
                 format!("The empty {what} at {at} has been abandoned: no one has lived or worked in it for years. It stands boarded up and draws crime until someone takes it on, or it is pulled down.")
@@ -2063,7 +2063,7 @@ impl Game {
         }
         if let Some(&k) = taken.first() {
             let b = self.plots[k].building.unwrap();
-            let at = Game::place_name(self.plots[k].centre);
+            let at = self.place_name(self.plots[k].centre);
             let what = b.name().to_lowercase();
             self.say(&if taken.len() == 1 {
                 format!("Someone has taken on the abandoned {what} at {at}: patched up and in use again, though run down.")
@@ -2806,6 +2806,33 @@ mod tests {
     }
 
     #[test]
+    fn a_town_grows_on_a_small_map() {
+        // The map's size is the map's: a town on one 48 units across
+        // owns, builds and grows within it, and nothing runs off it.
+        let mut g = Game::flat(9, [48.0, 48.0]);
+        g.money = 1e6;
+        assert_eq!((g.map.size(), g.parcels(), g.land.owned.len()), ([48.0, 48.0], (3, 3), 9));
+        assert!(g.map.in_valley([24.0, 24.0]) && !g.map.in_valley([6.0, 24.0]));
+        g.map.road = vec![[0.0, 24.0], [12.0, 24.0]];
+        let p = g.build_way(&straight([0.0, 24.0], [12.0, 24.0]), Way::Street, false).problem;
+        assert!(p.is_none(), "{p:?}");
+        assert!(g.build_way(&straight([12.0, 24.0], [36.0, 24.0]), Way::Street, false).problem.is_none());
+        assert!(g.plan_way(&straight([36.0, 24.0], [60.0, 24.0]), Way::Street, false).0.problem.is_some_and(|e| e.contains("off the map")));
+        let east: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].centre[0] > 12.0).collect();
+        for (i, k) in east.into_iter().enumerate() {
+            let z = if g.plots[k].centre[1] < 24.0 { Zone::Res } else if i % 2 == 0 { Zone::Com } else { Zone::Ind };
+            g.zone_plot(k, Some(z));
+        }
+        g.build_service(Service::Police, [30.0, 22.8]).ok();
+        let mut last = Stats::default();
+        for _ in 0..12 * 10 {
+            last = g.week_tick();
+        }
+        assert!(last.pop > 30 && last.employed > 0, "{last:?}");
+        assert!(g.plots.iter().all(|p| g.map.on_map(p.centre)));
+    }
+
+    #[test]
     fn households_commute_by_district_in_turn() {
         let (g, [_, y]) = town(9);
         // Every plot along the street, in its order along it.
@@ -2979,7 +3006,7 @@ mod tests {
     fn deep_and_shallow(year: i32) -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
@@ -3100,7 +3127,7 @@ mod tests {
     fn harbour() -> Game {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         let h = &mut g.map.ground.height;
         for j in 0..h.ny {
             for i in 0..h.nx {
@@ -3643,7 +3670,7 @@ impl Game {
                     loft_made = true;
                 }
                 if loft_made && !had_loft {
-                    self.say(&format!("Adaptive reuse near {}: an old brick mill has been fitted out as brick lofts.", Game::place_name(at)));
+                    self.say(&format!("Adaptive reuse near {}: an old brick mill has been fitted out as brick lofts.", self.place_name(at)));
                 }
             }
         }

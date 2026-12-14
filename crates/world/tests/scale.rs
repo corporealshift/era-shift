@@ -1,8 +1,10 @@
-//! How a tick's cost grows with the town: a flat map with a street grid
-//! over a square `SIDE` units across (default 32), every plot built on,
-//! and police, fire, schools and clinics among them.
+//! How a tick's cost grows with the town: a flat map `MAP` units across
+//! (default 128) with a street grid over a square `SIDE` units across
+//! (default 32) in its middle, every plot built on, and police, fire,
+//! schools and clinics among them.
 //!
 //!   SIDE=96 cargo test --release -p era-world --features prof --test scale -- --ignored --nocapture
+//!   MAP=512 SIDE=256 cargo test ...
 //!
 //! With the `prof` feature it also prints the steps that took longest.
 
@@ -12,18 +14,14 @@ use era_world::net::Way;
 use era_world::plots::{BKind, Building};
 use era_world::services::Service;
 
-/// A built-up grid town `side` units across, in 1990.
-pub fn grid_town(side: f32) -> Game {
-    let mut g = Game::open(9);
-    g.map.water = Default::default();
-    g.map.ground = era_world::ground::Ground::flat(era_world::SIZE);
-    g.map.ground.height.v.iter_mut().for_each(|h| *h = era_world::water::SHORE);
-    g.net = Default::default();
-    g.plots.clear();
+/// A built-up grid town `side` units across on a flat map `map` units
+/// across, in 1990.
+pub fn grid_town(map: f32, side: f32) -> Game {
+    let mut g = Game::flat(9, [map, map]);
     g.money = 1e12;
     g.year_set(1990);
     let gap = 4.0;
-    let c = [era_world::SIZE[0] / 2.0, era_world::SIZE[1] / 2.0];
+    let c = [g.map.size()[0] / 2.0, g.map.size()[1] / 2.0];
     let lo = [c[0] - side / 2.0, c[1] - side / 2.0];
     let n = (side / gap).round() as i32;
     let hi = [lo[0] + n as f32 * gap, lo[1] + n as f32 * gap];
@@ -79,9 +77,10 @@ pub fn grid_town(side: f32) -> Game {
 #[ignore]
 fn tick_cost_by_size() {
     let side: f32 = std::env::var("SIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(32.0);
+    let map: f32 = std::env::var("MAP").ok().and_then(|s| s.parse().ok()).unwrap_or(128.0);
     let ticks: usize = std::env::var("TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(6);
     let t0 = std::time::Instant::now();
-    let mut g = grid_town(side);
+    let mut g = grid_town(map, side);
     let laid = t0.elapsed().as_secs_f32();
     let pop0 = g.population();
     let mut times = Vec::new();
@@ -101,7 +100,7 @@ fn tick_cost_by_size() {
     let copied = t.elapsed().as_secs_f64() * 1e3;
     drop(copy);
     println!(
-        "SCALE side {side} plots {} roads {} services {} people {pop0} -> {} | laid in {laid:.1} s | first tick {:.0} ms, then mean {mean:.1} ms | copy {copied:.1} ms",
+        "SCALE map {map} side {side} plots {} roads {} services {} people {pop0} -> {} | laid in {laid:.1} s | first tick {:.0} ms, then mean {mean:.1} ms | copy {copied:.1} ms",
         g.plots.len(),
         g.net.segs.len(),
         g.services.len(),

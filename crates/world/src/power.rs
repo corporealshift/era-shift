@@ -546,7 +546,7 @@ mod tests {
         g.money = 1e7;
         g.year_set(1912);
         let (at, e0, e1) = river_street(&mut g).expect("a riverbank street");
-        eprintln!("hydro at {:?} on the street {:?}..{:?} (valley)", sub(at, [crate::OX, crate::OY]), sub(e0, [crate::OX, crate::OY]), sub(e1, [crate::OX, crate::OY]));
+        eprintln!("hydro at {:?} on the street {:?}..{:?} (valley)", sub(at, g.map.valley().0), sub(e0, g.map.valley().0), sub(e1, g.map.valley().0));
         let money = g.money;
         let cost = g.build_plant(HYDRO, at).unwrap();
         let s = g.services.last().unwrap();

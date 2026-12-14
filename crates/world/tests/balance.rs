@@ -23,7 +23,6 @@
 use era_world::calendar::WEEKS;
 use era_world::game::Game;
 use era_world::geom::*;
-use era_world::land::{parcel_box, PH, PW};
 use era_world::net::Way;
 use era_world::plots::Zone;
 use era_world::services::{self, Service};
@@ -80,8 +79,9 @@ struct Player {
 /// and where that street goes. Those nearest the town's streets first.
 fn road_in_spot(g: &Game) -> Option<(P, P)> {
     let mut edge: Vec<(f32, P)> = Vec::new();
-    for x in 0..128 {
-        for y in 0..128 {
+    let size = g.map.size();
+    for x in 0..size[0] as usize {
+        for y in 0..size[1] as usize {
             let p = [x as f32 + 0.5, y as f32 + 0.5];
             if !g.owns(p) || [[0.8, 0.0], [-0.8, 0.0], [0.0, 0.8], [0.0, -0.8]].iter().all(|d| g.owns(add(p, *d))) {
                 continue;
@@ -288,22 +288,23 @@ impl Player {
     /// mostly dry, if it can be paid for.
     fn buy(&mut self, g: &mut Game) -> Option<f64> {
         let owned = |k: usize| g.land.owned.is_empty() || g.land.owned[k];
-        let mut cands: Vec<(f32, usize)> = (0..PW * PH)
+        let (pw, ph) = g.parcels();
+        let mut cands: Vec<(f32, usize)> = (0..pw * ph)
             .filter(|&k| !owned(k))
             .filter(|&k| {
-                let (x, y) = ((k % PW) as i32, (k / PW) as i32);
+                let (x, y) = ((k % pw) as i32, (k / pw) as i32);
                 [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
                     let (nx, ny) = (x + dx, y + dy);
-                    nx >= 0 && ny >= 0 && (nx as usize) < PW && (ny as usize) < PH && owned(ny as usize * PW + nx as usize)
+                    nx >= 0 && ny >= 0 && (nx as usize) < pw && (ny as usize) < ph && owned(ny as usize * pw + nx as usize)
                 })
             })
             .filter(|&k| {
-                let (lo, hi) = parcel_box(k);
+                let (lo, hi) = g.parcel_box(k);
                 let dry = (0..25).filter(|q| !g.map.wet([lo[0] + (hi[0] - lo[0]) * ((q % 5) as f32 + 0.5) / 5.0, lo[1] + (hi[1] - lo[1]) * ((q / 5) as f32 + 0.5) / 5.0])).count();
                 dry >= 18
             })
             .map(|k| {
-                let (lo, hi) = parcel_box(k);
+                let (lo, hi) = g.parcel_box(k);
                 (d2(lerp(lo, hi, 0.5), self.origin), k)
             })
             .collect();
@@ -316,7 +317,7 @@ impl Player {
             self.short = true;
             return None;
         }
-        let (lo, hi) = parcel_box(k);
+        let (lo, hi) = g.parcel_box(k);
         let cost = g.buy_land(lerp(lo, hi, 0.5)).ok()?;
         self.bought += 1;
         Some(cost)

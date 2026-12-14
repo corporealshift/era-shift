@@ -220,7 +220,7 @@ impl Game {
             let mut t = -4.0f32;
             while t < 4.0 {
                 let (a, b) = (add(p, mul(d, t)), add(p, mul(d, t + 0.05)));
-                if self.owns(a) && !self.owns(b) && crate::land::parcel_of(b).is_some() && best.is_none_or(|x| t.abs() < x.0) {
+                if self.owns(a) && !self.owns(b) && self.parcel_of(b).is_some() && best.is_none_or(|x| t.abs() < x.0) {
                     best = Some((t.abs(), add(a, mul(d, -INSIDE)), d));
                 }
                 t += 0.05;
@@ -228,13 +228,13 @@ impl Game {
         }
         let Some((_, to, d)) = best else { return Err("Click near the edge of the town's land, where it meets the county's".into()) };
         let from = [
-            if d[0] > 0.5 { crate::SIZE[0] } else if d[0] < -0.5 { 0.0 } else { to[0] },
-            if d[1] > 0.5 { crate::SIZE[1] } else if d[1] < -0.5 { 0.0 } else { to[1] },
+            if d[0] > 0.5 { self.map.size()[0] } else if d[0] < -0.5 { 0.0 } else { to[0] },
+            if d[1] > 0.5 { self.map.size()[1] } else if d[1] < -0.5 { 0.0 } else { to[1] },
         ];
         // Over the county's land all the way (the map's far edges lie just
         // past the last squares, which `owns` counts as the town's).
         let n = (dist(from, to) / 0.5).ceil() as usize;
-        let town = |q: P| crate::land::parcel_of(q).is_some_and(|k| self.owns_parcel(k));
+        let town = |q: P| self.parcel_of(q).is_some_and(|k| self.owns_parcel(k));
         if (0..n.saturating_sub(2)).any(|k| town(lerp(from, to, k as f32 / n as f32))) {
             return Err("It would cross the town's land on its way in: try another side".into());
         }
@@ -273,7 +273,7 @@ impl Game {
         self.roads_in.asked.push(RoadAsked { from: pl.from, to: pl.to, opens, paid: pl.share });
         self.say(&format!(
             "The county will lay a new road in to {}{}, open by {}: the town pays ${:.0}, a quarter of it",
-            Game::place_name(pl.to),
+            self.place_name(pl.to),
             if pl.bridge > 0.0 { ", with a bridge" } else { "" },
             crate::finance::month_name(opens),
             pl.share
@@ -293,7 +293,7 @@ impl Game {
             let (plan, net, segs) = self.plan_way_by(&straight(a.from, a.to), Way::Lane, false, false, true);
             if let Some(why) = plan.problem {
                 self.money += a.paid;
-                self.say(&format!("The county gave up the road in to {}: {why}. The town's ${:.0} is paid back", Game::place_name(a.to), a.paid));
+                self.say(&format!("The county gave up the road in to {}: {why}. The town's ${:.0} is paid back", self.place_name(a.to), a.paid));
                 continue;
             }
             self.net = net;
@@ -305,7 +305,7 @@ impl Game {
             }
             self.settle(&segs);
             self.roads_in.open.push(a.from);
-            self.say(&format!("The county has opened the new road in at {}: join your streets to it", Game::place_name(a.to)));
+            self.say(&format!("The county has opened the new road in at {}: join your streets to it", self.place_name(a.to)));
         }
         self.refresh_plots();
     }
@@ -451,7 +451,7 @@ mod tests {
         // North, south or east: whichever side the county can come in by.
         let (at, pl) = [[64.0, 48.6], [64.0, 79.4], [79.4, 64.0]].into_iter().find_map(|p| g.plan_road_in(p).ok().map(|pl| (p, pl))).expect("a side for a road in");
         assert!(g.owns(pl.to) && dist(pl.to, at) < 1.0, "{pl:?}");
-        assert!(pl.from[0] == 0.0 || pl.from[1] == 0.0 || pl.from[0] == crate::SIZE[0] || pl.from[1] == crate::SIZE[1], "from the map's edge: {pl:?}");
+        assert!(pl.from[0] == 0.0 || pl.from[1] == 0.0 || pl.from[0] == g.map.size()[0] || pl.from[1] == g.map.size()[1], "from the map's edge: {pl:?}");
         assert!((pl.share - (pl.cost * TOWN_SHARE).round()).abs() < 1.0 && pl.share > 0.0);
         assert_eq!(pl.weeks, ROAD_WEEKS + if pl.bridge > 0.0 { BRIDGE_WEEKS } else { 0 });
         let money = g.money;

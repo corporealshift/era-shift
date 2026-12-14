@@ -1102,7 +1102,7 @@ mod crossing_tests {
         g.money = 1e7;
         g.net = Default::default();
         g.plots.clear();
-        let (x, z) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         assert_eq!(g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false).problem, None);
         let (c, s) = (50f32.to_radians().cos(), 50f32.to_radians().sin());
         let p = [x + 4.0, z];

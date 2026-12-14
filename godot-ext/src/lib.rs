@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, terrain};
 use era_world::game::Game;
-use era_world::{OX, OY, SIZE};
 /// The town, to change: any tick under way on its own thread lands first
 /// (`EraCity::land_tick`), so the change is made to the town it leaves and
 /// nothing done meanwhile is lost.
@@ -937,7 +936,7 @@ impl INode3D for EraCity {
             acc: 0.0,
             speed: 0,
             camera: None,
-            target: Vector3::new(OX + 32.0, 0.0, OY + 34.0),
+            target: Vector3::new(64.0, 0.0, 66.0),
             yaw: 0.6,
             pitch: 0.85,
             dist: 40.0,
@@ -1175,9 +1174,10 @@ impl INode3D for EraCity {
         // Screenshots of the cursor's preview: --hover x,z puts the cursor
         // there (valley units); --dozer picks the bulldozer; --draw-from
         // x,z starts a way there; --tool-way N picks way N (1-6).
+        let [ox, oy] = self.valley();
         let point = |name: &str| arg(name).and_then(|v| {
             let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            (n.len() == 2).then(|| [n[0] + OX as f32, n[1] + OY as f32])
+            (n.len() == 2).then(|| [n[0] + ox, n[1] + oy])
         });
         self.hover_force = point("--hover");
         if let Some(p) = point("--draw-from") {
@@ -1249,7 +1249,7 @@ impl INode3D for EraCity {
             if n.len() >= 4
                 && let Some(g) = free_mut!(self)
             {
-                let pts: Vec<[f32; 2]> = n.chunks_exact(2).map(|c| [c[0] + OX, c[1] + OY]).collect();
+                let pts: Vec<[f32; 2]> = n.chunks_exact(2).map(|c| [c[0] + ox, c[1] + oy]).collect();
                 let y = g.map.height(pts[0]);
                 let mut d = LevelDrag { y, pts: Vec::new(), spent: 0.0, broke: false };
                 for w in pts.windows(2) {
@@ -1299,13 +1299,13 @@ impl INode3D for EraCity {
             if p.len() == 5 {
                 (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
                 // --view yaw,pitch,dist,x,z: x and z in valley coordinates.
-                self.target = Vector3::new(p[3] + OX, 0.0, p[4] + OY);
+                self.target = Vector3::new(p[3] + ox, 0.0, p[4] + oy);
             }
         }
         if let Some(spec) = arg("--orbit") {
             let v: Vec<f32> = spec.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             if v.len() == 3 {
-                self.orbit = Some((v[0] + OX, v[1] + OY, v[2]));
+                self.orbit = Some((v[0] + ox, v[1] + oy, v[2]));
                 self.tour = Some(0.0);
             }
         }
@@ -1350,7 +1350,7 @@ impl INode3D for EraCity {
         if let Some(spec) = arg("--gallery") {
             let names: HashMap<String, Model> = Model::all().into_iter().map(|m| (format!("{m:?}").replace(' ', ""), m)).collect();
             let at: Vec<f32> = arg("--gallery-at").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            let (x0, z0, step) = (at.first().copied().unwrap_or(30.0) + OX as f32, at.get(1).copied().unwrap_or(30.0) + OY as f32, at.get(2).copied().unwrap_or(1.6));
+            let (x0, z0, step) = (at.first().copied().unwrap_or(30.0) + ox, at.get(1).copied().unwrap_or(30.0) + oy, at.get(2).copied().unwrap_or(1.6));
             let yaw = at.get(3).copied().unwrap_or(0.0);
             let per = at.get(4).copied().unwrap_or(8.0).max(1.0) as usize;
             for (i, name) in spec.split(';').map(|n| n.replace(' ', "")).filter(|n| !n.is_empty()).enumerate() {
@@ -1375,7 +1375,7 @@ impl INode3D for EraCity {
                         rich.money = 1e12;
                         site_line = rich.landmark_sites(era_world::services::Service::Power).into_iter().next().map(|s| (Some(s), None));
                     } else if kind == era_world::events::OfferKind::Highway {
-                        let c = g.town_centre().unwrap_or([OX as f32 + 32.0, OY as f32 + 32.0]);
+                        let c = g.town_centre().unwrap_or_else(|| { let (o, e) = g.map.valley(); era_world::geom::add(o, era_world::geom::mul(e, 0.5)) });
                         site_line = g.highway_line(c).map(|l| (None, Some(l)));
                     } else {
                         site_line = Some((None, None));
@@ -1590,6 +1590,24 @@ impl INode3D for EraCity {
 }
 
 impl EraCity {
+    /// The map's extent (the classic map's before a game is loaded).
+    pub(crate) fn map_size(&self) -> [f32; 2] {
+        self.free.as_ref().map_or(era_world::mapgen::CLASSIC, |g| g.map.size())
+    }
+
+    /// The corner of the valley the town started in, where scripted
+    /// coordinates are measured from.
+    pub(crate) fn valley(&self) -> [f32; 2] {
+        self.free.as_ref().map_or([era_world::mapgen::CLASSIC[0] / 4.0, era_world::mapgen::CLASSIC[1] / 4.0], |g| g.map.valley().0)
+    }
+
+    /// The camera's home: over the middle of the valley.
+    pub(crate) fn home_target(&self) -> Vector3 {
+        let o = self.valley();
+        let e = self.map_size();
+        Vector3::new(o[0] + e[0] / 4.0, 0.0, o[1] + e[1] / 4.0 + 2.0)
+    }
+
     pub(crate) fn apply_graphics_settings(&mut self) {
         let st = self.settings;
         if let Some(env) = self.env.as_mut() {
@@ -1764,8 +1782,9 @@ impl EraCity {
         let Some(r) = self.minimap.as_ref() else { return };
         let p = r.get_local_mouse_position();
         let size = r.get_size();
-        let (x, z) = (p.x / size.x * SIZE[0], p.y / size.y * SIZE[1]);
-        self.target = Vector3::new(x.clamp(0.0, SIZE[0]), 0.0, z.clamp(0.0, SIZE[1]));
+        let ms = self.map_size();
+        let (x, z) = (p.x / size.x * ms[0], p.y / size.y * ms[1]);
+        self.target = Vector3::new(x.clamp(0.0, ms[0]), 0.0, z.clamp(0.0, ms[1]));
     }
 
     #[func]
@@ -2418,7 +2437,8 @@ impl EraCity {
         water.set_material_override(&wmat);
         self.water_mat = Some(wmat);
         water.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
-        water.set_position(Vector3::new(SIZE[0] / 2.0, terrain::WATER_Y + 0.015, SIZE[1] / 2.0));
+        let ms = self.map_size();
+        water.set_position(Vector3::new(ms[0] / 2.0, terrain::WATER_Y + 0.015, ms[1] / 2.0));
         self.base_mut().add_child(&water);
         let mut around = MeshInstance3D::new_alloc();
         around.set_name("Around");
@@ -2815,7 +2835,7 @@ impl EraCity {
             self.minimap_base = g.map_pixels(MINIMAP_PX).chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect();
         }
         let mut px = self.minimap_base.clone();
-        let s = MINIMAP_PX as f32 / SIZE[0];
+        let s = MINIMAP_PX as f32 / self.map_size()[0];
         // Where the screen's corners meet the ground.
         if let (Some(cam), Some(vp)) = (self.camera.as_ref(), self.base().get_viewport()) {
             let size = vp.get_visible_rect().size;
@@ -2967,7 +2987,7 @@ impl EraCity {
                     self.show_menu(true);
                 }
             }
-            Key::HOME => (self.target, self.yaw, self.pitch, self.dist) = (Vector3::new(OX + 32.0, 0.0, OY + 34.0), 0.6, 0.85, 40.0),
+            Key::HOME => (self.target, self.yaw, self.pitch, self.dist) = (self.home_target(), 0.6, 0.85, 40.0),
             Key::ENTER if self.free.as_ref().is_some_and(|g| g.credit.collapsed.is_some()) => {
                 let seed = self.free.as_ref().map(|g| g.map.seed as i64 + 1).unwrap_or(1);
                 self.new_game(seed);
@@ -3045,8 +3065,9 @@ impl EraCity {
         if input.is_key_pressed(Key::PERIOD) {
             self.yaw -= 1.5 * dt;
         }
-        self.target.x = self.target.x.clamp(0.0, SIZE[0]);
-        self.target.z = self.target.z.clamp(0.0, SIZE[1]);
+        let ms = self.map_size();
+        self.target.x = self.target.x.clamp(0.0, ms[0]);
+        self.target.z = self.target.z.clamp(0.0, ms[1]);
     }
 
     /// Move the camera towards where the controls put it: zoom, pan and
@@ -3933,7 +3954,7 @@ impl EraCity {
         }
         // Buy land (K): show buyable adjacent parcels and highlight the 16x16 square under the cursor.
         if self.free_line == Some(free_ui::FreeAct::Land) {
-            let hovered = self.free_hover.and_then(era_world::land::parcel_of);
+            let hovered = self.free_hover.and_then(|p| game.parcel_of(p));
             let buyable = game.buyable_parcels();
             if buyable.is_empty() {
                 for k in game.adjacent_unowned() {
@@ -4881,7 +4902,7 @@ impl EraCity {
                     None if m.ground.woods.sample(p) > 0.4 => "woods",
                     None => "open land",
                 };
-                let place = format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - OX as f32, p[1] - OY as f32, m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0);
+                let place = format!("{what} at {:.1}, {:.1}; height {:.2}, slope {:.0}%", p[0] - m.valley().0[0], p[1] - m.valley().0[1], m.height(p) - era_world::water::SHORE, m.ground.slope(p) * 100.0);
                 let g = self.free.as_ref().unwrap();
                 let tool = if self.free_dozer {
                     match g.bulldoze_preview(p) {
@@ -4925,11 +4946,11 @@ impl EraCity {
                         ),
                         Err(why) => why,
                     };
-                    let asked: Vec<String> = g.roads_in.asked.iter().map(|a| format!("one to {} opens {}", era_world::game::Game::place_name(a.to), era_world::finance::month_name(a.opens))).collect();
+                    let asked: Vec<String> = g.roads_in.asked.iter().map(|a| format!("one to {} opens {}", g.place_name(a.to), era_world::finance::month_name(a.opens))).collect();
                     let asked = if asked.is_empty() { String::new() } else { format!("\nBeing laid: {}", asked.join("; ")) };
                     format!("Road in: {what}{asked}")
                 } else if self.free_line == Some(free_ui::FreeAct::Land) {
-                    let what = match era_world::land::parcel_of(p).map(|k| g.land_refused(k)) {
+                    let what = match g.parcel_of(p).map(|k| g.land_refused(k)) {
                         Some(None) => format!("${:.0} for this square", g.land_cost()),
                         Some(Some(why)) => why,
                         None => "off the map".into(),
@@ -5213,7 +5234,7 @@ impl EraCity {
         let g = self.free.as_ref().unwrap();
         let offer: Option<[String; 3]> = g.offers.open.as_ref().map(|o| {
             let (now, later) = o.kind.terms();
-            let at = o.site.as_ref().map(|s| Game::place_name(s.centre())).map(|n| format!("  (at {n})")).unwrap_or_default();
+            let at = o.site.as_ref().map(|s| g.place_name(s.centre())).map(|n| format!("  (at {n})")).unwrap_or_default();
             [o.kind.title().to_string(), format!("Now: {now}{at}"), format!("Later: {later}")]
         });
         if let Some(p) = self.offer_panel.as_mut() {
@@ -5276,7 +5297,7 @@ impl EraCity {
 
 /// Draw a terrain-following parcel overlay and border for parcel index `k`.
 fn draw_parcel(hm: &mut ArtMesh, map: &era_world::Map, k: usize, fill: [f32; 4], border: [f32; 4], bw: f32) {
-    let (lo, hi) = era_world::land::parcel_box(k);
+    let (lo, hi) = era_world::land::parcel_box(map.size(), k);
     let water_y = era_art::freeworld::draw_y(era_world::water::WATER_LEVEL);
     let py = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z).max(water_y) + 0.06;
     const SUB: usize = 4;

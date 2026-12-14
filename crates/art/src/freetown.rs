@@ -2631,7 +2631,7 @@ mod tests {
         // Kyle: "do we need parks? better parks?": parks look their era,
         // and a park over several plots isn't the same thing repeated.
         let mut g = street();
-        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
         let row: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].left).take(5).collect();
         for &k in &row {
@@ -2660,7 +2660,7 @@ mod tests {
         // that faces the sky except paint (and glass, water, metal), and
         // a white outline is lost in it anyway.
         let mut g = street();
-        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
         g.plots[0].zone = Some(Zone::Res);
         let paint = mat::alpha(mat::PAINT);
@@ -2681,7 +2681,7 @@ mod tests {
     #[test]
     fn a_new_building_rises_in_dust_and_says_when_its_done_but_a_loaded_one_is_just_there() {
         let mut g = street();
-        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
         assert!(g.plots.len() > 4, "{}", g.plots.len());
         g.plots[0].building = Some(Building::new(BKind::Cottage, 0));
@@ -2781,12 +2781,12 @@ mod add_on_tests {
         g.own_all();
         g.town.fire_unlocked = true;
         g.year_set(1925);
-        let a = [era_world::OX as f32 + 14.0, era_world::OY as f32 + 18.0];
-        let b = [era_world::OX as f32 + 28.0, era_world::OY as f32 + 18.0];
+        let a = [g.map.valley().0[0] + 14.0, g.map.valley().0[1] + 18.0];
+        let b = [g.map.valley().0[0] + 28.0, g.map.valley().0[1] + 18.0];
         let p = g.build_way(&era_world::geom::straight(a, b), Way::Street, false);
         assert!(p.problem.is_none(), "{:?}", p.problem);
-        g.build_service(Service::Fire, [era_world::OX as f32 + 16.0, era_world::OY as f32 + 17.0]).unwrap();
-        g.build_service(Service::School, [era_world::OX as f32 + 21.0, era_world::OY as f32 + 17.0]).unwrap();
+        g.build_service(Service::Fire, [g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 17.0]).unwrap();
+        g.build_service(Service::School, [g.map.valley().0[0] + 21.0, g.map.valley().0[1] + 17.0]).unwrap();
 
         let insts = services(&g);
         let fire = insts.iter().find(|i| i.model == Model::FireStation).expect("fire station drawn");
@@ -2814,7 +2814,7 @@ mod add_on_tests {
         g.own_all();
         g.town.fire_unlocked = true;
         g.year_set(1930);
-        let (a, b) = (era_world::OX + 20.0, era_world::OY + 20.0);
+        let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([a, b], [a + 14.0, b]), Way::Street, false);
         g.plots[0].building = Some(Building::new(BKind::Cottage, 0));
         g.plots[1].building = Some(Building::new(BKind::Shop, 0));
@@ -2839,8 +2839,8 @@ mod add_on_tests {
         g.year_set(1905);
         // Place a street near the rail line so landmark_sites finds a valid RailYard & SteelWorks site.
         let rail_y = g.map.rail[0][1];
-        let a = [era_world::OX + 20.0, rail_y - 2.0];
-        let b = [era_world::OX + 36.0, rail_y - 2.0];
+        let a = [g.map.valley().0[0] + 20.0, rail_y - 2.0];
+        let b = [g.map.valley().0[0] + 36.0, rail_y - 2.0];
         let _ = g.build_way(&straight(a, b), era_world::net::Way::Street, false);
         let site = g
             .landmark_sites(Service::RailYard)
@@ -2888,10 +2888,10 @@ mod add_on_tests {
         g.own_all();
         g.year_set(1920);
         let rail_y = g.map.rail[0][1];
-        let a = [era_world::OX + 18.0, rail_y - 2.2];
-        let b = [era_world::OX + 38.0, rail_y - 2.2];
+        let a = [g.map.valley().0[0] + 18.0, rail_y - 2.2];
+        let b = [g.map.valley().0[0] + 38.0, rail_y - 2.2];
         let _ = g.build_way(&straight(a, b), era_world::net::Way::Street, false);
-        g.build_service(Service::Depot, [era_world::OX + 22.0, rail_y - 0.8]).unwrap();
+        g.build_service(Service::Depot, [g.map.valley().0[0] + 22.0, rail_y - 0.8]).unwrap();
         let yard = g.landmark_sites(Service::RailYard).into_iter().next().expect("rail yard site");
         g.services.push(yard);
 

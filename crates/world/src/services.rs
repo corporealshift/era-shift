@@ -756,7 +756,7 @@ mod tests {
     fn a_school_fronts_its_road_and_plots_give_way() {
         let mut g = Game::open(9);
         g.map.water = Default::default();
-        g.map.ground = crate::ground::Ground::flat(crate::SIZE);
+        g.map.ground = crate::ground::Ground::flat(g.map.size());
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         g.net = Default::default();
         g.plots.clear();
@@ -791,13 +791,13 @@ mod tests {
         g.own_all();
         g.town.fire_unlocked = true;
         g.year_set(1925);
-        let a = [crate::OX as f32 + 14.0, crate::OY as f32 + 18.0];
-        let b = [crate::OX as f32 + 28.0, crate::OY as f32 + 18.0];
+        let a = [g.map.valley().0[0] + 14.0, g.map.valley().0[1] + 18.0];
+        let b = [g.map.valley().0[0] + 28.0, g.map.valley().0[1] + 18.0];
         g.build_way(&straight(a, b), Way::Street, false);
-        let road_mid_before = g.map.height([crate::OX as f32 + 16.0, crate::OY as f32 + 18.0]);
-        g.build_service(Service::Fire, [crate::OX as f32 + 16.0, crate::OY as f32 + 17.0]).unwrap();
+        let road_mid_before = g.map.height([g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 18.0]);
+        g.build_service(Service::Fire, [g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 17.0]).unwrap();
         let s = g.services.iter().find(|s| s.kind == Service::Fire).unwrap();
-        let road_mid_after = g.map.height([crate::OX as f32 + 16.0, crate::OY as f32 + 18.0]);
+        let road_mid_after = g.map.height([g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 18.0]);
         assert!((road_mid_before - road_mid_after).abs() < 1e-4, "road height changed on terracing");
         let front_mid = lerp(s.corners[0], s.corners[1], 0.5);
         let back_mid = lerp(s.corners[3], s.corners[2], 0.5);

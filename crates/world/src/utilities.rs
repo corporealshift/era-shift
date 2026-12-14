@@ -533,7 +533,7 @@ impl Game {
             } else {
                 ""
             };
-            let at = Game::place_name(self.plots[k].centre);
+            let at = self.place_name(self.plots[k].centre);
             self.say(&format!("{name} outbreak near {at}: {lost} residents died or fled.{hint}"));
         }
         n
@@ -689,13 +689,13 @@ impl Game {
         let old: Vec<usize> = (0..self.net.segs.len()).filter(|&s| self.timber_bridge(s) && year - self.net.segs[s].built > TIMBER_LIFE_YEARS - 5).collect();
         let fell: Vec<P> = old.iter().filter(|&&s| year - self.net.segs[s].built > TIMBER_LIFE_YEARS && rand() < 0.35).map(|&s| eval(&self.net.bez(s), 0.5)).collect();
         if let Some(&p) = fell.first() {
-            let at = Game::place_name(p);
+            let at = self.place_name(p);
             for &q in &fell {
                 self.wash_out(q);
             }
             self.say(&format!("A rotten timber trestle gave way at {at}. Build it again: iron or concrete lasts."));
         } else if let Some(&s) = old.first() {
-            let at = Game::place_name(eval(&self.net.bez(s), 0.5));
+            let at = self.place_name(eval(&self.net.bez(s), 0.5));
             self.say(&format!("The timber bridge at {at} is getting old; it will need rebuilding before long."));
         }
     }
@@ -720,7 +720,7 @@ impl Game {
             && let Some(w) = (0..self.services.len()).find(|&w| self.services[w].kind == Service::Waterworks && self.intake_sewage(w) > 0.15)
         {
             self.utilities.sewage_warned = true;
-            let at = Game::place_name(self.services[w].centre());
+            let at = self.place_name(self.services[w].centre());
             let fix = if self.year() >= SEWAGE_WORKS_YEAR {
                 "Run the sewers out below the intake, or treat the sewage at a sewage works."
             } else {

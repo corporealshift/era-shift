@@ -9,7 +9,7 @@ use crate::scene::Instance;
 use crate::terrain::{hash, hash01, WATER_Y};
 use crate::Model;
 use era_world::water::{SHORE, WATER_LEVEL};
-use era_world::{Map, SIZE};
+use era_world::Map;
 
 const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
 const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
@@ -79,7 +79,8 @@ pub fn terrain(map: &Map) -> Mesh {
     }
     // The water: one sheet over the whole map at the water line; dry land
     // stands above it.
-    m.flat(-0.5, -0.5, SIZE[0] + 0.5, SIZE[1] + 0.5, WATER_Y, WATER);
+    let size = map.size();
+    m.flat(-0.5, -0.5, size[0] + 0.5, size[1] + 0.5, WATER_Y, WATER);
     m
 }
 
@@ -214,7 +215,7 @@ fn era_art_norm(v: [f32; 3]) -> [f32; 3] {
 pub fn surroundings(map: &Map) -> Mesh {
     let mut m = Mesh::new();
     let far = 400.0;
-    let (w, h) = (SIZE[0], SIZE[1]);
+    let [w, h] = map.size();
     let grass = darken(GRASS, 0.95);
     // A strip along each edge: water where the map's edge is under water.
     let n = 64;
@@ -249,9 +250,10 @@ pub fn surroundings(map: &Map) -> Mesh {
 /// reeds, wild shrubs): `clear` marks where ways and buildings run.
 pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
     let mut out = Vec::new();
-    for j in 0..SIZE[1] as usize {
-        for i in 0..SIZE[0] as usize {
-            let k = j * SIZE[0] as usize + i;
+    let size = map.size();
+    for j in 0..size[1] as usize {
+        for i in 0..size[0] as usize {
+            let k = j * size[0] as usize + i;
             let c = [i as f32 + 0.5, j as f32 + 0.5];
             let woods = map.ground.woods.sample(c);
             if woods >= 0.05 && hash01(k, 11) <= woods.min(0.9) + 0.05 {

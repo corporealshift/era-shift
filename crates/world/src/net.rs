@@ -1401,7 +1401,7 @@ mod tests {
     fn flat_map() -> Map {
         let mut m = Map::new(1);
         m.water = Default::default();
-        m.ground = crate::ground::Ground::flat(crate::SIZE);
+        m.ground = crate::ground::Ground::flat(m.size());
         m.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         m
     }

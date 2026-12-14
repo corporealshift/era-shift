@@ -352,7 +352,7 @@ impl Game {
         st.burned += report.ruined;
         self.town.burned_total += report.ruined;
         for (k, saved) in report.ended {
-            let at = Game::place_name(self.plots[k].centre);
+            let at = self.place_name(self.plots[k].centre);
             self.say(&if saved { format!("The fire at {at} is out; the building is damaged but standing.") } else { format!("The building at {at} burned out.") });
         }
         self.town.housing_demand += report.displaced as f32;
@@ -369,7 +369,7 @@ impl Game {
             }
             st.fires += 1;
             self.town.fires_total += 1;
-            let at = Game::place_name(self.plots[k].centre);
+            let at = self.place_name(self.plots[k].centre);
             // Spotted early: neighbours with buckets put it out.
             if rng() < 0.3 {
                 if let Some(b) = self.plots[k].building.as_mut() {

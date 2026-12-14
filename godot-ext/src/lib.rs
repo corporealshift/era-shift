@@ -12,6 +12,16 @@ use era_art::mesh::Mesh as ArtMesh;
 use era_art::{Model, Overlay, terrain};
 use era_world::game::Game;
 use era_world::{OX, OY, SIZE};
+/// The town, to change: any tick under way on its own thread lands first
+/// (`EraCity::land_tick`), so the change is made to the town it leaves and
+/// nothing done meanwhile is lost.
+macro_rules! free_mut {
+    ($s:expr) => {{
+        $s.land_tick();
+        $s.free.as_mut()
+    }};
+}
+
 mod dsp;
 mod free_ui;
 mod icons;
@@ -594,6 +604,20 @@ fn sign_lines(name: &str, aspect: f32) -> String {
     if two > one * 1.2 { format!("{a}\n{b}") } else { name.to_string() }
 }
 
+/// `--threaded-ticks`: scripted runs tick on their own thread too (as
+/// play does); `--slow-ticks`: each takes 0.4 s longer (to test it).
+static THREADED_TICKS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--threaded-ticks"));
+static TICK_PHASE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--tick-phase"));
+static SLOW_TICKS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--slow-ticks"));
+
+/// A tick running on its own thread, and what the town was before it
+/// (for the era card and milestones when it lands).
+struct Ticking {
+    job: std::thread::JoinHandle<(Game, era_world::sim::Stats)>,
+    era_before: usize,
+    milestones_before: usize,
+}
+
 #[derive(GodotClass)]
 #[class(base = Node3D)]
 pub struct EraCity {
@@ -828,6 +852,9 @@ pub struct EraCity {
     /// seen (segments, money, zoned plots, services) at each step.
     free_selftest: Option<u32>,
     free_seen: Vec<(usize, f64, usize, usize)>,
+    /// With `--threaded-ticks`, the selftest's second part: (ways, tick)
+    /// as it goes.
+    free_seen_ticks: Vec<(usize, u32)>,
     /// The zoning tool: Some(zone) zones, Some(None) unzones; painting
     /// while the button is held.
     free_zone: Option<Option<era_world::plots::Zone>>,
@@ -881,6 +908,10 @@ pub struct EraCity {
     free_speed_buttons: Vec<Gd<Button>>,
     free_speed_last: Option<usize>,
     free_last_month: Option<era_world::sim::Stats>,
+    /// The tick under way on its own thread, if one is. It works on a copy
+    /// of the town taken when the tick fell due; the town drawn meanwhile
+    /// is as it was then. Done, its town takes over (`land_tick`).
+    ticking: Option<Ticking>,
     free_plots_key: Option<u64>,
     /// The wear drawn on the streets, as of this key.
     free_wear_key: Option<u64>,
@@ -1054,6 +1085,7 @@ impl INode3D for EraCity {
             need_shown: Vec::new(),
             free_selftest: None,
             free_seen: Vec::new(),
+            free_seen_ticks: Vec::new(),
             free_zone: None,
             free_painting: false,
             free_hist_on: true,
@@ -1088,6 +1120,7 @@ impl INode3D for EraCity {
             free_speed_buttons: Vec::new(),
             free_speed_last: None,
             free_last_month: None,
+            ticking: None,
             free_plots_key: None,
             free_wear_key: None,
             free_flood_key: None,
@@ -1214,7 +1247,7 @@ impl INode3D for EraCity {
         if let Some(v) = arg("--level") {
             let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             if n.len() >= 4
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
             {
                 let pts: Vec<[f32; 2]> = n.chunks_exact(2).map(|c| [c[0] + OX, c[1] + OY]).collect();
                 let y = g.map.height(pts[0]);
@@ -1330,7 +1363,7 @@ impl INode3D for EraCity {
         // --offer <KindName>: open a specific special offer (for dev-log screenshots
         // and visual verification of the translucent ghost & camera framing).
         if let Some(name) = arg("--offer")
-            && let Some(g) = self.free.as_mut()
+            && let Some(g) = free_mut!(self)
         {
             if let Some(&kind) = era_world::events::OfferKind::ALL.iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(&name)) {
                 let mut site_line = g.offer_site(kind);
@@ -1489,6 +1522,11 @@ impl INode3D for EraCity {
         if !boxed {
             // A click that builds can be undone: the town as it found it.
             let press = event.clone().try_cast::<InputEventMouseButton>().is_ok_and(|mb| mb.is_pressed() && mb.get_button_index() == MouseButton::LEFT);
+            // (A tick under way lands first: the mark is of the town the
+            // click will change.)
+            if press {
+                self.land_tick();
+            }
             if press && self.undo_mark.is_none() {
                 let what = self.tool_label();
                 self.undo_mark = self.free.as_ref().map(|g| (g.undo_mark(), what));
@@ -1692,7 +1730,7 @@ impl EraCity {
     #[func]
     pub fn accept_offer(&mut self) {
         self.synth.play(sound::Sfx::Cash);
-        if let Some(g) = self.free.as_mut() {
+        if let Some(g) = free_mut!(self) {
             g.accept_offer();
         }
         self.clear_offer_ghost(false);
@@ -1703,7 +1741,7 @@ impl EraCity {
 
     #[func]
     pub fn decline_offer(&mut self) {
-        if let Some(g) = self.free.as_mut() {
+        if let Some(g) = free_mut!(self) {
             g.decline_offer();
         }
         self.clear_offer_ghost(true);
@@ -1732,7 +1770,7 @@ impl EraCity {
 
     #[func]
     pub fn issue_bond(&mut self) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let msg = g.issue_bond();
         self.synth.play(sound::Sfx::Click);
         self.show_toast(&msg);
@@ -1740,7 +1778,7 @@ impl EraCity {
 
     #[func]
     pub fn repay_bond(&mut self) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let msg = g.repay_bond();
         self.synth.play(sound::Sfx::Click);
         self.show_toast(&msg);
@@ -1789,7 +1827,7 @@ impl EraCity {
     #[func]
     pub fn cycle_dept(&mut self, index: i32) {
         let Some(d) = era_world::finance::Dept::ALL.get(index.max(0) as usize).copied() else { return };
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let pct = g.cycle_dept_budget(d);
         let msg = if g.credit.receivership {
             "In receivership: creditors hold all departments at 50%".to_string()
@@ -1833,6 +1871,8 @@ impl EraCity {
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
         self.free_rise = Default::default();
         self.ui_era = ui_era(g.year());
+        // A tick of the town before is let go (its thread ends on its own).
+        self.ticking = None;
         self.free = Some(g);
         self.free_drawn = None;
         self.free_ground = None;
@@ -1856,7 +1896,7 @@ impl EraCity {
     }
 
     fn services_by(&mut self, d: i32) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let b = g.adjust_service_budget(d);
         let msg = if g.credit.receivership { "In receivership: the creditors hold the services' budget at half".to_string() } else { format!("Services' budget {:.0}%", b * 100.0) };
         self.synth.play(sound::Sfx::Click);
@@ -1864,7 +1904,7 @@ impl EraCity {
     }
 
     fn tax_by(&mut self, d: f32) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         g.adjust_tax(d);
         let msg = if g.credit.receivership && d < 0.0 {
             "In receivership: the creditors won't let the tax be cut".to_string()
@@ -1878,7 +1918,7 @@ impl EraCity {
     }
 
     fn res_tax_by(&mut self, d: f32) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let t = g.adjust_res_tax(d);
         let msg = if g.credit.receivership && d < 0.0 {
             "In receivership: the creditors won't let residential tax be cut".to_string()
@@ -1890,7 +1930,7 @@ impl EraCity {
     }
 
     fn biz_tax_by(&mut self, d: f32) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let t = g.adjust_biz_tax(d);
         let msg = if g.credit.receivership && d < 0.0 {
             "In receivership: the creditors won't let business tax be cut".to_string()
@@ -2076,6 +2116,7 @@ impl EraCity {
         let Some(g) = &self.free else { return };
         let end = g.map.road[1];
         let seen = (g.net.segs.len(), g.money, g.plots.iter().filter(|p| p.zone.is_some()).count(), g.services.len());
+        let ticks = (g.net.segs.len(), g.week);
         self.target = Vector3::new(end[0] + 4.0, era_art::freeworld::surface_y(&g.map, end[0] + 4.0, end[1] - 3.0), end[1] - 3.0);
         (self.yaw, self.pitch, self.dist) = (0.3, 1.1, 22.0);
         let pt = |dx: f32, dz: f32| [end[0] + dx, end[1] + dz];
@@ -2121,6 +2162,42 @@ impl EraCity {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
                 }
                 godot_print!("[free-selftest] seen {:?}", self.free_seen);
+                if !*THREADED_TICKS && !*TICK_PHASE {
+                    self.base().get_tree().quit();
+                }
+            }
+            // With --threaded-ticks (and --slow-ticks, so each tick is
+            // still under way a while): streets built while a tick runs on
+            // its own thread stay built as ticks land, and undo as before.
+            // (--tick-phase: the same with ticks in the frame, to compare.)
+            60 => {
+                self.set_speed(3);
+                self.free_seen_ticks.push(ticks);
+            }
+            62 => self.push_key(Key::KEY_2),
+            64 | 72 if *THREADED_TICKS && self.ticking.is_none() => self.free_selftest = Some(f),
+            64 => self.free_click(pt(0.0, -4.0), false),
+            65 => self.free_click(pt(6.0, -4.0), false),
+            70 | 80 | 200 | 210 => self.free_seen_ticks.push(ticks),
+            72 => self.free_click(pt(0.0, -8.0), false),
+            73 => self.free_click(pt(6.0, -8.0), false),
+            // (Within UNDO_WEEKS of the build.)
+            202 => self.push_key_mod(Key::Z, true),
+            212 => {
+                let s = &self.free_seen_ticks;
+                let ok = [
+                    ("a street built while a tick ran", s[1].0 > s[0].0),
+                    ("another", s[2].0 > s[1].0),
+                    ("both still there after more ticks", s[3].0 == s[2].0),
+                    ("the clock kept going (2 ticks or more)", s[3].1 >= s[0].1 + 2),
+                    // (It starts on the road in, splitting it; undo leaves
+                    // the road split there, as it does without the thread.)
+                    ("Ctrl+Z took the last street back", s[4].0 < s[3].0),
+                ];
+                for (what, pass) in ok {
+                    godot_print!("[free-selftest] threaded ticks: {what}: {}", if pass { "ok" } else { "FAILED" });
+                }
+                godot_print!("[free-selftest] threaded ticks: seen {:?}", self.free_seen_ticks);
                 self.base().get_tree().quit();
             }
             _ => {}
@@ -3044,11 +3121,16 @@ impl EraCity {
         (self.acc / 3.0).clamp(0.0, 0.999) * 12.0 / era_world::calendar::WEEKS as f32
     }
 
-    /// Time passes: a week every 4.5 s at 1x (1.5 s at 3x). A new era
-    /// brings its card, an offer or a money warning pauses, a fire rings
-    /// the bell.
+    /// Time passes: a tick every 4.5 s at 1x (1.5 s at 3x), worked out on
+    /// its own thread while the town is drawn as it was. A new era brings
+    /// its card, an offer or a money warning pauses, a fire rings the bell
+    /// (`after_tick`, when it lands).
     fn step(&mut self, dt: f32) {
-        let Some(g) = self.free.as_mut() else { return };
+        // A tick done on its own thread: its town takes over.
+        if self.ticking.as_ref().is_some_and(|t| t.job.is_finished()) {
+            self.land_tick();
+        }
+        let Some(g) = self.free.as_ref() else { return };
         if self.speed == 0 || g.credit.collapsed.is_some() {
             return;
         }
@@ -3060,20 +3142,73 @@ impl EraCity {
         if self.acc < 3.0 {
             return;
         }
-        self.acc -= 3.0;
-        // A zoning drag still under way ends here, so the month's growth
-        // isn't counted as part of it.
-        if self.undo_mark.is_some() {
-            self.undo_commit();
-            if let Some(g) = self.free.as_ref() {
-                let what = self.tool_label();
-                self.undo_mark = self.free_painting.then(|| (g.undo_mark(), what));
-            }
+        // The last tick still under way (a big city, fast): the clock
+        // waits for it.
+        if self.ticking.is_some() {
+            self.acc = 3.0;
+            return;
         }
-        let Some(g) = self.free.as_mut() else { return };
-        let era_before = ui_era(g.year());
-        let ms_before = g.history.milestones.len();
-        self.free_last_month = Some(g.week_tick());
+        self.acc -= 3.0;
+        let g = self.free.as_ref().unwrap();
+        let (era_before, milestones_before) = (ui_era(g.year()), g.history.milestones.len());
+        // Scripted runs (screenshots, the selftest, the tutorial run) tick
+        // in step, as they always did, unless asked to test the thread.
+        if self.scripted && !*THREADED_TICKS {
+            let drag = self.drag_break();
+            let stats = free_mut!(self).unwrap().week_tick();
+            self.drag_resume(drag);
+            self.after_tick(stats, era_before, milestones_before);
+            return;
+        }
+        let mut g = g.clone();
+        let job = std::thread::spawn(move || {
+            let stats = g.week_tick();
+            if *SLOW_TICKS {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            (g, stats)
+        });
+        self.ticking = Some(Ticking { job, era_before, milestones_before });
+    }
+
+    /// The tick under way, if there is one, done (waiting for it if it
+    /// isn't): its town takes over. Nothing changed the town meanwhile
+    /// (`free_mut!` lands it first), so none of the player's work is lost.
+    pub(crate) fn land_tick(&mut self) {
+        let Some(t) = self.ticking.take() else { return };
+        let (g, stats) = match t.job.join() {
+            Ok(r) => r,
+            Err(e) => std::panic::resume_unwind(e),
+        };
+        let drag = self.drag_break();
+        self.free = Some(g);
+        self.drag_resume(drag);
+        self.after_tick(stats, t.era_before, t.milestones_before);
+    }
+
+    /// A zoning drag still under way when a tick comes is ended there, so
+    /// the month's growth isn't counted as part of it (an undo of the drag
+    /// would take it back too): whether there was one.
+    fn drag_break(&mut self) -> bool {
+        let drag = self.undo_mark.is_some();
+        self.undo_commit();
+        drag
+    }
+
+    /// The drag goes on from the town as the tick left it.
+    fn drag_resume(&mut self, drag: bool) {
+        if drag
+            && self.free_painting
+            && let Some(g) = self.free.as_ref()
+        {
+            self.undo_mark = Some((g.undo_mark(), self.tool_label()));
+        }
+    }
+
+    /// What a tick brought: its figures, and the era card, a milestone,
+    /// the fire bell, an offer or a money warning.
+    fn after_tick(&mut self, stats: era_world::sim::Stats, era_before: usize, ms_before: usize) {
+        self.free_last_month = Some(stats);
         let (era_now, milestone) = {
             let g = self.free.as_ref().unwrap();
             (ui_era(g.year()), g.history.milestones.get(ms_before).copied())
@@ -4006,7 +4141,7 @@ impl EraCity {
             // touch is passed over; it stops when the money runs out.
             if self.free_painting
                 && let Some(p) = self.pick_free(mm.get_position())
-                && let (Some(g), Some(d)) = (self.free.as_mut(), self.free_level.as_mut())
+                && let (Some(g), Some(d)) = (free_mut!(self), self.free_level.as_mut())
                 && !d.broke
             {
                 let last = *d.pts.last().unwrap();
@@ -4037,7 +4172,7 @@ impl EraCity {
             if self.free_painting
                 && self.free_service == Some(era_world::services::Service::Park)
                 && let Some(p) = self.pick_free(mm.get_position())
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
                 && let Some(k) = g.plot_at(p)
             {
                 let _ = g.make_green(k);
@@ -4045,7 +4180,7 @@ impl EraCity {
             if self.free_painting
                 && let Some(zone) = self.free_zone
                 && let Some(p) = self.pick_free(mm.get_position())
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
                 && let Some(k) = g.plot_at(p)
             {
                 g.zone_plot(k, zone);
@@ -4053,7 +4188,7 @@ impl EraCity {
             if self.free_painting
                 && self.free_service == Some(era_world::services::Service::HistoricDistrict)
                 && let Some(p) = self.pick_free(mm.get_position())
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
                 && let Some(k) = g.plot_at(p)
             {
                 let _ = g.paint_historic(k, self.free_hist_on);
@@ -4306,7 +4441,7 @@ impl EraCity {
                 // A levelling drag ends: the ground drawn again, the plots
                 // laid out on it again.
                 if let Some(d) = self.free_level.take() {
-                    if let Some(g) = self.free.as_mut() {
+                    if let Some(g) = free_mut!(self) {
                         g.levelled();
                     }
                     if d.spent >= 0.5 {
@@ -4340,7 +4475,7 @@ impl EraCity {
             }
             let Some(p) = self.pick_free(mb.get_position()) else { return true };
             if self.free_service == Some(era_world::services::Service::HistoricDistrict)
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
             {
                 // A historic district is painted over plots: one, a drag,
                 // or a whole side of the street; begun on a painted plot,
@@ -4377,7 +4512,7 @@ impl EraCity {
                 return true;
             }
             if self.free_service == Some(era_world::services::Service::Park)
-                && let Some(g) = self.free.as_mut()
+                && let Some(g) = free_mut!(self)
                 && g.service_at(p).is_none()
             {
                 // Parks go on plots: one, a drag over several, or a whole
@@ -4410,7 +4545,7 @@ impl EraCity {
             }
             if self.free_service == Some(era_world::services::Service::Power) {
                 let kind = self.plant_kind();
-                let g = self.free.as_mut().unwrap();
+                let g = free_mut!(self).unwrap();
                 // On the electric company's plant: buy it out. On one of the
                 // town's: what it's doing. Elsewhere: build.
                 let r = match g.service_at(p).filter(|&k| g.services[k].kind == era_world::services::Service::Power) {
@@ -4431,7 +4566,7 @@ impl EraCity {
                 return true;
             }
             if let Some(kind) = self.free_service {
-                let g = self.free.as_mut().unwrap();
+                let g = free_mut!(self).unwrap();
                 // A service's tool on one of its own refits it.
                 let on = g.service_at(p).filter(|&k| g.services[k].kind == kind);
                 let r = match on {
@@ -4451,7 +4586,7 @@ impl EraCity {
                 return true;
             }
             if let Some(zone) = self.free_zone {
-                let g = self.free.as_mut().unwrap();
+                let g = free_mut!(self).unwrap();
                 match g.plot_at(p) {
                     Some(k) if mb.is_shift_pressed() => {
                         let (n, cost) = g.zone_side(k, zone);
@@ -4473,7 +4608,7 @@ impl EraCity {
             }
             match self.free_line {
                 Some(free_ui::FreeAct::Bus) => {
-                    match self.free.as_mut().map(|g| g.toggle_bus(p)) {
+                    match free_mut!(self).map(|g| g.toggle_bus(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::BusBell),
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
@@ -4488,7 +4623,7 @@ impl EraCity {
                     // up again.
                     let dig = self.free.as_ref().is_some_and(|g| g.sewer_at(p).is_some());
                     if dig {
-                        match self.free.as_mut().map(|g| g.dig_sewer(p)) {
+                        match free_mut!(self).map(|g| g.dig_sewer(p)) {
                             Some(Ok(saved)) => {
                                 self.synth.play(sound::Sfx::Bulldoze);
                                 self.show_toast(&format!("Sewer dug up: ${saved:.0} a month less upkeep"));
@@ -4501,7 +4636,7 @@ impl EraCity {
                         }
                         return true;
                     }
-                    match self.free.as_mut().map(|g| g.lay_sewer(p)) {
+                    match free_mut!(self).map(|g| g.lay_sewer(p)) {
                         Some(Ok(_)) => self.synth.play(sound::Sfx::Build),
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
@@ -4512,7 +4647,7 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::Widen) => {
-                    match self.free.as_mut().map(|g| g.widen(p)) {
+                    match free_mut!(self).map(|g| g.widen(p)) {
                         Some(Ok((to, cost))) => {
                             self.synth.play(sound::Sfx::Build);
                             self.show_toast(&format!("Widened to {} {}, ${cost:.0}", if to == era_world::net::Way::Avenue { "an" } else { "a" }, to.name().to_lowercase()));
@@ -4527,7 +4662,7 @@ impl EraCity {
                 }
                 Some(free_ui::FreeAct::Kerb) => {
                     let (style, meters) = (self.free_kerb_style, self.free_kerb_meters);
-                    match self.free.as_mut().map(|g| g.lay_kerb(p, style, mb.is_shift_pressed(), meters)) {
+                    match free_mut!(self).map(|g| g.lay_kerb(p, style, mb.is_shift_pressed(), meters)) {
                         Some(Ok(plan)) => {
                             self.synth.play(if plan.take_up { sound::Sfx::Bulldoze } else { sound::Sfx::Pave });
                             let what = if plan.take_up {
@@ -4547,7 +4682,7 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::Pave) => {
-                    match self.free.as_mut().map(|g| g.pave(p)) {
+                    match free_mut!(self).map(|g| g.pave(p)) {
                         Some(Ok((cost, what))) => {
                             self.synth.play(sound::Sfx::Pave);
                             self.show_toast(&format!("Paved with {what}, ${cost:.0}"));
@@ -4565,7 +4700,7 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::Level) => {
-                    let Some(g) = self.free.as_mut() else { return true };
+                    let Some(g) = free_mut!(self) else { return true };
                     // (Finishing a drag whose button came up unseen.)
                     g.levelled();
                     let y = g.map.height(p);
@@ -4583,7 +4718,7 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::RoadIn) => {
-                    match self.free.as_mut().map(|g| g.ask_road_in(p)) {
+                    match free_mut!(self).map(|g| g.ask_road_in(p)) {
                         Some(Ok(share)) => {
                             self.synth.play(sound::Sfx::Build);
                             let msg = self.free.as_ref().and_then(|g| g.log.last().cloned()).unwrap_or_else(|| format!("Asked the county for a road in, ${share:.0}"));
@@ -4598,7 +4733,7 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::Land) => {
-                    match self.free.as_mut().map(|g| g.buy_land(p)) {
+                    match free_mut!(self).map(|g| g.buy_land(p)) {
                         Some(Ok(cost)) => {
                             self.synth.play(sound::Sfx::Build);
                             self.show_toast(&format!("Bought the land, ${cost:.0}"));
@@ -4613,7 +4748,7 @@ impl EraCity {
                 }
                 Some(free_ui::FreeAct::Levee) => {
                     if let Some(&a) = self.free_pts.first() {
-                        match self.free.as_mut().map(|g| g.build_levee(a, p)) {
+                        match free_mut!(self).map(|g| g.build_levee(a, p)) {
                             Some(Ok(_)) => {
                                 self.synth.play(sound::Sfx::Build);
                                 self.free_pts = vec![p];
@@ -4632,7 +4767,7 @@ impl EraCity {
                 _ => {}
             }
             if self.laying_shed() {
-                match self.free.as_mut().map(|g| g.build_shed(p)) {
+                match free_mut!(self).map(|g| g.build_shed(p)) {
                     Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
@@ -4643,7 +4778,7 @@ impl EraCity {
                 return true;
             }
             if self.laying_loop() {
-                match self.free.as_mut().map(|g| g.build_loop(p)) {
+                match free_mut!(self).map(|g| g.build_loop(p)) {
                     Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
@@ -4654,7 +4789,7 @@ impl EraCity {
                 return true;
             }
             if self.free_parking {
-                let r = self.free.as_mut().map(|g| match g.plot_at(p) {
+                let r = free_mut!(self).map(|g| match g.plot_at(p) {
                     Some(k) => g.make_parking(k),
                     None => Err("Parking lots go on plots".to_string()),
                 });
@@ -4669,7 +4804,7 @@ impl EraCity {
                 return true;
             }
             if self.free_tram {
-                match self.free.as_mut().map(|g| g.toggle_tram(p)) {
+                match free_mut!(self).map(|g| g.toggle_tram(p)) {
                     Some(Ok(_)) => self.synth.play(sound::Sfx::Rail),
                     Some(Err(why)) => {
                         self.synth.play(sound::Sfx::Denied);
@@ -4685,7 +4820,7 @@ impl EraCity {
                     self.show_toast("The town doesn't own that land");
                     return true;
                 }
-                let gone = self.free.as_mut().and_then(|g| g.bulldoze_at(p));
+                let gone = free_mut!(self).and_then(|g| g.bulldoze_at(p));
                 self.synth.play(if gone.is_some() { sound::Sfx::Bulldoze } else { sound::Sfx::Denied });
                 return true;
             }
@@ -4696,7 +4831,7 @@ impl EraCity {
                 self.free_pts.push(p);
             } else if let Some(b) = self.free_curve_to(p) {
                 let (way, raised, deep) = (self.free_way, self.free_raised, self.free_deep);
-                let plan = self.free.as_mut().map(|g| g.build_way_deep(&b, way, raised, deep)).unwrap_or_default();
+                let plan = free_mut!(self).map(|g| g.build_way_deep(&b, way, raised, deep)).unwrap_or_default();
                 match plan.problem {
                     None => {
                         self.synth.play(if way == era_world::net::Way::Rail { sound::Sfx::Rail } else { sound::Sfx::Pave });

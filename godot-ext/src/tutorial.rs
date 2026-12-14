@@ -208,7 +208,7 @@ impl EraCity {
 
     /// Zone up to `n` plots of zone `z`, nearest `near` first (or farthest).
     fn run_zone(&mut self, z: Zone, n: usize, near: [f32; 2], farthest: bool) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let d = |p: [f32; 2]| (p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2);
         let mut ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.plots[k].zone.is_none()).collect();
         ks.sort_by(|&a, &b| d(g.plots[a].centre).total_cmp(&d(g.plots[b].centre)));
@@ -284,7 +284,7 @@ impl EraCity {
             64 => at(self, 6),
             66 => {
                 self.push_key(Key::SPACE);
-                let g = self.free.as_mut().unwrap();
+                let g = free_mut!(self).unwrap();
                 let mut weeks = 0;
                 while g.population() < 40 && weeks < 240 {
                     g.week_tick();

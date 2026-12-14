@@ -152,7 +152,7 @@ impl EraCity {
     /// what the town wants, draw the next street when the plots run out,
     /// add a service once there are people for it and money to pay.
     fn video_adapt(&mut self, vd: &mut Video) -> Vec<Act> {
-        let Some(g) = self.free.as_mut() else { return Vec::new() };
+        let Some(g) = free_mut!(self) else { return Vec::new() };
         let st = g.town.stats.clone();
         let mut out = Vec::new();
         if let Some(&(s, pop, cash)) = SERVICES.get(vd.services) {
@@ -274,7 +274,7 @@ impl EraCity {
                     // The circling camera can put an end under the
                     // toolbar or off the screen, and the clicks miss: then
                     // lay it as the clicks meant.
-                    if let Some(g) = self.free.as_mut()
+                    if let Some(g) = free_mut!(self)
                         && g.net.segs.len() == v.segs_before
                     {
                         let r = g.build_way(&straight(*a, *b), Way::Street, false);
@@ -301,7 +301,7 @@ impl EraCity {
                 } else if t == 20 {
                     // Picking the ground by the embankment can land a hair
                     // off: then build where the click was meant.
-                    if let (Some((s, q, n)), Some(g)) = (v.pending.take(), self.free.as_mut()) {
+                    if let (Some((s, q, n)), Some(g)) = (v.pending.take(), free_mut!(self)) {
                         if g.services.len() == n {
                             let _ = g.build_service(s, q);
                         }
@@ -315,7 +315,7 @@ impl EraCity {
             Act::Zone(z, ks) => {
                 // A plot every other frame, as if painted.
                 if t % 2 == 0 {
-                    if let (Some(&k), Some(g)) = (ks.get((t / 2) as usize), self.free.as_mut()) {
+                    if let (Some(&k), Some(g)) = (ks.get((t / 2) as usize), free_mut!(self)) {
                         g.zone_plot(k, Some(*z));
                     }
                 }

@@ -296,7 +296,7 @@ impl EraCity {
             }
         };
         let tick = |me: &mut Self, n: u32| {
-            if let Some(g) = me.free.as_mut() {
+            if let Some(g) = free_mut!(me) {
                 for _ in 0..n {
                     g.week_tick();
                 }

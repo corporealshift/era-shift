@@ -272,7 +272,7 @@ impl EraCity {
     #[func]
     pub fn inspect_upgrade(&mut self) {
         let Some(at) = self.free_inspect.as_ref().map(|c| c.at) else { return };
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         self.undo_mark = Some((g.undo_mark(), "upgrade".into()));
         match g.upgrade_at(at) {
             Ok((cost, what)) => {
@@ -307,7 +307,7 @@ impl EraCity {
     /// (undoable, as the card's is).
     #[func]
     pub fn upgrade_service(&mut self, k: i32) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         let Some(name) = g.services.get(k as usize).map(|s| s.kind.name()) else { return };
         self.undo_mark = Some((g.undo_mark(), "upgrade".into()));
         match g.modernise(k as usize) {
@@ -329,7 +329,7 @@ impl EraCity {
     /// of costs kept in hand, in one undoable step.
     #[func]
     pub fn upgrade_all_services(&mut self) {
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         self.undo_mark = Some((g.undo_mark(), "upgrading all".into()));
         let (done, spent) = g.upgrade_all();
         let left = g.upgrade_list();

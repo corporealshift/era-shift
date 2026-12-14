@@ -768,21 +768,21 @@ impl EraCity {
             return true;
         }
         if key == Key::F3 || key == Key::F4 {
-            if let Some(g) = self.free.as_mut() {
+            if let Some(g) = free_mut!(self) {
                 let b = g.adjust_service_budget(if key == Key::F3 { -1 } else { 1 });
                 self.show_toast(&format!("Services' budget {:.0}%", b * 100.0));
             }
             return true;
         }
         if key == Key::F10 || key == Key::F11 {
-            if let Some(g) = self.free.as_mut() {
+            if let Some(g) = free_mut!(self) {
                 let m = if key == Key::F10 { g.issue_bond() } else { g.repay_bond() };
                 self.show_toast(&m);
             }
             return true;
         }
         if key == Key::F6 || key == Key::F7 {
-            if let Some(g) = self.free.as_mut() {
+            if let Some(g) = free_mut!(self) {
                 g.adjust_tax(if key == Key::F6 { -1.0 } else { 1.0 });
                 let msg = if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
                     format!("Tax {:.0}%", g.res_tax())
@@ -899,7 +899,7 @@ impl EraCity {
             self.show_toast(&format!("Nothing to undo (builds can be undone for {})", era_world::calendar::months_text(era_world::undo::UNDO_WEEKS)));
             return;
         };
-        let Some(g) = self.free.as_mut() else { return };
+        let Some(g) = free_mut!(self) else { return };
         match g.undo(step) {
             Ok(msg) => {
                 self.synth.play(sound::Sfx::Cash);

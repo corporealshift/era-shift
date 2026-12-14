@@ -3899,7 +3899,7 @@ impl EraCity {
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
-        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist).chain(moving.iter()).chain(town.iter()) {
+        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist).chain(moving.iter().copied()).chain(town.iter().copied()) {
             let (s, c) = inst.yaw.sin_cos();
             let [sx, sy, sz] = inst.scale;
             let [px, py, pz] = inst.pos;

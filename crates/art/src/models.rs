@@ -180,6 +180,9 @@ pub enum Model {
     /// (0..HORSE_FRAMES; HORSE_FRAMES standing), or `TRACTOR` a tractor.
     FarmTeam(u8),
     Tree(u8),
+    /// A tree of that kind as seen from far off: a few dozen triangles in
+    /// its own colours (see `far_tree`).
+    TreeFar(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
     /// Mossy rock boulders (0..3) for steep slopes and shores.
@@ -432,6 +435,7 @@ impl Model {
         for k in VARIANTS..TREE_VARIANTS {
             v.push(Model::Tree(k));
         }
+        v.extend((0..TREE_VARIANTS).map(Model::TreeFar));
         for k in 0..VARIANTS {
             v.extend([Model::Tree(k), Model::ParkedCar(k)]);
         }
@@ -602,6 +606,7 @@ impl Model {
             }
             Model::FarmTeam(k) => farm_team(&mut m, k),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
+            Model::TreeFar(v) => far_tree(&mut m, v),
             Model::Prop(k) => prop(&mut m, k),
             Model::Boulder(k) => boulder(&mut m, k),
             Model::Reeds(k) => reeds(&mut m, k),
@@ -3292,6 +3297,50 @@ fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
             mat::LEAVES
         };
         c[3] = mat::alpha(code);
+    }
+}
+
+/// A tree of kind `var` for far off: its trunk a thin post and its crown
+/// one low cone (the firs and pines) or rough ellipsoid, the size of the
+/// full tree's and in its average colours, keeping their materials (so
+/// snow and autumn show on it too).
+fn far_tree(m: &mut Mesh, var: u8) {
+    let mut full = Mesh::new();
+    tree(&mut full, var, 0.0, 0.0, 1.0);
+    let bark = mat::alpha(mat::BARK);
+    let (mut trunk, mut crown, mut nt, mut nc) = ([0.0f32; 3], [0.0f32; 3], 0.0f32, 0.0f32);
+    let (mut lo, mut hi, mut r) = (f32::MAX, f32::MIN, 0.0f32);
+    let mut code = mat::alpha(mat::LEAVES);
+    for (p, c) in full.positions.iter().zip(&full.colors) {
+        if (c[3] - bark).abs() < 1e-4 {
+            (0..3).for_each(|i| trunk[i] += c[i]);
+            nt += 1.0;
+        } else {
+            (0..3).for_each(|i| crown[i] += c[i]);
+            nc += 1.0;
+            code = c[3];
+            lo = lo.min(p[1]);
+            hi = hi.max(p[1]);
+            r = r.max(p[0].hypot(p[2]));
+        }
+    }
+    if nc == 0.0 {
+        return;
+    }
+    let trunk = [trunk[0] / nt.max(1.0), trunk[1] / nt.max(1.0), trunk[2] / nt.max(1.0), bark];
+    let crown = [crown[0] / nc, crown[1] / nc, crown[2] / nc, code];
+    let r = 0.8 * r;
+    m.cylinder(0.0, 0.0, -0.01, lo + 0.25 * (hi - lo), 0.02, 5, trunk, trunk);
+    let from = m.normals.len();
+    if CONIFERS.contains(&var) {
+        m.cone(0.0, 0.0, lo, hi, r, 7, crown);
+    } else {
+        m.sphere([0.0, 0.5 * (lo + hi), 0.0], [r, 0.5 * (hi - lo), r], crown, 7, 3);
+    }
+    // Its crown lit as if mostly facing up, as the full tree's boughs and
+    // leaves are on the whole (so snow lies on it as on them).
+    for n in &mut m.normals[from..] {
+        *n = normalize([0.5 * n[0], 0.5 * n[1] + 1.0, 0.5 * n[2]]);
     }
 }
 

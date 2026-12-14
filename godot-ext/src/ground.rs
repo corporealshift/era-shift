@@ -195,6 +195,10 @@ impl GroundChunks {
 /// trees are drawn; farther off the woods show in the ground's colour.
 const TREE_REACH: f32 = 160.0;
 
+/// Beyond this (measured the same way) a tree is drawn as its far-off
+/// model (`Model::TreeFar`), a few dozen triangles instead of hundreds.
+const TREE_DETAIL: f32 = 36.0;
+
 /// The trees and scatter, by chunk, so only those near the camera are
 /// sent to be drawn each frame.
 #[derive(Default)]
@@ -211,9 +215,11 @@ impl Trees {
         Trees { by_chunk }
     }
 
-    /// Those in the chunks near the camera's target.
-    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = &era_art::Instance> {
+    /// Those in the chunks near the camera's target, the farther ones as
+    /// their far-off models.
+    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = era_art::Instance> + '_ {
         let reach = TREE_REACH + 0.5 * cam_dist;
+        let detail = (TREE_DETAIL - 0.5 * cam_dist).max(0.0);
         self.by_chunk
             .iter()
             .filter(move |(c, _)| {
@@ -223,5 +229,9 @@ impl Trees {
                 dx.hypot(dz) < reach
             })
             .flat_map(|(_, v)| v.iter())
+            .map(move |&t| match t.model {
+                era_art::Model::Tree(k) if (t.pos[0] - target[0]).hypot(t.pos[2] - target[1]) > detail => era_art::Instance { model: era_art::Model::TreeFar(k), ..t },
+                _ => t,
+            })
     }
 }

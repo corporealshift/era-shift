@@ -31,21 +31,29 @@ His words, answering the five questions:
 
 What they mean for the plan:
 
-1. **Map:** 1024 units a side, about 16.4 km (268 km²). The starting
-   square is 128 units, about 2 km: about a Cities: Skylines tile
-   (1.92 km), and the size of today's whole map. 1024 is eight of them
-   across, 64 in all.
+1. **Map:** 512 units a side, about 8.2 km (67 km² — twice Cities:
+   Skylines I's 33 km²). The starting square is 128 units, about 2 km:
+   about a Cities: Skylines tile (1.92 km), and the size of today's whole
+   map. 512 is four of them across, 16 in all (picked over 1024 for 4x
+   less terrain/chunk memory, faster saves, and tighter city feel while
+   still holding 300,000 to 1,000,000+ people; map size lives in the map,
+   so larger sizes remain possible).
 2. **Speeds:** real ones (see part 1).
 3. **Land:** the town buys rectangles with the starting square's area
    (128 x 128 units, about 4.2 km²), not squares on a fixed grid: dragged
    out touching the town's land, sides no longer than 4 to 1, and a
    limit by era (see the details below).
-4. **Plots:** their size follows the road type, with no setting on the
-   tool. Expressways and raised roads already have no plots
-   (`Net::fronted`); that stays.
+4. **Plots & density:** plot size follows the road type, with no setting
+   on the tool; expressways and raised roads already have no plots
+   (`Net::fronted`). Density follows **demand, desirability and land
+   value** (not land value alone), with modular era skyscrapers on big
+   footprints (see part 3). Skip a grid/block road tool and area zoning
+   brush for now.
 5. **Growth:** the rate walks a line. Covering every service is what it
    takes to grow at all, and then only slowly. A happier city grows
-   faster. Landmarks add to the growth rate itself (see part 4).
+   faster. Landmarks add to the growth rate itself, and export jobs
+   across every era (including late-era offices, HQs, colleges and
+   airports) power 100k–1M scale (see part 4).
 6. **Saves:** no compatibility. New save version, old saves refused with
    a message; no conversions or `#[serde(default)]` shims for this work,
    and the existing conversions (monthly and weekly saves) are dropped
@@ -106,12 +114,13 @@ parcels one at a time, 64 in all.
 | Era-shift today | 0.26 km² | 4.2 km² | 0.07 km² |
 | Cities: Skylines | 3.7 km² (one 1.92 km tile) | 33 km² (9 tiles) | 3.7 km² |
 | Cities: Skylines II | | about 159 km² (441 tiles) | about 0.4 km² |
-| This plan | 4.2 km² (128 units) | 268 km² (1024 units) | 4.2 km² |
+| This plan | 4.2 km² (128 units) | 67 km² (512 units) | 4.2 km² |
 
 At Chicago's density (about 4,700 people a km²) today's whole map holds
 about 20,000 people; at San Francisco's (7,200) about 30,000; at
-Manhattan's about 120,000. At those densities 1024 units holds 1.2 to 1.9
-million.
+Manhattan's about 120,000. At Chicago to San Francisco densities 512
+units holds 315,000 to 480,000 people, and up to 1,000,000+ with a dense
+high-rise core.
 
 Travel is slowed about 10x to fit a 2 km map: in game minutes a car does
 about 3 km/h (`CAR_MIN` 0.3 a unit) and a walker 0.5 km/h (`WALK_MIN` 2),
@@ -196,48 +205,79 @@ the car.
 
 ### 2. The map
 
-- 1024 units a side, generated as a region: a big river with branches,
-  coast, ridges, the main line across, county roads to towns off the map.
-  The town starts in a 128-unit square.
+- 512 units a side (~8.2 km, 67 km²), generated as a region: a big river
+  with branches, coast, ridges, the main line across, county roads to
+  towns off the map. The town starts in a 128-unit square (16 tiles of
+  starting-square area in all).
 - Land in rectangles: the player drags one touching the town's land;
   the new land in it is one starting square's area (about 4.2 km²) and
   its sides are no longer than 4 to 1. Each era allows a number of them,
   as today's caps do (how many is set by balance).
 - The map's size becomes part of the map, so tests can run on small
-  maps (one 1024-unit test game at today's ground detail would make 16.8
-  million height samples).
+  maps (and 512 keeps terrain height samples at 4x less than 1024).
 - Ground heights at full detail where the town builds and coarser
   elsewhere.
-- Drawing in chunks (say 64 units): ground in detail near the camera and
-  coarser farther off, ways and buildings by chunk, sent to the GPU only
-  when a chunk changes, far buildings as plain blocks.
+- Drawing in chunks (say 64 units — 8x8 chunks across 512): ground in
+  detail near the camera and coarser farther off; ways and **static
+  buildings baked into one merged `ArrayMesh` per chunk** (rebuilt only
+  when a chunk changes, with a cheap extruded-block LOD mesh for far
+  chunks) instead of `models x chunks` MultiMeshes; keep MultiMeshes for
+  moving vehicles, trees and props.
+- Camera-local live traffic: `FreeTraffic` spawns and simulates its
+  visible vehicles within an active radius around the camera (driven by
+  the sim's road volumes in the nearby chunks), so 600 visible cars
+  always look bustling wherever the player looks instead of spread thinly
+  across 67 km².
 - Past the edge, coarse terrain from the same generator out to the
   horizon: hills, the river going on, the sea.
 - Saves in a binary format (gzipped JSON at 100,000 plots is slow). The
   old save conversions (`months_to_weeks`, `weeks_to_halves`) go with the
   old format.
 
-### 3. Plots and big buildings
+### 3. Plots, density by demand, and skyscrapers
 
-No density zoning: size comes from the road and from success.
+No density zoning: size comes from the road, demand, desirability and
+land value.
 
 1. **Plots by road** (Kyle's call 4): streets 1 unit deep, avenues 2,
    boulevards 3, with wider fronts on avenues and boulevards; lanes as
    streets; expressways and raised roads none. Deep plots stays for
-   streets.
+   streets. (Grid/block road tool and area zoning brush are skipped for
+   now.)
 2. **Blocks filled:** plots run back until they meet the plots of the
    street behind, so the middle of a block isn't wasted, and lots on a
    boulevard can reach through.
-3. **Merging past two:** busy neighbours merge along a whole block face
-   (4-8 plots) and back to back, up to a whole block. Same tests as now
-   (land value, full, old enough).
-4. **A ladder by footprint, era and land value:** one plot as now; 2-3
-   plots: blocks, department stores, mid-rise offices; half a block:
-   towers of 20-40 floors (about 1,000 people) or office towers
-   (2,000-5,000 jobs); a whole block on an avenue or boulevard with
-   transit: skyscrapers. Early skyscrapers can rise downtown in the rail
-   age (steel frames and lifts came in the 1890s), not only from 1970.
-5. **What a big building needs:** road and transit capacity, parking from
+3. **Density driven by demand, desirability & land value:**
+   - Density pressure is a function of **`demand x desirability x land_value`**,
+     not land value alone. Strong housing demand + high desirability
+     pushes residential infill upward; strong commercial/office demand +
+     transit + land value lets developers buy out **thriving** low-rise
+     downtown shops and replace them with office towers (replacing the
+     current rule that only converts half-empty stores after 1970).
+   - Newly zoned high-demand blocks on avenues and boulevards can build
+     mid- or high-rise directly rather than forcing every future tower
+     lot to start as a cottage and wait through repeated merge and infill
+     timers.
+   - Per-tick construction, merge and infill caps scale **proportionally
+     with city size and unmet demand** (removing small fixed limits like
+     `OFFICE_INFILL_MAX = 2` and fixed `MERGE_MAX` / `INFILL_MAX`).
+4. **Merging past two:** busy neighbours merge along a whole block face
+   (4-8 plots) and back to back, up to a whole block, driven by demand,
+   desirability and land value.
+5. **Modular era skyscrapers & building ladder:**
+   - Ladder by footprint, era, demand and land value: one plot as now;
+     2-3 plots: blocks, department stores, mid-rise offices; half a
+     block: towers of 20-40 floors (~1,000 people or 2,000-5,000 office
+     jobs); a whole block on an avenue or boulevard with transit: true
+     skyscrapers (40-60+ floors). Early skyscrapers can rise downtown in
+     the rail age (steel frames and lifts came in the 1890s), not only
+     from 1970.
+   - True-scale **modular skyscraper archetypes** (podium + stepped shaft
+     + crown/spire, fitted cleanly to arbitrary merged footprints without
+     stretching existing 1x1 boxes): 1895 Chicago steel-frame brick and
+     terra-cotta, 1928 Art Deco setbacks, 1960 International glass box,
+     1985 Postmodern granite crown, and 2005+ tapered glass supertalls.
+6. **What a big building needs:** road and transit capacity, parking from
    the motor age, water pressure, fire ladders. Each is an era refit, so
    tall buildings feed the era-against-budget tension.
 
@@ -248,7 +288,10 @@ Kyle's call 5, as a rule: the yearly growth rate is
 - **below zero to about zero** with services missing (the town stalls or
   shrinks where streets go uncovered);
 - **slow** with every service covered: the era's base rate;
-- **faster** the happier the town, up to a few times the base;
+- **faster** the happier the town, up to a few times the base (reaching
+  ~8-12%/yr in boom decades when happiness and landmarks are high, so a
+  well-run city can compound from 300 in 1885 to 300k-1M by 2020 despite
+  recessions and the Depression);
 - **plus** each landmark's share (its draw by year, `civic::draw`), so the
   opera house, museum, stadium and the rest each lift growth, not only
   appeal.
@@ -259,16 +302,21 @@ rather than how well it's served (Kyle's call on the details below).
 
 Newcomers still need work and homes. Around that rule:
 
-1. **Export jobs for each era,** scaled to what the city connects to:
-   mills by freight capacity (yards, the port); factories by highway and
-   truck access; then offices, headquarters, the college and the airport,
-   drawn by downtown land value, transit and the city's size. (Proposed;
-   not yet decided.)
-2. **Costs that grow faster than the city:** congestion that transit and
-   expressways fix, more stations as capacity runs out, upkeep rising by
-   era, refits across hundreds of services. Kyle saw "infinite money"
-   starting; at a million it would run away without this. The flight to
-   the suburbs in 1950-80 is an era tension big cities really had.
+1. **Export jobs for each era (committed):** mills and heavy industry
+   scaled by rail freight capacity (yards, stations, ports) early;
+   factories by highway and truck access mid-century; then **downtown
+   offices, corporate headquarters, colleges and the airport** acting as
+   true export-job engines (removing the current 12% commercial cap),
+   drawn by downtown land value, transit and city size so post-industrial
+   cities keep growing and justify skyscraper CBDs.
+2. **Costs & civic scale that grow with the city:** congestion that
+   transit and expressways fix, more stations as capacity runs out,
+   upkeep rising by era, refits across services, and larger regional /
+   tier-2 civic services (regional water plants, hospitals, high-capacity
+   transit) so managing a 500k city scales without clicking hundreds of
+   tiny buildings. Kyle saw "infinite money" starting; at city scale it
+   would run away without rising costs and refits. The flight to the
+   suburbs in 1950-80 is an era tension big cities really had.
 3. **A city-building test player** for balance: one that buys
    rectangles, lays grids and avenues, and runs transit.
 
@@ -277,12 +325,15 @@ Newcomers still need work and homes. Around that rule:
 1. **The sim at today's size, no gameplay change:** plots keep their
    road, neighbour maps, the tick on its own thread, then districts.
    Checked against today on maps 1 and 47.
-2. **The map's size in the map, and drawing in chunks;** then the
-   1024-unit region, its land past the edge, and land in rectangles.
+2. **The map's size in the map, baked per-chunk meshes & camera-local
+   traffic;** then the 512-unit region, its land past the edge, and land
+   in rectangles.
 3. **Real speeds,** retuning service reaches.
-4. **Plots by road, filled blocks, bigger merges and the ladder.**
-5. **Growth and the economy:** the growth rule, export jobs, costs that
-   scale, balanced at city size with the new test player.
+4. **Plots by road, filled blocks, demand-driven density/merges, and
+   modular era skyscrapers.**
+5. **Growth and the economy:** the growth rule, committed export jobs,
+   scaled costs & regional services, balanced at city size with the new
+   test player.
 
 Each step leaves the game playable. The last comes last because it can't
 be balanced until the room and the buildings exist.
@@ -301,6 +352,14 @@ The four details the proposal left open, with his answers:
    Kyle: "limit per era too".
 4. **Old save code:** the existing conversions go when the new save
    version comes in. Kyle: "drop existing conversions."
+5. **Review refinements (14 Dec 2026):** switched the target map size to
+   **512 units** (67 km², 16 tiles of 128), wired density explicitly to
+   **demand, desirability and land value** (including thriving-shop
+   office buyouts, direct high-demand building, proportional per-tick
+   caps, and modular era skyscrapers), committed **export jobs** across
+   all eras plus larger regional services, specified **one baked
+   `ArrayMesh` per chunk** + **camera-local traffic**, and explicitly
+   deferred any grid/block road tool or area zoning brush for now.
 
 Sources for the Cities: Skylines figures:
 [PC Gamer](https://pcgamer.com/cities-skylines-2-map-size),

@@ -175,6 +175,11 @@ impl Game {
     /// Sites a landmark could stand on: beside the town's roads, on open
     /// land the town owns.
     pub fn landmark_sites(&self, kind: Service) -> Vec<Site> {
+        self.landmark_sites_in(kind, &crate::near::Tick::new(self))
+    }
+
+    /// `landmark_sites`, by an index of the town as it stands.
+    fn landmark_sites_in(&self, kind: Service, idx: &crate::near::Tick) -> Vec<Site> {
         let mut out: Vec<Site> = Vec::new();
         let g = self;
         for (s, sg) in self.net.segs.iter().enumerate() {
@@ -190,7 +195,12 @@ impl Game {
                 let nrm = left(norm(tangent(&bz, t)));
                 for side in [1.0, -1.0] {
                     let p = add(q, mul(nrm, side * (sg.way.half() + 0.5 * kind.depth())));
-                    if let Ok((site, _)) = services::place(&g, kind, p)
+                    // Most of a built town is spoken for: where a building
+                    // stands, `place` says no (after its slower checks).
+                    if services::site_at_in(&g.net, kind, p, Some(&idx.ways)).is_ok_and(|(st, _)| services::built_over(g, &st.corners, Some(idx))) {
+                        continue;
+                    }
+                    if let Ok((site, _)) = services::place_in(g, kind, g.tech_for(kind), p, Some(idx))
                         && out.iter().all(|o| dist(o.centre(), site.centre()) > 1.0)
                     {
                         out.push(site);
@@ -201,8 +211,11 @@ impl Game {
         out
     }
 
-    fn homes_near(&self, c: P, r: f32) -> usize {
-        self.plots.iter().filter(|p| dist(p.centre, c) <= r && p.building.is_some_and(|b| b.zone() == Zone::Res)).count()
+    /// The homes within r of c, by an index of the town as it stands.
+    fn homes_near_in(&self, c: P, r: f32, idx: &crate::near::Tick) -> usize {
+        let mut near = Vec::new();
+        idx.built.around(c, r, &mut near);
+        near.iter().map(|&j| &self.plots[j]).filter(|p| dist(p.centre, c) <= r && p.building.is_some_and(|b| b.zone() == Zone::Res)).count()
     }
 
     /// Where an offer would go, if its conditions are met now: a site, a
@@ -219,21 +232,26 @@ impl Game {
                 if far { db.total_cmp(&da) } else { da.total_cmp(&db) }
             })
         };
-        let near_rail = |c: P, r: f32| self.net.nearest_on(c, r, |s| s.way == Way::Rail).is_some();
+        // One index of the town for the searches below, made if one needs it.
+        let idx = std::cell::OnceCell::new();
+        let idx = || idx.get_or_init(|| crate::near::Tick::new(self));
+        let near_rail = |c: P, r: f32| idx().ways.nearest_on(&self.net, c, r, |s| s.way == Way::Rail).is_some();
+        let homes_near = |c: P, r: f32| self.homes_near_in(c, r, idx());
+        let landmark_sites = |kind: Service| self.landmark_sites_in(kind, idx());
         let site = |s: Option<Site>| s.map(|s| (Some(s), None));
         match k {
-            OfferKind::RailYard if y >= 1890 && pop >= 400 && has_depot => site(nearest(self.landmark_sites(Service::RailYard), false)),
+            OfferKind::RailYard if y >= 1890 && pop >= 400 && has_depot => site(nearest(landmark_sites(Service::RailYard), false)),
             OfferKind::StreetcarFranchise if (1890..1913).contains(&y) && pop >= 500 && has_depot => {
                 let track: f32 = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s))).sum();
                 (track < 12.0).then_some((None, None))
             }
             OfferKind::SteelWorks if y >= 1895 && pop >= 600 && self.ind_jobs() >= 120 => {
                 let big = |c: P| self.services.iter().any(|s| matches!(s.kind, Service::RailYard | Service::SteelWorks | Service::Port) && dist(s.centre(), c) < 4.0);
-                let sites = self.landmark_sites(Service::SteelWorks).into_iter().filter(|s| near_rail(s.centre(), 3.5) && self.homes_near(s.centre(), 3.5) <= 2 && !big(s.centre())).collect();
+                let sites = landmark_sites(Service::SteelWorks).into_iter().filter(|s| near_rail(s.centre(), 3.5) && homes_near(s.centre(), 3.5) <= 2 && !big(s.centre())).collect();
                 site(nearest(sites, false))
             }
-            OfferKind::Asylum if y >= 1895 && pop >= 700 => site(nearest(self.landmark_sites(Service::Asylum).into_iter().filter(|s| dist(s.centre(), centre) <= 18.0).collect(), true)),
-            OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => site(nearest(self.landmark_sites(Service::Fairground).into_iter().filter(|s| self.homes_near(s.centre(), 4.5) >= 2).collect(), false)),
+            OfferKind::Asylum if y >= 1895 && pop >= 700 => site(nearest(landmark_sites(Service::Asylum).into_iter().filter(|s| dist(s.centre(), centre) <= 18.0).collect(), true)),
+            OfferKind::WorldsFair if (1900..1914).contains(&y) && pop >= 900 => site(nearest(landmark_sites(Service::Fairground).into_iter().filter(|s| homes_near(s.centre(), 4.5) >= 2).collect(), false)),
             OfferKind::Highway if y >= 1922 && era::car_share(self.year_f()) >= 0.35 => self.highway_line(centre).map(|l| (None, Some(l))),
             OfferKind::PublicWorks if y >= 1933 && pop > 0 && self.jobless_share() >= 0.12 => Some((None, None)),
             OfferKind::AirportGrant if (crate::air::GRANT_YEAR..crate::air::GRANT_END).contains(&y) && pop >= 1500 && !self.services.iter().any(|s| s.kind == Service::Airport) => Some((None, None)),
@@ -242,7 +260,7 @@ impl Game {
                 let mut rich = self.clone();
                 rich.money = 1e12;
                 // Out of town, where its smoke troubles few.
-                let sites = rich.landmark_sites(Service::Power).into_iter().filter(|s| self.homes_near(s.centre(), 4.0) <= 2).collect();
+                let sites = rich.landmark_sites(Service::Power).into_iter().filter(|s| homes_near(s.centre(), 4.0) <= 2).collect();
                 site(nearest(sites, false))
             }
             OfferKind::UrbanRenewal if (1955..1972).contains(&y) && pop >= 800 => {
@@ -339,7 +357,7 @@ impl Game {
             if self.offers.made.contains(&k) {
                 continue;
             }
-            if let Some((site, line)) = self.offer_site(k) {
+            if let Some((site, line)) = crate::prof!(k.title(), self.offer_site(k)) {
                 self.offers.made.push(k);
                 self.offers.open = Some(Offer { kind: k, site, line, week: self.week });
                 self.say(&format!("OFFER: {}. Accept or decline.", k.title()));

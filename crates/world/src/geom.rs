@@ -113,6 +113,36 @@ pub fn length(b: &Bez) -> f32 {
     samples(b).windows(2).map(|w| dist(w[0].1, w[1].1)).sum()
 }
 
+/// `param_at` for distances that only grow (from the start): it samples
+/// the curve once and walks on from where the last one stopped, with the
+/// same arithmetic, so each answer is `param_at(b, d, false)`'s.
+pub struct ParamWalk {
+    s: Vec<(f32, P)>,
+    i: usize,
+    acc: f32,
+}
+
+impl ParamWalk {
+    pub fn new(b: &Bez) -> ParamWalk {
+        ParamWalk { s: samples(b), i: 0, acc: 0.0 }
+    }
+
+    /// The parameter `d` along (d no less than the last asked).
+    pub fn at(&mut self, d: f32) -> f32 {
+        while self.i + 1 < self.s.len() {
+            let (p, q) = (self.s[self.i], self.s[self.i + 1]);
+            let l = dist(p.1, q.1);
+            if self.acc + l >= d {
+                let f = if l > 0.0 { (d - self.acc) / l } else { 0.0 };
+                return p.0 + (q.0 - p.0) * f;
+            }
+            self.acc += l;
+            self.i += 1;
+        }
+        1.0
+    }
+}
+
 /// The parameter a distance `d` along the curve from its start (or, if
 /// `from_end`, back from its end).
 pub fn param_at(b: &Bez, d: f32, from_end: bool) -> f32 {

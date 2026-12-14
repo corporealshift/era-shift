@@ -30,6 +30,11 @@ const TAX_FELT_RATE: f32 = 0.15;
 pub fn tax_drag(felt: f32) -> f32 {
     (felt - BASE_TAX_PCT) * TAX_DESIRABILITY + 0.025 * (felt - 12.0).max(0.0).powi(2)
 }
+/// A working mill's smoke: where it rises and how thick.
+fn mill_smoke(p: &crate::plots::Plot) -> Option<(P, f32)> {
+    p.building.filter(|b| b.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35))
+}
+
 const APPEAL_NORM: f32 = 0.55;
 /// Newcomers come for work: a town where many are already out of work
 /// draws fewer (Kyle: "people should'nt want to move in if there are
@@ -659,71 +664,72 @@ impl Game {
         self.history.capex_year += capex_wk;
         let mut rng = Rng(self.map.seed ^ (self.week as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut st = Stats::default();
-        let reach = self.reachable();
+        let reach = crate::prof!("reachable", self.reachable());
+        // What's near what, until the town grows this tick (see near::Tick).
+        let idx = crate::prof!("index", crate::near::Tick::new(self));
         // Where everything meets the roads.
-        let spots: Vec<Option<Spot>> = self
-            .plots
-            .iter()
-            .map(|p| route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6).filter(|sp| reach[sp.seg]))
-            .collect();
+        let fronts: Vec<Option<Spot>> =
+            crate::prof!("spots", self.plots.iter().map(|p| idx.ways.spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect());
+        let spots: Vec<Option<Spot>> = fronts.iter().map(|sp| sp.filter(|sp| reach[sp.seg])).collect();
         let site_spots: Vec<Option<Spot>> = self
             .services
             .iter()
-            .map(|s| route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).filter(|sp| reach[sp.seg]))
+            .map(|s| idx.ways.spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).filter(|sp| reach[sp.seg]))
             .collect();
         for (p, sp) in self.plots.iter_mut().zip(&spots) {
             p.st.linked = sp.is_some();
         }
-        let works = self.workplaces(&spots, &site_spots);
-        self.commute(&spots, works, &mut st, &mut rng);
-        self.freight();
-        self.cover(&site_spots);
-        self.compute_sewers(&spots, &site_spots);
-        self.compute_water(&spots, &site_spots);
-        self.compute_power(&spots, &site_spots);
-        self.kerb_week(&spots);
-        self.desirability(&spots);
-        self.land_value();
-        self.migration(&mut st, &mut rng);
-        self.growth(&mut st, &mut rng);
-        self.aging();
-        self.abandoned_week(&mut rng);
-        st.levelled = self.levels();
-        st.merged = self.merge_plots(&mut rng);
-        self.densify(&mut || rng.next());
-        self.renewal(&mut || rng.next());
-        self.adaptive_reuse();
-        self.farm_week();
-        self.farm_crisis(&mut || rng.next());
-        self.fires(&mut st, &mut || rng.next());
-        st.epidemics = self.epidemics(&mut || rng.next());
+        let works = crate::prof!("workplaces", self.workplaces(&spots, &site_spots, &idx));
+        crate::prof!("commute", self.commute(&spots, works, &mut st, &mut rng));
+        crate::prof!("freight", self.freight());
+        let linked: Vec<Option<Spot>> = self.plots.iter().zip(&fronts).map(|(p, sp)| if p.st.linked { *sp } else { None }).collect();
+        crate::prof!("cover", self.cover_from(&site_spots, &linked));
+        crate::prof!("compute_sewers", self.compute_sewers(&spots, &site_spots));
+        crate::prof!("compute_water", self.compute_water(&spots, &site_spots));
+        crate::prof!("compute_power", self.compute_power(&spots, &site_spots));
+        crate::prof!("kerb_week", self.kerb_week(&spots));
+        crate::prof!("desirability", self.desirability(&spots, &idx));
+        crate::prof!("land_value", self.land_value_from(&fronts, &idx));
+        crate::prof!("migration", self.migration(&mut st, &mut rng));
+        crate::prof!("growth", self.growth(&mut st, &mut rng));
+        crate::prof!("aging", self.aging());
+        crate::prof!("abandoned_week", self.abandoned_week(&mut rng));
+        st.levelled = crate::prof!("levels", self.levels());
+        st.merged = crate::prof!("merge_plots", self.merge_plots(&mut rng));
+        crate::prof!("densify", self.densify(&mut || rng.next()));
+        crate::prof!("renewal", self.renewal(&mut || rng.next()));
+        crate::prof!("adaptive_reuse", self.adaptive_reuse());
+        crate::prof!("farm_week", self.farm_week());
+        crate::prof!("farm_crisis", self.farm_crisis(&mut || rng.next()));
+        crate::prof!("fires", self.fires(&mut st, &mut || rng.next()));
+        st.epidemics = crate::prof!("epidemics", self.epidemics(&mut || rng.next()));
         let floods = self.utilities.floods_total;
-        self.floods(&mut || rng.next());
+        crate::prof!("floods", self.floods(&mut || rng.next()));
         st.floods = self.utilities.floods_total - floods;
-        self.bridges_age(&mut || rng.next());
-        self.water_week();
-        self.power_week();
-        self.air_week();
-        self.modern_week();
-        self.county_week();
-        self.roads_in_week();
-        self.civic_week();
-        self.town.repairs = self.wear_week();
+        crate::prof!("bridges_age", self.bridges_age(&mut || rng.next()));
+        crate::prof!("water_week", self.water_week());
+        crate::prof!("power_week", self.power_week());
+        crate::prof!("air_week", self.air_week());
+        crate::prof!("modern_week", self.modern_week());
+        crate::prof!("county_week", self.county_week());
+        crate::prof!("roads_in_week", self.roads_in_week());
+        crate::prof!("civic_week", self.civic_week());
+        self.town.repairs = crate::prof!("wear_week", self.wear_week());
         for _ in 1..STEPS_PER_WEEK {
-            self.arrivals(&mut st, &mut rng);
-            self.growth(&mut st, &mut rng);
+            crate::prof!("arrivals", self.arrivals(&mut st, &mut rng));
+            crate::prof!("growth", self.growth(&mut st, &mut rng));
         }
-        self.budget(&mut st);
-        self.finish(&mut st);
+        crate::prof!("budget", self.budget(&mut st));
+        crate::prof!("finish", self.finish(&mut st));
         self.town.stats = st.clone();
-        self.college_progress();
-        self.finance_week();
+        crate::prof!("college_progress", self.college_progress());
+        crate::prof!("finance_week", self.finance_week());
         self.history.month_income_sum += st.income;
         self.history.month_expense_sum += st.expenses;
         self.history.month_weeks += 1;
-        self.record_week();
-        self.check_milestones();
-        self.offers_week();
+        crate::prof!("record_week", self.record_week());
+        crate::prof!("check_milestones", self.check_milestones());
+        crate::prof!("offers_week", self.offers_week());
         self.history.last_money = Some(self.money);
         st
     }
@@ -732,7 +738,7 @@ impl Game {
     /// tile game: mills as their goods can be shipped (rail from a depot
     /// within reach, lorries out by road once trucks come), shops as they
     /// have customers near.
-    fn workplaces(&mut self, spots: &[Option<Spot>], site_spots: &[Option<Spot>]) -> Vec<Work> {
+    fn workplaces(&mut self, spots: &[Option<Spot>], site_spots: &[Option<Spot>], idx: &crate::near::Tick) -> Vec<Work> {
         let yf = self.year_f();
         let econ = era::economy(yf);
         let ts = era::truck_share(yf);
@@ -760,14 +766,14 @@ impl Game {
             let o = self.offer(k, spot, &Trade { depots: &depots, ports: &ports, by_road: &by_road, econ, ts }, &near8[k]);
             self.plots[k].st.freight = o.freight;
             let jobs = (o.jobs.round() as u16).min(b.cap);
-            let parking = self.car_ready_at(self.plots[k].centre, Some(spot.seg));
+            let parking = self.car_ready_in(self.plots[k].centre, Some(spot.seg), idx);
             works.push(Work { spot, open: jobs, jobs, plot: Some(k), site: None, parking });
         }
         for (k, s) in self.services.iter().enumerate() {
             if let Some(spot) = site_spots[k]
                 && self.site_jobs(k) > 0
             {
-                let parking = self.car_ready_at(s.centre(), Some(spot.seg));
+                let parking = self.car_ready_in(s.centre(), Some(spot.seg), idx);
                 let n = self.site_jobs(k);
                 works.push(Work { spot, open: n, jobs: n, plot: None, site: Some(k), parking });
             }
@@ -873,7 +879,7 @@ impl Game {
         let yf = self.year_f();
         let cs = era::car_share(yf);
         let era2 = self.year() >= era::SHIFT_YEAR;
-        let g = Graph::new_with_transit(&self.net, route::CAR_MIN, true, self.dept_budget(crate::finance::Dept::Transit));
+        let g = crate::prof!("commute: graph", Graph::new_with_transit(&self.net, route::CAR_MIN, true, self.dept_budget(crate::finance::Dept::Transit)));
         let mut new_vol = vec![0.0f32; self.net.segs.len()];
         let mut new_trucks = vec![0.0f32; self.net.segs.len()];
         let mut riders = vec![0.0f32; self.net.segs.len()];
@@ -907,7 +913,7 @@ impl Game {
             let ws = wk.spot;
             let mut seeds = Vec::new();
             route::seeds_from(&g, ws, if cs > 0.0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
-            let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
+            let s = crate::prof!("commute: service search", Search::run(&g, &seeds, COMMUTE_BUDGET));
             let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
             // (minutes, home, with a car, the way there)
             let mut cand: Vec<(f32, usize, bool, Way2)> = Vec::new();
@@ -960,12 +966,14 @@ impl Game {
                 }
             }
         }
+        // Jobs still open (once there are none, the rest find nothing).
+        let mut open: u32 = works.iter().map(|w| w.open as u32).sum();
         for &h in &homes {
             let sp = spots[h].unwrap();
             let (owners, rest) = pool[h];
             let workers = owners + rest;
             let (mut employed, mut cars, mut minutes) = found[h];
-            if workers == 0 {
+            if workers == 0 || open == 0 {
                 st.car_trips += cars;
                 minutes_all += minutes;
                 let p = &mut self.plots[h].st;
@@ -977,7 +985,9 @@ impl Game {
             }
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, if owners > 0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
-            let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
+            let s = crate::prof!("commute: home search", Search::run(&g, &seeds, COMMUTE_BUDGET));
+            #[cfg(feature = "prof")]
+            let t0 = std::time::Instant::now();
             // Times to each workplace with jobs open: without a car (on
             // foot or by streetcar) and by car, and how each comes in.
             let mut cand: Vec<(usize, Way2)> = Vec::new();
@@ -992,6 +1002,8 @@ impl Game {
                     cand.push((w, wy));
                 }
             }
+            #[cfg(feature = "prof")]
+            crate::prof::add("commute: home finds", t0.elapsed().as_secs_f64());
             // Car owners take the quickest way; the rest go on foot or by
             // streetcar.
             let mut rem = owners;
@@ -1006,6 +1018,7 @@ impl Game {
                 }
                 rem -= k;
                 works[*w].open -= k as u16;
+                open -= k;
                 employed += k;
                 if c.tc < c.tt {
                     cars += k;
@@ -1032,6 +1045,7 @@ impl Game {
                 }
                 rem -= k;
                 works[*w].open -= k as u16;
+                open -= k;
                 employed += k;
                 minutes += c.tt * k as f32;
                 if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
@@ -1117,15 +1131,33 @@ impl Game {
 
     /// Services cover the plots their crews reach in time (parks: those
     /// near), less as they're stretched or short of staff.
+    #[cfg(test)]
     fn cover(&mut self, site_spots: &[Option<Spot>]) {
+        let plot_spots: Vec<Option<Spot>> =
+            self.plots.iter().map(|p| if p.st.linked { route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6) } else { None }).collect();
+        self.cover_from(site_spots, &plot_spots);
+    }
+
+    /// `cover`, with where each linked plot meets the roads (`None` for the
+    /// rest).
+    fn cover_from(&mut self, site_spots: &[Option<Spot>], plot_spots: &[Option<Spot>]) {
         for p in self.plots.iter_mut() {
             let s = &mut p.st;
             (s.police, s.fire, s.school, s.health, s.park, s.college) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
         let car_min = if self.year() < era::SHIFT_YEAR { route::HORSE_MIN } else { route::CAR_MIN };
         let g = Graph::new_with_transit(&self.net, car_min, false, self.dept_budget(crate::finance::Dept::Transit));
-        let plot_spots: Vec<Option<Spot>> =
-            self.plots.iter().map(|p| if p.st.linked { route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6) } else { None }).collect();
+        // Plots by where they stand, and by the way they front: a service
+        // looks only at those it could reach (in the same order).
+        let centres: Vec<Option<P>> = self.plots.iter().map(|p| Some(p.centre)).collect();
+        let near = crate::near::Points::new(&centres, 4.0);
+        let mut by_seg: Vec<Vec<usize>> = vec![Vec::new(); self.net.segs.len()];
+        for (j, ps) in plot_spots.iter().enumerate() {
+            if let Some(ps) = ps {
+                by_seg[ps.seg].push(j);
+            }
+        }
+        let mut cand = Vec::new();
         for (k, site) in self.services.iter().enumerate() {
             let Some(sp) = site_spots[k] else { continue };
             if site.kind.staff() == 0 {
@@ -1140,7 +1172,9 @@ impl Game {
             }
             if site.kind == Service::Park {
                 let c = site.centre();
-                for p in self.plots.iter_mut() {
+                near.around(c, 4.0, &mut cand);
+                for &j in &cand {
+                    let p = &mut self.plots[j];
                     let d = dist(p.centre, c);
                     if d < 4.0 {
                         p.st.park = p.st.park.max(staffing * (1.0 - d / 4.0));
@@ -1150,7 +1184,9 @@ impl Game {
             }
             if site.kind == Service::College {
                 let (c, r) = (site.centre(), crate::services::COLLEGE_RADIUS);
-                for p in self.plots.iter_mut() {
+                near.around(c, r, &mut cand);
+                for &j in &cand {
+                    let p = &mut self.plots[j];
                     let d = dist(p.centre, c);
                     if d <= r {
                         p.st.college = p.st.college.max(staffing * (1.0 - d / (r + 1.0)));
@@ -1165,9 +1201,19 @@ impl Game {
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, &[CAR], &mut seeds);
             let s = Search::run(&g, &seeds, limit);
+            // Plots on a way with an end the crews reach, or on theirs
+            // (the rest are out of reach).
+            cand.clear();
+            for (w, on) in by_seg.iter().enumerate() {
+                let (a, b) = g.ends[w];
+                if w == sp.seg || s.at(a, CAR) <= limit || s.at(b, CAR) <= limit {
+                    cand.extend_from_slice(on);
+                }
+            }
+            cand.sort_unstable();
             let mut reached: Vec<(usize, f32)> = Vec::new();
-            for (j, ps) in plot_spots.iter().enumerate() {
-                let Some(ps) = ps else { continue };
+            for &j in &cand {
+                let Some(ps) = &plot_spots[j] else { continue };
                 let (mut t, _) = s.to_spot(&g, *ps, CAR);
                 if ps.seg == sp.seg {
                     t = t.min((ps.f - sp.f).abs() * g.cost[sp.seg][CAR]);
@@ -1212,7 +1258,15 @@ impl Game {
         for park in self.green_parks() {
             let r = crate::plots::green_reach(park.iter().map(|&k| self.plots[k].area()).sum());
             let at: Vec<P> = park.iter().map(|&k| self.plots[k].centre).collect();
-            for p in self.plots.iter_mut() {
+            let mut all = Vec::new();
+            for &q in &at {
+                near.around(q, r, &mut cand);
+                all.extend_from_slice(&cand);
+            }
+            all.sort_unstable();
+            all.dedup();
+            for &j in &all {
+                let p = &mut self.plots[j];
                 let d = at.iter().map(|&q| dist(p.centre, q)).fold(f32::MAX, f32::min);
                 if d < r {
                     p.st.park = p.st.park.max(strength * (1.0 - d / r));
@@ -1225,7 +1279,7 @@ impl Game {
     /// and how much people want to be on each plot.
     /// Work out each plot's desirability for the week, and what held it
     /// down most (`PlotState::drags`).
-    fn desirability(&mut self, spots: &[Option<Spot>]) {
+    fn desirability(&mut self, spots: &[Option<Spot>], idx: &crate::near::Tick) {
         let yf = self.year_f();
         let cs = era::car_share(yf);
         let era2 = self.year() >= era::SHIFT_YEAR;
@@ -1247,7 +1301,7 @@ impl Game {
         let mut job_seeds = seeds_of(false);
         for (k, s) in self.services.iter().enumerate() {
             if s.staff > 0
-                && let Some(sp) = route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6)
+                && let Some(sp) = idx.ways.spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6)
             {
                 let _ = k;
                 route::seeds_from(&g, sp, &[WALK, CAR, RIDE], &mut job_seeds);
@@ -1262,12 +1316,8 @@ impl Game {
             let tc = s.to_spot(&g, sp, CAR).0.min(1e3);
             (1.0 - cs) * tw + cs * tw.min(tc)
         };
-        // Pollution from mills (and, in the motor age, busy roads).
-        let mills: Vec<(P, f32)> = self
-            .plots
-            .iter()
-            .filter_map(|p| p.building.filter(|b| b.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35)))
-            .collect();
+        // Pollution from mills (`mill_smoke`; and, in the motor age, busy
+        // roads).
         // A steel works' smoke reaches further (its furnaces run regardless).
         let steel: Vec<(P, f32)> =
             self.services.iter().filter(|s| s.kind == Service::SteelWorks && s.staff > 0).map(|s| (s.centre(), 1.1 * (0.4 + 0.6 * s.staff as f32 / Service::SteelWorks.staff() as f32))).collect();
@@ -1278,13 +1328,21 @@ impl Game {
         let biz_tax_pen = tax_drag(self.biz_tax_felt());
         let backward = self.backwardness();
         self.update_crime();
+        let mut near = Vec::new();
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             let Some(zone) = p.zone.or(p.building.map(|b| b.zone())) else { continue };
-            let mut poll: f32 = mills.iter().map(|&(c, s)| {
-                let d = dist(c, p.centre);
-                if d <= 5.0 { s * (1.0 - d / 6.0) } else { 0.0 }
-            }).sum();
+            // The mills within 5 (by the index: the same ones, in the same
+            // order, as going through them all).
+            idx.built.around(p.centre, 5.0, &mut near);
+            let mut poll: f32 = near
+                .iter()
+                .filter_map(|&j| mill_smoke(&self.plots[j]))
+                .map(|(c, s)| {
+                    let d = dist(c, p.centre);
+                    if d <= 5.0 { s * (1.0 - d / 6.0) } else { 0.0 }
+                })
+                .sum();
             poll += steel.iter().map(|&(c, s)| {
                 let d = dist(c, p.centre);
                 if d <= 7.0 { s * (1.0 - d / 8.0) } else { 0.0 }
@@ -1306,7 +1364,7 @@ impl Game {
                 }
                 None => (0.0, 0.0),
             };
-            if self.net.nearest_on(p.centre, 1.5, |s| s.way == Way::Rail && s.vol > 0.5).is_some() {
+            if idx.ways.nearest_on(&self.net, p.centre, 1.5, |s| s.way == Way::Rail && s.vol > 0.5).is_some() {
                 poll += 0.05; // soot from the freight trains
             }
             let pollution = poll.min(1.0);
@@ -1359,7 +1417,7 @@ impl Game {
             }
             if era2 {
                 let strength = cs / 0.7;
-                let parking = self.car_ready_plot(k, spots[k].map(|s| s.seg));
+                let parking = self.home_garage(k) || self.car_ready_in(p.centre, spots[k].map(|s| s.seg), idx);
                 // Street parking out front: room for some of the cars (all,
                 // where there are spaces enough).
                 let kerb = spots[k].map_or(0.0, |sp| self.net.segs[sp.seg].kerb.room_for(zone));
@@ -1458,16 +1516,24 @@ impl Game {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn land_value(&mut self) {
+        let idx = crate::near::Tick::new(self);
+        let fronts: Vec<Option<Spot>> = self.plots.iter().map(|p| idx.ways.spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect();
+        self.land_value_from(&fronts, &idx);
+    }
+
+    /// `land_value`, with where each plot meets the roads and the tick's
+    /// index.
+    fn land_value_from(&mut self, spots: &[Option<Spot>], idx: &crate::near::Tick) {
         let s = &self.town.stats;
         let pop = s.pop as f32;
         let town = 0.2 * (pop / 2500.0).min(1.0) + 0.15 * ((pop - 2500.0) / 10000.0).clamp(0.0, 1.0);
         let shortage = (((s.jobs as f32 - s.employed as f32) - (pop - s.employed as f32)) / 150.0).clamp(0.0, 1.0);
         let pressure = 0.25 * (self.town.housing_demand / (0.1 * pop).max(20.0)).clamp(0.0, 1.0);
-        let built: Vec<(P, BKind)> = self.plots.iter().filter_map(|p| p.building.filter(|b| !b.abandoned).map(|b| (p.centre, b.kind))).collect();
         let rail = Rail::new(self);
         let depots: Vec<P> = rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect();
-        let spots: Vec<Option<Spot>> = self.plots.iter().map(|p| route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect();
+        let mut near = Vec::new();
         for k in 0..self.plots.len() {
             let p = &self.plots[k];
             if p.zone.is_none() && p.building.is_none() {
@@ -1484,11 +1550,16 @@ impl Game {
                 v += 0.25;
             } else if spots[k].is_some_and(|sp| self.net.segs[sp.seg].bus) {
                 v += 0.16;
-            } else if self.net.nearest_on(p.centre, 2.5, |s| s.tram || s.bus).is_some() {
+            } else if idx.ways.nearest_on(&self.net, p.centre, 2.5, |s| s.tram || s.bus).is_some() {
                 v += 0.12;
             }
             let (mut shops, mut mills, mut homes, mut crowd) = (0.0f32, false, 0.0f32, 0.0f32);
-            for &(c, kind) in &built {
+            // The standing buildings within 3.5, in plot order (by the
+            // index: the same ones, in the same order, as going through all).
+            idx.built.around(p.centre, 3.5, &mut near);
+            for &j in &near {
+                let Some(b) = self.plots[j].building.filter(|b| !b.abandoned) else { continue };
+                let (c, kind) = (self.plots[j].centre, b.kind);
                 let d = dist(c, p.centre);
                 if d < 0.3 || d > 3.5 {
                     continue;
@@ -2120,8 +2191,9 @@ impl Game {
             };
         }
         l.produce = self.farm_book.food_income;
-        l.enterprise = self.mall_income() + self.landmark_income() + self.civic_income() - self.relief_grant();
-        l.grants = self.farm_aid() + self.relief_grant();
+        l.enterprise = crate::prof!("budget: malls", self.mall_income()) + crate::prof!("budget: landmarks", self.landmark_income()) + crate::prof!("budget: civic", self.civic_income())
+            - crate::prof!("budget: relief", self.relief_grant());
+        l.grants = crate::prof!("budget: farm aid", self.farm_aid()) + self.relief_grant();
         for s in 0..self.net.segs.len() {
             let g = self.net.segs[s];
             let bz = self.net.bez(s);
@@ -2131,17 +2203,17 @@ impl Game {
                 continue;
             }
             let line = if g.way == Way::Rail { &mut l.railway } else { &mut l.streets };
-            *line += self.seg_upkeep(&self.net, s);
+            *line += crate::prof!("budget: ways", self.seg_upkeep(&self.net, s));
         }
         l.streets += self.plots.iter().filter(|p| p.parking).count() as f64 * crate::plots::PARKING_UPKEEP;
         l.railway += self.sheds.len() as f64 * crate::loops::SHED_UPKEEP;
         let payroll = 0.85 + 0.15 * econ;
-        l.services = self.utilities_upkeep() * self.dept_budget(crate::finance::Dept::Works) as f64 * payroll;
+        l.services = crate::prof!("budget: utilities", self.utilities_upkeep()) * self.dept_budget(crate::finance::Dept::Works) as f64 * payroll;
         (l.power, l.plants) = (self.power.sales, self.power.costs);
         l.fees = self.air.fees;
         l.meters = self.meter_income();
         l.repairs = self.town.repairs;
-        (l.fares, l.municipal, l.bonds, l.overdraft) = self.credit_lines();
+        (l.fares, l.municipal, l.bonds, l.overdraft) = crate::prof!("budget: credit", self.credit_lines());
         // Streetcar track and bus lines, wherever they run.
         let tram_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.tram).map(|(s, _)| length(&self.net.bez(s)) as f64 * TRAM_UPKEEP).sum::<f64>();
         let bus_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.bus).map(|(s, _)| length(&self.net.bez(s)) as f64 * BUS_UPKEEP).sum::<f64>();
@@ -2959,17 +3031,17 @@ mod tests {
         g.zone_plot(k, Some(Zone::Ind));
         g.plots[k].building = Some(Building::new(BKind::Mill, 0));
         let (ps, ss) = spots(&g);
-        g.workplaces(&ps, &ss);
+        g.workplaces(&ps, &ss, &crate::near::Tick::new(&g));
         assert_eq!(g.plots[k].st.freight, 0.0, "no dockworkers, no ships");
         let mill_here = |g: &Game, c: P| g.mill_sites().is_none_or(|ms| ms.iter().any(|&(d, r)| dist(d, c) <= r));
         assert!(!mill_here(&g, g.plots[k].centre));
         g.services[0].staff = Service::Port.staff();
-        g.workplaces(&ps, &ss);
+        g.workplaces(&ps, &ss, &crate::near::Tick::new(&g));
         assert!(g.plots[k].st.freight > 0.99, "{}", g.plots[k].st.freight);
         assert!(mill_here(&g, g.plots[k].centre), "mills may come by a working port");
         // Shipping holds up better than rail once the lorries come.
         g.year_set(1930);
-        g.workplaces(&ps, &ss);
+        g.workplaces(&ps, &ss, &crate::near::Tick::new(&g));
         let ts = era::truck_share(g.year_f());
         assert!(g.plots[k].st.freight > 1.0 - 0.5 * ts + 0.2, "{} vs rail {}", g.plots[k].st.freight, 1.0 - 0.5 * ts);
         // And it modernises.

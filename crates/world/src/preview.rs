@@ -4,7 +4,7 @@
 
 use crate::game::Game;
 use crate::geom::*;
-use crate::net::{closest_on, Bed, Net, Way};
+use crate::net::{closest_on, Net, Way};
 use crate::plots::Zone;
 
 /// What a build would take away.
@@ -70,9 +70,7 @@ impl Game {
         if net.raised(s) {
             c += len * deck;
         } else {
-            let pr = net.profile(&self.map, s);
-            let over: f32 = pr.windows(2).filter(|w| w[0].bed != Bed::Ground).map(|w| w[1].s - w[0].s).sum();
-            c += over as f64 * deck;
+            c += net.bridged(&self.map, s) as f64 * deck;
         }
         c * self.wages()
     }

@@ -152,10 +152,15 @@ impl Search {
                 heap.push(Reverse(((t * 1000.0) as u32, k as u32)));
             }
         }
-        while let Some(Reverse((_, k))) = heap.pop() {
+        while let Some(Reverse((key, k))) = heap.pop() {
             let k = k as usize;
             let (n, m) = (k / MODES, k % MODES);
             let d = dist[k];
+            // Reached sooner since this was queued: it went on from there
+            // then (going on again from the same time would change nothing).
+            if key > (d * 1000.0) as u32 {
+                continue;
+            }
             let mut go = |ko: usize, nd: f32, s: u32, dist: &mut Vec<f32>, prev: &mut Vec<(u32, u32)>| {
                 if nd < dist[ko] && nd <= limit {
                     dist[ko] = nd;
@@ -237,6 +242,11 @@ pub fn seeds_from(g: &Graph, sp: Spot, modes: &[usize], out: &mut Vec<(usize, us
 /// `r`, not an expressway or a raised road).
 pub fn spot_near(net: &Net, p: P, r: f32) -> Option<Spot> {
     let (s, t, _, _) = net.nearest_on(p, r, |g| g.way.is_road() && g.way != Way::Expressway)?;
+    spot_at(net, s, t)
+}
+
+/// The spot at parameter t on segment s, if a plot can front it there.
+pub fn spot_at(net: &Net, s: usize, t: f32) -> Option<Spot> {
     if !net.fronted(s) {
         return None;
     }

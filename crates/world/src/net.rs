@@ -394,8 +394,28 @@ impl Net {
     /// The nearest point on any way `ok` accepts, within r: (segment,
     /// parameter, point, distance).
     pub fn nearest_on(&self, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<(usize, f32, P, f32)> {
+        self.nearest_among(0..self.segs.len(), p, r, ok)
+    }
+
+    /// `nearest_on` among the segments `cand` (ascending; `near::Ways`
+    /// gives the ones near p).
+    pub fn nearest_among(&self, cand: impl IntoIterator<Item = impl std::borrow::Borrow<usize>>, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<(usize, f32, P, f32)> {
+        self.nearest_sampled(cand, p, r, ok, |_, b| std::borrow::Cow::Owned(samples(b)))
+    }
+
+    /// `nearest_among`, with each segment's `samples` from `sm` (an index
+    /// keeps them).
+    pub(crate) fn nearest_sampled<'a>(
+        &self,
+        cand: impl IntoIterator<Item = impl std::borrow::Borrow<usize>>,
+        p: P,
+        r: f32,
+        ok: impl Fn(&Seg) -> bool,
+        sm: impl Fn(usize, &Bez) -> std::borrow::Cow<'a, [(f32, P)]>,
+    ) -> Option<(usize, f32, P, f32)> {
         let mut best: Option<(usize, f32, P, f32)> = None;
-        for s in 0..self.segs.len() {
+        for s in cand {
+            let s = *s.borrow();
             if !ok(&self.segs[s]) {
                 continue;
             }
@@ -403,7 +423,7 @@ impl Net {
             if !near_box(&b, p, r) {
                 continue;
             }
-            let sm = samples(&b);
+            let sm = sm(s, &b);
             for w in sm.windows(2) {
                 let (q, f) = closest_on(w[0].1, w[1].1, p);
                 let d = dist(q, p);
@@ -514,13 +534,20 @@ impl Net {
             // plan_way refuses those, and this stops any other runaway.)
             for _ in 0..400 {
                 let mut first: Option<(f32, usize, f32)> = None;
-                let rest_len = length(&rest);
+                // (`length` and `crossings`, sampling the rest once.)
+                let rest_s = samples(&rest);
+                let rest_len: f32 = rest_s.windows(2).map(|w| dist(w[0].1, w[1].1)).sum();
+                let (l1, h1) = bbox(&rest);
                 for s in 0..self.segs.len() {
                     if self.raised(s) {
                         continue;
                     }
                     let sb = self.bez(s);
-                    for (tn, to) in crossings(&rest, &sb) {
+                    let (l2, h2) = bbox(&sb);
+                    if l1[0] > h2[0] || l2[0] > h1[0] || l1[1] > h2[1] || l2[1] > h1[1] {
+                        continue;
+                    }
+                    for (tn, to) in crossings_sampled(&rest_s, &sb) {
                         if tn * rest_len < EPS * 2.0 || (1.0 - tn) * rest_len < EPS * 2.0 {
                             continue;
                         }
@@ -1040,21 +1067,42 @@ impl Net {
         self.profile_pinned(map, s, false)
     }
 
-    fn profile_pinned(&self, map: &Map, s: usize, pin: bool) -> Vec<Sample> {
+    /// Where a profile's samples fall along segment s: every
+    /// `PROFILE_STEP` or a little less, as (parameter, point, distance
+    /// along).
+    fn stations(&self, s: usize) -> Vec<(f32, P, f32)> {
         let b = self.bez(s);
-        let g = self.segs[s];
         let l = length(&b);
         let n = ((l / PROFILE_STEP).ceil() as usize).max(1);
-        let (ya, yb) = (self.node_y(map, g.a), self.node_y(map, g.b));
-        let raised = self.raised(s);
-        let mut out: Vec<Sample> = Vec::with_capacity(n + 1);
+        let mut out = Vec::with_capacity(n + 1);
         let mut acc = 0.0;
         let mut prev = b[0];
+        let mut walk = ParamWalk::new(&b);
         for k in 0..=n {
-            let t = param_at(&b, l * k as f32 / n as f32, false);
+            let t = walk.at(l * k as f32 / n as f32);
             let p = eval(&b, t);
             acc += dist(prev, p);
             prev = p;
+            out.push((t, p, acc));
+        }
+        out
+    }
+
+    /// How far a way on the ground (not raised) runs on a bridge: the
+    /// stretches of its profile that start over water (the profile's
+    /// `Bed::Bridge`), without working out its heights.
+    pub fn bridged(&self, map: &Map, s: usize) -> f32 {
+        self.stations(s).windows(2).filter(|w| wet(&map.ground, w[0].1)).map(|w| w[1].2 - w[0].2).sum()
+    }
+
+    fn profile_pinned(&self, map: &Map, s: usize, pin: bool) -> Vec<Sample> {
+        let g = self.segs[s];
+        let (ya, yb) = (self.node_y(map, g.a), self.node_y(map, g.b));
+        let raised = self.raised(s);
+        let st = self.stations(s);
+        let n = st.len() - 1;
+        let mut out: Vec<Sample> = Vec::with_capacity(n + 1);
+        for (k, (t, p, acc)) in st.into_iter().enumerate() {
             let ground = map.height(p);
             let water = wet(&map.ground, p);
             let y = if raised {
@@ -1265,7 +1313,8 @@ pub fn closest_on(a: P, b: P, p: P) -> (P, f32) {
     (lerp(a, b, f), f)
 }
 
-fn bbox(b: &Bez) -> (P, P) {
+/// The box round a curve's control points (the curve lies inside it).
+pub fn bbox(b: &Bez) -> (P, P) {
     let mut lo = b[0];
     let mut hi = b[0];
     for q in b {
@@ -1287,11 +1336,22 @@ pub fn crossings(b1: &Bez, b2: &Bez) -> Vec<(f32, f32)> {
     if l1[0] > h2[0] || l2[0] > h1[0] || l1[1] > h2[1] || l2[1] > h1[1] {
         return Vec::new();
     }
-    let s1 = samples(b1);
+    crossings_sampled(&samples(b1), b2)
+}
+
+/// `crossings` with b1 already sampled (and its box already found to
+/// meet b2's). A piece of b1 that stays clear of b2's box (by a margin far
+/// beyond rounding) can't cross it, and is passed over.
+fn crossings_sampled(s1: &[(f32, P)], b2: &Bez) -> Vec<(f32, f32)> {
+    const CLEAR: f32 = 0.01;
+    let (l2, h2) = bbox(b2);
     let s2 = samples(b2);
     let mut out = Vec::new();
     for w1 in s1.windows(2) {
         let (a, b) = (w1[0].1, w1[1].1);
+        if a[0].max(b[0]) < l2[0] - CLEAR || a[0].min(b[0]) > h2[0] + CLEAR || a[1].max(b[1]) < l2[1] - CLEAR || a[1].min(b[1]) > h2[1] + CLEAR {
+            continue;
+        }
         for w2 in s2.windows(2) {
             let (c, d) = (w2[0].1, w2[1].1);
             let r = sub(b, a);

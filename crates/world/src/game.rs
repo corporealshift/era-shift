@@ -697,14 +697,34 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
     let raised = net.raised(s);
     let b = net.bez(s);
     let l = length(&b);
+    // Only a way whose box comes within its limit of this one's box can
+    // come that close (a curve lies inside its box); each is sampled once.
+    // The same ways are tried in the same order as going through them all.
+    let (lo, hi) = crate::net::bbox(&b);
+    // (segment, its box, its samples)
+    type Near = (usize, (P, P), Vec<(f32, P)>);
+    let cand: Vec<Near> = net
+        .segs
+        .iter()
+        .enumerate()
+        .filter(|&(o, h)| {
+            let (ol, oh) = crate::net::bbox(&net.bez(o));
+            let lim = (g.way.half() + h.way.half()) * 0.85;
+            o != s && net.raised(o) == raised && ol[0] - lim <= hi[0] && oh[0] + lim >= lo[0] && ol[1] - lim <= hi[1] && oh[1] + lim >= lo[1]
+        })
+        .map(|(o, _)| {
+            let ob = net.bez(o);
+            (o, crate::net::bbox(&ob), samples(&ob))
+        })
+        .collect();
     for (t, p) in samples(&b) {
         let along = t * l;
-        for (o, h) in net.segs.iter().enumerate() {
-            if o == s || net.raised(o) != raised {
+        for (o, (ol, oh), osm) in &cand {
+            let h = net.segs[*o];
+            let lim = (g.way.half() + h.way.half()) * 0.85;
+            if p[0] < ol[0] - lim || p[0] > oh[0] + lim || p[1] < ol[1] - lim || p[1] > oh[1] + lim {
                 continue;
             }
-            let ob = net.bez(o);
-            let lim = (g.way.half() + h.way.half()) * 0.85;
             // Near a node the two share, or where they cross, it's a junction.
             let shared = [g.a, g.b].iter().any(|n| [h.a, h.b].contains(n) && dist(net.nodes[*n].p, p) < lim + 1.2);
             if shared {
@@ -714,7 +734,7 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
                 // At its ends a way may touch another (it joins it).
                 continue;
             }
-            let near = samples(&ob).windows(2).map(|w| closest_on(w[0].1, w[1].1, p)).map(|(q, _)| dist(q, p)).fold(f32::MAX, f32::min);
+            let near = osm.windows(2).map(|w| closest_on(w[0].1, w[1].1, p)).map(|(q, _)| dist(q, p)).fold(f32::MAX, f32::min);
             if near < lim {
                 return Some(format!("Too close alongside a {}", h.way.name().to_lowercase()));
             }

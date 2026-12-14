@@ -374,10 +374,20 @@ pub fn by_rail(kind: Service) -> bool {
 /// way into it (from the road, or the track), whether or not it can be
 /// built there.
 pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
+    site_at_in(net, kind, p, None)
+}
+
+/// `site_at`, finding the road by the index when given.
+pub fn site_at_in(net: &Net, kind: Service, p: P, ways: Option<&crate::near::Ways>) -> Result<(Site, P), String> {
     if by_rail(kind) {
         return station_at(net, kind, p);
     }
-    let Some((s, t, q, d)) = net.nearest_on(p, 3.0, |sg| sg.way.is_road()) else { return Err("Put it beside a road".into()) };
+    let road = |sg: &crate::net::Seg| sg.way.is_road();
+    let near = match ways {
+        Some(w) => w.nearest_on(net, p, 3.0, road),
+        None => net.nearest_on(p, 3.0, road),
+    };
+    let Some((s, t, q, d)) = near else { return Err("Put it beside a road".into()) };
     if !net.fronted(s) {
         return Err("Not beside an expressway or a raised road".into());
     }
@@ -446,6 +456,36 @@ pub fn place(g: &Game, kind: Service, p: P) -> Result<(Site, f64), String> {
 
 /// As `place`, with the technology it gets (a power plant's kind).
 pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), String> {
+    place_in(g, kind, tech, p, None)
+}
+
+/// The way nearest p within r that passes `ok`: by the index when there is
+/// one (the same answer).
+fn nearest_way(g: &Game, idx: Option<&crate::near::Tick>, p: P, r: f32, ok: impl Fn(&crate::net::Seg) -> bool) -> Option<(usize, f32, P, f32)> {
+    match idx {
+        Some(i) => i.ways.nearest_on(&g.net, p, r, ok),
+        None => g.net.nearest_on(p, r, ok),
+    }
+}
+
+/// Whether a building stands over enough of a footprint to be in the way.
+pub(crate) fn built_over(g: &Game, corners: &[P; 4], idx: Option<&crate::near::Tick>) -> bool {
+    let built_on = |pl: &crate::plots::Plot| pl.building.is_some() && shared(&pl.poly, corners) > 0.05;
+    match idx {
+        Some(i) => {
+            let c = centroid(corners);
+            let mut near = Vec::new();
+            let r = corners.iter().map(|&q| dist(q, c)).fold(0.0f32, f32::max) + i.plot_reach;
+            i.built.around(c, r, &mut near);
+            near.iter().any(|&j| built_on(&g.plots[j]))
+        }
+        None => g.plots.iter().any(built_on),
+    }
+}
+
+/// `place_as`, finding ways and buildings by `idx` when given (searches
+/// that try many sites build one index for all of them): the same answer.
+pub fn place_in(g: &Game, kind: Service, tech: u8, p: P, idx: Option<&crate::near::Tick>) -> Result<(Site, f64), String> {
     if let Some(why) = g.service_locked(kind) {
         return Err(why);
     }
@@ -454,7 +494,7 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
         return Err(format!("{} can be built from {}", k.name, k.year));
     }
     let hydro = kind == Service::Power && tech == crate::power::HYDRO;
-    let (mut site, _) = site_at(&g.net, kind, p)?;
+    let (mut site, _) = site_at_in(&g.net, kind, p, idx.map(|i| &i.ways))?;
     site.tech = tech;
     let (corners, w) = (site.corners, kind.width());
     let c = site.centre();
@@ -491,20 +531,20 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
             return Err("Too hilly to level for a runway: find flatter ground".into());
         }
     }
-    let on_way = |x: P| g.net.nearest_on(x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
+    let on_way = |x: P| nearest_way(g, idx, x, 1.5, |_| true).is_some_and(|(s, _, _, d)| d < g.net.segs[s].way.half() - 0.02);
     if pts.iter().any(|&x| on_way(x)) {
         return Err("A way runs there".into());
     }
     if !g.owns(c) || !pts.iter().all(|&x| g.owns(x)) {
         return Err("The town doesn't own all that land (buy it with the Land tool)".into());
     }
-    if kind == Service::GrainElevator && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+    if kind == Service::GrainElevator && nearest_way(g, idx, c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A grain elevator backs onto the railway".into());
     }
-    if kind == Service::RailYard && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+    if kind == Service::RailYard && nearest_way(g, idx, c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A rail yard lies along the railway".into());
     }
-    if by_rail(kind) && g.net.nearest_on(c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
+    if by_rail(kind) && nearest_way(g, idx, c, crate::rail::DEPOT_TRACK, |s| s.way == crate::net::Way::Rail).is_none() {
         return Err("A station stands beside the railway".into());
     }
     if kind == Service::Port && !backs_on_water(g, &site) {
@@ -519,7 +559,7 @@ pub fn place_as(g: &Game, kind: Service, tech: u8, p: P) -> Result<(Site, f64), 
     if g.services.iter().any(|o| shared(&o.corners, &corners) > 0.02) {
         return Err("Another service stands there".into());
     }
-    if g.plots.iter().any(|pl| pl.building.is_some() && shared(&pl.poly, &corners) > 0.05) {
+    if built_over(g, &corners, idx) {
         return Err("A building stands there (bulldoze it first)".into());
     }
     let mut cost = (site.cost() * price_index(g.year())).round();

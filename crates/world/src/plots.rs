@@ -1450,6 +1450,15 @@ impl Game {
             || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
     }
 
+    /// `car_ready_at`, finding the parking lots by the tick's index.
+    pub(crate) fn car_ready_in(&self, at: P, front: Option<usize>, idx: &crate::near::Tick) -> bool {
+        front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2) || {
+            let mut near = Vec::new();
+            idx.parking.around(at, PARKING_REACH, &mut near);
+            near.iter().any(|&j| self.plots[j].parking && dist(self.plots[j].centre, at) <= PARKING_REACH)
+        }
+    }
+
     /// Whether plot k works in the motor age: as `car_ready_at`, or a home
     /// with room behind it on a deep plot (a garage out back, or a car park
     /// behind flats).

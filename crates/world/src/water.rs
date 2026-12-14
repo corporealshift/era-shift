@@ -33,11 +33,188 @@ pub struct Water {
     pub sea: Vec<P>,
     pub rivers: Vec<River>,
     pub lakes: Vec<Vec<P>>,
+    /// Its edges filed by where they are, for `edge_distance` (made when
+    /// first asked; not saved).
+    #[serde(skip)]
+    index: Index,
+}
+
+/// How far from the water's edge `Water::edge_distance` measures: farther
+/// off it says this much (or this much in, inside the water). Nothing asks
+/// about water farther off than a few units.
+pub const WATER_REACH: f32 = 16.0;
+
+/// The side of a cell of `Index`.
+const CELL: f32 = 4.0;
+
+/// The water's edges filed by cell (`CELL` square): for each cell, every
+/// edge that comes within `WATER_REACH` of any point in it (a river's
+/// edges by its centre line, that much farther); and for each row of
+/// cells, the sea's and lakes' edges that cross it (for whether a point is
+/// inside them). So a point's distance to the water is worked out from
+/// the edges near it, the same as from all of them.
+#[derive(Clone, Default)]
+struct Index(std::sync::OnceLock<std::sync::Arc<Filed>>);
+
+impl std::fmt::Debug for Index {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Index")
+    }
+}
+
+/// Not part of what makes two waters the same.
+impl PartialEq for Index {
+    fn eq(&self, _: &Index) -> bool {
+        true
+    }
+}
+
+/// An edge of the water: which shape (0 the sea, 1 + k lake k, or a river
+/// by `RIVER + k`) and the edge's start (its end is the next point).
+type Edge = (u32, u32);
+const RIVER: u32 = 1 << 30;
+
+struct Filed {
+    /// What it was made from (counts of the shapes and their points), so
+    /// water changed since is measured the slow way.
+    made_from: (usize, usize, usize, usize),
+    lo: P,
+    nx: usize,
+    ny: usize,
+    cells: Vec<Vec<Edge>>,
+    rows: Vec<Vec<Edge>>,
 }
 
 impl Water {
-    /// Distance from p to the nearest water's edge, negative in the water.
+    fn shape_counts(&self) -> (usize, usize, usize, usize) {
+        let pts = self.sea.len() + self.rivers.iter().map(|r| r.line.len()).sum::<usize>() + self.lakes.iter().map(|l| l.len()).sum::<usize>();
+        (self.sea.len(), self.rivers.len(), self.lakes.len(), pts)
+    }
+
+    /// The ends of an edge.
+    fn edge(&self, (shape, k): Edge) -> (P, P) {
+        let k = k as usize;
+        if shape >= RIVER {
+            let l = &self.rivers[(shape - RIVER) as usize].line;
+            return (l[k], l[k + 1]);
+        }
+        let poly = if shape == 0 { &self.sea } else { &self.lakes[shape as usize - 1] };
+        (poly[k], poly[(k + 1) % poly.len()])
+    }
+
+    fn filed(&self) -> Option<&Filed> {
+        let f = self.index.0.get_or_init(|| {
+            let mut edges: Vec<(Edge, f32)> = Vec::new();
+            if self.sea.len() >= 3 {
+                edges.extend((0..self.sea.len()).map(|k| ((0, k as u32), 0.0)));
+            }
+            for (i, l) in self.lakes.iter().enumerate() {
+                edges.extend((0..l.len()).map(|k| ((1 + i as u32, k as u32), 0.0)));
+            }
+            for (i, r) in self.rivers.iter().enumerate() {
+                edges.extend((0..r.line.len().saturating_sub(1)).map(|k| ((RIVER + i as u32, k as u32), r.width * 0.5)));
+            }
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for &(e, half) in &edges {
+                let (a, b) = self.edge(e);
+                for q in [a, b] {
+                    lo = [lo[0].min(q[0] - half), lo[1].min(q[1] - half)];
+                    hi = [hi[0].max(q[0] + half), hi[1].max(q[1] + half)];
+                }
+            }
+            if edges.is_empty() {
+                return std::sync::Arc::new(Filed { made_from: self.shape_counts(), lo: [0.0; 2], nx: 0, ny: 0, cells: Vec::new(), rows: Vec::new() });
+            }
+            let lo = [lo[0] - WATER_REACH - CELL, lo[1] - WATER_REACH - CELL];
+            let (nx, ny) = (((hi[0] + WATER_REACH + CELL - lo[0]) / CELL).ceil() as usize + 1, ((hi[1] + WATER_REACH + CELL - lo[1]) / CELL).ceil() as usize + 1);
+            let mut cells: Vec<Vec<Edge>> = vec![Vec::new(); nx * ny];
+            let mut rows: Vec<Vec<Edge>> = vec![Vec::new(); ny];
+            // A point in a cell is within this of its middle.
+            let corner = CELL * std::f32::consts::FRAC_1_SQRT_2 + 1e-3;
+            for &(e, half) in &edges {
+                let (a, b) = self.edge(e);
+                let r = WATER_REACH + half + corner;
+                let i0 = ((a[0].min(b[0]) - r - lo[0]) / CELL).floor().max(0.0) as usize;
+                let i1 = (((a[0].max(b[0]) + r - lo[0]) / CELL).ceil() as usize).min(nx - 1);
+                let j0 = ((a[1].min(b[1]) - r - lo[1]) / CELL).floor().max(0.0) as usize;
+                let j1 = (((a[1].max(b[1]) + r - lo[1]) / CELL).ceil() as usize).min(ny - 1);
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let c = [lo[0] + (i as f32 + 0.5) * CELL, lo[1] + (j as f32 + 0.5) * CELL];
+                        if seg_distance(a, b, c) <= r {
+                            cells[j * nx + i].push(e);
+                        }
+                    }
+                }
+                if e.0 < RIVER {
+                    let r0 = ((a[1].min(b[1]) - lo[1]) / CELL).floor().max(0.0) as usize;
+                    let r1 = (((a[1].max(b[1]) - lo[1]) / CELL).floor() as usize).min(ny - 1);
+                    for row in rows.iter_mut().take(r1 + 1).skip(r0) {
+                        row.push(e);
+                    }
+                }
+            }
+            std::sync::Arc::new(Filed { made_from: self.shape_counts(), lo, nx, ny, cells, rows })
+        });
+        (f.made_from == self.shape_counts()).then_some(&**f)
+    }
+
+    /// Distance from p to the nearest water's edge, negative in the water;
+    /// but no more than `WATER_REACH` either way.
     pub fn edge_distance(&self, p: P) -> f32 {
+        let Some(f) = self.filed() else { return self.edge_distance_slowly(p) };
+        let (i, j) = (((p[0] - f.lo[0]) / CELL).floor(), ((p[1] - f.lo[1]) / CELL).floor());
+        if i < 0.0 || j < 0.0 || i as usize >= f.nx || j as usize >= f.ny {
+            // Farther than that from every edge, and outside every shape.
+            return WATER_REACH;
+        }
+        let (i, j) = (i as usize, j as usize);
+        // The nearest edge of each shape near p.
+        let mut sea = f32::MAX;
+        let mut lakes: Vec<(u32, f32)> = Vec::new();
+        let mut river = f32::MAX;
+        for &e in &f.cells[j * f.nx + i] {
+            let (a, b) = self.edge(e);
+            let d = seg_distance(a, b, p);
+            if e.0 >= RIVER {
+                river = river.min(d - self.rivers[(e.0 - RIVER) as usize].width * 0.5);
+            } else if e.0 == 0 {
+                sea = sea.min(d);
+            } else {
+                match lakes.iter_mut().find(|l| l.0 == e.0) {
+                    Some(l) => l.1 = l.1.min(d),
+                    None => lakes.push((e.0, d)),
+                }
+            }
+        }
+        // Inside the sea or a lake, by the edges crossing p's row.
+        let mut inside: Vec<u32> = Vec::new();
+        for &e in &f.rows[j] {
+            let (a, b) = self.edge(e);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                match inside.iter().position(|&s| s == e.0) {
+                    Some(k) => {
+                        inside.swap_remove(k);
+                    }
+                    None => inside.push(e.0),
+                }
+            }
+        }
+        let signed = |shape: u32, d: f32| if inside.contains(&shape) { -d } else { d };
+        let mut d = WATER_REACH.min(river);
+        if self.sea.len() >= 3 {
+            d = d.min(signed(0, sea.min(WATER_REACH)));
+        }
+        for k in 0..self.lakes.len() as u32 {
+            let near = lakes.iter().find(|l| l.0 == k + 1).map_or(WATER_REACH, |l| l.1.min(WATER_REACH));
+            d = d.min(signed(k + 1, near));
+        }
+        d.max(-WATER_REACH)
+    }
+
+    /// `edge_distance` from every edge (the water changed since it was
+    /// filed).
+    fn edge_distance_slowly(&self, p: P) -> f32 {
         let mut d = f32::MAX;
         if self.sea.len() >= 3 {
             d = d.min(poly_distance(&self.sea, p));
@@ -48,7 +225,7 @@ impl Water {
         for l in &self.lakes {
             d = d.min(poly_distance(l, p));
         }
-        d
+        d.clamp(-WATER_REACH, WATER_REACH)
     }
 
     /// What water p is in, if any.
@@ -85,6 +262,14 @@ impl Water {
     }
 }
 
+/// Distance from p to the segment a..b (as `line_distance` and
+/// `poly_distance` measure it, to the same last bit).
+fn seg_distance(a: P, b: P, p: P) -> f32 {
+    let ab = sub(b, a);
+    let f = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+    dist(p, lerp(a, b, f))
+}
+
 /// How steeply a shore shelves, height per unit from the edge.
 const SHELF: f32 = 0.6;
 
@@ -110,5 +295,33 @@ mod tests {
         assert!((g.height([5.0, 15.0]) - 1.0).abs() < 1e-4);
         assert_eq!(w.kind_at([5.0, 10.2]), Some(WaterKind::River));
         assert_eq!(w.kind_at([5.0, 14.0]), None);
+    }
+
+    #[test]
+    fn the_water_filed_measures_as_all_its_edges_do() {
+        for seed in [1, 9, 23, 47] {
+            let m = crate::Map::new(seed);
+            let [w, h] = m.size();
+            let (mut n, mut near) = (0, 0);
+            let mut y = -20.13;
+            while y < h + 20.0 {
+                let mut x = -20.37;
+                while x < w + 20.0 {
+                    let (fast, slow) = (m.water.edge_distance([x, y]), m.water.edge_distance_slowly([x, y]));
+                    assert_eq!(fast.to_bits(), slow.to_bits(), "seed {seed} at {x},{y}: {fast} filed, {slow} from every edge");
+                    n += 1;
+                    near += (slow.abs() < WATER_REACH) as usize;
+                    x += 0.61;
+                }
+                y += 0.59;
+            }
+            assert!(near > n / 20, "seed {seed}: only {near} of {n} points near water");
+        }
+        // Water added after it was filed is measured from every edge.
+        let mut m = crate::Map::new(1);
+        let p = [40.0, 40.0];
+        let before = m.water.edge_distance(p);
+        m.water.lakes.push(vec![[39.0, 39.0], [41.0, 39.0], [41.0, 41.0], [39.0, 41.0]]);
+        assert!(m.water.edge_distance(p) < 0.0 && before > 0.0);
     }
 }

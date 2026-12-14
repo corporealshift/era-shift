@@ -375,6 +375,70 @@ pub(crate) struct Offer {
     pub appeal: f32,
 }
 
+/// The smallest a commuting district is across (about two plots), and
+/// about the most districts a town has (bigger towns, bigger districts).
+pub const DISTRICT_MIN: f32 = 2.0;
+pub const DISTRICTS_MAX: f32 = 1000.0;
+
+/// Households that commute as one: those in a square of the town
+/// (`DISTRICT_MIN` across, or bigger in a town too big for
+/// `DISTRICTS_MAX` of them), searching the roads from the one nearest
+/// their middle.
+pub(crate) struct District {
+    /// In the order given.
+    pub homes: Vec<usize>,
+    pub rep: usize,
+}
+
+/// The districts of `homes` (plots), in the order their first household
+/// comes in `homes`.
+pub(crate) fn districts(plots: &[crate::plots::Plot], homes: &[usize]) -> Vec<District> {
+    let Some(&first) = homes.first() else { return Vec::new() };
+    let (mut lo, mut hi) = (plots[first].centre, plots[first].centre);
+    for &h in homes {
+        let c = plots[h].centre;
+        lo = [lo[0].min(c[0]), lo[1].min(c[1])];
+        hi = [hi[0].max(c[0]), hi[1].max(c[1])];
+    }
+    let cell = DISTRICT_MIN.max(((hi[0] - lo[0]) * (hi[1] - lo[1]) / DISTRICTS_MAX).sqrt());
+    let mut at: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
+    let mut out: Vec<District> = Vec::new();
+    for &h in homes {
+        let c = plots[h].centre;
+        let key = (((c[0] - lo[0]) / cell) as i32, ((c[1] - lo[1]) / cell) as i32);
+        let k = *at.entry(key).or_insert_with(|| {
+            out.push(District { homes: Vec::new(), rep: h });
+            out.len() - 1
+        });
+        out[k].homes.push(h);
+    }
+    for d in out.iter_mut().filter(|d| d.homes.len() > 1) {
+        let n = d.homes.len() as f32;
+        let mid = d.homes.iter().fold([0.0, 0.0], |m, &h| add(m, mul(plots[h].centre, 1.0 / n)));
+        d.rep = *d.homes.iter().min_by(|&&a, &&b| dist(plots[a].centre, mid).total_cmp(&dist(plots[b].centre, mid))).unwrap();
+    }
+    out
+}
+
+/// k places shared among households in turn (`seek`: each one's
+/// household and how many it still seeks), each taking what it can;
+/// `got(household, how many)` for each that takes some.
+fn share(seek: &mut [(usize, u32)], k: u32, mut got: impl FnMut(usize, u32)) {
+    let mut left = k;
+    for (h, n) in seek.iter_mut() {
+        if left == 0 {
+            break;
+        }
+        let t = (*n).min(left);
+        if t == 0 {
+            continue;
+        }
+        *n -= t;
+        left -= t;
+        got(*h, t);
+    }
+}
+
 /// A trip between where a search set out (`from`) and a spot (`to`):
 /// minutes without a car and how it comes in, and by car.
 #[derive(Clone, Copy)]
@@ -968,99 +1032,136 @@ impl Game {
         }
         // Jobs still open (once there are none, the rest find nothing).
         let mut open: u32 = works.iter().map(|w| w.open as u32).sum();
-        for &h in &homes {
-            let sp = spots[h].unwrap();
-            let (owners, rest) = pool[h];
-            let workers = owners + rest;
-            let (mut employed, mut cars, mut minutes) = found[h];
-            if workers == 0 || open == 0 {
-                st.car_trips += cars;
-                minutes_all += minutes;
-                let p = &mut self.plots[h].st;
-                p.employed = employed as u16;
-                p.cars = cars as u16;
-                p.commute = if employed > 0 { minutes / employed as f32 } else { 0.0 };
-                st.employed += employed;
-                continue;
-            }
-            let mut seeds = Vec::new();
-            route::seeds_from(&g, sp, if owners > 0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
-            let s = crate::prof!("commute: home search", Search::run(&g, &seeds, COMMUTE_BUDGET));
-            #[cfg(feature = "prof")]
-            let t0 = std::time::Instant::now();
-            // Times to each workplace with jobs open: without a car (on
-            // foot or by streetcar) and by car, and how each comes in.
-            let mut cand: Vec<(usize, Way2)> = Vec::new();
-            for (w, wk) in works.iter().enumerate() {
-                if wk.open == 0 {
-                    continue;
-                }
-                // Hunting for a place to leave the car.
-                let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
-                let wy = Way2::find(&g, &s, sp, wk.spot, owners > 0, pen);
-                if wy.tt.min(wy.tc) <= COMMUTE_BUDGET {
-                    cand.push((w, wy));
-                }
-            }
-            #[cfg(feature = "prof")]
-            crate::prof::add("commute: home finds", t0.elapsed().as_secs_f64());
-            // Car owners take the quickest way; the rest go on foot or by
-            // streetcar.
-            let mut rem = owners;
-            cand.sort_by(|a, b| a.1.tt.min(a.1.tc).total_cmp(&b.1.tt.min(b.1.tc)));
-            for (w, c) in &cand {
-                if rem == 0 {
-                    break;
-                }
-                let k = rem.min(works[*w].open as u32);
-                if k == 0 {
-                    continue;
-                }
-                rem -= k;
-                works[*w].open -= k as u16;
-                open -= k;
-                employed += k;
-                if c.tc < c.tt {
-                    cars += k;
-                    minutes += c.tc * k as f32;
-                    c.load_car(&g, &s, sp, works[*w].spot, k, &mut new_vol);
-                } else {
-                    minutes += c.tt * k as f32;
-                    if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
-                        st.transit_trips += k;
-                    } else {
-                        st.walk_trips += k;
+        // Households by district (`districts`), the districts in the order
+        // their first household came up. Each searches the roads once, from
+        // the home nearest its middle (`rep`); its households take work
+        // nearest first in turn, as each did on its own, each a little
+        // further by the way it is from there. A district of one household
+        // is that household on its own.
+        let ds = crate::prof!("commute: districts", districts(&self.plots, &homes));
+        let modes = |own: u32| if own > 0 { &[WALK, CAR, RIDE][..] } else { &[WALK, RIDE][..] };
+        // Each district's search, a batch at a time across the cores (a
+        // batch's searches held at once, so a big town's batch is small).
+        let batch = (8_000_000 / (g.nodes * 3).max(1)).clamp(16, 256);
+        for chunk in ds.chunks(batch) {
+            let seeds: Vec<Option<route::Seeds>> = chunk
+                .iter()
+                .map(|d| {
+                    let (own, rest) = d.homes.iter().fold((0, 0), |(o, r), &h| (o + pool[h].0, r + pool[h].1));
+                    (own + rest > 0 && open > 0).then(|| {
+                        let mut seeds = Vec::new();
+                        route::seeds_from(&g, spots[d.rep].unwrap(), modes(own), &mut seeds);
+                        seeds
+                    })
+                })
+                .collect();
+            let searches = crate::prof!("commute: home search", route::search_all(&g, &seeds, COMMUTE_BUDGET));
+            for (d, s) in chunk.iter().zip(searches) {
+                let sp = spots[d.rep].unwrap();
+                let owners: u32 = d.homes.iter().map(|&h| pool[h].0).sum();
+                // Each household's way to the district's home, on foot and
+                // by car.
+                let far = |h: usize| {
+                    let x = dist(self.plots[h].centre, self.plots[d.rep].centre);
+                    (x * route::WALK_MIN, x * route::CAR_MIN)
+                };
+                if let Some(s) = s.filter(|_| open > 0) {
+                    #[cfg(feature = "prof")]
+                    let t0 = std::time::Instant::now();
+                    // Times to each workplace with jobs open: without a car
+                    // (on foot or by streetcar) and by car, and how each
+                    // comes in.
+                    let mut cand: Vec<(usize, Way2)> = Vec::new();
+                    for (w, wk) in works.iter().enumerate() {
+                        if wk.open == 0 {
+                            continue;
+                        }
+                        // Hunting for a place to leave the car.
+                        let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
+                        let wy = Way2::find(&g, &s, sp, wk.spot, owners > 0, pen);
+                        if wy.tt.min(wy.tc) <= COMMUTE_BUDGET {
+                            cand.push((w, wy));
+                        }
+                    }
+                    #[cfg(feature = "prof")]
+                    crate::prof::add("commute: home finds", t0.elapsed().as_secs_f64());
+                    // Car owners take the quickest way; the rest go on foot
+                    // or by streetcar. (The district's households in turn:
+                    // what each still seeks.)
+                    let mut seek: Vec<(usize, u32)> = d.homes.iter().map(|&h| (h, pool[h].0)).collect();
+                    let mut rem = owners;
+                    cand.sort_by(|a, b| a.1.tt.min(a.1.tc).total_cmp(&b.1.tt.min(b.1.tc)));
+                    for (w, c) in &cand {
+                        if rem == 0 {
+                            break;
+                        }
+                        let k = rem.min(works[*w].open as u32);
+                        if k == 0 {
+                            continue;
+                        }
+                        rem -= k;
+                        works[*w].open -= k as u16;
+                        open -= k;
+                        let car = c.tc < c.tt;
+                        share(&mut seek, k, |h, n| {
+                            let (walk, drive) = far(h);
+                            let f = &mut found[h];
+                            f.0 += n;
+                            if car {
+                                f.1 += n;
+                                f.2 += (c.tc + drive) * n as f32;
+                            } else {
+                                f.2 += (c.tt + walk) * n as f32;
+                            }
+                        });
+                        if car {
+                            c.load_car(&g, &s, sp, works[*w].spot, k, &mut new_vol);
+                        } else if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                            st.transit_trips += k;
+                        } else {
+                            st.walk_trips += k;
+                        }
+                    }
+                    // Owners left over go on foot too.
+                    for (h, n) in seek.iter_mut() {
+                        *n += pool[*h].1;
+                    }
+                    let mut rem: u32 = seek.iter().map(|x| x.1).sum();
+                    cand.sort_by(|a, b| a.1.tt.total_cmp(&b.1.tt));
+                    for (w, c) in &cand {
+                        if rem == 0 || c.tt > COMMUTE_BUDGET {
+                            break;
+                        }
+                        let k = rem.min(works[*w].open as u32);
+                        if k == 0 {
+                            continue;
+                        }
+                        rem -= k;
+                        works[*w].open -= k as u16;
+                        open -= k;
+                        share(&mut seek, k, |h, n| {
+                            let f = &mut found[h];
+                            f.0 += n;
+                            f.2 += (c.tt + far(h).0) * n as f32;
+                        });
+                        if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                            st.transit_trips += k;
+                        } else {
+                            st.walk_trips += k;
+                        }
                     }
                 }
-            }
-            let mut rem = rest + rem;
-            cand.sort_by(|a, b| a.1.tt.total_cmp(&b.1.tt));
-            for (w, c) in &cand {
-                if rem == 0 || c.tt > COMMUTE_BUDGET {
-                    break;
-                }
-                let k = rem.min(works[*w].open as u32);
-                if k == 0 {
-                    continue;
-                }
-                rem -= k;
-                works[*w].open -= k as u16;
-                open -= k;
-                employed += k;
-                minutes += c.tt * k as f32;
-                if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
-                    st.transit_trips += k;
-                } else {
-                    st.walk_trips += k;
+                for &h in &d.homes {
+                    let (employed, cars, minutes) = found[h];
+                    st.car_trips += cars;
+                    minutes_all += minutes;
+                    let p = &mut self.plots[h].st;
+                    p.employed = employed as u16;
+                    p.cars = cars as u16;
+                    p.commute = if employed > 0 { minutes / employed as f32 } else { 0.0 };
+                    st.employed += employed;
                 }
             }
-            st.car_trips += cars;
-            minutes_all += minutes;
-            let p = &mut self.plots[h].st;
-            p.employed = employed as u16;
-            p.cars = cars as u16;
-            p.commute = if employed > 0 { minutes / employed as f32 } else { 0.0 };
-            st.employed += employed;
         }
         st.avg_commute = if st.employed > 0 { minutes_all / st.employed as f32 } else { 0.0 };
         st.employed += self.relief_jobs();
@@ -2702,6 +2803,43 @@ mod tests {
         let built = || g.plots.iter().filter(|p| p.building.is_some());
         assert!(built().filter(|p| dist(p.centre, station) < 10.0).all(|p| p.st.police > 0.2));
         assert!(built().filter(|p| dist(p.centre, station) > 15.0).all(|p| p.st.police == 0.0));
+    }
+
+    #[test]
+    fn households_commute_by_district_in_turn() {
+        let (g, [_, y]) = town(9);
+        // Every plot along the street, in its order along it.
+        let mut homes: Vec<usize> = (0..g.plots.len()).filter(|&k| (g.plots[k].centre[1] - y).abs() < 2.0).collect();
+        homes.sort_by(|&a, &b| g.plots[a].centre[0].total_cmp(&g.plots[b].centre[0]));
+        assert!(homes.len() >= 8, "{}", homes.len());
+        let ds = districts(&g.plots, &homes);
+        // Squares DISTRICT_MIN across (a small town): a few households
+        // each, every one in one district, the districts in the order
+        // their first household came, each searching from one of its own.
+        assert!(ds.len() > 1 && ds.len() < homes.len(), "{} of {}", ds.len(), homes.len());
+        let mut all: Vec<usize> = ds.iter().flat_map(|d| d.homes.iter().copied()).collect();
+        all.sort();
+        let mut want = homes.clone();
+        want.sort();
+        assert_eq!(all, want);
+        let firsts: Vec<usize> = ds.iter().map(|d| homes.iter().position(|&h| h == d.homes[0]).unwrap()).collect();
+        assert!(firsts.windows(2).all(|w| w[0] < w[1]));
+        for d in &ds {
+            assert!(d.homes.contains(&d.rep));
+            for &h in &d.homes {
+                let (a, b) = (g.plots[h].centre, g.plots[d.rep].centre);
+                assert!((a[0] - b[0]).abs() <= DISTRICT_MIN && (a[1] - b[1]).abs() <= DISTRICT_MIN);
+            }
+        }
+        // One household alone is its own district.
+        let one = districts(&g.plots, &homes[..1]);
+        assert_eq!((one.len(), one[0].rep, one[0].homes.clone()), (1, homes[0], vec![homes[0]]));
+        // Places go to the households in turn, each taking what it seeks.
+        let mut seek = vec![(7, 2), (8, 0), (9, 3)];
+        let mut got = Vec::new();
+        share(&mut seek, 4, |h, n| got.push((h, n)));
+        assert_eq!(got, vec![(7, 2), (9, 2)]);
+        assert_eq!(seek, vec![(7, 0), (8, 0), (9, 1)]);
     }
 
     #[test]

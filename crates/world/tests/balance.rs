@@ -16,7 +16,8 @@
 //! `scripts/balance-pair.sh [MAP...]` runs both players side by side.
 //!
 //! `cargo test --release -p era-world --test balance -- --ignored --nocapture`
-//! BALANCE_SEED picks the valley (default 1); BALANCE_CSV writes the yearly
+//! BALANCE_SEED picks the valley (default 1); BALANCE_NOISE=k throws its dice
+//! differently (to see what chance alone does); BALANCE_CSV writes the yearly
 //! figures; BALANCE_SAVE writes the town at the end.
 
 use era_world::calendar::WEEKS;
@@ -372,6 +373,11 @@ struct Year {
 fn balance_1885_to_2020() {
     let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut g = Game::new(seed);
+    // BALANCE_NOISE=k: the same valley with other luck (the ticks' dice are
+    // thrown from the map's seed), to see how far a town varies by chance.
+    if let Some(k) = std::env::var("BALANCE_NOISE").ok().and_then(|s| s.parse::<u64>().ok()) {
+        g.map.seed ^= k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
     let origin = *g.map.road.last().unwrap();
     let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, roads_in: Vec::new(), short: false, steps: [0; 4] };
     let eager = eager();

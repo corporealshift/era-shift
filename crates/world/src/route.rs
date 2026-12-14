@@ -139,6 +139,23 @@ pub struct Search {
     pub prev: Vec<(u32, u32)>,
 }
 
+/// A search's seeds: (node, mode, minutes already).
+pub type Seeds = Vec<(usize, usize, f32)>;
+
+/// `Search::run` from each set of seeds (none where there are none),
+/// across the cores: the same searches, in the same order.
+pub fn search_all(g: &Graph, seeds: &[Option<Seeds>], limit: f32) -> Vec<Option<Search>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(seeds.len());
+    if threads <= 1 || seeds.iter().filter(|s| s.is_some()).count() < 8 {
+        return seeds.iter().map(|s| s.as_ref().map(|s| Search::run(g, s, limit))).collect();
+    }
+    let per = seeds.len().div_ceil(threads);
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = seeds.chunks(per).map(|part| sc.spawn(move || part.iter().map(|s| s.as_ref().map(|s| Search::run(g, s, limit))).collect::<Vec<_>>())).collect();
+        jobs.into_iter().flat_map(|j| j.join().expect("a search panicked")).collect()
+    })
+}
+
 impl Search {
     /// Seeds: (node, mode, minutes already). Nothing beyond `limit`.
     pub fn run(g: &Graph, seeds: &[(usize, usize, f32)], limit: f32) -> Search {

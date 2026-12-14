@@ -1448,6 +1448,9 @@ impl INode3D for EraCity {
             // appear to pause the simulation"); it still follows changes
             // to the ways. Screenshots, taken paused, keep it moving.
             let still = self.speed == 0 && self.shot.is_none();
+            // Cars and people about where the camera looks, as busy there
+            // as the town's rules make those streets, wherever that is.
+            self.free_traffic.set_view(Some(([self.target.x, self.target.z], (self.dist * TRAFFIC_REACH).clamp(TRAFFIC_NEAR, TRAFFIC_FAR))));
             self.free_traffic.update(g, if still { 0.0 } else { dt });
             // --follow-train: keep the first train in view (screenshots).
             static FOLLOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-train"));
@@ -5309,6 +5312,12 @@ impl EraCity {
         self.era_card_step(dt);
     }
 }
+
+/// How far about the camera's target cars and people are kept on the
+/// roads: this many times the camera's distance, within these bounds.
+const TRAFFIC_REACH: f32 = 1.6;
+const TRAFFIC_NEAR: f32 = 28.0;
+const TRAFFIC_FAR: f32 = 240.0;
 
 /// Draw a terrain-following parcel overlay and border for parcel index `k`.
 fn draw_parcel(hm: &mut ArtMesh, map: &era_world::Map, k: usize, fill: [f32; 4], border: [f32; 4], bw: f32) {

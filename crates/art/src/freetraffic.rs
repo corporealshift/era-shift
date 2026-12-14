@@ -36,6 +36,9 @@ struct Track {
     park: [f32; 2],
     /// (t, distance from the start of the stretch, drawn height) along it.
     table: Vec<(f32, f32, f32)>,
+    /// The box round its curve (min, max), for keeping traffic near the
+    /// camera.
+    bbox: (P, P),
 }
 
 impl Track {
@@ -154,6 +157,12 @@ impl Kind {
     /// junctions without waiting, and not counted as traffic.
     fn afoot(self) -> bool {
         matches!(self, Kind::Walker(_) | Kind::Cyclist(_))
+    }
+
+    /// Kept about the camera (`FreeTraffic::set_view`): all but trains,
+    /// streetcars and buses, which run their lines.
+    fn local(self) -> bool {
+        !matches!(self, Kind::Train(_) | Kind::Tram | Kind::Bus(_))
     }
 
     /// How far it reaches behind where it is and ahead (its model's
@@ -713,11 +722,46 @@ pub struct FreeTraffic {
     /// were placed from.
     parked: Vec<Instance>,
     parked_key: u64,
+    /// Where the camera looks and how far about it traffic is kept (None:
+    /// all over the map). See `set_view`.
+    view: Option<(P, f32)>,
+    /// Where people set out on foot from (near the view), and what that
+    /// was worked out from.
+    setting: Vec<(P, f32)>,
+    setting_key: (u32, usize, i32, i32, i32),
+    /// The share of all the places people set out from that is near the
+    /// view (1 with no view).
+    setting_share: f32,
+}
+
+/// How much further than the view's reach a car or walker may go before
+/// it leaves the road (so they don't wink out at the edge of the view).
+const VIEW_SLACK: f32 = 1.3;
+
+/// How far a point lies from a box (0 inside it).
+fn box_dist((lo, hi): (P, P), p: P) -> f32 {
+    let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.0);
+    let dy = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.0);
+    dx.hypot(dy)
 }
 
 impl FreeTraffic {
     pub fn new(seed: u64) -> Self {
         FreeTraffic { seed: seed | 1, ..Default::default() }
+    }
+
+    /// Keep the cars, carts, lorries and people on foot about the camera:
+    /// they come on only on ways within `radius` of `centre`, in the
+    /// numbers today's rules give for the ways and people there, and go off
+    /// once well beyond it. Trains, streetcars and buses run the whole
+    /// network as before. None (the default): the whole map, as one view.
+    pub fn set_view(&mut self, view: Option<(P, f32)>) {
+        self.view = view;
+    }
+
+    /// Is stretch s within the view's reach (times `slack`)?
+    fn near(&self, s: usize, slack: f32) -> bool {
+        self.view.is_none_or(|(c, r)| box_dist(self.tracks[s].bbox, c) <= r * slack)
     }
 
     fn rand(&mut self) -> f32 {
@@ -744,11 +788,14 @@ impl FreeTraffic {
             self.parked = self.park_cars(g);
         }
         // Enough vehicles for the roads there are.
-        let road_len: f32 = self.tracks.iter().filter(|t| t.way.is_road()).map(|t| t.len()).sum();
+        // (Cars and people only on the ways about the view, when there is
+        // one; trains, streetcars and buses all over.)
+        let near: Vec<bool> = (0..self.tracks.len()).map(|s| self.near(s, 1.0)).collect();
+        let road_len: f32 = self.tracks.iter().zip(&near).filter(|(t, n)| **n && t.way.is_road()).map(|(t, _)| t.len()).sum();
         let rail_len: f32 = self.tracks.iter().filter(|t| t.way == Way::Rail).map(|t| t.len()).sum();
         // A few carts and cars about town anywhere, and more where the
         // sim's commuters and trucks drive (their volume on each segment).
-        let busy: f32 = g.net.segs.iter().enumerate().filter(|(s, sg)| sg.way.is_road() && *s < self.tracks.len()).map(|(s, sg)| sg.vol * self.tracks[s].len()).sum();
+        let busy: f32 = g.net.segs.iter().enumerate().filter(|(s, sg)| sg.way.is_road() && *s < self.tracks.len() && near[*s]).map(|(s, sg)| sg.vol * self.tracks[s].len()).sum();
         let want_cars = ((road_len / 12.0 + busy / 30.0) as usize).min(600);
         // Scale train traffic with track length, active stations, rail freight/passenger
         // volume and town population so larger cities see lively rail activity.
@@ -815,6 +862,11 @@ impl FreeTraffic {
         {
             self.vehicles.swap_remove(k);
         }
+        // Those well past the view leave the road.
+        if self.view.is_some() {
+            let far: Vec<bool> = (0..self.tracks.len()).map(|s| !self.near(s, VIEW_SLACK)).collect();
+            self.vehicles.retain(|v| !(v.kind.local() && v.turning.is_none() && far[v.seg]));
+        }
         self.walkers(g, dt);
         let (cars, trains) = self.vehicles.iter().fold((0, 0), |(c, t), v| match v.kind {
             Kind::Train(_) => (c, t + 1),
@@ -822,56 +874,61 @@ impl FreeTraffic {
             _ => (c + 1, t),
         });
         if cars < want_cars || trains < want_trains {
-            let train = trains < want_trains;
-            let pick: Vec<usize> = (0..self.tracks.len()).filter(|&s| (self.tracks[s].way == Way::Rail) == train && self.tracks[s].len() > 0.3).collect();
-            if !pick.is_empty() {
-                // Busier segments get more (by volume along their length).
-                let weights: Vec<f32> = pick.iter().map(|&s| self.tracks[s].len() * (0.4 + g.net.segs.get(s).map(|x| x.vol).unwrap_or(0.0))).collect();
-                let total: f32 = weights.iter().sum();
-                let mut r = self.rand() * total;
-                let mut seg = pick[0];
-                for (&s, &w) in pick.iter().zip(&weights) {
-                    r -= w;
-                    seg = s;
-                    if r <= 0.0 {
-                        break;
+            // Several a frame where the view has moved on to roads with
+            // few about yet; one at a time otherwise.
+            let tries = if self.view.is_none() || trains < want_trains { 1 } else { ((want_cars - cars) / 25).clamp(1, 6) };
+            for _ in 0..tries {
+                let train = trains < want_trains;
+                let pick: Vec<usize> = (0..self.tracks.len()).filter(|&s| (self.tracks[s].way == Way::Rail) == train && self.tracks[s].len() > 0.3 && (train || near[s])).collect();
+                if !pick.is_empty() {
+                    // Busier segments get more (by volume along their length).
+                    let weights: Vec<f32> = pick.iter().map(|&s| self.tracks[s].len() * (0.4 + g.net.segs.get(s).map(|x| x.vol).unwrap_or(0.0))).collect();
+                    let total: f32 = weights.iter().sum();
+                    let mut r = self.rand() * total;
+                    let mut seg = pick[0];
+                    for (&s, &w) in pick.iter().zip(&weights) {
+                        r -= w;
+                        seg = s;
+                        if r <= 0.0 {
+                            break;
+                        }
                     }
-                }
-                let fwd = self.rand() < 0.5;
-                let lanes = self.tracks[seg].lanes(fwd);
-                let lane = (self.rand() * lanes as f32) as usize % lanes;
-                let r = self.rand();
-                let kind = if train {
-                    // Diesels take over through the fifties.
-                    Kind::Train(crate::models::loco_era(year - (self.rand() * 8.0) as i32))
-                } else if year < 1905 {
-                    if r < 0.85 { Kind::Wagon } else { Kind::Car(self.car_model(year)) }
-                } else if r < 0.15 {
-                    Kind::Truck(crate::models::truck_era(year - (self.rand() * self.rand() * 20.0) as i32))
-                } else if year < 1915 && r < 0.5 {
-                    Kind::Wagon
-                } else {
-                    Kind::Car(self.car_model(year))
-                };
-                let s = self.rand() * self.tracks[seg].len();
-                let speed = 0.75 + 0.5 * self.rand();
-                // Only where there's room for it (another try next frame).
-                let (back, front) = kind.reach();
-                let free = self.vehicles.iter().filter(|o| !o.kind.afoot() && o.seg == seg && o.fwd == fwd && o.lane == lane).all(|o| {
-                    let (ob, of) = o.kind.reach();
-                    let d = o.along() - s;
-                    d > front + ob + CLEAR + FOLLOW || -d > back + of + CLEAR + FOLLOW
-                });
-                if free {
-                    let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
-                    if train {
-                        v.trail = laid_trail(&self.tracks[seg], fwd, s);
-                        v.consist = self.pick_consist(g, year);
+                    let fwd = self.rand() < 0.5;
+                    let lanes = self.tracks[seg].lanes(fwd);
+                    let lane = (self.rand() * lanes as f32) as usize % lanes;
+                    let r = self.rand();
+                    let kind = if train {
+                        // Diesels take over through the fifties.
+                        Kind::Train(crate::models::loco_era(year - (self.rand() * 8.0) as i32))
+                    } else if year < 1905 {
+                        if r < 0.85 { Kind::Wagon } else { Kind::Car(self.car_model(year)) }
+                    } else if r < 0.15 {
+                        Kind::Truck(crate::models::truck_era(year - (self.rand() * self.rand() * 20.0) as i32))
+                    } else if year < 1915 && r < 0.5 {
+                        Kind::Wagon
+                    } else {
+                        Kind::Car(self.car_model(year))
+                    };
+                    let s = self.rand() * self.tracks[seg].len();
+                    let speed = 0.75 + 0.5 * self.rand();
+                    // Only where there's room for it (another try next frame).
+                    let (back, front) = kind.reach();
+                    let free = self.vehicles.iter().filter(|o| !o.kind.afoot() && o.seg == seg && o.fwd == fwd && o.lane == lane).all(|o| {
+                        let (ob, of) = o.kind.reach();
+                        let d = o.along() - s;
+                        d > front + ob + CLEAR + FOLLOW || -d > back + of + CLEAR + FOLLOW
+                    });
+                    if free {
+                        let mut v = Vehicle::new(kind, seg, fwd, lane, s, speed);
+                        if train {
+                            v.trail = laid_trail(&self.tracks[seg], fwd, s);
+                            v.consist = self.pick_consist(g, year);
+                        }
+                        v.paint = self.paint_for(kind);
+                        v.blink = (self.rand() * 16.0) as u8 % 16;
+                        v.puff = self.rand();
+                        self.vehicles.push(v);
                     }
-                    v.paint = self.paint_for(kind);
-                    v.blink = (self.rand() * 16.0) as u8 % 16;
-                    v.puff = self.rand();
-                    self.vehicles.push(v);
                 }
             }
         } else if cars > want_cars + 2 {
@@ -1126,7 +1183,10 @@ impl FreeTraffic {
         let shops = g.plots.iter().filter(|p| p.building.as_ref().is_some_and(|b| b.kind.zone() == era_world::plots::Zone::Com)).count();
         let places = g.services.iter().filter(|s| draws_people(s.kind) >= 10.0).count();
         let visitors = shops as f32 * 1.5 + places as f32 * 4.0;
-        let want = ((st.pop as f32 * (0.2 + walk_share) / 60.0 + st.walk_trips as f32 * 8.0 / 40.0 + visitors) as usize).min(260);
+        // As many as the town's people and places give, in the share of
+        // those places near the view.
+        let share = self.settings(g);
+        let want = (((st.pop as f32 * (0.2 + walk_share) / 60.0 + st.walk_trips as f32 * 8.0 / 40.0 + visitors) * share) as usize).min(260);
         let want_bikes = ((want as f32 * cycle_share(g.year() as f32)).round() as usize).min(70);
         let walking = |v: &Vehicle| matches!(v.kind, Kind::Walker(_));
         let riding = |v: &Vehicle| matches!(v.kind, Kind::Cyclist(_));
@@ -1226,7 +1286,35 @@ impl FreeTraffic {
     /// Where someone sets out from: the front of a building or a public
     /// place, chosen by how many people come and go there.
     fn setting_out(&mut self, g: &Game) -> Option<P> {
+        self.settings(g);
+        let total: f32 = self.setting.iter().map(|a| a.1).sum();
+        if total <= 0.0 {
+            return None;
+        }
+        let mut pick = self.rand() * total;
+        for &(at, w) in &self.setting {
+            if pick < w {
+                return Some(at);
+            }
+            pick -= w;
+        }
+        self.setting.last().map(|a| a.0)
+    }
+
+    /// Where people set out from near the view, each with how many: shops
+    /// and offices most, then flats, then houses, more as they rise; and
+    /// the places that draw people. Worked out again each week, and when
+    /// the view moves on or the town changes. Gives the share of them
+    /// that is near the view.
+    fn settings(&mut self, g: &Game) -> f32 {
         use era_world::plots::BKind;
+        let q = |x: f32| (x / 8.0).round() as i32;
+        let (cx, cy, r) = self.view.map_or((0, 0, -1), |(c, r)| (q(c[0]), q(c[1]), q(r)));
+        let key = (g.week, g.plots.len() + 100_000 * g.services.len(), cx, cy, r);
+        if key == self.setting_key && !self.setting.is_empty() {
+            return self.setting_share;
+        }
+        self.setting_key = key;
         let plots = g.plots.iter().filter_map(|p| {
             let b = p.building.as_ref()?;
             let w = match b.kind {
@@ -1243,19 +1331,21 @@ impl FreeTraffic {
             let w = draws_people(site.kind);
             (w > 0.0).then(|| (lerp(site.corners[0], site.corners[1], 0.5), w))
         });
-        let all: Vec<(P, f32)> = plots.chain(places).collect();
-        let total: f32 = all.iter().map(|a| a.1).sum();
-        if total <= 0.0 {
-            return None;
-        }
-        let mut pick = self.rand() * total;
-        for &(at, w) in &all {
-            if pick < w {
-                return Some(at);
-            }
-            pick -= w;
-        }
-        all.last().map(|a| a.0)
+        let view = self.view;
+        let (mut all, mut near) = (0.0, 0.0);
+        self.setting = plots
+            .chain(places)
+            .filter(|&(at, w)| {
+                all += w;
+                let ok = view.is_none_or(|(c, r)| dist(at, c) <= r);
+                if ok {
+                    near += w;
+                }
+                ok
+            })
+            .collect();
+        self.setting_share = if all > 0.0 { near / all } else { 1.0 };
+        self.setting_share
     }
 
     /// A car for the roads in `year`: most a few years old, some up to
@@ -1452,7 +1542,8 @@ impl FreeTraffic {
                 }
                 let k = net.segs[s].kerb;
                 let depth = |on: bool| if k.on() && on { k.style.depth() } else { 0.0 };
-                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)] }
+                let bbox = era_world::net::bbox(&bez);
+                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)], bbox }
             })
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
@@ -2177,6 +2268,44 @@ mod tests {
         let (y1898, y1912, y1958, y2010) = (cycle_share(1898.0), cycle_share(1912.0), cycle_share(1958.0), cycle_share(2010.0));
         assert!(y1912 >= y1898 && y1898 > 0.25, "{y1898} {y1912}");
         assert!(y1958 < 0.1 && y2010 > 0.2, "{y1958} {y2010}");
+    }
+
+    #[test]
+    fn cars_keep_about_the_camera_and_follow_it() {
+        // The plan: "FreeTraffic spawns and simulates its visible vehicles
+        // within an active radius around the camera", so a big map's
+        // traffic isn't spread thin over all of it. A street 230 units
+        // long, in pieces; cars come on near the view, go off well past
+        // it, and come on again where it moves to.
+        let mut g = Game::flat(9, [256.0, 256.0]);
+        g.money = 1e7;
+        g.year_set(1950);
+        for k in 0..23 {
+            let x = 10.0 + k as f32 * 10.0;
+            assert!(g.build_way(&straight([x, 128.0], [x + 10.0, 128.0]), Way::Street, false).problem.is_none());
+        }
+        let mut t = FreeTraffic::new(5);
+        let cars = |t: &FreeTraffic| t.vehicles.iter().filter(|v| v.kind.local() && !v.kind.afoot()).count();
+        let placed = |t: &FreeTraffic| t.vehicles.iter().filter(|v| v.kind.local() && v.turning.is_none()).all(|v| t.near(v.seg, VIEW_SLACK));
+        t.set_view(Some(([40.0, 128.0], 30.0)));
+        for _ in 0..600 {
+            t.update(&g, 1.0 / 60.0);
+            assert!(placed(&t));
+        }
+        let here = cars(&t);
+        assert!(here >= 3, "{here}");
+        t.set_view(Some(([200.0, 128.0], 30.0)));
+        for _ in 0..120 {
+            t.update(&g, 1.0 / 60.0);
+            assert!(placed(&t));
+        }
+        assert!(cars(&t) >= 3, "{}", cars(&t));
+        // With no view, the whole street: more of them, all along it.
+        t.set_view(None);
+        for _ in 0..1200 {
+            t.update(&g, 1.0 / 60.0);
+        }
+        assert!(cars(&t) > 2 * here, "{} vs {here}", cars(&t));
     }
 
     /// Two streets crossing, and a dead end off one.

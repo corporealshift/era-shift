@@ -37,8 +37,9 @@ What they mean for the plan:
    across, 64 in all.
 2. **Speeds:** real ones (see part 1).
 3. **Land:** the town buys rectangles with the starting square's area
-   (128 x 128 units, about 4.2 km²), not squares on a fixed grid. How a
-   rectangle is placed is an open detail below.
+   (128 x 128 units, about 4.2 km²), not squares on a fixed grid: dragged
+   out touching the town's land, sides no longer than 4 to 1, and a
+   limit by era (see the details below).
 4. **Plots:** their size follows the road type, with no setting on the
    tool. Expressways and raised roads already have no plots
    (`Net::fronted`); that stays.
@@ -46,7 +47,9 @@ What they mean for the plan:
    takes to grow at all, and then only slowly. A happier city grows
    faster. Landmarks add to the growth rate itself (see part 4).
 6. **Saves:** no compatibility. New save version, old saves refused with
-   a message; no conversions or `#[serde(default)]` shims for this work.
+   a message; no conversions or `#[serde(default)]` shims for this work,
+   and the existing conversions (monthly and weekly saves) are dropped
+   with it.
 
 ## Where it stands
 
@@ -196,8 +199,10 @@ the car.
 - 1024 units a side, generated as a region: a big river with branches,
   coast, ridges, the main line across, county roads to towns off the map.
   The town starts in a 128-unit square.
-- Land in rectangles with the starting square's area, touching the
-  town's land. Era caps on how many carry over, rescaled by balance.
+- Land in rectangles: the player drags one touching the town's land;
+  the new land in it is one starting square's area (about 4.2 km²) and
+  its sides are no longer than 4 to 1. Each era allows a number of them,
+  as today's caps do (how many is set by balance).
 - The map's size becomes part of the map, so tests can run on small
   maps (one 1024-unit test game at today's ground detail would make 16.8
   million height samples).
@@ -208,7 +213,9 @@ the car.
   when a chunk changes, far buildings as plain blocks.
 - Past the edge, coarse terrain from the same generator out to the
   horizon: hills, the river going on, the sea.
-- Saves in a binary format (gzipped JSON at 100,000 plots is slow).
+- Saves in a binary format (gzipped JSON at 100,000 plots is slow). The
+  old save conversions (`months_to_weeks`, `weeks_to_halves`) go with the
+  old format.
 
 ### 3. Plots and big buildings
 
@@ -246,9 +253,9 @@ Kyle's call 5, as a rule: the yearly growth rate is
   opera house, museum, stadium and the rest each lift growth, not only
   appeal.
 
-For "happier": the residents' average desirability (what `arrivals` calls
-appeal) rather than land value, since land value is partly where a plot
-is rather than how well it's served. Open detail below.
+"Happier" is the residents' average desirability (what `arrivals` calls
+appeal), not land value, since land value is partly where a plot is
+rather than how well it's served (Kyle's call on the details below).
 
 Newcomers still need work and homes. Around that rule:
 
@@ -280,17 +287,20 @@ Newcomers still need work and homes. Around that rule:
 Each step leaves the game playable. The last comes last because it can't
 be balanced until the room and the buildings exist.
 
-## Open details (for Kyle)
+## Kyle's calls on the details (14 Dec 2026)
 
-1. **Rectangles:** proposed: the player drags a rectangle touching the
-   town's land; the new land in it is one starting square's area (about
-   4.2 km²) and its sides are no longer than 4 to 1. Or fixed 128 x 128
-   squares that can sit anywhere along the edge?
-2. **Happiness:** residents' desirability (proposed) or land value?
-3. **Era caps on land:** keep caps by era (how many rectangles to 1915,
-   1945 and so on), or price alone?
-4. **Old save code:** the existing conversions (monthly and weekly saves)
-   can go with the new save version. Remove them then?
+The four details the proposal left open, with his answers:
+
+1. **Rectangles:** the player drags a rectangle touching the town's land;
+   the new land in it is one starting square's area (about 4.2 km²) and
+   its sides are no longer than 4 to 1. Kyle: "sure I like it. different
+   than cities skylines, probably good".
+2. **Happiness:** the residents' average desirability. Kyle: "yes that
+   works".
+3. **Land limits:** a limit on purchases by era as well as the price.
+   Kyle: "limit per era too".
+4. **Old save code:** the existing conversions go when the new save
+   version comes in. Kyle: "drop existing conversions."
 
 Sources for the Cities: Skylines figures:
 [PC Gamer](https://pcgamer.com/cities-skylines-2-map-size),

@@ -9,6 +9,12 @@
 //! keeps room (a town comes out smaller for it on most maps: see the dev
 //! log's street parking).
 //!
+//! BALANCE_EAGER=1 plays instead as a player who builds for its own sake
+//! (see `eager`), matched to Kyle's own town around 1900; its rows add how
+//! its building went each year (steps: built, short of money, land capped,
+//! far enough ahead), what it spent, and the weeks of costs in hand.
+//! `scripts/balance-pair.sh [MAP...]` runs both players side by side.
+//!
 //! `cargo test --release -p era-world --test balance -- --ignored --nocapture`
 //! BALANCE_SEED picks the valley (default 1); BALANCE_CSV writes the yearly
 //! figures; BALANCE_SAVE writes the town at the end.
@@ -25,8 +31,24 @@ use std::collections::BTreeSet;
 /// Between the north-south streets, and between the east-west ones.
 const DX: f32 = 8.0;
 const DZ: f32 = 3.0;
+/// BALANCE_EAGER=1: a player who builds for its own sake, as players do,
+/// after the pattern of Kyle's own town (1899-1902). Everything the plain
+/// player does, and more besides while the books allow (the week's costs
+/// under 87% of its income, as Kyle's were, and a few thousand in hand):
+/// streets laid well ahead (about a hundred plots of frontage waiting),
+/// zoning a little ahead (about eighteen plots waiting, farms among
+/// them), services up to Kyle's (at 2,700 people: 9 fire, 7 waterworks,
+/// 6 police, 3 schools, a hospital), streetcars along the middle, the
+/// landmarks, and money spent down to a few thousand rather than saved.
+fn eager() -> bool {
+    std::env::var("BALANCE_EAGER").is_ok_and(|v| v == "1")
+}
+
 /// Money kept back from building.
-const RESERVE: f64 = 1500.0;
+fn reserve() -> f64 {
+    static R: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("BALANCE_RESERVE").ok().and_then(|s| s.parse().ok()).unwrap_or(if eager() { 500.0 } else { 1500.0 }))
+}
 
 struct Player {
     origin: P,
@@ -44,6 +66,12 @@ struct Player {
     /// The roads in asked of the county: where each ends, where a street
     /// is to join it to the town's, and the tries left to once it opens.
     roads_in: Vec<(P, P, u32)>,
+    /// The last street or land wanted more money than there was.
+    short: bool,
+    /// Steps this year, for the eager player: built streets or land,
+    /// wanted to but was short of money, wanted to but the era allows
+    /// no more land, far enough ahead already.
+    steps: [u32; 4],
 }
 
 /// A spot on the edge of the town's land for another road in, where the
@@ -238,7 +266,8 @@ impl Player {
                 self.tried.insert((i, j, along));
                 continue;
             }
-            if plan.cost + RESERVE > g.money {
+            if plan.cost + reserve() > g.money {
+                self.short = true;
                 return None;
             }
             let plan = g.build_way(&b, Way::Street, false);
@@ -279,7 +308,11 @@ impl Player {
             .collect();
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
         let &(_, k) = cands.first()?;
-        if g.land_refused(k).is_some() || g.land_cost() + RESERVE > g.money {
+        if g.land_refused(k).is_some() {
+            return None;
+        }
+        if g.land_cost() + reserve() > g.money {
+            self.short = true;
             return None;
         }
         let (lo, hi) = parcel_box(k);
@@ -327,6 +360,10 @@ struct Year {
     /// The road in: the most traffic on any stretch of it, over what it
     /// carries before it slows.
     entry: f32,
+    steps: [u32; 4],
+    capex: f64,
+    /// Weeks of the town's costs it has in hand.
+    bank: f32,
     events: String,
 }
 
@@ -336,7 +373,9 @@ fn balance_1885_to_2020() {
     let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut g = Game::new(seed);
     let origin = *g.map.road.last().unwrap();
-    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, roads_in: Vec::new() };
+    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, roads_in: Vec::new(), short: false, steps: [0; 4] };
+    let eager = eager();
+    let mut year_start = g.money;
     let mut years: Vec<Year> = Vec::new();
     let mut nets: Vec<f64> = Vec::new();
     let mut pnet = 0.0f64;
@@ -401,14 +440,29 @@ fn balance_1885_to_2020() {
             for (s, from, per) in wants {
                 let have = if s == Service::Park { g.green_parks().len() } else { g.services.iter().filter(|x| x.kind == s).count() } as u32;
                 let need = if st.pop < from { 0 } else { 1 + (st.pop - from) / per };
-                if have < need && g.service_locked(s).is_none() && g.money > 3000.0 + RESERVE {
+                if have < need && g.service_locked(s).is_none() && g.money > 3000.0 + reserve() {
                     if let Some(c) = if s == Service::Park { green(&mut g, mid) } else { place(&mut g, s, mid) } {
                         pl.events.push(format!("{} ${c:.0}", s.name()));
                     }
                 }
             }
+            // The eager player's extra building waits on the books: the
+            // week's costs under 87% of its income, and money in hand.
+            let roomy = eager && st.expenses < 0.87 * st.income && g.money > 5000.0;
+            if roomy {
+                // Services up to Kyle's: one per so many people.
+                for (s, per) in [(Service::Fire, 300u32), (Service::Waterworks, 400), (Service::Police, 450), (Service::School, 900), (Service::Hospital, 2700), (Service::Park, 600)] {
+                    let have = if s == Service::Park { g.green_parks().len() } else { g.services.iter().filter(|x| x.kind == s).count() } as u32;
+                    if have < st.pop / per && g.service_locked(s).is_none() && g.money > 5000.0 && g.town.stats.expenses < 0.87 * g.town.stats.income {
+                        if let Some(c) = if s == Service::Park { green(&mut g, mid) } else { place(&mut g, s, mid) } {
+                            pl.events.push(format!("{} ${c:.0}", s.name()));
+                        }
+                        break;
+                    }
+                }
+            }
             // One landmark a year at most, once the town is a good size and has the money.
-            if landmarks && st.pop >= 2500 {
+            if (landmarks || eager) && st.pop >= 2500 {
                 for s in era_world::civic::LANDMARKS {
                     // A historic district: painted over the plots within five
                     // units of the middle (what its marker reached once),
@@ -416,7 +470,7 @@ fn balance_1885_to_2020() {
                     let district = s == Service::HistoricDistrict;
                     let price = if district { 500.0 } else { s.cost() } * era_world::net::price_index(year);
                     let have = if district { g.plots.iter().any(|p| p.historic) } else { g.services.iter().any(|x| x.kind == s) };
-                    if have || g.service_locked(s).is_some() || g.money < 3.0 * price + RESERVE || st.expenses > st.income {
+                    if have || g.service_locked(s).is_some() || g.money < 3.0 * price + reserve() || st.expenses > st.income {
                         continue;
                     }
                     if district {
@@ -454,7 +508,7 @@ fn balance_1885_to_2020() {
                         mid
                     };
                     let kind = g.plant_now();
-                    if let Some(c) = plant(&mut g, kind, at, 1000.0 + RESERVE) {
+                    if let Some(c) = plant(&mut g, kind, at, 1000.0 + reserve()) {
                         pl.plant_year = year;
                         pl.events.push(format!("{} plant ${c:.0}", era_world::power::PLANTS[kind as usize].short));
                     }
@@ -463,8 +517,8 @@ fn balance_1885_to_2020() {
             // An airport once the town is big enough to fill one; an
             // airfield once it's a fair size.
             for (kind, from) in [(Service::Airport, 4000u32), (Service::Airfield, 2500)] {
-                if g.service_locked(kind).is_none() && st.pop >= from && !g.services.iter().any(|x| x.kind == kind) && g.money > 3000.0 + RESERVE {
-                    if let Some(c) = airfield(&mut g, kind, mid, 3000.0 + RESERVE) {
+                if g.service_locked(kind).is_none() && st.pop >= from && !g.services.iter().any(|x| x.kind == kind) && g.money > 3000.0 + reserve() {
+                    if let Some(c) = airfield(&mut g, kind, mid, 3000.0 + reserve()) {
                         pl.events.push(format!("{} ${c:.0}", kind.name()));
                     }
                 }
@@ -472,7 +526,7 @@ fn balance_1885_to_2020() {
             // The electric company bought out once the town can well afford it.
             if year >= 1905 {
                 if let Some(k) = (0..g.services.len()).find(|&k| g.services[k].private) {
-                    if g.plan_buyout(k).is_ok_and(|c| c + 5000.0 + RESERVE < g.money) {
+                    if g.plan_buyout(k).is_ok_and(|c| c + 5000.0 + reserve() < g.money) {
                         if let Ok(c) = g.buy_out(k) {
                             pl.events.push(format!("bought out the electric company ${c:.0}"));
                         }
@@ -510,17 +564,17 @@ fn balance_1885_to_2020() {
                 let mut jams: Vec<(f32, usize)> = (0..g.net.segs.len())
                     .filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county)
                     .map(|s| (g.net.segs[s].vol / era_world::route::capacity_of(&g.net.segs[s]), s))
-                    .filter(|j| j.0 > 1.5)
+                    .filter(|j| j.0 > if eager { 1.0 } else { 1.5 })
                     .collect();
                 jams.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let ps: Vec<P> = jams.iter().map(|&(_, s)| eval(&g.net.bez(s), 0.5)).collect();
                 let mut n = 0;
                 for p in ps {
-                    if n >= 2 {
+                    if n >= if eager { 4 } else { 2 } {
                         break;
                     }
                     if let Ok(w) = g.plan_widen(p) {
-                        if w.cost + 1000.0 + RESERVE < g.money && g.widen(p).is_ok() {
+                        if w.cost + 1000.0 + reserve() < g.money && g.widen(p).is_ok() {
                             pl.widened += 1;
                             n += 1;
                         }
@@ -546,7 +600,7 @@ fn balance_1885_to_2020() {
             if year >= era_world::era::SHIFT_YEAR {
                 let mut made = 0;
                 for k in 0..g.plots.len() {
-                    if made >= 6 || g.money < 3000.0 + RESERVE {
+                    if made >= 6 || g.money < 3000.0 + reserve() {
                         break;
                     }
                     let p = &g.plots[k];
@@ -581,7 +635,7 @@ fn balance_1885_to_2020() {
                 want.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let mut laid = 0;
                 for (w, s) in want {
-                    if laid >= 3 || g.money < 2000.0 + RESERVE {
+                    if laid >= 3 || g.money < 2000.0 + reserve() {
                         break;
                     }
                     let seg = g.net.segs[s];
@@ -620,7 +674,7 @@ fn balance_1885_to_2020() {
                     .filter(|&k| z != Zone::Ind || !rail_only || depots.iter().any(|&d| d2(d, g.plots[k].centre) <= reach * reach))
                     .take(n)
                     .collect();
-                if z == Zone::Ind && rail_only && ks.is_empty() && st.demand[2] > 0.5 && g.money > 4000.0 + RESERVE {
+                if z == Zone::Ind && rail_only && ks.is_empty() && st.demand[2] > 0.5 && g.money > 4000.0 + reserve() {
                     // Another depot down the line, on the town's land, away from the others.
                     let mut spots: Vec<P> = Vec::new();
                     for w in g.map.rail.windows(2) {
@@ -640,10 +694,99 @@ fn balance_1885_to_2020() {
                     g.zone_plot(k, Some(z));
                 }
             }
+            if roomy {
+                // A little ahead of the town: zone up to eight a step
+                // while fewer than eighteen zoned plots wait, by Kyle's
+                // mix (homes 55%, farms 20%, mills 15%, shops 10%); farms
+                // on the open plots furthest out.
+                let waiting = g.plots.iter().filter(|p| p.zone.is_some() && p.building.is_none() && !p.parking && !p.green).count();
+                let zones = [Zone::Res, Zone::Farm, Zone::Ind, Zone::Com];
+                let share = [0.55f32, 0.2, 0.15, 0.1];
+                let mut counts = zones.map(|z| g.plots.iter().filter(|p| p.zone == Some(z)).count() as f32);
+                let mut open = open_plots(&g, mid);
+                for _ in 0..8usize.min(18usize.saturating_sub(waiting)) {
+                    if g.money < reserve() || open.is_empty() {
+                        break;
+                    }
+                    let total = counts.iter().sum::<f32>().max(1.0);
+                    let mut order: Vec<usize> = (0..4).collect();
+                    order.sort_by(|&a, &b| (share[b] - counts[b] / total).total_cmp(&(share[a] - counts[a] / total)));
+                    let mut done = false;
+                    for i in order {
+                        let pick = if zones[i] == Zone::Farm {
+                            Some(open.len() - 1)
+                        } else if zones[i] == Zone::Ind {
+                            open.iter().position(|&k| !rail_only || depots.iter().any(|&d| d2(d, g.plots[k].centre) <= reach * reach))
+                        } else {
+                            Some(0)
+                        };
+                        if let Some(j) = pick {
+                            let k = open.remove(j);
+                            if g.zone_plot(k, Some(zones[i])).is_some() {
+                                counts[i] += 1.0;
+                            }
+                            done = true;
+                            break;
+                        }
+                    }
+                    if !done {
+                        break;
+                    }
+                }
+            }
             // Room to grow: a street when the open plots run low, land
             // when the streets run out of it.
             let open = open_plots(&g, origin).len();
-            if open < 24 {
+            if eager {
+                // Streets well ahead: as the plain player when the open
+                // plots run low, and two a step besides while fewer than
+                // a hundred wait and the books allow; land when they've
+                // filled what's owned.
+                if open >= 100 {
+                    pl.steps[3] += 1;
+                } else {
+                    let books = |g: &Game| g.money > 5000.0 && g.town.stats.expenses < 0.87 * g.town.stats.income;
+                    pl.short = false;
+                    let mut built = 0;
+                    while built < 2 && (open < 24 && built == 0 || books(&g)) && pl.street(&mut g).is_some() {
+                        built += 1;
+                    }
+                    if built == 0 && !books(&g) && open >= 24 {
+                        pl.short = true;
+                    }
+                    if built == 0
+                        && !pl.short
+                        && (open < 8 || books(&g))
+                        && let Some(c) = pl.buy(&mut g)
+                    {
+                        pl.events.push(format!("land ${c:.0}"));
+                        built += 1;
+                    }
+                    pl.steps[if built > 0 { 0 } else if pl.short { 1 } else { 2 }] += 1;
+                }
+                // Streetcars along the streets nearest the middle, one
+                // street of track for every 200 people.
+                let tracked = g.net.segs.iter().filter(|s| s.tram).count() as u32;
+                if tracked < st.pop / 200 && roomy {
+                    let mut ss: Vec<(f32, P)> = (0..g.net.segs.len())
+                        .filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county && !g.net.segs[s].tram)
+                        .map(|s| {
+                            let c = eval(&g.net.bez(s), 0.5);
+                            (d2(c, mid), c)
+                        })
+                        .collect();
+                    ss.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut laid = 0;
+                    for (_, c) in ss.into_iter().take(10) {
+                        if laid >= 2 || g.money < 5000.0 {
+                            break;
+                        }
+                        if g.toggle_tram(c).is_ok() {
+                            laid += 1;
+                        }
+                    }
+                }
+            } else if open < 24 {
                 let nb = g.plots.iter().filter(|p| p.building.is_some()).count();
                 let built = pl.street(&mut g);
                 let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
@@ -660,7 +803,7 @@ fn balance_1885_to_2020() {
             // the town's streets once it opens.
             if g.week.is_multiple_of(12)
                 && g.road_in_locked().is_none()
-                && g.money > 3000.0 + RESERVE
+                && g.money > 3000.0 + reserve()
                 && let Some((p, t)) = road_in_spot(&g)
             {
                 let to = g.plan_road_in(p).map(|x| x.to);
@@ -693,7 +836,9 @@ fn balance_1885_to_2020() {
             }
             if year >= 1900 {
                 // Up to half of what's spare a year on keeping up.
-                let floor = if year >= era_world::era::SHIFT_YEAR { (0.5 * (g.money + 10_000.0)).max(10_000.0) } else { 0.5 * (g.money + 5000.0 + RESERVE) };
+                let floor = if eager {
+                    5000.0
+                } else if year >= era_world::era::SHIFT_YEAR { (0.5 * (g.money + 10_000.0)).max(10_000.0) } else { 0.5 * (g.money + 5000.0 + reserve()) };
                 let want = era_world::modern::surface_in(year);
                 let fix: Vec<P> = (0..g.net.segs.len()).filter(|&s| g.net.segs[s].way.is_road() && !g.net.segs[s].county && g.net.segs[s].surface() < want).map(|s| eval(&g.net.bez(s), 0.5)).collect();
                 for p in fix {
@@ -757,6 +902,14 @@ fn balance_1885_to_2020() {
                 power: g.power_share(),
                 pnet: std::mem::take(&mut pnet),
                 entry: entry_load(&g),
+                steps: std::mem::take(&mut pl.steps),
+                capex: {
+                    let ops: f64 = nets.iter().rev().take(WEEKS as usize).sum();
+                    let c = year_start + ops - g.money;
+                    year_start = g.money;
+                    c
+                },
+                bank: (g.money / st.expenses.max(1.0)) as f32,
                 events: std::mem::take(&mut pl.events).join("; "),
             };
             years.push(y);
@@ -774,11 +927,11 @@ fn balance_1885_to_2020() {
             println!("  {} w{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.week % WEEKS, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/wk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}  steps:built/short/capped/ahead capex:spent bank:weeks", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/wk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
     for y in &years {
         println!(
-            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1}  {}",
-            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.events
+            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1} steps:{}/{}/{}/{} capex:{:.0} bank:{:.0}  {}",
+            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.steps[0], y.steps[1], y.steps[2], y.steps[3], y.capex, y.bank, y.events
         );
     }
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.week, t0.elapsed().as_secs_f32(), g.credit.collapsed);

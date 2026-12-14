@@ -290,4 +290,80 @@ impl EraCity {
             c.week = u32::MAX;
         }
     }
+
+    /// The Services report: look at public building k, and open its card.
+    #[func]
+    pub fn look_at_service(&mut self, k: i32) {
+        let Some(g) = self.free.as_ref() else { return };
+        let Some(s) = g.services.get(k as usize) else { return };
+        let at = s.centre();
+        self.target = Vector3::new(at[0], era_art::freeworld::surface_y(&g.map, at[0], at[1]), at[1]);
+        self.dist = self.dist.min(16.0);
+        self.show_reports(false);
+        self.open_inspect(at);
+    }
+
+    /// The Services report's Upgrade button for public building k
+    /// (undoable, as the card's is).
+    #[func]
+    pub fn upgrade_service(&mut self, k: i32) {
+        let Some(g) = self.free.as_mut() else { return };
+        let Some(name) = g.services.get(k as usize).map(|s| s.kind.name()) else { return };
+        self.undo_mark = Some((g.undo_mark(), "upgrade".into()));
+        match g.modernise(k as usize) {
+            Ok((cost, what)) => {
+                self.undo_commit();
+                self.synth.play(sound::Sfx::Build);
+                self.show_toast(&format!("Upgraded the {}: {what}, ${cost:.0}", name.to_lowercase()));
+            }
+            Err(why) => {
+                self.undo_mark = None;
+                self.synth.play(sound::Sfx::Denied);
+                self.show_toast(&why);
+            }
+        }
+        self.report_key = None;
+    }
+
+    /// Upgrade all: as many public buildings as the money allows, a month
+    /// of costs kept in hand, in one undoable step.
+    #[func]
+    pub fn upgrade_all_services(&mut self) {
+        let Some(g) = self.free.as_mut() else { return };
+        self.undo_mark = Some((g.undo_mark(), "upgrading all".into()));
+        let (done, spent) = g.upgrade_all();
+        let left = g.upgrade_list();
+        let keep = g.upgrade_reserve();
+        if done.is_empty() {
+            self.undo_mark = None;
+            self.synth.play(sound::Sfx::Denied);
+            self.show_toast(&format!("Not enough money to upgrade any and keep ${keep:.0} in hand (about a month of costs)"));
+        } else {
+            self.undo_commit();
+            self.synth.play(sound::Sfx::Build);
+            let rest = if left.is_empty() {
+                "; every public building is up to date".to_string()
+            } else {
+                format!("; {} still waiting (${:.0})", left.len(), left.iter().map(|i| i.cost).sum::<f64>())
+            };
+            self.show_toast(&format!("Upgraded {} public building{} for ${spent:.0}{rest}", done.len(), if done.len() == 1 { "" } else { "s" }));
+        }
+        self.report_key = None;
+    }
+
+    /// The public buildings, in the Services report.
+    #[func]
+    pub fn open_services_report(&mut self) {
+        self.show_reports(true);
+        self.show_report_page(3);
+    }
+
+    /// A link in the report card: "Behind the times" opens the public
+    /// buildings.
+    #[func]
+    pub fn report_link(&mut self, meta: Variant) {
+        if meta.to_string() == "services" {
+            self.open_services_report();
+        }
+    }
 }

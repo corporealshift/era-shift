@@ -115,6 +115,28 @@ impl Seg {
     }
 }
 
+/// One service that can be brought up to date (`Game::upgrade_list`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UpgradeItem {
+    pub k: usize,
+    pub cost: f64,
+    pub behind: u8,
+    /// A station past its capacity (expanding it relieves it).
+    pub crowded: bool,
+    /// People living and working within its reach.
+    pub served: u32,
+}
+
+/// What Upgrade all would do: `can` of the `all` waiting for `cost`, of
+/// `total` for every one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UpgradePlan {
+    pub all: usize,
+    pub can: usize,
+    pub cost: f64,
+    pub total: f64,
+}
+
 impl Game {
     pub fn tech_now(&self) -> u8 {
         tech_in(self.year())
@@ -186,6 +208,87 @@ impl Game {
         self.services[k].tech = self.tech_for(self.services[k].kind);
         self.money -= r.0;
         Ok(r)
+    }
+
+    /// The stations past their capacity (service indices).
+    pub fn crowded_stations(&self) -> Vec<usize> {
+        crate::rail::Rail::new(self).station_loads(self).into_iter().filter(|(_, l)| l.ratio() > 1.0).map(|(k, _)| k).collect()
+    }
+
+    /// The services that can be brought up to date, most wanted first:
+    /// crowded stations, then the furthest behind, then those serving the
+    /// most people. (Kyle: "it's really hard to see which services need
+    /// to upgrade. and an 'upgrade all' button would be useful".)
+    pub fn upgrade_list(&self) -> Vec<UpgradeItem> {
+        let crowded = self.crowded_stations();
+        let mut out: Vec<UpgradeItem> = (0..self.services.len())
+            .filter_map(|k| {
+                let s = &self.services[k];
+                if s.kind == Service::Mall || s.kind.is_landmark() {
+                    return None;
+                }
+                let cost = self.modernise_cost(k);
+                if cost <= 0.0 {
+                    return None;
+                }
+                // Those living and working round it (its reach is in
+                // minutes, so a fixed neighbourhood stands in).
+                let r = 6.0;
+                let c = s.centre();
+                let served = self
+                    .plots
+                    .iter()
+                    .filter(|p| dist(p.centre, c) <= r)
+                    .filter_map(|p| p.building)
+                    .filter(|b| !b.abandoned)
+                    .map(|b| b.occ as u32)
+                    .sum();
+                Some(UpgradeItem { k, cost, behind: self.behind(k), crowded: crowded.contains(&k), served })
+            })
+            .collect();
+        out.sort_by(|a, b| b.crowded.cmp(&a.crowded).then(b.behind.cmp(&a.behind)).then(b.served.cmp(&a.served)));
+        out
+    }
+
+    /// The money Upgrade all leaves in hand: about a month of the town's
+    /// costs.
+    pub fn upgrade_reserve(&self) -> f64 {
+        self.town.stats.expenses * crate::calendar::WEEKS as f64 / 12.0
+    }
+
+    /// Upgrade all: bring services up to date, most wanted first, as far
+    /// as the money goes, keeping about a month of costs in hand and
+    /// never borrowing (one too dear is passed over for cheaper ones
+    /// further down). What it did, and what it spent.
+    pub fn upgrade_all(&mut self) -> (Vec<usize>, f64) {
+        let keep = self.upgrade_reserve();
+        let (mut done, mut spent) = (Vec::new(), 0.0);
+        for it in self.upgrade_list() {
+            if self.money - it.cost < keep {
+                continue;
+            }
+            if let Ok((c, _)) = self.modernise(it.k) {
+                done.push(it.k);
+                spent += c;
+            }
+        }
+        (done, spent)
+    }
+
+    /// What Upgrade all would do now: how many of how many, for how much.
+    pub fn upgrade_all_plan(&self) -> UpgradePlan {
+        let keep = self.upgrade_reserve();
+        let list = self.upgrade_list();
+        let mut money = self.money;
+        let mut plan = UpgradePlan { all: list.len(), total: list.iter().map(|i| i.cost).sum(), ..Default::default() };
+        for it in &list {
+            if money - it.cost >= keep {
+                money -= it.cost;
+                plan.can += 1;
+                plan.cost += it.cost;
+            }
+        }
+        plan
     }
 
     /// Does fire or police service k turn out with motors?
@@ -380,6 +483,46 @@ mod tests {
         g.upgrade_at(p).unwrap();
         // Up to date again: greyed out.
         assert_eq!(g.upgrade_offer(k).map(|u| u.refused.is_some()), Some(true));
+    }
+
+    #[test]
+    fn upgrade_all_goes_as_far_as_the_money_and_keeps_a_month_in_hand() {
+        // Kyle: "an 'upgrade all' button would be useful".
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.year_set(1890);
+        g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
+        for i in 0..3 {
+            g.build_service(Service::Police, [x + 4.0 + 9.0 * i as f32, y + 1.5]).unwrap();
+        }
+        assert!(g.upgrade_list().is_empty(), "nothing behind in 1890");
+        g.year_set(1916);
+        let list = g.upgrade_list();
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert!(list.iter().all(|i| i.behind == 2 && i.cost > 0.0));
+        let each = list[0].cost;
+        // Money for two and the month's reserve, not three.
+        g.town.stats.expenses = 400.0;
+        let keep = g.upgrade_reserve();
+        assert!(keep > 0.0);
+        g.money = keep + 2.0 * each + each / 2.0;
+        let plan = g.upgrade_all_plan();
+        assert_eq!((plan.all, plan.can), (3, 2), "{plan:?}");
+        assert!((plan.cost - 2.0 * each).abs() < 1e-6 && (plan.total - 3.0 * each).abs() < 1e-6);
+        let (done, spent) = g.upgrade_all();
+        assert_eq!(done.len(), 2);
+        assert!((spent - plan.cost).abs() < 1e-6 && g.money >= keep, "spent {spent}, left {}", g.money);
+        assert_eq!(g.upgrade_list().len(), 1);
+        // Short of everything: nothing done, nothing borrowed.
+        g.money = keep;
+        let debt = g.debt();
+        assert_eq!(g.upgrade_all_plan().can, 0);
+        assert!(g.upgrade_all().0.is_empty() && g.money == keep && g.debt() == debt);
+        // Money enough: the last one too, and the list is empty.
+        g.money = 1e7;
+        assert_eq!(g.upgrade_all().0.len(), 1);
+        assert!(g.upgrade_list().is_empty());
     }
 
     #[test]

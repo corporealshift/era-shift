@@ -27,9 +27,31 @@ struct Data {
     coverage: Vec<(&'static str, f32, f32)>,
     /// Buildings missing a needed service right now.
     needs: Vec<(era_world::inspect::Need, usize)>,
-    /// (name and place, runs on, eras behind, wear, staff, wanted)
-    rows: Vec<(String, &'static str, u8, f32, u16, u16)>,
+    /// The public buildings, those to bring up to date first.
+    rows: Vec<Row>,
+    /// What Upgrade all would do, and the money it leaves in hand.
+    plan: era_world::modern::UpgradePlan,
+    keep: f64,
     milestones: Vec<(Milestone, i32)>,
+    /// The town's figures now (they were in the side panel).
+    town_now: String,
+    /// The news, latest first.
+    news: Vec<String>,
+}
+
+/// A public building in the Services report.
+struct Row {
+    k: usize,
+    name: String,
+    tech: &'static str,
+    behind: u8,
+    /// Past its capacity (stations).
+    crowded: bool,
+    wear: f32,
+    staff: u16,
+    wanted: u16,
+    /// The upgrade on offer (its label), and why it can't be had now.
+    offer: Option<(String, Option<String>)>,
 }
 
 impl Data {
@@ -55,13 +77,38 @@ impl Data {
             debt: g.debt(),
             coverage: g.coverage_shares(),
             needs: g.needs_summary(),
-            rows: g.service_rows().into_iter().map(|r| (r.name, r.tech, r.behind, r.wear, r.staff, r.wanted)).collect(),
+            rows: {
+                let crowded = g.crowded_stations();
+                let mut rows: Vec<Row> = g
+                    .service_rows()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, r)| Row {
+                        k,
+                        name: r.name,
+                        tech: r.tech,
+                        behind: r.behind,
+                        crowded: crowded.contains(&k),
+                        wear: r.wear,
+                        staff: r.staff,
+                        wanted: r.wanted,
+                        offer: g.upgrade_offer(k).filter(|_| g.modernise_cost(k) > 0.0).map(|u| (u.label, u.refused)),
+                    })
+                    .collect();
+                // Worst first: crowded stations, then the furthest behind.
+                rows.sort_by_key(|r| (std::cmp::Reverse(r.crowded), std::cmp::Reverse(r.behind)));
+                rows
+            },
+            plan: g.upgrade_all_plan(),
+            keep: g.upgrade_reserve(),
             milestones: g.history.milestones.clone(),
+            town_now: town_now(g),
+            news: g.log.iter().rev().cloned().collect(),
         }
     }
 }
 
-const PAGES: [&str; 5] = ["Overview", "Budget", "People", "Services", "Timeline"];
+const PAGES: [&str; 6] = ["Overview", "Budget", "People", "Services", "Timeline", "News"];
 const W_FULL: i32 = 860;
 const W_HALF: i32 = 420;
 
@@ -260,9 +307,8 @@ impl EraCity {
         panel.set_h_grow_direction(GrowDirection::BOTH);
         panel.set_v_grow_direction(GrowDirection::BOTH);
         panel.set_custom_minimum_size(Vector2::new(920.0, 700.0));
-        // Left of centre, clear of the side panel.
-        panel.set_offset(godot::builtin::Side::LEFT, -640.0);
-        panel.set_offset(godot::builtin::Side::RIGHT, 280.0);
+        panel.set_offset(godot::builtin::Side::LEFT, -460.0);
+        panel.set_offset(godot::builtin::Side::RIGHT, 460.0);
         panel.set_offset(godot::builtin::Side::TOP, -360.0);
         panel.set_offset(godot::builtin::Side::BOTTOM, 340.0);
         let mut col = VBoxContainer::new_alloc();
@@ -349,7 +395,8 @@ impl EraCity {
         let records = &g.history.records;
         let recs: &[Record] = &records[if all { 0 } else { records.len().saturating_sub(120) }..];
         let tl = timeline(g);
-        let pages = [overview(&data, recs), budget(&data, recs), people(recs), services(&data, recs), tl];
+        let me = self.to_gd();
+        let pages = [overview(&data, recs, &me), budget(&data, recs), people(recs), services(&data, recs, &me), tl, news(&data)];
         if let Some(t) = self.report_title.as_mut() {
             t.set_text(&title);
         }
@@ -363,6 +410,47 @@ impl EraCity {
             }
         }
     }
+}
+
+/// The town's figures now (from the old side panel): how people get to
+/// work, crime and fires, water, and what the services cost.
+fn town_now(g: &Game) -> String {
+    let st = &g.town.stats;
+    let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
+    let (water, sewers) = g.water_shares();
+    let yf = g.year_f();
+    format!(
+        "Commutes: walk {:.0}%, streetcar {:.0}%, car {:.0}%; on average {:.0} min. Car owners {:.0}%; freight by lorry {:.0}%\nCrime {:.0}%; fires {} ({} burned out). Piped water {:.0}%; sewers {:.0}%\nServices ${:.0} a week. Most people ever {}. Land: {} squares bought",
+        st.walk_trips as f32 / trips * 100.0,
+        st.transit_trips as f32 / trips * 100.0,
+        st.car_trips as f32 / trips * 100.0,
+        st.avg_commute,
+        era_world::era::car_share(yf) * 100.0,
+        era_world::era::truck_share(yf) * 100.0,
+        st.crime * 100.0,
+        g.town.fires_total,
+        g.town.burned_total,
+        water * 100.0,
+        sewers * 100.0,
+        g.history.ledger.services,
+        g.credit.peak_pop,
+        g.land.bought,
+    )
+}
+
+/// The news page: everything the town's log holds, latest first.
+fn news(w: &Data) -> Vec<Gd<Control>> {
+    let mut out: Vec<Gd<Control>> = vec![heading("The news, latest first").upcast()];
+    if w.news.is_empty() {
+        out.push(label("No news yet.", 13).upcast());
+    }
+    for n in &w.news {
+        let mut l = label(n, 13);
+        l.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        l.set_custom_minimum_size(Vector2::new(W_FULL as f32, 0.0));
+        out.push(l.upcast());
+    }
+    out
 }
 
 /// "Rail era" from "RAIL ERA".
@@ -434,7 +522,7 @@ fn timeline(g: &Game) -> Vec<Gd<Control>> {
     out
 }
 
-fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
+fn overview(w: &Data, recs: &[Record], me: &Gd<EraCity>) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
     let mut card = String::new();
     for (mark, text) in w.card.iter().cloned() {
@@ -443,10 +531,15 @@ fn overview(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
             1 => ("#b26a00", "▲"),
             _ => ("#c62828", "■"),
         };
+        // Behind the times: a click opens the public buildings.
+        let text = if text.starts_with("Behind the times") { format!("[url=services]{text}[/url] [color=#5a6a90](see them)[/color]") } else { text };
         card += &format!("[color={c}]{sym}[/color]  {text}\n");
     }
     out.push(heading("How the town is doing").upcast());
-    out.push(rich(card.trim_end(), 14).upcast());
+    out.push(label(&w.town_now, 13).upcast());
+    let mut lines = rich(card.trim_end(), 14);
+    lines.connect("meta_clicked", &Callable::from_object_method(me, "report_link"));
+    out.push(lines.upcast());
     if !w.needs.is_empty() {
         let total: usize = w.needs.iter().map(|&(_, n)| n).sum();
         let parts: Vec<String> = w.needs.iter().map(|&(k, n)| format!("{n} {}", k.label().to_lowercase())).collect();
@@ -543,7 +636,7 @@ fn people(recs: &[Record]) -> Vec<Gd<Control>> {
     ]
 }
 
-fn services(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
+fn services(w: &Data, recs: &[Record], me: &Gd<EraCity>) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
     out.push(heading("Residents served").upcast());
     let bar = |v: f32| {
@@ -570,25 +663,100 @@ fn services(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     if rows.is_empty() {
         out.push(label("None yet.", 13).upcast());
     } else {
-        let mut cells: Vec<String> = ["[b]Building[/b]", "[b]Runs on[/b]", "[b]Up to date?[/b]", "[b]Wear[/b]", "[b]Staff[/b]"].iter().map(|s| s.to_string()).collect();
-        for &(ref name, tech, behind, wear, staff, wanted) in rows {
-            cells.push(name.clone());
-            cells.push(if tech.is_empty() { "—".into() } else { tech.to_string() });
-            cells.push(match behind {
-                0 => "yes".into(),
-                1 => "[color=#b26a00]one era behind[/color]".into(),
-                n => format!("[color=#c62828]{n} eras behind[/color]"),
-            });
-            cells.push(if wear > 0.5 { format!("[color=#c62828]{:.0}%[/color]", wear * 100.0) } else { format!("{:.0}%", wear * 100.0) });
-            cells.push(if wanted == 0 {
-                "—".into()
-            } else if staff < wanted / 2 {
-                format!("[color=#c62828]{staff}/{wanted}[/color]")
+        // Upgrade all: as far as the money goes, a month of costs kept.
+        let p = w.plan;
+        if p.all == 0 {
+            out.push(rich("[color=#2e7d32]●[/color]  Every public building is up to date.", 13).upcast());
+        } else {
+            let mut row = HBoxContainer::new_alloc();
+            row.add_theme_constant_override("separation", 12);
+            let mut b = Button::new_alloc();
+            b.set_text(&if p.can == p.all {
+                format!("Upgrade all {}: ${:.0}", p.all, p.cost)
+            } else if p.can == 0 {
+                format!("Upgrade all {}: ${:.0}", p.all, p.total)
             } else {
-                format!("{staff}/{wanted}")
+                format!("Upgrade {} of {}: ${:.0}", p.can, p.all, p.cost)
             });
+            b.add_theme_font_size_override("font_size", 14);
+            b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            b.set_disabled(p.can == 0);
+            b.set_tooltip_text("Brings public buildings up to date, crowded stations and the furthest behind first, as far as the money goes. It keeps about a month of the town's costs in hand and never borrows.");
+            b.connect("pressed", &Callable::from_object_method(me, "upgrade_all_services"));
+            row.add_child(&b);
+            let note = if p.can == p.all {
+                format!("Leaves at least ${:.0} in hand (about a month of costs).", w.keep)
+            } else if p.can == 0 {
+                format!("All {} would cost ${:.0}; there isn't enough to start and keep ${:.0} in hand (about a month of costs).", p.all, p.total, w.keep)
+            } else {
+                format!("All {} would cost ${:.0}; this much leaves ${:.0} in hand (about a month of costs).", p.all, p.total, w.keep)
+            };
+            let mut l = label(&note, 12);
+            l.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+            row.add_child(&l);
+            out.push(row.upcast());
         }
-        out.push(table(5, &cells, 12));
+        let mut grid = GridContainer::new_alloc();
+        grid.set_columns(6);
+        grid.add_theme_constant_override("h_separation", 14);
+        grid.add_theme_constant_override("v_separation", 2);
+        for h in ["Building", "Runs on", "Up to date?", "", "Wear", "Staff"] {
+            grid.add_child(&rich(&format!("[b]{h}[/b]"), 12));
+        }
+        for r in rows {
+            // The name: a click looks at it and opens its card.
+            let mut name = godot::classes::LinkButton::new_alloc();
+            name.set_text(&r.name);
+            name.add_theme_font_size_override("font_size", 12);
+            name.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            name.set_tooltip_text("Look at it");
+            name.add_theme_color_override("font_color", Color::from_rgba(0.17, 0.31, 0.56, 1.0));
+            name.add_theme_color_override("font_hover_color", Color::from_rgba(0.08, 0.2, 0.45, 1.0));
+            name.add_theme_color_override("font_pressed_color", Color::from_rgba(0.08, 0.2, 0.45, 1.0));
+            name.connect("pressed", &Callable::from_object_method(me, "look_at_service").bind(&[Variant::from(r.k as i32)]));
+            grid.add_child(&name);
+            grid.add_child(&label(if r.tech.is_empty() { "—" } else { r.tech }, 12));
+            let state = match (r.crowded, r.behind) {
+                (true, 0) => "[color=#c62828]crowded: build another along the line[/color]".to_string(),
+                (true, _) => "[color=#c62828]crowded: expand it[/color]".to_string(),
+                (false, 0) => "yes".to_string(),
+                (false, 1) => "[color=#b26a00]one era behind[/color]".to_string(),
+                (false, n) => format!("[color=#c62828]{n} eras behind[/color]"),
+            };
+            let mut st = rich(&state, 12);
+            st.set_autowrap_mode(godot::classes::text_server::AutowrapMode::OFF);
+            st.set_custom_minimum_size(Vector2::ZERO);
+            grid.add_child(&st);
+            match &r.offer {
+                Some((what, why)) => {
+                    let mut b = Button::new_alloc();
+                    let cost = what.rsplit(", ").next().filter(|c| c.starts_with('$')).unwrap_or("");
+                    b.set_text(&format!("Upgrade {cost}"));
+                    b.add_theme_font_size_override("font_size", 12);
+                    b.set_focus_mode(godot::classes::control::FocusMode::NONE);
+                    b.set_tooltip_text(&match why {
+                        Some(why) => format!("{what}\n{why}"),
+                        None => what.clone(),
+                    });
+                    b.set_disabled(why.is_some());
+                    b.connect("pressed", &Callable::from_object_method(me, "upgrade_service").bind(&[Variant::from(r.k as i32)]));
+                    grid.add_child(&b);
+                }
+                None => grid.add_child(&label("", 12)),
+            }
+            grid.add_child(&rich(&if r.wear > 0.5 { format!("[color=#c62828]{:.0}%[/color]", r.wear * 100.0) } else { format!("{:.0}%", r.wear * 100.0) }, 12));
+            grid.add_child(&rich(
+                &if r.wanted == 0 {
+                    "—".into()
+                } else if r.staff < r.wanted / 2 {
+                    format!("[color=#c62828]{}/{}[/color]", r.staff, r.wanted)
+                } else {
+                    format!("{}/{}", r.staff, r.wanted)
+                },
+                12,
+            ));
+        }
+        out.push(grid.upcast());
     }
     out.push(pair(
         chart("Streets badly worn", &[line("", RED, recs, |r| r.worn)], recs, pct, W_HALF, 100),

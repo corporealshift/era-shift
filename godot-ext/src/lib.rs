@@ -18,6 +18,7 @@ mod icons;
 mod inspect_ui;
 mod menu;
 mod music;
+mod panels;
 mod reports;
 mod saves_ui;
 mod settings;
@@ -627,14 +628,33 @@ pub struct EraCity {
     // ui
     ui_root: Option<Gd<Control>>,
     hud: Option<Gd<Label>>,
-    info: Option<Gd<Label>>,
-    /// Under the town's figures: how many buildings stand abandoned, and
-    /// a click looks at the next one (Kyle: "it's not obvious when
-    /// buildings are abandoned").
-    abandoned_button: Option<Gd<Button>>,
+    /// The top bar's buttons (files, undo, reports, budget), whose width
+    /// comes off the figures'.
+    top_buttons: Option<Gd<HBoxContainer>>,
+    /// The alerts down the right: only what wants seeing to, each a
+    /// button that goes to it; Tab hides them. (Kyle: "theres too much in
+    /// the sidebar. that needs to be separated out"; it was the files,
+    /// the budget and its levers, twenty overlays, the town's figures,
+    /// the cursor's readout and the news, one under another.) Rebuilt
+    /// when what they say could have changed.
+    alerts: Option<Gd<VBoxContainer>>,
+    alerts_key: Option<(u32, usize, i64, usize)>,
+    alerts_hidden: bool,
+    /// Where the abandoned-buildings alert looks next (Kyle: "it's not
+    /// obvious when buildings are abandoned").
     abandoned_next: usize,
-    hover_info: Option<Gd<Label>>,
-    log: Option<Gd<Label>>,
+    /// The budget window: the books and the levers to mend them.
+    budget_win: Option<Gd<PanelContainer>>,
+    /// The overlays over the minimap: a button for each group over that
+    /// group's overlays, and the legend of the one shown.
+    overlay_pane: Option<Gd<PanelContainer>>,
+    overlay_groups: Vec<(Gd<Button>, Gd<GridContainer>)>,
+    overlay_legend: Option<Gd<Label>>,
+    /// The news as it comes, top left, each item fading after a while,
+    /// and the last item of the town's log seen.
+    news_box: Option<Gd<VBoxContainer>>,
+    news_items: Vec<(Gd<PanelContainer>, f32)>,
+    news_last: Option<String>,
     budget_label: Option<Gd<Label>>,
     dept_buttons: Vec<Gd<Button>>,
     toast: Option<Gd<Label>>,
@@ -646,9 +666,8 @@ pub struct EraCity {
     hover_force: Option<[f32; 2]>,
     toast_left: f32,
     overlay_buttons: Vec<Gd<Button>>,
+    /// The alerts' panel.
     side: Option<Gd<PanelContainer>>,
-    /// Collapsible side panel sections: header button, content, title.
-    sections: Vec<(Gd<Button>, Gd<Control>, &'static str)>,
     offer_panel: Option<Gd<PanelContainer>>,
     offer_labels: Vec<Gd<Label>>,
     offer_show_btn: Option<Gd<Button>>,
@@ -851,6 +870,10 @@ pub struct EraCity {
     free_bar_full: Option<f32>,
     /// The demand meter's bars: homes, shops, mills.
     demand_fills: Vec<Gd<godot::classes::ColorRect>>,
+    /// The bars' tracks, whose tooltips say what each comes from, and the
+    /// week they were last written for.
+    demand_tracks: Vec<Gd<godot::classes::ColorRect>>,
+    demand_week: Option<u32>,
     free_raised_last: bool,
     free_deep_last: bool,
     free_loop_last: bool,
@@ -900,11 +923,18 @@ impl INode3D for EraCity {
             multis: HashMap::new(),
             ui_root: None,
             hud: None,
-            info: None,
-            abandoned_button: None,
+            top_buttons: None,
+            alerts: None,
+            alerts_key: None,
+            alerts_hidden: false,
             abandoned_next: 0,
-            hover_info: None,
-            log: None,
+            budget_win: None,
+            overlay_pane: None,
+            overlay_groups: Vec::new(),
+            overlay_legend: None,
+            news_box: None,
+            news_items: Vec::new(),
+            news_last: None,
             budget_label: None,
             dept_buttons: Vec::new(),
             toast: None,
@@ -915,7 +945,6 @@ impl INode3D for EraCity {
             toast_left: 0.0,
             overlay_buttons: Vec::new(),
             side: None,
-            sections: Vec::new(),
             offer_panel: None,
             offer_labels: Vec::new(),
             offer_show_btn: None,
@@ -1050,6 +1079,8 @@ impl INode3D for EraCity {
             free_act_last: None,
             free_bar_full: None,
             demand_fills: Vec::new(),
+            demand_tracks: Vec::new(),
+            demand_week: None,
             free_raised_last: false,
             free_deep_last: false,
             free_loop_last: false,
@@ -1218,10 +1249,14 @@ impl INode3D for EraCity {
             self.ui_era = usize::MAX;
             self.era_card_t = Some(0.0);
         }
-        // --reports N: open the reports window on page N (0 overview .. 4 timeline).
+        // --reports N: open the reports window on page N (0 overview .. 5 news).
         if let Some(k) = arg("--reports").and_then(|s| s.parse::<i32>().ok()) {
             self.show_reports(true);
             self.show_report_page(k);
+        }
+        // --budget: open the budget window.
+        if args.iter().any(|a| a == "--budget") {
+            self.toggle_budget();
         }
         if let Some(o) = arg("--overlay").and_then(|s| s.parse::<i32>().ok()) {
             self.set_overlay(o);
@@ -1426,6 +1461,22 @@ impl INode3D for EraCity {
                 // --photo with --shot: press F12 a few frames before the shot (a test).
                 if n == 6 && std::env::args().any(|a| a == "--photo") {
                     self.take_photo();
+                }
+                // --demand-tip N with --shot: the mouse over demand bar N
+                // (0 homes, 1 shops, 2 mills), for a shot of its tooltip.
+                if n == 50
+                    && let Some(i) = std::env::args().skip_while(|a| a != "--demand-tip").nth(1).and_then(|v| v.parse::<usize>().ok())
+                    && let Some(t) = self.demand_tracks.get(i)
+                {
+                    let r = t.get_global_rect();
+                    let at = r.position + r.size * 0.5;
+                    let mut m = InputEventMouseMotion::new_gd();
+                    m.set_position(at);
+                    m.set_global_position(at);
+                    if let Some(mut vp) = self.base().get_viewport() {
+                        vp.warp_mouse(at);
+                    }
+                    self.push(m.upcast());
                 }
                 self.shot = Some((n - 1, path));
             }
@@ -2058,7 +2109,7 @@ impl EraCity {
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
                     ("a bent street on from it (over the railway: a level crossing)", s[2].0 == s[1].0 + 3 && s[2].1 < s[1].1),
-                    ("zoned a plot", s[3].2 == s[2].2 + 1 && s[3].1 < s[2].1),
+                    ("zoned a plot (free)", s[3].2 == s[2].2 + 1 && s[3].1 == s[2].1),
                     ("shift-click zoned the rest of that side", s[4].2 > s[3].2 + 3),
                     ("a police station beside it (Z)", s[5].3 == 1 && s[5].1 < s[4].1),
                     ("bulldozed the first, and its zoned plots went", s[6].0 == s[5].0 - 1 && s[6].1 > s[5].1 && s[6].2 < s[5].2),
@@ -2375,34 +2426,29 @@ impl EraCity {
         root.set_anchors_preset(LayoutPreset::FULL_RECT);
         root.set_mouse_filter(MouseFilter::IGNORE);
 
-        // Top bar: one line, or more in a narrower window (`fit_lines`).
+        // Top bar: the town's figures (one line, or more in a narrower
+        // window, `fit_lines`), and at the right the files, undo, the
+        // reports and the budget.
         let mut top = PanelContainer::new_alloc();
         top.set_anchors_preset(LayoutPreset::TOP_WIDE);
-        let hud = label("", 18);
-        top.add_child(&hud);
-        root.add_child(&top);
-
-        // Right panel: from under the top bar down to the toolbar, scrolling
-        // when its sections don't fit; Tab hides it.
-        let mut side = PanelContainer::new_alloc();
-        side.set_anchor(godot::builtin::Side::LEFT, 1.0);
-        side.set_anchor(godot::builtin::Side::RIGHT, 1.0);
-        side.set_anchor(godot::builtin::Side::TOP, 0.0);
-        side.set_anchor(godot::builtin::Side::BOTTOM, 1.0);
-        side.set_offset(godot::builtin::Side::LEFT, -346.0);
-        side.set_offset(godot::builtin::Side::RIGHT, -6.0);
-        side.set_offset(godot::builtin::Side::TOP, 50.0);
-        side.set_offset(godot::builtin::Side::BOTTOM, -100.0);
-        let mut scroll = godot::classes::ScrollContainer::new_alloc();
-        scroll.set_horizontal_scroll_mode(godot::classes::scroll_container::ScrollMode::DISABLED);
-        let mut col = VBoxContainer::new_alloc();
-        col.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
-        col.add_child(&label("Tab hides this panel, H the whole HUD, F2 the keys", 11));
-        let mut files = HBoxContainer::new_alloc();
-        let mut money_row = HBoxContainer::new_alloc();
-        for (k, (text, method)) in [("Save  F5", "save_game"), ("Saves  F9", "load_game"), ("Undo  Ctrl+Z", "undo_last"), ("Reports  F1", "toggle_reports"), ("Tax −  F6", "tax_down"), ("Tax +  F7", "tax_up")].into_iter().enumerate() {
+        let mut top_row = HBoxContainer::new_alloc();
+        top_row.add_theme_constant_override("separation", 8);
+        let mut hud = label("", 18);
+        hud.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        top_row.add_child(&hud);
+        let mut top_buttons = HBoxContainer::new_alloc();
+        top_buttons.add_theme_constant_override("separation", 3);
+        top_buttons.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+        for (text, method, tip) in [
+            ("Save", "save_game", "Save (F5)"),
+            ("Saves", "load_game", "Saves (F9)"),
+            ("Undo", "undo_last", "Undo the last thing built (Ctrl+Z)"),
+            ("Reports", "toggle_reports", "The town reports (F1)"),
+            ("Budget", "toggle_budget", "The books, taxes, bonds and departments' budgets"),
+        ] {
             let mut b = Button::new_alloc();
             b.set_text(text);
+            b.set_tooltip_text(tip);
             b.add_theme_font_size_override("font_size", 13);
             b.set_focus_mode(godot::classes::control::FocusMode::NONE);
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
@@ -2410,25 +2456,56 @@ impl EraCity {
                 b.set_disabled(true);
                 self.undo_button = Some(b.clone());
             }
-            if k < 3 { files.add_child(&b) } else { money_row.add_child(&b) }
+            top_buttons.add_child(&b);
         }
-        col.add_child(&files);
-        col.add_child(&money_row);
-        // Abandoned buildings, when there are any: a click looks at the
-        // next one.
-        let mut ab = Button::new_alloc();
-        ab.set_focus_mode(godot::classes::control::FocusMode::NONE);
-        ab.add_theme_font_size_override("font_size", 13);
-        ab.set_tooltip_text("Look at the next abandoned building and open its card");
-        ab.connect("pressed", &Callable::from_object_method(&self.to_gd(), "show_abandoned"));
-        ab.set_visible(false);
-        col.add_child(&ab);
-        self.abandoned_button = Some(ab);
+        top_row.add_child(&top_buttons);
+        top.add_child(&top_row);
+        root.add_child(&top);
+        self.top_buttons = Some(top_buttons);
+
+        // The alerts, down the right under the top bar: only what wants
+        // seeing to, each a button that goes to it (`update_alerts`).
+        let mut side = PanelContainer::new_alloc();
+        side.set_anchors_preset(LayoutPreset::TOP_RIGHT);
+        side.set_h_grow_direction(GrowDirection::BEGIN);
+        side.set_offset(godot::builtin::Side::LEFT, -346.0);
+        side.set_offset(godot::builtin::Side::RIGHT, -6.0);
+        side.set_offset(godot::builtin::Side::TOP, 50.0);
+        let mut alerts = VBoxContainer::new_alloc();
+        alerts.add_theme_constant_override("separation", 4);
+        alerts.set_custom_minimum_size(Vector2::new(320.0, 0.0));
+        side.add_child(&alerts);
+        side.set_visible(false);
+        root.add_child(&side);
+        self.alerts = Some(alerts);
+        self.side = Some(side);
+
+        // The budget window, where the alerts stand, from the top bar's
+        // Budget button: the books and the levers to mend them.
+        let mut bwin = PanelContainer::new_alloc();
+        bwin.set_anchors_preset(LayoutPreset::TOP_RIGHT);
+        bwin.set_h_grow_direction(GrowDirection::BEGIN);
+        bwin.set_offset(godot::builtin::Side::LEFT, -346.0);
+        bwin.set_offset(godot::builtin::Side::RIGHT, -6.0);
+        bwin.set_offset(godot::builtin::Side::TOP, 50.0);
+        let mut col = VBoxContainer::new_alloc();
+        let mut head = HBoxContainer::new_alloc();
+        head.add_child(&label("Budget", 17));
+        let mut spacer = Control::new_alloc();
+        spacer.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        head.add_child(&spacer);
+        let mut close = Button::new_alloc();
+        close.set_text("Close");
+        close.add_theme_font_size_override("font_size", 13);
+        close.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        close.connect("pressed", &Callable::from_object_method(&self.to_gd(), "toggle_budget"));
+        head.add_child(&close);
+        col.add_child(&head);
         // The town's books and the levers to mend them.
         let mut budget_box = VBoxContainer::new_alloc();
         let mut budget = label("", 13);
         budget.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        budget.set_custom_minimum_size(Vector2::new(300.0, 0.0));
+        budget.set_custom_minimum_size(Vector2::new(320.0, 0.0));
         budget_box.add_child(&budget);
         self.budget_label = Some(budget);
         let mut levers = HBoxContainer::new_alloc();
@@ -2456,7 +2533,7 @@ impl EraCity {
         ] {
             let mut b = Button::new_alloc();
             b.set_text(text);
-            b.set_tooltip_text(tip);
+            b.set_tooltip_text(&format!("{tip} (F6 and F7 lower and raise both)"));
             b.add_theme_font_size_override("font_size", 13);
             b.set_focus_mode(godot::classes::control::FocusMode::NONE);
             b.connect("pressed", &Callable::from_object_method(&self.to_gd(), method));
@@ -2478,36 +2555,74 @@ impl EraCity {
             self.dept_buttons.push(b);
         }
         budget_box.add_child(&dept_grid);
-        self.add_section(&mut col, "Budget", budget_box.upcast());
-        let mut grid = GridContainer::new_alloc();
-        grid.set_columns(2);
+        col.add_child(&budget_box);
+        bwin.add_child(&col);
+        bwin.set_visible(false);
+        root.add_child(&bwin);
+        self.budget_win = Some(bwin);
+
+        // The overlays, over the minimap: a button for each group, which
+        // opens that group's overlays above it, and the legend of the one
+        // shown. O and Alt+letter still step through and pick them.
+        let mut opane = PanelContainer::new_alloc();
+        opane.set_anchors_preset(LayoutPreset::BOTTOM_LEFT);
+        opane.set_v_grow_direction(GrowDirection::BEGIN);
+        opane.set_offset(godot::builtin::Side::LEFT, 6.0);
+        let mut ocol = VBoxContainer::new_alloc();
+        ocol.add_theme_constant_override("separation", 3);
+        let mut legend = label("", 12);
+        legend.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
+        legend.set_custom_minimum_size(Vector2::new(MINIMAP_PX as f32, 0.0));
+        legend.set_visible(false);
+        ocol.add_child(&legend);
         let mut ov_group = ButtonGroup::new_gd();
         ov_group.set_allow_unpress(true);
         for &(_, key, name) in Overlay::LIST.iter() {
             let mut b = toggle(name, Some(&ov_group));
+            b.add_theme_font_size_override("font_size", 13);
             if key != ' ' {
                 b.set_tooltip_text(&format!("{name} (Alt+{key})"));
             }
-            grid.add_child(&b);
+            b.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
             self.overlay_buttons.push(b);
         }
-        self.add_section(&mut col, "Overlays (O; Alt+letter)", grid.upcast());
-        let mut info = label("", 14);
-        info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        info.set_custom_minimum_size(Vector2::new(300.0, 0.0));
-        self.add_section(&mut col, "Town", info.clone().upcast());
-        let mut hover_info = label("", 14);
-        hover_info.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        hover_info.set_custom_minimum_size(Vector2::new(300.0, 0.0));
-        self.add_section(&mut col, "Here", hover_info.clone().upcast());
-        let mut log = label("", 12);
-        log.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD);
-        log.set_custom_minimum_size(Vector2::new(300.0, 0.0));
-        self.add_section(&mut col, "News", log.clone().upcast());
-        scroll.add_child(&col);
-        side.add_child(&scroll);
-        root.add_child(&side);
-        self.side = Some(side);
+        let mut groups_row = HBoxContainer::new_alloc();
+        groups_row.add_theme_constant_override("separation", 2);
+        let mut group_group = ButtonGroup::new_gd();
+        group_group.set_allow_unpress(true);
+        let mut grids = Vec::new();
+        for (title, names) in panels::OVERLAY_GROUPS {
+            let mut grid = GridContainer::new_alloc();
+            grid.set_columns(2);
+            grid.set_visible(false);
+            for n in names.iter() {
+                if let Some(k) = Overlay::LIST.iter().position(|o| o.2 == *n) {
+                    grid.add_child(&self.overlay_buttons[k]);
+                }
+            }
+            ocol.add_child(&grid);
+            let mut b = toggle(title, Some(&group_group));
+            b.add_theme_font_size_override("font_size", 12);
+            b.set_tooltip_text(&format!("{title} overlays (O steps through them all)"));
+            groups_row.add_child(&b);
+            grids.push((b, grid));
+        }
+        ocol.add_child(&groups_row);
+        opane.add_child(&ocol);
+        root.add_child(&opane);
+        self.overlay_groups = grids;
+        self.overlay_legend = Some(legend);
+        self.overlay_pane = Some(opane);
+
+        // The news as it comes, top left under the top bar.
+        let mut news = VBoxContainer::new_alloc();
+        news.set_anchors_preset(LayoutPreset::TOP_LEFT);
+        news.set_offset(godot::builtin::Side::LEFT, 8.0);
+        news.set_offset(godot::builtin::Side::TOP, 50.0);
+        news.add_theme_constant_override("separation", 4);
+        news.set_mouse_filter(MouseFilter::IGNORE);
+        root.add_child(&news);
+        self.news_box = Some(news);
 
         // The cursor's preview
         let mut tip_panel = PanelContainer::new_alloc();
@@ -2609,9 +2724,6 @@ impl EraCity {
         self.ui_root = Some(root.clone());
         self.base_mut().add_child(&layer);
         self.hud = Some(hud);
-        self.info = Some(info);
-        self.hover_info = Some(hover_info);
-        self.log = Some(log);
         self.toast = Some(toast);
     }
 
@@ -2665,9 +2777,6 @@ impl EraCity {
         if let Some(r) = self.ui_root.as_mut() {
             r.set_theme(&era_theme(k));
         }
-        for (head, _, _) in self.sections.iter_mut() {
-            head.set_theme_type_variation("SectionHead");
-        }
     }
 
     /// The era title card: the screen dims, the card comes up with the
@@ -2703,22 +2812,6 @@ impl EraCity {
             c.set_position(Vector2::new((vp.x - sz.x) / 2.0, (vp.y - sz.y) / 2.5));
         }
         self.era_card_t = if done { None } else { Some(t) };
-    }
-
-    /// A collapsible section of the side panel: a header button over its content.
-    fn add_section(&mut self, col: &mut Gd<VBoxContainer>, title: &'static str, content: Gd<Control>) {
-        let mut head = Button::new_alloc();
-        head.set_toggle_mode(true);
-        head.set_pressed_no_signal(true);
-        head.set_flat(true);
-        head.set_text_alignment(godot::global::HorizontalAlignment::LEFT);
-        head.add_theme_font_size_override("font_size", 15);
-        head.set_focus_mode(godot::classes::control::FocusMode::NONE);
-        head.set_theme_type_variation("SectionHead");
-        head.set_text(&format!("▾ {title}"));
-        col.add_child(&head);
-        col.add_child(&content);
-        self.sections.push((head, content, title));
     }
 
     fn set_speed(&mut self, s: u32) {
@@ -2772,10 +2865,8 @@ impl EraCity {
             Key::BRACKETLEFT => self.set_speed(1),
             Key::BRACKETRIGHT => self.set_speed(3),
             Key::TAB => {
-                if let Some(p) = self.side.as_mut() {
-                    let v = p.is_visible();
-                    p.set_visible(!v);
-                }
+                self.alerts_hidden = !self.alerts_hidden;
+                self.alerts_key = None;
             }
             Key::H => {
                 if let Some(r) = self.ui_root.as_mut() {
@@ -2791,6 +2882,8 @@ impl EraCity {
                 // of, it opens the menu.
                 if self.reports_open() {
                     self.show_reports(false);
+                } else if self.budget_open() {
+                    self.toggle_budget();
                 } else if self.free_inspect.is_some() {
                     self.free_inspect = None;
                 } else {
@@ -2810,11 +2903,11 @@ impl EraCity {
     fn poll_ui(&mut self) {
         self.poll_free_ui();
         self.poll_undo_button();
-        for (head, content, title) in self.sections.iter_mut() {
+        // Each overlay group's button shows its overlays above it.
+        for (head, grid) in self.overlay_groups.iter_mut() {
             let open = head.is_pressed();
-            if content.is_visible() != open {
-                content.set_visible(open);
-                head.set_text(&format!("{} {title}", if open { "▾" } else { "▸" }));
+            if grid.is_visible() != open {
+                grid.set_visible(open);
             }
         }
         let ov_now = self.overlay_buttons.iter().position(|b| b.is_pressed()).map(|p| p as i32).unwrap_or(-1);
@@ -4640,49 +4733,11 @@ impl EraCity {
         if ui_era(g.year()) != self.ui_era && self.era_card_t.is_none() {
             self.era_card_t = Some(0.0);
         }
-        let st = &g.town.stats;
-        let trips = (st.walk_trips + st.transit_trips + st.car_trips).max(1) as f32;
-        let (water, sewers) = g.water_shares();
-        let yf = g.year_f();
-        let abandoned = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.abandoned && !b.ruin)).count();
-        // Behind the times: services out of date, streets not paved to the era's surface.
-        let behind = {
-            let bill = g.modernise_bill();
-            let svc = (0..g.services.len()).filter(|&k| g.behind(k) > 0).count();
-            let (bad, all) = g.unpaved();
-            if bill >= 0.5 {
-                format!("\nBehind the times: {svc} service{}, {:.0}% of streets\n  ${bill:.0} to bring up to date", if svc == 1 { "" } else { "s" }, if all > 0.0 { bad * 100.0 / all } else { 0.0 })
-            } else {
-                String::new()
-            }
-        };
-        let tool = self.tool_label();
-        let tool = sentence(tool.strip_prefix("the ").unwrap_or(&tool));
-        let info = format!(
-            "{}\nCommutes: walk {:.0}%  streetcar {:.0}%  car {:.0}%\nAverage commute {:.0} min   Car owners {:.0}%\nTruck freight {:.0}%\nCrime {:.0}%   Fires {} ({} burned out)\nPiped water {:.0}%   Sewers {:.0}%\nServices ${:.0}/wk   Peak pop {}\nLand: {} squares bought{behind}\nTool: {tool}{}",
-            sentence(era_world::era::era_name_at(g.week)),
-            st.walk_trips as f32 / trips * 100.0,
-            st.transit_trips as f32 / trips * 100.0,
-            st.car_trips as f32 / trips * 100.0,
-            st.avg_commute,
-            era_world::era::car_share(yf) * 100.0,
-            era_world::era::truck_share(yf) * 100.0,
-            st.crime * 100.0,
-            g.town.fires_total,
-            g.town.burned_total,
-            water * 100.0,
-            sewers * 100.0,
-            g.history.ledger.services,
-            g.credit.peak_pop,
-            g.land.bought,
-            if self.free_overlay != Overlay::None { format!("\nOverlay: {}", self.free_overlay.legend()) } else { String::new() },
-        );
-
-        // The cursor's preview: what a click here would do (the first line
-        // of the Here section), beside the cursor.
+        // The cursor's preview, beside it: what a click here would do, and
+        // what stands here.
         let mut tip = String::new();
-        let hover = match (self.free.as_ref().map(|g| &g.map), self.free_hover) {
-            (Some(m), Some(p)) => {
+        if let (Some(m), Some(p)) = (self.free.as_ref().map(|g| &g.map), self.free_hover) {
+            {
                 let what = match m.water.kind_at(p) {
                     Some(era_world::water::WaterKind::Sea) => "the sea",
                     Some(era_world::water::WaterKind::River) => "the river",
@@ -4950,20 +5005,30 @@ impl EraCity {
                 if self.free_zone.is_none() && (drawing || !way_tool) && tool != "Bulldoze (X)" {
                     tip = tool.clone();
                 }
-                format!("{tool}\n{here}\nkeys 1-6 ways, 7-0 zones, U unzone, B services, R raised, Shift+D deep plots, Shift+L rail loop, Shift+E engine shed, X bulldoze, F6/F7 tax")
+                // Over a building, its first line (the Look tool's card
+                // has the rest).
+                let over = g.service_at(p).is_some() || g.plot_at(p).is_some_and(|k| g.plots[k].building.is_some());
+                if over
+                    && !drawing
+                    && let Some(first) = here.lines().next()
+                {
+                    if !tip.is_empty() {
+                        tip.push('\n');
+                    }
+                    tip += first;
+                }
             }
-            _ => String::new(),
-        };
+        }
 
-        let log: Vec<&str> = g.log.iter().rev().take(6).map(|s| s.as_str()).collect();
-        let log = log.into_iter().rev().collect::<Vec<_>>().join("\n");
+        let g = self.free.as_ref().unwrap();
         let budget = budget_text(g);
         let top = self.free_top_text().unwrap_or_default();
         let alarm = if g.credit.collapsed.is_some() || g.credit.receivership || g.credit.notice_until.is_some() { 3 } else if g.money < 0.0 { 2 } else if g.months_to_broke().is_some_and(|m| m < 24.0) { 1 } else { 0 };
         let pal = palette(self.ui_era.min(5));
         let vw = self.base().get_viewport().map(|v| v.get_visible_rect().size.x).unwrap_or(1600.0);
         if let Some(l) = self.hud.as_mut() {
-            let text = fit_lines(l, &top, vw - 28.0);
+            let buttons = self.top_buttons.as_ref().map(|b| b.get_size().x + 8.0).unwrap_or(0.0);
+            let text = fit_lines(l, &top, vw - 28.0 - buttons);
             l.set_text(&text);
             // Flash the top bar while the creditors are at the door.
             let flash = alarm == 3 && (self.clock * 2.0).fract() < 0.5;
@@ -4990,16 +5055,6 @@ impl EraCity {
                 _ => pal.danger,
             });
         }
-        if let Some(l) = self.info.as_mut() {
-            l.set_text(&info);
-        }
-        if let Some(b) = self.abandoned_button.as_mut() {
-            b.set_visible(abandoned > 0);
-            b.set_text(&format!("{abandoned} building{} abandoned: show {}", if abandoned == 1 { "" } else { "s" }, if abandoned == 1 { "it" } else { "the next" }));
-        }
-        if let Some(l) = self.hover_info.as_mut() {
-            l.set_text(&hover);
-        }
         let mouse = match self.hover_force {
             Some(p) => self.free_screen(p),
             None => self.base().get_viewport().map(|v| v.get_mouse_position()).unwrap_or(Vector2::ZERO),
@@ -5016,9 +5071,6 @@ impl EraCity {
             let size = p.get_size();
             let at = mouse + Vector2::new(18.0, 14.0);
             p.set_position(Vector2::new(at.x.min(screen.x - size.x - 4.0).max(0.0), if at.y + size.y > screen.y - 4.0 { mouse.y - size.y - 8.0 } else { at.y }));
-        }
-        if let Some(l) = self.log.as_mut() {
-            l.set_text(&log);
         }
         self.update_inspect();
         self.toast_left -= dt;
@@ -5039,12 +5091,12 @@ impl EraCity {
                     l.set_text(&t);
                 }
                 p.reset_size();
-                p.set_position(Vector2::new(((vw - 300.0 - 560.0) / 2.0).max(0.0), 150.0));
+                p.set_position(Vector2::new(((vw - 560.0) / 2.0).max(0.0), 150.0));
             }
         }
         // The top bar as tall as its lines (it wraps in a narrow window),
         // and what hangs below it under it.
-        let top_h = match self.hud.as_ref().and_then(|l| l.get_parent()).and_then(|p| p.try_cast::<Control>().ok()) {
+        let top_h = match self.hud.as_ref().and_then(|l| l.get_parent()).and_then(|r| r.get_parent()).and_then(|p| p.try_cast::<Control>().ok()) {
             Some(mut t) => {
                 t.set_offset(godot::builtin::Side::BOTTOM, 0.0);
                 t.get_size().y
@@ -5054,22 +5106,33 @@ impl EraCity {
         if let Some(side) = self.side.as_mut() {
             side.set_offset(godot::builtin::Side::TOP, top_h + 8.0);
         }
+        if let Some(w) = self.budget_win.as_mut() {
+            w.set_offset(godot::builtin::Side::TOP, top_h + 8.0);
+        }
+        if let Some(n) = self.news_box.as_mut() {
+            n.set_offset(godot::builtin::Side::TOP, top_h + 8.0);
+        }
         if let Some(p) = self.toast_panel.as_mut() {
             p.reset_size();
-            p.set_position(Vector2::new(((vw - 300.0 - 640.0) / 2.0).max(0.0), top_h + 4.0));
+            p.set_position(Vector2::new(((vw - 640.0) / 2.0).max(0.0), top_h + 4.0));
             if self.toast_left <= 0.0 {
                 p.set_visible(false);
             }
         }
-        // The side panel and the minimap stop above the toolbar.
+        // The minimap stops above the toolbar, and the overlays above it.
         let bar = self.free_bar.as_ref().map(|b| b.get_size().y).unwrap_or(90.0);
-        if let Some(side) = self.side.as_mut() {
-            side.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
-        }
         if let Some(m) = self.minimap_panel.as_mut() {
             m.set_offset(godot::builtin::Side::BOTTOM, -(bar + 6.0));
             m.set_offset(godot::builtin::Side::TOP, -(bar + 6.0 + MINIMAP_PX as f32 + 16.0));
         }
+        if let Some(o) = self.overlay_pane.as_mut() {
+            let b = -(bar + 6.0 + MINIMAP_PX as f32 + 16.0 + 4.0);
+            o.set_offset(godot::builtin::Side::BOTTOM, b);
+            o.set_offset(godot::builtin::Side::TOP, b);
+        }
+        self.update_alerts();
+        self.update_news(dt);
+        self.update_overlay_pane();
         self.update_minimap();
         self.update_reports();
         self.era_card_step(dt);

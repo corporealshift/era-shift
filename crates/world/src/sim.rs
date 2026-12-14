@@ -248,6 +248,10 @@ pub struct Town {
     pub biz_tax_pct: Option<f32>,
     #[serde(default)]
     pub biz_tax_felt: Option<f32>,
+    /// Newcomers less leavers a week, smoothed: how fast the town is
+    /// filling its homes (for the homes demand bar).
+    #[serde(default)]
+    pub growth_avg: f32,
 }
 
 impl Default for Town {
@@ -269,6 +273,7 @@ impl Default for Town {
             depts: None,
             biz_tax_pct: None,
             biz_tax_felt: None,
+            growth_avg: 0.0,
         }
     }
 }
@@ -301,6 +306,26 @@ pub struct Stats {
     pub burned: u32,
     /// Crime as residents feel it, on average (0..1).
     pub crime: f32,
+    /// Jobs that were on offer and nobody took (with those in buildings
+    /// new since).
+    #[serde(default)]
+    pub open_jobs: u32,
+    /// The mills' jobs on offer this week, and all they could hold: short
+    /// of it when their goods can't get away.
+    #[serde(default)]
+    pub mill_jobs: [u32; 2],
+    /// Room for newcomers: places in homes they'd take, places in homes
+    /// too undesirable to take, and what the zoned empty plots would hold.
+    #[serde(default)]
+    pub room: [u32; 3],
+    /// Shares of newcomers turned away last week by crowded stations, by
+    /// joblessness, and by taxes (0 none).
+    #[serde(default)]
+    pub held_back: [f32; 3],
+    /// Mills are wanted but no zoned plot can take one (none near a
+    /// depot with room for their goods).
+    #[serde(default)]
+    pub mills_blocked: bool,
 }
 
 /// A place people work: a building on a plot or a service.
@@ -1038,6 +1063,16 @@ impl Game {
                 self.services[k].staff = filled;
             }
         }
+        // The jobs nobody took, and the mills' jobs against what they hold.
+        st.open_jobs = works.iter().map(|w| w.open as u32).sum();
+        for wk in &works {
+            if let Some(b) = wk.plot.and_then(|k| self.plots[k].building)
+                && b.zone() == Zone::Ind
+            {
+                st.mill_jobs[0] += wk.jobs as u32;
+                st.mill_jobs[1] += b.cap as u32;
+            }
+        }
         // Trucks: works ship by road to the map's edge, by whichever road
         // in is quickest.
         let ts = era::truck_share(yf);
@@ -1499,6 +1534,21 @@ impl Game {
         self.plots.iter().filter_map(|p| p.building).filter(|b| matches!(b.zone(), Zone::Res | Zone::Farm) && !b.abandoned).map(|b| b.occ as u32).sum()
     }
 
+    /// Where a new mill can send its goods away: near a live station or a
+    /// working port, until the lorries carry enough; `None` when they do,
+    /// and a mill can go anywhere on the roads. (A crowded station still
+    /// takes a new mill's goods, if fewer of them: keeping mills away from
+    /// one too left the jobless nothing to wait for but more stations.)
+    pub(crate) fn mill_sites(&self) -> Option<Vec<(P, f32)>> {
+        if era::truck_share(self.year_f()) >= 0.3 {
+            return None;
+        }
+        let rail = Rail::new(self);
+        let mut out: Vec<(P, f32)> = rail.depots(self).iter().map(|&(k, _, _)| (self.services[k].centre(), crate::rail::station_reach(&self.services[k]))).collect();
+        out.extend(self.ports().into_iter().map(|p| (p, DEPOT_REACH)));
+        Some(out)
+    }
+
     /// People leave (out of work, unhappy homes) and move up within
     /// town; then newcomers.
     fn migration(&mut self, st: &mut Stats, rng: &mut Rng) {
@@ -1584,6 +1634,7 @@ impl Game {
         let draw = (1.0 - (res_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT - 0.015 * (res_felt - 12.0).max(0.0).powi(2)).clamp(0.25, 1.25);
         let work = jobless_draw(unemployed.max(0.0) / pop.max(JOBLESS_TOWN));
         let rail_eff = Rail::new(self).rail_passenger_eff(self);
+        st.held_back = [1.0 - rail_eff, 1.0 - work, (1.0 - draw).max(0.0)];
         let mut n = rng.round(((base + scaled) * work + pull) * draw * rail_eff);
         st.arrivals += n;
         for (j, _) in vac {
@@ -1596,14 +1647,6 @@ impl Game {
             n -= m as u32;
         }
         self.town.housing_demand = self.town.housing_demand * 0.7 + n as f32;
-    }
-
-    /// Whether a live depot or a working port stands within reach of a
-    /// point.
-    fn near_depot(&self, p: P) -> bool {
-        let rail = Rail::new(self);
-        rail.depots(self).iter().any(|&(k, _, _)| dist(self.services[k].centre(), p) <= crate::rail::station_reach(&self.services[k]))
-            || self.ports().iter().any(|&d| dist(d, p) <= DEPOT_REACH)
     }
 
     /// Empty zoned plots joined to the roads sprout what the town needs.
@@ -1633,7 +1676,13 @@ impl Game {
             }
         }
         jobs += (0..self.services.len()).map(|k| self.site_jobs(k) as f32).sum::<f32>();
+        // Every place the mills could hold counts, idle or not: while
+        // mills stand idle for want of freight, more of them won't put
+        // anyone to work (the mills bar's tooltip says what will). Going
+        // by the jobs really open built mill after mill for jobless who
+        // couldn't reach the work there was.
         let open = jobs - employed;
+        let mill_sites = self.mill_sites();
         let mut res_n = (self.town.housing_demand / 5.0).ceil() as i32;
         let bf = self.biz_tax_felt();
         let biz_mul = (1.0 - (bf - BASE_TAX_PCT) * 0.08 - (bf - 12.0).max(0.0).powi(2) * 0.06).clamp(0.2, 1.3);
@@ -1648,7 +1697,6 @@ impl Game {
         if com_n > 0 {
             com_n = (com_n as f32 * biz_mul).round() as i32;
         }
-        let ts = era::truck_share(yf);
         for k in lots {
             if rng.next() > 0.35 {
                 continue;
@@ -1661,8 +1709,10 @@ impl Game {
                     self.home_for(k, motor, false)
                 }
                 Zone::Ind if ind_n > 0 => {
-                    if ts < 0.3 && !self.near_depot(self.plots[k].centre) {
-                        continue; // mills need the railway
+                    // Mills need the railway until the lorries come.
+                    let c = self.plots[k].centre;
+                    if mill_sites.as_ref().is_some_and(|ms| !ms.iter().any(|&(d, r)| dist(d, c) <= r)) {
+                        continue;
                     }
                     ind_n -= 1;
                     if motor { BKind::Factory } else { BKind::Mill }
@@ -1700,6 +1750,9 @@ impl Game {
             }
             if kind == BKind::Farmstead {
                 b.occ = 1;
+            }
+            if matches!(zone, Zone::Ind | Zone::Com) {
+                st.open_jobs += b.cap as u32;
             }
             self.plots[k].building = Some(b);
             st.built += 1;
@@ -2140,17 +2193,135 @@ impl Game {
             }
         }
         st.crime = if cw > 0.0 { cs / cw } else { 0.0 };
-        // Demand: homes by people looking, shops and mills by what growth
-        // would build.
+        // Demand: homes by the room there is for the newcomers to come,
+        // shops by the trade, mills by the work wanted.
         let pop = st.pop as f32;
+        let (room, per_plot, plots) = self.home_room();
+        st.room = room;
+        let good = room[0];
+        // Homes: the newcomers the next two months should bring (more
+        // than leave, smoothed) and those waiting, against the room in
+        // homes they'd take and on the zoned plots: green when it runs
+        // short, red when there's room for twice as many. (It showed only
+        // those waiting, so it read empty whenever building kept up, even
+        // with every home full.)
+        let net = st.arrivals as f32 - st.departures as f32;
+        self.town.growth_avg = if self.town.growth_avg == 0.0 { net } else { self.town.growth_avg * 0.85 + net * 0.15 };
+        let coming = 8.0 * self.town.growth_avg.max(0.0);
+        let need = coming + self.town.housing_demand - (good as f32 + plots * per_plot);
         let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com).map(|b| b.cap as f32).sum();
-        let open = st.jobs as f32 - st.employed as f32;
         st.demand = [
-            (self.town.housing_demand / 20.0).clamp(-1.0, 1.0) * 2.0 - 1.0,
+            (need / coming.max(10.0)).clamp(-1.0, 1.0),
             ((pop * 0.12 + self.air_shops() - com_cap) / 30.0).clamp(-1.0, 1.0),
-            (((pop - st.employed as f32) + 20.0 + pop * 0.05 - open) / 80.0).clamp(-1.0, 1.0),
+            (((pop - st.employed as f32) + 20.0 + pop * 0.05 - (st.jobs as f32 - st.employed as f32)) / 80.0).clamp(-1.0, 1.0),
         ];
-        st.demand[0] = st.demand[0].clamp(-1.0, 1.0);
+        // Mills wanted with no zoned plot that can take one.
+        st.mills_blocked = st.demand[2] > 0.0 && {
+            let sites = self.mill_sites();
+            !self
+                .plots
+                .iter()
+                .any(|p| p.zone == Some(Zone::Ind) && p.building.is_none() && p.st.linked && sites.as_ref().is_none_or(|ms| ms.iter().any(|&(d, r)| dist(d, p.centre) <= r)))
+        };
+    }
+
+    /// The room for newcomers: places empty in homes worth taking (by
+    /// desirability), in homes too poor to take, and on the empty plots
+    /// zoned for homes; with what a plot holds and the plots.
+    fn home_room(&self) -> ([u32; 3], f32, f32) {
+        let (mut good, mut poor, mut caps, mut homes) = (0u32, 0u32, 0.0f32, 0.0f32);
+        for p in &self.plots {
+            let Some(b) = p.building else { continue };
+            if b.zone() != Zone::Res || b.abandoned {
+                continue;
+            }
+            caps += b.kind.capacity() as f32;
+            homes += 1.0;
+            if p.st.linked {
+                let room = b.cap.saturating_sub(b.occ) as u32;
+                if p.st.desir >= 0.3 { good += room } else { poor += room }
+            }
+        }
+        let per_plot = if homes > 0.0 { caps / homes } else { 6.0 };
+        let plots = self.plots.iter().filter(|p| p.zone == Some(Zone::Res) && p.building.is_none() && p.st.linked).count() as f32;
+        ([good, poor, (plots * per_plot).round() as u32], per_plot, plots)
+    }
+
+    /// What each demand bar comes from and what holds it back, for its
+    /// tooltip: homes, shops, mills.
+    pub fn demand_notes(&self) -> [String; 3] {
+        let st = &self.town.stats;
+        let pop = st.pop as f32;
+        let pct = |x: f32| (x * 100.0).round();
+        // Counted now (a town just loaded hasn't had its week yet).
+        let room = self.home_room().0;
+        let mut homes = format!("Homes: room for about {} newcomers ({} in empty homes, {} on zoned plots)", room[0] + room[2], room[0], room[2]);
+        let g = self.town.growth_avg;
+        homes += &if g >= 0.5 { format!("; about {g:.0} more a week are coming than leaving") } else { "; the town isn't growing just now".into() };
+        if self.town.housing_demand >= 1.0 {
+            homes += &format!("; {:.0} waiting for a home", self.town.housing_demand);
+        }
+        homes += ".\nGreen: zone more homes. Red: there's room enough for now.";
+        let [rail, jobless, tax] = st.held_back;
+        if rail > 0.02 {
+            homes += &format!("\nCrowded stations turn away {:.0}% of newcomers: expand a depot or build another.", pct(rail));
+        }
+        if jobless > 0.02 {
+            homes += &format!("\n{:.0}% out of work keeps {:.0}% of newcomers away.", pct(((pop - st.employed as f32) / pop.max(1.0)).max(0.0)), pct(jobless));
+        }
+        if tax > 0.02 {
+            homes += &format!("\nTaxes keep {:.0}% of newcomers away.", pct(tax));
+        }
+        if room[1] >= 10 {
+            homes += &format!("\n{} places stand empty in homes too undesirable to take.", room[1]);
+        }
+        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com && !b.abandoned).map(|b| b.cap as f32).sum();
+        let shops = format!(
+            "Shops: {com_cap:.0} places in shops for {} people (about {:.0} wanted).\nGreen: zone more shops. Red: enough are waiting.",
+            st.pop,
+            pop * 0.12 + self.air_shops()
+        );
+        let mut mills = format!("Mills: {:.0} out of work, {} jobs open.\nGreen: zone more mills. Red: enough are waiting.", (pop - st.employed as f32).max(0.0), st.open_jobs);
+        let [on, all] = st.mill_jobs;
+        if all > 0 && (on as f32) < 0.9 * all as f32 {
+            // What holds them back: the times, wear, and how their goods
+            // get away (what's left once the other two are counted).
+            let econ = crate::era::economy(self.year_f());
+            let (mut cw, mut caps) = (0.0f32, 0.0f32);
+            for b in self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Ind && !b.abandoned) {
+                cw += b.cap as f32 * (0.5 + 0.5 * b.condition);
+                caps += b.cap as f32;
+            }
+            let wear = if caps > 0.0 { cw / caps } else { 1.0 };
+            let freight = on as f32 / (all as f32 * wear * econ).max(1.0);
+            let mut why = Vec::new();
+            if freight < 0.9 {
+                why.push(if self.crowded_stations().is_empty() {
+                    format!("their goods get away at {:.0}% (mills by a depot, or with a road out for the lorries, do best)", pct(freight.min(1.0)))
+                } else {
+                    format!("their goods get away at {:.0}%: crowded depots hold them up, so expand one or build another", pct(freight.min(1.0)))
+                });
+            }
+            if econ < 0.95 {
+                why.push(format!("trade is slack ({:.0}% of good times)", pct(econ)));
+            }
+            if wear < 0.9 {
+                why.push("worn mills hire fewer".into());
+            }
+            mills += &format!("\nThe mills offer {on} of the {all} jobs they could");
+            mills += &if why.is_empty() { ".".into() } else { format!(":\n{}.", why.join("; ")) };
+        }
+        if st.mills_blocked {
+            let zoned = self.plots.iter().any(|p| p.zone == Some(Zone::Ind) && p.building.is_none() && p.st.linked);
+            mills += if !zoned {
+                "\nMills are wanted, but no plots on the streets are zoned for them."
+            } else if self.mill_sites().is_some_and(|s| s.is_empty()) {
+                "\nMills are wanted, but they need the railway: build a depot."
+            } else {
+                "\nMills are wanted, but no plot zoned for them is near a depot to take their goods."
+            };
+        }
+        [homes, shops, mills]
     }
 
     /// A few lines about plot k for the hover readout.
@@ -2790,11 +2961,12 @@ mod tests {
         let (ps, ss) = spots(&g);
         g.workplaces(&ps, &ss);
         assert_eq!(g.plots[k].st.freight, 0.0, "no dockworkers, no ships");
-        assert!(!g.near_depot(g.plots[k].centre));
+        let mill_here = |g: &Game, c: P| g.mill_sites().is_none_or(|ms| ms.iter().any(|&(d, r)| dist(d, c) <= r));
+        assert!(!mill_here(&g, g.plots[k].centre));
         g.services[0].staff = Service::Port.staff();
         g.workplaces(&ps, &ss);
         assert!(g.plots[k].st.freight > 0.99, "{}", g.plots[k].st.freight);
-        assert!(g.near_depot(g.plots[k].centre), "mills may come by a working port");
+        assert!(mill_here(&g, g.plots[k].centre), "mills may come by a working port");
         // Shipping holds up better than rail once the lorries come.
         g.year_set(1930);
         g.workplaces(&ps, &ss);

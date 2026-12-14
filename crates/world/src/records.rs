@@ -380,9 +380,16 @@ impl Game {
         self.jobless_share()
     }
 
+    /// The share of places in the town's homes standing empty. Farm
+    /// families live on their farms, not in the homes (it counted them in,
+    /// so the town looked fuller than it was).
     pub fn vacancy(&self) -> f32 {
-        let s = &self.town.stats;
-        if s.housing == 0 { 0.0 } else { 1.0 - s.pop.min(s.housing) as f32 / s.housing as f32 }
+        let (mut cap, mut occ) = (0u32, 0u32);
+        for b in self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res && !b.abandoned) {
+            cap += b.cap as u32;
+            occ += b.occ.min(b.cap) as u32;
+        }
+        if cap == 0 { 0.0 } else { 1.0 - occ as f32 / cap as f32 }
     }
 
     /// What putting all the wear right would cost.
@@ -514,7 +521,7 @@ impl Game {
             .map(|k| {
                 let s = &self.services[k];
                 ServiceRow {
-                    name: format!("{} ({})", s.kind.name(), Game::place_name(s.centre())),
+                    name: format!("{} {}", s.kind.name(), Game::place_name(s.centre())),
                     tech: crate::modern::tech_name(s.kind, s.tech.max(crate::modern::tech_floor(s.kind))),
                     behind: self.behind(k),
                     wear: s.wear,
@@ -653,5 +660,26 @@ mod tests {
         assert!(g.history.capex_year >= street_cost - 1.0, "capex_year={} vs street={street_cost}", g.history.capex_year);
         assert!(!g.history.records.is_empty());
         assert!(g.history.records[0].capex as f64 >= street_cost - 1.0);
+    }
+
+    #[test]
+    fn vacancy_counts_homes_not_the_farm_families() {
+        // Kyle: "I am currently at 1% vacancy" in a town with homes to
+        // spare: the farm families were counted against the homes.
+        use crate::plots::{BKind, Building};
+        let mut g = Game::open(9);
+        for p in g.plots.iter_mut() {
+            p.building = None;
+        }
+        let mut home = Building::new(BKind::Detached, 0);
+        (home.cap, home.occ) = (10, 6);
+        let mut farm = Building::new(BKind::Farmstead, 0);
+        (farm.cap, farm.occ) = (8, 8);
+        let mut empty = Building::new(BKind::Detached, 0);
+        (empty.cap, empty.occ, empty.abandoned) = (10, 0, true);
+        g.plots[0].building = Some(home);
+        g.plots[1].building = Some(farm);
+        g.plots[2].building = Some(empty);
+        assert!((g.vacancy() - 0.4).abs() < 1e-6, "4 of the 10 homes are empty: {}", g.vacancy());
     }
 }

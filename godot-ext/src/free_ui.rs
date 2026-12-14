@@ -295,6 +295,7 @@ impl EraCity {
                     mid.set_size(Vector2::new(1.0, 9.0));
                     track.add_child(&mid);
                     head.add_child(&track);
+                    self.demand_tracks.push(track);
                     self.demand_fills.push(fill);
                 }
                 col.add_child(&head);
@@ -462,9 +463,19 @@ impl EraCity {
         }
     }
 
-    /// The demand meter: what the town wants zoned next, from last week.
+    /// The demand meter: what the town wants zoned next, from last week,
+    /// and in each bar's tooltip what it comes from and what holds the
+    /// town back.
     fn show_demand(&mut self) {
         let d = self.free.as_ref().map(|g| g.town.stats.demand).unwrap_or_default();
+        if let Some(g) = self.free.as_ref()
+            && self.demand_week != Some(g.week)
+        {
+            self.demand_week = Some(g.week);
+            for (track, note) in self.demand_tracks.iter_mut().zip(g.demand_notes()) {
+                track.set_tooltip_text(&note);
+            }
+        }
         for (fill, v) in self.demand_fills.iter_mut().zip(d) {
             let half = DEMAND_W / 2.0;
             let w = (v.abs() * half).max(1.0);
@@ -673,7 +684,7 @@ impl EraCity {
         let st = &g.town.stats;
         let net = st.income - st.expenses;
         let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
-        let vacant = if st.housing > 0 { 100.0 * (1.0 - st.pop.min(st.housing) as f32 / st.housing as f32) } else { 0.0 };
+        let vacant = 100.0 * g.vacancy();
         if let Some(why) = &g.credit.collapsed {
             return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[g.month_of_year() as usize], g.year()));
         }

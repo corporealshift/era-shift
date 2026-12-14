@@ -19,10 +19,18 @@ pub enum Need {
     FoulWater,
     NoWater,
     NoWorkers,
+    /// A public building one era behind the times.
+    Behind,
+    /// Two or more eras behind, or a station crowded past its capacity
+    /// that expanding would relieve.
+    Behind2,
+    /// A station crowded past its capacity that can't be expanded yet:
+    /// another along the line would relieve it.
+    Crowded,
 }
 
 impl Need {
-    pub const ALL: [Need; 7] = [
+    pub const ALL: [Need; 10] = [
         Need::Fire,
         Need::Flooded,
         Need::NoRoad,
@@ -30,7 +38,15 @@ impl Need {
         Need::FoulWater,
         Need::NoWater,
         Need::NoWorkers,
+        Need::Behind,
+        Need::Behind2,
+        Need::Crowded,
     ];
+
+    /// The public building's own state, not a service missing from it.
+    pub fn upkeep(self) -> bool {
+        matches!(self, Need::Behind | Need::Behind2 | Need::Crowded)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -41,6 +57,9 @@ impl Need {
             Need::FoulWater => "Foul water",
             Need::NoWater => "No piped water",
             Need::NoWorkers => "Short of workers",
+            Need::Behind => "One era behind",
+            Need::Behind2 => "Badly behind the times",
+            Need::Crowded => "Station crowded",
         }
     }
 
@@ -53,6 +72,9 @@ impl Need {
             Need::FoulWater => [0.68, 0.34, 0.78, 1.0],
             Need::NoWater => [0.16, 0.68, 0.92, 1.0],
             Need::NoWorkers => [0.95, 0.56, 0.16, 1.0],
+            Need::Behind => [0.93, 0.62, 0.10, 1.0],
+            Need::Behind2 => [0.86, 0.20, 0.18, 1.0],
+            Need::Crowded => [0.55, 0.30, 0.80, 1.0],
         }
     }
 }
@@ -798,7 +820,7 @@ impl Game {
     }
 
     /// The highest-priority missing service or staffing shortage on service site `k`.
-    pub fn site_need(&self, k: usize, reach: &[bool]) -> Option<Need> {
+    pub fn site_need(&self, k: usize, reach: &[bool], crowded: &[usize]) -> Option<Need> {
         let s = &self.services[k];
         if s.private {
             return None;
@@ -813,12 +835,21 @@ impl Game {
         if s.staff_needed() > 0 && s.staffing() < 0.5 {
             return Some(Need::NoWorkers);
         }
-        None
+        let behind = self.behind(k);
+        if crowded.contains(&k) {
+            return Some(if behind > 0 { Need::Behind2 } else { Need::Crowded });
+        }
+        match behind {
+            0 => None,
+            1 => Some(Need::Behind),
+            _ => Some(Need::Behind2),
+        }
     }
 
     /// All buildings currently missing a needed service or suffering a hazard.
     pub fn building_needs(&self) -> Vec<BuildingNeed> {
         let reach = self.reachable();
+        let crowded = self.crowded_stations();
         let mut out = Vec::new();
         for (k, p) in self.plots.iter().enumerate() {
             if let Some(need) = self.plot_need(k)
@@ -834,7 +865,7 @@ impl Game {
             }
         }
         for (k, s) in self.services.iter().enumerate() {
-            if let Some(need) = self.site_need(k, &reach) {
+            if let Some(need) = self.site_need(k, &reach, &crowded) {
                 let height = if s.kind == Service::Power { 1.8 } else { 1.1 };
                 out.push(BuildingNeed { pos: s.centre(), need, plot: None, site: Some(k), height });
             }
@@ -845,11 +876,11 @@ impl Game {
     /// Counts of buildings missing each needed service, in priority order.
     pub fn needs_summary(&self) -> Vec<(Need, usize)> {
         let needs = self.building_needs();
-        let mut counts = [0usize; 7];
+        let mut counts = [0usize; Need::ALL.len()];
         for n in needs {
             counts[n.need as usize] += 1;
         }
-        Need::ALL.into_iter().filter_map(|n| (counts[n as usize] > 0).then_some((n, counts[n as usize]))).collect()
+        Need::ALL.into_iter().filter(|n| !n.upkeep()).filter_map(|n| (counts[n as usize] > 0).then_some((n, counts[n as usize]))).collect()
     }
 }
 

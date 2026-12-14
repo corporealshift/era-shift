@@ -103,13 +103,13 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "Seeing the town",
-        text: "Overlays show how the town is doing. Press O for the next one (Shift+O for the last), or pick one on the side panel: desirability, traffic, crime, water and more. Press O until the plain view comes back to turn it off.",
+        text: "Overlays show how the town is doing. Press O for the next one (Shift+O for the last), or pick one from the buttons over the minimap: desirability, traffic, crime, water and more. Press O until the plain view comes back to turn it off.",
         tool: None,
         done: |c, _| c.free_overlay != Overlay::None,
     },
     Step {
         title: "The books",
-        text: "Money is the town's limit. Streets, rail and services cost upkeep every week; taxes bring it in. Press F1 for the town reports: what's going well, what needs seeing to, the budget, and the town decade by decade. F6 and F7 lower and raise the tax.",
+        text: "Money is the town's limit. Streets, rail and services cost upkeep every week; taxes bring it in. Press F1 for the town reports: what's going well, what needs seeing to, the budget, and the town decade by decade. The Budget button on the top bar has the books, taxes and bonds; F6 and F7 lower and raise the tax.",
         tool: None,
         done: |c, _| c.reports_open(),
     },

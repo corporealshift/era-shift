@@ -819,6 +819,23 @@ pub fn need_rgba(n: era_world::inspect::Need) -> Vec<u8> {
             c.circle(0.50, 0.35, 0.11, fg);
             c.poly(&[(0.30, 0.72), (0.34, 0.54), (0.44, 0.49), (0.56, 0.49), (0.66, 0.54), (0.70, 0.72)], fg);
         }
+        // Behind the times: an arrow up (two, badly behind).
+        Need::Behind => {
+            c.poly(&[(0.50, 0.20), (0.73, 0.48), (0.59, 0.48), (0.59, 0.77), (0.41, 0.77), (0.41, 0.48), (0.27, 0.48)], fg);
+        }
+        Need::Behind2 => {
+            c.poly(&[(0.50, 0.18), (0.72, 0.42), (0.28, 0.42)], fg);
+            c.poly(&[(0.50, 0.42), (0.72, 0.66), (0.28, 0.66)], fg);
+            c.rect(0.42, 0.64, 0.58, 0.79, fg);
+        }
+        // A crowded station: three heads in a row over a platform.
+        Need::Crowded => {
+            for x in [0.33, 0.50, 0.67] {
+                c.circle(x, 0.40, 0.075, fg);
+                c.rect(x - 0.065, 0.48, x + 0.065, 0.64, fg);
+            }
+            c.rect(0.24, 0.68, 0.76, 0.74, fg);
+        }
     }
     c.finish()
 }

@@ -3870,9 +3870,10 @@ impl EraCity {
         self.update_need_icons();
         let gk = self.free_ground.unwrap_or(0);
         let sync_bake = self.shot.is_some() || self.free_selftest.is_some();
+        let cam_target = [self.target.x, self.target.z];
         let mut town = if let (Some(game), Some(mat)) = (self.free.as_ref(), self.material.as_mut()) {
             self.building_chunks
-                .update(game, self.clock, self.free_overlay, &mut self.free_rise, gk, mat, sync_bake)
+                .update(game, self.clock, self.free_overlay, &mut self.free_rise, gk, cam_target, self.dist, mat, sync_bake)
                 .instances
         } else {
             return;

@@ -1,8 +1,13 @@
-//! Worker-thread static building chunk renderer for Godot.
+//! Worker-thread static building chunk renderer for Godot with distance LOD.
 //!
 //! Settled buildings are baked into one `ArrayMesh` per `CHUNK_SIZE` square on
-//! a background thread (`era_art::chunks::bake_chunk`) and uploaded as a single
-//! `MeshInstance3D` sharing the main `surface.gdshader` material.
+//! a background thread (`era_art::chunks::bake_chunk_at`) and uploaded as a
+//! single `MeshInstance3D` sharing the main `surface.gdshader` material.
+//!
+//! Chunks near the camera bake at `ChunkLod::Full` (full architectural detail
+//! and shadows); distant chunks and zoomed-out views bake at `ChunkLod::Far`
+//! (colour- and roof-matched 20-30 vertex silhouettes without shadow casting),
+//! keeping vertex memory bounded even on 512x512 cities.
 //!
 //! Actively changing buildings (rising or burning) stay out of the bake and
 //! draw via the dynamic `MultiMesh` pass. When one settles, it stays in
@@ -10,38 +15,45 @@
 //! thread, then swaps atomically in the same frame (zero pop, zero double-draw).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
-use era_art::chunks::{BakedMesh, ChunkId, OverlayGrid, bake_chunk, chunk_hashes, chunk_of, overlay_grid};
+use era_art::chunks::{
+    BakedMesh, ChunkId, ChunkLod, OverlayGrid, bake_chunk_at, chunk_hashes, chunk_lod_for, chunk_of, overlay_grid,
+};
 use era_art::freetown::{DynamicSplit, Rise, dynamic_buildings};
 use era_art::overlay::Overlay;
 use era_world::game::Game;
 use godot::builtin::{Color, PackedByteArray, PackedColorArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, VarArray, Vector2, Vector3};
+use godot::classes::geometry_instance_3d::ShadowCastingSetting;
 use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node3D, ShaderMaterial};
 use godot::prelude::*;
 
+type ChunkWant = (u64, ChunkLod);
+
 struct BakeReq {
     gen_id: u64,
     chunk: ChunkId,
-    key: u64,
-    game: Game,
-    changing: HashSet<(u32, u32)>,
+    want: ChunkWant,
+    game: Arc<Game>,
+    changing: Arc<HashSet<(u32, u32)>>,
 }
 
 struct BakeDone {
     gen_id: u64,
     chunk: ChunkId,
-    key: u64,
+    want: ChunkWant,
     mesh: BakedMesh,
 }
 
 struct ChunkEntry {
     node: Gd<MeshInstance3D>,
-    /// Hash currently displayed on `node`.
-    shown_key: Option<u64>,
-    /// Hash currently queued/baking on the worker thread (if any).
-    in_flight_key: Option<u64>,
+    /// Content hash + LOD currently displayed on `node`.
+    shown: Option<ChunkWant>,
+    /// Content hash + LOD currently queued/baking on the worker thread (if any).
+    in_flight: Option<ChunkWant>,
+    /// Vertex count of the currently uploaded mesh (for diagnostics).
+    verts: usize,
 }
 
 pub struct ChunkRenderer {
@@ -75,12 +87,12 @@ impl ChunkRenderer {
                     }
                 }
                 for job in pending {
-                    let mesh = bake_chunk(&job.game, job.chunk, &job.changing);
+                    let mesh = bake_chunk_at(&job.game, job.chunk, job.want.1, &job.changing);
                     if done_tx
                         .send(BakeDone {
                             gen_id: job.gen_id,
                             chunk: job.chunk,
-                            key: job.key,
+                            want: job.want,
                             mesh,
                         })
                         .is_err()
@@ -125,11 +137,40 @@ impl ChunkRenderer {
         self.overlay_key = None;
     }
 
-    /// Update dynamic buildings, poll finished worker bakes, queue dirty chunks,
-    /// and sync the world-space overlay texture.
+    /// Return `(full_chunks, far_chunks, total_vertices)` currently uploaded.
+    #[allow(dead_code)]
+    pub fn stats(&self) -> (usize, usize, usize) {
+        let mut full = 0;
+        let mut far = 0;
+        let mut verts = 0;
+        for entry in self.chunks.values() {
+            match entry.shown.map(|(_, lod)| lod) {
+                Some(ChunkLod::Full) => full += 1,
+                Some(ChunkLod::Far) => far += 1,
+                None => {}
+            }
+            verts += entry.verts;
+        }
+        (full, far, verts)
+    }
+
+    fn apply_mesh(entry: &mut ChunkEntry, want: ChunkWant, mesh: &BakedMesh) {
+        entry.node.set_mesh(&baked_to_array_mesh(mesh));
+        entry.node.set_cast_shadows_setting(match want.1 {
+            ChunkLod::Full => ShadowCastingSetting::ON,
+            ChunkLod::Far => ShadowCastingSetting::OFF,
+        });
+        entry.shown = Some(want);
+        entry.verts = mesh.positions.len();
+    }
+
+    /// Update dynamic buildings, poll finished worker bakes, queue dirty or
+    /// LOD-changed chunks, and sync the world-space overlay texture.
     ///
-    /// When `sync_bake` is true (e.g. scripted `--shot` or initial empty town
-    /// load), dirty chunks bake immediately so frame 1 is never missing buildings.
+    /// When `sync_bake` is true (e.g. scripted `--shot` or initial town load),
+    /// dirty chunks bake immediately across worker threads so frame 1 is never
+    /// missing buildings.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         game: &Game,
@@ -137,6 +178,8 @@ impl ChunkRenderer {
         overlay: Overlay,
         rise: &mut Rise,
         ground_key: u64,
+        cam_target: [f32; 2],
+        cam_dist: f32,
         mat: &mut Gd<ShaderMaterial>,
         sync_bake: bool,
     ) -> DynamicSplit {
@@ -146,12 +189,16 @@ impl ChunkRenderer {
                 continue;
             }
             if let Some(entry) = self.chunks.get_mut(&done.chunk) {
-                entry.node.set_mesh(&baked_to_array_mesh(&done.mesh));
-                entry.shown_key = Some(done.key);
-                if entry.in_flight_key == Some(done.key) {
-                    entry.in_flight_key = None;
+                let is_latest_content = entry.in_flight.is_none_or(|w| w.0 == done.want.0);
+                if is_latest_content || entry.shown.is_none() {
+                    Self::apply_mesh(entry, done.want, &done.mesh);
                 }
-                if let Some(keys) = self.handoff_by_chunk.remove(&done.chunk) {
+                if entry.in_flight == Some(done.want) {
+                    entry.in_flight = None;
+                }
+                if is_latest_content
+                    && let Some(keys) = self.handoff_by_chunk.remove(&done.chunk)
+                {
                     for k in keys {
                         self.handoff.remove(&k);
                     }
@@ -188,9 +235,12 @@ impl ChunkRenderer {
             }
         }
 
-        // Queue or synchronously bake any dirty chunks.
+        // Queue or synchronously bake any dirty / LOD-changed chunks.
         let first_load = self.chunks.is_empty() && !wanted.is_empty();
         let immediate = sync_bake || first_load;
+        let mut sync_jobs: Vec<(ChunkId, ChunkWant)> = Vec::new();
+        let mut shared_snap: Option<(Arc<Game>, Arc<HashSet<(u32, u32)>>)> = None;
+
         for (cid, key) in wanted {
             let entry = self.chunks.entry(cid).or_insert_with(|| {
                 let mut node = MeshInstance3D::new_alloc();
@@ -201,32 +251,66 @@ impl ChunkRenderer {
                 }
                 ChunkEntry {
                     node,
-                    shown_key: None,
-                    in_flight_key: None,
+                    shown: None,
+                    in_flight: None,
+                    verts: 0,
                 }
             });
-            if entry.shown_key == Some(key) || entry.in_flight_key == Some(key) {
+            let lod = chunk_lod_for(cid, cam_target, cam_dist, entry.shown.map(|(_, l)| l));
+            let want = (key, lod);
+            if entry.shown == Some(want) || entry.in_flight == Some(want) {
                 continue;
             }
             if immediate {
-                let mesh = bake_chunk(game, cid, &split.changing);
-                entry.node.set_mesh(&baked_to_array_mesh(&mesh));
-                entry.shown_key = Some(key);
-                entry.in_flight_key = None;
+                sync_jobs.push((cid, want));
+            } else {
+                let (game_arc, changing_arc) = shared_snap
+                    .get_or_insert_with(|| (Arc::new(game.clone()), Arc::new(split.changing.clone())));
+                entry.in_flight = Some(want);
+                let _ = self.tx.send(BakeReq {
+                    gen_id: self.gen_id,
+                    chunk: cid,
+                    want,
+                    game: Arc::clone(game_arc),
+                    changing: Arc::clone(changing_arc),
+                });
+            }
+        }
+
+        if !sync_jobs.is_empty() {
+            let changing = &split.changing;
+            let baked: Vec<(ChunkId, ChunkWant, BakedMesh)> = if sync_jobs.len() <= 2 {
+                sync_jobs
+                    .into_iter()
+                    .map(|(cid, want)| (cid, want, bake_chunk_at(game, cid, want.1, changing)))
+                    .collect()
+            } else {
+                std::thread::scope(|sc| {
+                    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+                    let per = sync_jobs.len().div_ceil(threads).max(1);
+                    let handles: Vec<_> = sync_jobs
+                        .chunks(per)
+                        .map(|part| {
+                            sc.spawn(move || {
+                                part.iter()
+                                    .map(|&(cid, want)| (cid, want, bake_chunk_at(game, cid, want.1, changing)))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+                })
+            };
+            for (cid, want, mesh) in baked {
+                if let Some(entry) = self.chunks.get_mut(&cid) {
+                    Self::apply_mesh(entry, want, &mesh);
+                    entry.in_flight = None;
+                }
                 if let Some(keys) = self.handoff_by_chunk.remove(&cid) {
                     for k in keys {
                         self.handoff.remove(&k);
                     }
                 }
-            } else {
-                entry.in_flight_key = Some(key);
-                let _ = self.tx.send(BakeReq {
-                    gen_id: self.gen_id,
-                    chunk: cid,
-                    key,
-                    game: game.clone(),
-                    changing: split.changing.clone(),
-                });
             }
         }
 

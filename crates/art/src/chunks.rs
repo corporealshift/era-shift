@@ -15,21 +15,62 @@
 //!   baked-chunk mode via `UV2.y >= 1.5`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use era_world::game::Game;
-use era_world::geom::P;
+use era_world::geom::{P, add, dot, lerp, mul};
 use era_world::plots::Plot;
 
 use crate::freetown::{self, WEAR_STEP};
 use crate::freeworld::ground_y;
-use crate::mesh::{Mesh, Rgba, code_of, mat, normalize};
+use crate::mesh::{Mesh, Rgba, code_of, cross, mat, normalize, sub};
 use crate::models::Model;
 use crate::overlay::{Overlay, heat};
 use crate::scene::Instance;
 
 /// World-space width and depth of one static building chunk (units).
-/// At 64 units, today's 128-unit map is 2x2 chunks and a 512-unit city is 8x8.
-pub const CHUNK_SIZE: f32 = 64.0;
+/// At 24 units, a 128-unit map is ~6x6 chunks and a 512-unit city is ~22x22,
+/// keeping the near-camera full-detail ring tight, GPU memory bounded at city
+/// scale, and single-chunk rebakes fast.
+pub const CHUNK_SIZE: f32 = 24.0;
+
+/// Detail level for a baked building chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChunkLod {
+    /// Full architectural geometry, add-ons, fences, and shadows near the camera.
+    Full,
+    /// Lightweight colour-matched silhouette blocks + draped park/parking pads
+    /// (~30-90x fewer vertices) for distant neighborhoods and zoomed-out views.
+    Far,
+}
+
+/// Effective distance (`chunk_edge_dist + 0.5 * cam_dist`) within which a
+/// building chunk bakes at `ChunkLod::Full`. Beyond this it switches to
+/// `ChunkLod::Far` (matching `Trees`'s `TREE_DETAIL = 36.0` convention).
+pub const FULL_AT: f32 = 36.0;
+
+/// Hysteresis margin before a `Full` chunk downgrades to `Far`, preventing
+/// boundary thrashing during gentle camera movement.
+pub const LOD_SLACK: f32 = 8.0;
+
+/// Pick `ChunkLod::Full` or `ChunkLod::Far` for `chunk` given the camera's
+/// ground `target` (`[x, z]`), `cam_dist`, and the chunk's currently displayed
+/// LOD (for hysteresis).
+#[inline]
+pub fn chunk_lod_for(chunk: ChunkId, target: [f32; 2], cam_dist: f32, shown: Option<ChunkLod>) -> ChunkLod {
+    let lo_x = chunk.0 as f32 * CHUNK_SIZE;
+    let lo_z = chunk.1 as f32 * CHUNK_SIZE;
+    let dx = (lo_x - target[0]).max(target[0] - lo_x - CHUNK_SIZE).max(0.0);
+    let dz = (lo_z - target[1]).max(target[1] - lo_z - CHUNK_SIZE).max(0.0);
+    let d = dx.hypot(dz) + 0.5 * cam_dist;
+    if d < FULL_AT {
+        ChunkLod::Full
+    } else if shown == Some(ChunkLod::Full) && d < FULL_AT + LOD_SLACK {
+        ChunkLod::Full
+    } else {
+        ChunkLod::Far
+    }
+}
 
 /// Grid coordinate `(cx, cz)` of a chunk.
 pub type ChunkId = (i32, i32);
@@ -291,19 +332,303 @@ pub fn bake_chunk(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> B
     baked
 }
 
-/// Lightweight far-distance silhouette LOD baker for a chunk: emits one plain
-/// extruded block per settled building (~12 triangles each) for distant city
-/// skylines on 512x512 maps.
+/// Bake a chunk at the requested `ChunkLod` detail level.
+pub fn bake_chunk_at(g: &Game, chunk: ChunkId, lod: ChunkLod, changing: &HashSet<(u32, u32)>) -> BakedMesh {
+    match lod {
+        ChunkLod::Full => bake_chunk(g, chunk, changing),
+        ChunkLod::Far => bake_chunk_lod(g, chunk, changing),
+    }
+}
+
+/// Cached per-model far-LOD geometry & appearance derived once from `Model::build()`.
+#[derive(Clone, Copy, Debug)]
+struct LodStyle {
+    /// Tight structural wall footprint `[x0, x1, z0, z1, roof_h]` excluding yards,
+    /// driveways, sidewalks, and foliage pads.
+    bounds: [f32; 5],
+    wall: Rgba,
+    roof: Rgba,
+    /// Wall eave height as a fraction of `roof_h` (1.0 for flat roofs).
+    eave_frac: f32,
+    pitched: bool,
+    ridge_along_x: bool,
+}
+
+fn lod_mat_safe(code: u8, fallback: u8) -> f32 {
+    // Avoid mapping an entire Far building wall to GLASS/LAMP/NEON (which would
+    // make the whole block glow solid yellow at night).
+    let safe = match code {
+        mat::GLASS | mat::LAMP | mat::NEON | mat::FLOOD => fallback,
+        _ => code,
+    };
+    mat::alpha(safe)
+}
+
+fn compute_lod_style(m: Model) -> LodStyle {
+    let mesh = m.build();
+    let max_h = mesh.positions.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+    let mut wall_box = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+    let mut roof_h = 0.0f32;
+    let mut wall_rgb = [0.0f32; 3];
+    let mut wall_w = 0.0f32;
+    let mut wall_mat_w = [0.0f32; 64];
+
+    let mut roof_rgb = [0.0f32; 3];
+    let mut roof_w = 0.0f32;
+    let mut roof_mat_w = [0.0f32; 64];
+
+    let mut flat_area = 0.0f32;
+    let mut sloped_area = 0.0f32;
+    let mut slope_x_area = 0.0f32;
+    let mut slope_z_area = 0.0f32;
+    let mut sloped_min_y_sum = 0.0f32;
+
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (p0, p1, p2) = (mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]);
+        let cr = cross(sub(p1, p0), sub(p2, p0));
+        let area = 0.5 * (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+        if area < 1e-6 {
+            continue;
+        }
+        let avg_y = (p0[1] + p1[1] + p2[1]) / 3.0;
+        if avg_y <= 0.05 {
+            continue;
+        }
+        let n = normalize([
+            mesh.normals[i0][0] + mesh.normals[i1][0] + mesh.normals[i2][0],
+            mesh.normals[i0][1] + mesh.normals[i1][1] + mesh.normals[i2][1],
+            mesh.normals[i0][2] + mesh.normals[i1][2] + mesh.normals[i2][2],
+        ]);
+        let c = mesh.colors[i0];
+        let code = code_of(c);
+        // Ignore landscape/foliage/ground/fence details baked onto plots.
+        if matches!(code, mat::GRASS | mat::DIRT | mat::ASPHALT | mat::PAVING | mat::FOLIAGE | mat::LEAVES | mat::BARK) {
+            continue;
+        }
+        if n[1].abs() < 0.45 {
+            // Only let substantial wall faces (above fence/porch-rail height) expand
+            // the structural footprint so yards, steps, and low fences stay excluded.
+            let tri_h = p0[1].max(p1[1]).max(p2[1]);
+            if tri_h > (max_h * 0.28).max(0.18) {
+                for p in [p0, p1, p2] {
+                    wall_box[0] = wall_box[0].min(p[0]);
+                    wall_box[1] = wall_box[1].max(p[0]);
+                    wall_box[2] = wall_box[2].min(p[2]);
+                    wall_box[3] = wall_box[3].max(p[2]);
+                }
+            }
+            // Downweight pure glass slightly when picking wall colour unless the facade is mostly glass.
+            let w = if code == mat::GLASS { area * 0.45 } else { area };
+            wall_rgb[0] += c[0] * w;
+            wall_rgb[1] += c[1] * w;
+            wall_rgb[2] += c[2] * w;
+            wall_w += w;
+            if (code as usize) < 64 {
+                wall_mat_w[code as usize] += w;
+            }
+        } else if n[1] > 0.25 && avg_y > max_h * 0.35 {
+            let tri_top = p0[1].max(p1[1]).max(p2[1]);
+            if area > 0.015 {
+                roof_h = roof_h.max(tri_top);
+            }
+            roof_rgb[0] += c[0] * area;
+            roof_rgb[1] += c[1] * area;
+            roof_rgb[2] += c[2] * area;
+            roof_w += area;
+            if (code as usize) < 64 {
+                roof_mat_w[code as usize] += area;
+            }
+            if n[1] >= 0.92 {
+                flat_area += area;
+            } else {
+                sloped_area += area;
+                slope_x_area += area * n[0].abs();
+                slope_z_area += area * n[2].abs();
+                sloped_min_y_sum += area * p0[1].min(p1[1]).min(p2[1]);
+            }
+        }
+    }
+
+    let fb = freetown::model_box(m);
+    let bounds = if wall_box[1] > wall_box[0] + 0.02 && wall_box[3] > wall_box[2] + 0.02 {
+        [wall_box[0], wall_box[1], wall_box[2], wall_box[3], if roof_h > 0.05 { roof_h } else { max_h }]
+    } else {
+        fb
+    };
+    let h_ref = bounds[4].max(1e-4);
+
+    let best_code = |weights: &[f32; 64], fallback: u8| -> u8 {
+        weights
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .filter(|(_, w)| **w > 0.0)
+            .map_or(fallback, |(i, _)| i as u8)
+    };
+
+    let wall = if wall_w > 0.0 {
+        let code = best_code(&wall_mat_w, mat::STUCCO);
+        [
+            (wall_rgb[0] / wall_w).clamp(0.0, 1.0),
+            (wall_rgb[1] / wall_w).clamp(0.0, 1.0),
+            (wall_rgb[2] / wall_w).clamp(0.0, 1.0),
+            lod_mat_safe(code, mat::CONCRETE),
+        ]
+    } else {
+        [0.64, 0.60, 0.54, mat::alpha(mat::STUCCO)]
+    };
+
+    let roof = if roof_w > 0.0 {
+        let code = best_code(&roof_mat_w, mat::SLATE);
+        [
+            (roof_rgb[0] / roof_w).clamp(0.0, 1.0),
+            (roof_rgb[1] / roof_w).clamp(0.0, 1.0),
+            (roof_rgb[2] / roof_w).clamp(0.0, 1.0),
+            lod_mat_safe(code, mat::SLATE),
+        ]
+    } else {
+        [0.32, 0.34, 0.36, mat::alpha(mat::SLATE)]
+    };
+
+    let pitched = sloped_area > flat_area * 0.65 && h_ref > 0.25;
+    let eave_frac = if pitched && sloped_area > 0.0 {
+        ((sloped_min_y_sum / sloped_area) / h_ref).clamp(0.45, 0.82)
+    } else {
+        1.0
+    };
+    LodStyle {
+        bounds,
+        wall,
+        roof,
+        eave_frac,
+        pitched,
+        ridge_along_x: slope_z_area >= slope_x_area,
+    }
+}
+
+fn model_lod_style(m: Model) -> LodStyle {
+    static CACHE: OnceLock<Mutex<HashMap<Model, LodStyle>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&s) = map.lock().unwrap().get(&m) {
+        return s;
+    }
+    let s = compute_lod_style(m);
+    map.lock().unwrap().insert(m, s);
+    s
+}
+
+/// Emit a flat-roofed (20 verts, 10 tris) or pitched-roof (30 verts, 14 tris)
+/// silhouette block into `mesh` without a hidden bottom face.
+fn build_lod_block(mesh: &mut Mesh, x0: f32, x1: f32, z0: f32, z1: f32, h: f32, style: LodStyle) {
+    let eave = if style.pitched { (h * style.eave_frac).max(0.06) } else { h };
+    let cx = 0.5 * (x0 + x1);
+    let cz = 0.5 * (z0 + z1);
+    let inside = [cx, eave * 0.5, cz];
+
+    // 4 exterior walls from y=0.0 (so append_instance drops hillside skirts) to y=eave.
+    let b00 = [x0, 0.0, z0];
+    let b10 = [x1, 0.0, z0];
+    let b11 = [x1, 0.0, z1];
+    let b01 = [x0, 0.0, z1];
+    let t00 = [x0, eave, z0];
+    let t10 = [x1, eave, z0];
+    let t11 = [x1, eave, z1];
+    let t01 = [x0, eave, z1];
+
+    mesh.quad_out(b00, b10, t10, t00, style.wall, inside);
+    mesh.quad_out(b10, b11, t11, t10, style.wall, inside);
+    mesh.quad_out(b11, b01, t01, t11, style.wall, inside);
+    mesh.quad_out(b01, b00, t00, t01, style.wall, inside);
+
+    if style.pitched && h > eave + 0.03 {
+        let roof_in = [cx, eave * 0.5, cz];
+        if style.ridge_along_x {
+            let r0 = [x0, h, cz];
+            let r1 = [x1, h, cz];
+            // Gable wall ends at x0 and x1
+            mesh.tri_out(t01, t00, r0, style.wall, roof_in);
+            mesh.tri_out(t10, t11, r1, style.wall, roof_in);
+            // Two roof slopes
+            mesh.quad_out(t00, t10, r1, r0, style.roof, roof_in);
+            mesh.quad_out(t11, t01, r0, r1, style.roof, roof_in);
+        } else {
+            let r0 = [cx, h, z0];
+            let r1 = [cx, h, z1];
+            // Gable wall ends at z0 and z1
+            mesh.tri_out(t00, t10, r0, style.wall, roof_in);
+            mesh.tri_out(t11, t01, r1, style.wall, roof_in);
+            // Two roof slopes
+            mesh.quad_out(t10, t11, r1, r0, style.roof, roof_in);
+            mesh.quad_out(t01, t00, r0, r1, style.roof, roof_in);
+        }
+    } else {
+        mesh.quad_out(t00, t10, t11, t01, style.roof, inside);
+    }
+}
+
+/// Emit a single 4-vertex / 2-triangle draped pad quad for far parking lots or parks.
+fn build_lod_pad(mesh: &mut Mesh, half: f32, col: Rgba) {
+    let y = 0.015;
+    mesh.quad_out(
+        [-half, y, -half],
+        [half, y, -half],
+        [half, y, half],
+        [-half, y, half],
+        col,
+        [0.0, -1.0, 0.0],
+    );
+}
+
+/// Lightweight far-distance silhouette LOD baker for a chunk: emits one
+/// colour- and roof-matched block per settled building (20-30 verts, 10-14 tris)
+/// plus 2-triangle draped pads for parking lots and plot parks, cutting vertex
+/// memory ~40-80x for distant city skylines on 512x512 maps.
 pub fn bake_chunk_lod(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> BakedMesh {
     let mut baked = BakedMesh::default();
     let year = g.year();
+    let parks = freetown::park_layouts(g);
     let mut scratch = Mesh::new();
 
     for (k, p) in g.plots.iter().enumerate() {
         if chunk_of(p.centre[0], p.centre[1]) != chunk {
             continue;
         }
-        if p.parking || changing.contains(&freetown::plot_key(p)) {
+        if p.parking {
+            scratch.positions.clear();
+            scratch.normals.clear();
+            scratch.colors.clear();
+            scratch.indices.clear();
+            build_lod_pad(&mut scratch, 0.46, [0.27, 0.28, 0.30, mat::alpha(mat::ASPHALT)]);
+            let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+            freetown::drape(&mut lot, g);
+            baked.append_instance(&g.map, &scratch, &lot);
+            continue;
+        }
+        if let Some(&(look, var)) = parks.get(&k) {
+            scratch.positions.clear();
+            scratch.normals.clear();
+            scratch.colors.clear();
+            scratch.indices.clear();
+            build_lod_pad(&mut scratch, 0.48, [0.33, 0.50, 0.25, mat::alpha(mat::GRASS)]);
+            let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+            freetown::drape(&mut park, g);
+            baked.append_instance(&g.map, &scratch, &park);
+            let back = mul(p.face, -1.0);
+            for j in 1..3 {
+                let sh = mul(back, j as f32);
+                let foot = p.foot.map(|q| add(q, sh));
+                let c = add(p.centre, sh);
+                if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
+                    break;
+                }
+                let mut more = Instance::new(Model::Park(look, var), [c[0], 0.0, c[1]], p.yaw());
+                freetown::drape(&mut more, g);
+                baked.append_instance(&g.map, &scratch, &more);
+            }
+            continue;
+        }
+        if changing.contains(&freetown::plot_key(p)) {
             continue;
         }
         let Some(m) = freetown::model(p, year) else { continue };
@@ -311,30 +636,38 @@ pub fn bake_chunk_lod(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) 
         if b.kind == era_world::plots::BKind::Farmstead && !b.ruin && g.crop(k) != era_world::farms::Crop::Farmstead {
             continue;
         }
-        let [x0, x1, z0, z1, h] = freetown::model_box(m);
+        let style = model_lod_style(m);
+        let [x0, x1, z0, z1, h] = style.bounds;
         if h <= 0.02 {
             continue;
         }
-        let wall = match b.zone() {
-            era_world::plots::Zone::Res => [0.68, 0.62, 0.54, mat::alpha(mat::STUCCO)],
-            era_world::plots::Zone::Com => [0.58, 0.60, 0.64, mat::alpha(mat::CONCRETE)],
-            era_world::plots::Zone::Ind => [0.52, 0.36, 0.28, mat::alpha(mat::BRICK)],
-            era_world::plots::Zone::Farm => [0.58, 0.30, 0.22, mat::alpha(mat::SIDING)],
-        };
-        let roof = [0.30, 0.32, 0.34, mat::alpha(mat::SLATE)];
         scratch.positions.clear();
         scratch.normals.clear();
         scratch.colors.clear();
         scratch.indices.clear();
-        scratch.cuboid([x0, 0.0, z0], [x1, h, z1], wall, roof);
+        build_lod_block(&mut scratch, x0, x1, z0, z1, h, style);
 
         let deep = if b.roomy_now() { freetown::ROOMY_DEPTH } else { 1.0 };
-        let c = [p.centre[0] - p.face[0] * 0.5 * (deep - 1.0), p.centre[1] - p.face[1] * 0.5 * (deep - 1.0)];
-        let mut inst = Instance::new(m, [c[0], ground_y(&g.map, c[0], c[1]), c[1]], p.yaw());
+        let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
+        let mut inst = Instance::new(m, [c[0], 0.0, c[1]], p.yaw());
         inst.scale[2] *= deep;
-        inst.ground[3] = 0.05 + WEAR_STEP * freetown::wear_look(p) as f32;
-        if b.abandoned && !b.ruin {
+        if deep > 1.0 {
+            let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
+            let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));
+            freetown::stand(&mut inst, g, &foot);
+        } else {
+            freetown::stand(&mut inst, g, &p.foot);
+        }
+        let look = freetown::wear_look(p);
+        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept(p) { 4 } else { look };
+        inst.ground[3] += WEAR_STEP * look as f32;
+        let burn = p.st.burn;
+        if !b.ruin && burn > 0 {
+            let k_dark = (1.0 - 0.04 * burn as f32).clamp(0.2, 1.0);
+            inst.tint = [inst.tint[0] * k_dark, inst.tint[1] * k_dark, inst.tint[2] * k_dark, inst.tint[3]];
+        } else if b.abandoned && !b.ruin {
             inst.scale[1] *= 0.92;
+            inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
         }
         baked.append_instance(&g.map, &scratch, &inst);
     }
@@ -519,17 +852,166 @@ mod tests {
 
     #[test]
     fn lod_bake_is_much_lighter_than_full_chunk_bake() {
-        let g = test_town();
+        let mut g = test_town();
+        // Also turn one plot into a parking lot to verify far LOD keeps it.
+        if g.plots.len() > 6 {
+            g.plots[6].parking = true;
+        }
         let cid = plot_chunk(&g.plots[1]);
         let full = bake_chunk(&g, cid, &HashSet::new());
         let lod = bake_chunk_lod(&g, cid, &HashSet::new());
         assert!(!lod.is_empty());
         assert!(
-            lod.triangle_count() * 4 < full.triangle_count(),
-            "LOD should be far lighter than full chunk ({} vs {} tris)",
-            lod.triangle_count(),
-            full.triangle_count()
+            lod.positions.len() * 15 < full.positions.len(),
+            "LOD should cut vertices by >15x ({} vs {} verts)",
+            lod.positions.len(),
+            full.positions.len()
         );
+        // Verify pitched roofs are detected for cottages and never emit glowing glass walls.
+        let cottage_style = model_lod_style(Model::Cottage(0, 1));
+        assert!(cottage_style.pitched, "cottage should have a pitched far-LOD roof");
+        assert_ne!(code_of(cottage_style.wall), mat::GLASS);
+        let office_style = model_lod_style(Model::Office(1, 0, 3));
+        assert_ne!(code_of(office_style.wall), mat::GLASS, "far-LOD glass towers must not emit glowing window material");
+    }
+
+    #[test]
+    fn bake_chunk_at_dispatches_full_and_far() {
+        let g = test_town();
+        let cid = plot_chunk(&g.plots[1]);
+        let full = bake_chunk_at(&g, cid, ChunkLod::Full, &HashSet::new());
+        let far = bake_chunk_at(&g, cid, ChunkLod::Far, &HashSet::new());
+        assert!(far.positions.len() < full.positions.len());
+    }
+
+    #[test]
+    fn chunk_lod_for_respects_distance_zoom_and_hysteresis() {
+        let cid = (2, 2); // world [48..72, 48..72]
+        let cx = (cid.0 as f32 + 0.5) * CHUNK_SIZE;
+        let cz = (cid.1 as f32 + 0.5) * CHUNK_SIZE;
+        let hi_x = (cid.0 + 1) as f32 * CHUNK_SIZE;
+        // Close to chunk at normal zoom -> Full.
+        assert_eq!(chunk_lod_for(cid, [cx, cz], 24.0, None), ChunkLod::Full);
+        // Far away from chunk -> Far.
+        assert_eq!(chunk_lod_for(cid, [cx + 120.0, cz + 120.0], 24.0, None), ChunkLod::Far);
+        // Zoomed way out even right over the chunk -> Far.
+        assert_eq!(chunk_lod_for(cid, [cx, cz], FULL_AT * 2.0 + 4.0, None), ChunkLod::Far);
+        // In the hysteresis band [FULL_AT, FULL_AT + LOD_SLACK):
+        // previously Far stays Far, previously Full stays Full.
+        let edge_x = hi_x + FULL_AT - 8.0; // dx = FULL_AT - 8; with cam_dist=24 -> d = FULL_AT + 4
+        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 24.0, Some(ChunkLod::Far)), ChunkLod::Far);
+        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 24.0, Some(ChunkLod::Full)), ChunkLod::Full);
+        // Beyond FULL_AT + LOD_SLACK -> downgrades to Far even if previously Full.
+        let far_x = hi_x + FULL_AT + LOD_SLACK;
+        assert_eq!(chunk_lod_for(cid, [far_x, cz], 24.0, Some(ChunkLod::Full)), ChunkLod::Far);
+    }
+
+    #[test]
+    #[ignore]
+    fn city_scale_lod_memory_report() {
+        let map: f32 = std::env::var("MAP").ok().and_then(|s| s.parse().ok()).unwrap_or(512.0);
+        let side: f32 = std::env::var("SIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(112.0);
+        let mut g = Game::flat(9, [map, map]);
+        g.money = 1e12;
+        g.year_set(1990);
+        let gap = 4.0;
+        let c = [map / 2.0, map / 2.0];
+        let lo = [c[0] - side / 2.0, c[1] - side / 2.0];
+        let n = (side / gap).round() as i32;
+        let hi = [lo[0] + n as f32 * gap, lo[1] + n as f32 * gap];
+        for i in 0..=n {
+            let x = lo[0] + i as f32 * gap;
+            let _ = g.build_way(&straight([x, lo[1]], [x, hi[1]]), Way::Street, false);
+        }
+        for j in 0..=n {
+            let y = lo[1] + j as f32 * gap;
+            let _ = g.build_way(&straight([lo[0], y], [hi[0], y]), Way::Street, false);
+        }
+        let mut h = 0u64;
+        for p in g.plots.iter_mut() {
+            h = h.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let r = (h >> 33) % 100;
+            let kind = if r < 65 { BKind::Apartment } else if r < 85 { BKind::Store } else { BKind::Factory };
+            let mut b = Building::new(kind, ((h >> 17) % 8) as u8);
+            b.age_weeks = 20;
+            b.occ = b.cap;
+            p.building = Some(b);
+        }
+        let empty = HashSet::new();
+        let hashes = chunk_hashes(&g, &empty, 0);
+        let cids: Vec<ChunkId> = hashes.keys().copied().collect();
+
+        // Approximate Godot ArrayMesh buffer bytes per vertex:
+        // pos(12) + norm(12) + color(16) + uv(8) + uv2(8) = 56 bytes/vert + indices(4 bytes/idx).
+        let bytes_of = |m: &BakedMesh| m.positions.len() * 56 + m.indices.len() * 4;
+
+        let t_all = std::time::Instant::now();
+        let mut full_verts = 0usize;
+        let mut full_bytes = 0usize;
+        let mut per_chunk_full: HashMap<ChunkId, (usize, usize)> = HashMap::new();
+        for &cid in &cids {
+            let m = bake_chunk(&g, cid, &empty);
+            let v = m.positions.len();
+            let b = bytes_of(&m);
+            full_verts += v;
+            full_bytes += b;
+            per_chunk_full.insert(cid, (v, b));
+        }
+        let full_ms = t_all.elapsed().as_secs_f64() * 1e3;
+
+        let t_far = std::time::Instant::now();
+        let mut far_verts = 0usize;
+        let mut far_bytes = 0usize;
+        let mut per_chunk_far: HashMap<ChunkId, (usize, usize)> = HashMap::new();
+        for &cid in &cids {
+            let m = bake_chunk_lod(&g, cid, &empty);
+            let v = m.positions.len();
+            let b = bytes_of(&m);
+            far_verts += v;
+            far_bytes += b;
+            per_chunk_far.insert(cid, (v, b));
+        }
+        let far_ms = t_far.elapsed().as_secs_f64() * 1e3;
+
+        println!(
+            "CITY map={map} side={side} plots={} chunks={} | ALL-FULL: {:.2}M verts ({:.1} MB) in {full_ms:.0} ms | ALL-FAR: {:.2}M verts ({:.1} MB) in {far_ms:.0} ms ({:.1}x smaller)",
+            g.plots.len(),
+            cids.len(),
+            full_verts as f64 / 1e6,
+            full_bytes as f64 / (1024.0 * 1024.0),
+            far_verts as f64 / 1e6,
+            far_bytes as f64 / (1024.0 * 1024.0),
+            full_verts as f64 / far_verts.max(1) as f64,
+        );
+
+        for cam_dist in [25.0f32, 45.0, 75.0, 140.0] {
+            let mut n_full = 0usize;
+            let mut n_far = 0usize;
+            let mut verts = 0usize;
+            let mut bytes = 0usize;
+            for &cid in &cids {
+                match chunk_lod_for(cid, c, cam_dist, None) {
+                    ChunkLod::Full => {
+                        n_full += 1;
+                        let (v, b) = per_chunk_full[&cid];
+                        verts += v;
+                        bytes += b;
+                    }
+                    ChunkLod::Far => {
+                        n_far += 1;
+                        let (v, b) = per_chunk_far[&cid];
+                        verts += v;
+                        bytes += b;
+                    }
+                }
+            }
+            println!(
+                "  cam_dist={cam_dist:5.1}: {n_full:3} Full + {n_far:3} Far chunks -> {:.2}M verts ({:.1} MB, {:.1}x smaller than all-Full)",
+                verts as f64 / 1e6,
+                bytes as f64 / (1024.0 * 1024.0),
+                full_verts as f64 / verts.max(1) as f64,
+            );
+        }
     }
 
     #[test]

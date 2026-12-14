@@ -361,7 +361,7 @@ impl EraCity {
         col.add_child(&cap);
         let mut r = HBoxContainer::new_alloc();
         let sg = ButtonGroup::new_gd();
-        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "A week in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
+        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "Half a month in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
             let mut b = toggle(t, Some(&sg));
             b.set_tooltip_text(tip);
             r.add_child(&b);
@@ -561,7 +561,7 @@ impl EraCity {
             b.set_disabled(ready.is_none());
             b.set_tooltip_text(&match ready {
                 Some(w) => format!("Undo {w}"),
-                None => format!("Nothing to undo (builds can be undone for {} weeks)", era_world::undo::UNDO_WEEKS),
+                None => format!("Nothing to undo (builds can be undone for {})", era_world::calendar::months_text(era_world::undo::UNDO_WEEKS)),
             });
         }
     }
@@ -682,7 +682,7 @@ impl EraCity {
         let g = self.free.as_ref()?;
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let st = &g.town.stats;
-        let net = st.income - st.expenses;
+        let net = era_world::calendar::a_month(st.income - st.expenses);
         let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
         let vacant = 100.0 * g.vacancy();
         if let Some(why) = &g.credit.collapsed {
@@ -696,7 +696,7 @@ impl EraCity {
             format!("Tax {:.0}/{:.0}%", g.res_tax(), g.biz_tax())
         };
         let mut top = format!(
-            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/wk{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
+            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
             era_world::calendar::day_of(g.week),
             MONTHS[g.month_of_year() as usize],
             g.year(),
@@ -896,7 +896,7 @@ impl EraCity {
     pub fn undo_last(&mut self) {
         let Some(step) = self.undo.pop() else {
             self.synth.play(sound::Sfx::Denied);
-            self.show_toast(&format!("Nothing to undo (builds can be undone for {} weeks)", era_world::undo::UNDO_WEEKS));
+            self.show_toast(&format!("Nothing to undo (builds can be undone for {})", era_world::calendar::months_text(era_world::undo::UNDO_WEEKS)));
             return;
         };
         let Some(g) = self.free.as_mut() else { return };

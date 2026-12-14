@@ -163,7 +163,7 @@ impl Game {
     /// Take back a build: what it changed as it was, its cost refunded.
     pub fn undo(&mut self, step: UndoStep) -> Result<String, String> {
         if !self.undo_ready(&step) {
-            return Err(format!("Too long ago to undo (builds can be undone for {UNDO_WEEKS} weeks)"));
+            return Err(format!("Too long ago to undo (builds can be undone for {})", crate::calendar::months_text(UNDO_WEEKS)));
         }
         if let Some(mut net) = step.net {
             // Ways the build didn't change keep their wear and traffic since.

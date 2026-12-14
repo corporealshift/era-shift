@@ -186,10 +186,10 @@ fn alerts_of(g: &Game, abandoned: usize) -> Vec<Alert> {
     if g.credit.receivership || g.credit.notice_until.is_some() {
         out.push(a("The creditors are at the door: see the budget".into(), "The books, taxes, bonds and departments' budgets", 2, "toggle_budget", None));
     } else if g.money < 0.0 {
-        out.push(a(format!("Overdrawn: ${:.0}, {:+.0} a week", g.money, net), "The books, taxes, bonds and departments' budgets", 2, "toggle_budget", None));
+        out.push(a(format!("Overdrawn: ${:.0}, {:+.0} a month", g.money, era_world::calendar::a_month(net)), "The books, taxes, bonds and departments' budgets", 2, "toggle_budget", None));
     } else if let Some(w) = g.months_to_broke().filter(|&w| w < 24.0) {
-        // (It counts weeks, whatever its name.)
-        out.push(a(format!("Losing ${:.0} a week: broke in about {:.0} weeks", -net, w.ceil()), "The books, taxes, bonds and departments' budgets", 1, "toggle_budget", None));
+        // (It counts ticks, whatever its name.)
+        out.push(a(format!("Losing ${:.0} a month: broke in about {}", era_world::calendar::a_month(-net), era_world::calendar::months_text(w.ceil() as u32)), "The books, taxes, bonds and departments' budgets", 1, "toggle_budget", None));
     }
     // Crowded stations.
     let crowded = g.crowded_stations();

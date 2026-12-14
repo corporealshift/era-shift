@@ -576,12 +576,12 @@ impl Game {
         let trend = self.trend();
         out.push(if self.money < 0.0 {
             (2, format!("Overdrawn by ${:.0}, and the bank charges interest on it.", -self.money))
-        } else if trend < 0.0 && self.money + trend * 26.0 < 0.0 {
-            (2, format!("Losing ${:.0} a week: the money runs out within six months.", -trend))
+        } else if trend < 0.0 && self.money + trend * (crate::calendar::weeks_in(6) as f64) < 0.0 {
+            (2, format!("Losing ${:.0} a month: the money runs out within six months.", crate::calendar::a_month(-trend)))
         } else if trend < 0.0 {
-            (1, format!("Losing ${:.0} a week (${:.0} in hand).", -trend, self.money))
+            (1, format!("Losing ${:.0} a month (${:.0} in hand).", crate::calendar::a_month(-trend), self.money))
         } else {
-            (0, format!("The books balance: ${:+.0} a week.", trend))
+            (0, format!("The books balance: ${:+.0} a month.", crate::calendar::a_month(trend)))
         });
         if let Some(y) = self.history.records.iter().rev().nth(12) {
             let d = st.pop as i64 - y.pop as i64;

@@ -322,12 +322,12 @@ impl KerbPlan {
     /// The preview, in words.
     pub fn text(&self) -> String {
         let way = self.way.name().to_lowercase();
-        let (now, then) = self.carries;
+        let (now, then) = (crate::calendar::a_month(self.carries.0 as f64), crate::calendar::a_month(self.carries.1 as f64));
         if self.take_up {
             if self.kerb.on() {
-                return format!("take up the parking on this side ({} spaces left)\nThe {way} then carries {then:.0} car trips a week before it slows ({now:.0} now)", self.kerb.spaces);
+                return format!("take up the parking on this side ({} spaces left)\nThe {way} then carries {then:.0} car trips a month before it slows ({now:.0} now)", self.kerb.spaces);
             }
-            return format!("take up its parking ({} spaces)\nThe {way} then carries {then:.0} car trips a week before it slows ({now:.0} now)", self.was.spaces);
+            return format!("take up its parking ({} spaces)\nThe {way} then carries {then:.0} car trips a month before it slows ({now:.0} now)", self.was.spaces);
         }
         let mut t = format!("{}: {} spaces, ${:.0}", self.kerb.describe(), self.kerb.spaces, self.cost);
         if self.was.want >= 0.5 {
@@ -335,7 +335,7 @@ impl KerbPlan {
         } else {
             t += ", though hardly a car wants to park along it yet";
         }
-        t += &format!("\nThe {way} then carries {then:.0} car trips a week before it slows ({now:.0} now)");
+        t += &format!("\nThe {way} then carries {then:.0} car trips a month before it slows ({now:.0} now)");
         t
     }
 }

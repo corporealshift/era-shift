@@ -111,11 +111,12 @@ impl Game {
                 use crate::services::{COLLEGE_MAX_CRIME, COLLEGE_WEEKS, COLLEGE_POP};
                 let st = &self.town.stats;
                 Some(format!(
-                    "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {COLLEGE_WEEKS} weeks (now {} residents, {:.0}% crime, {}/{COLLEGE_WEEKS} weeks)",
+                    "A benefactor endows a college once the town keeps {COLLEGE_POP}+ residents with crime under {:.0}% for {} (now {} residents, {:.0}% crime, {} of it so far)",
+                    crate::calendar::months_text(COLLEGE_WEEKS),
                     COLLEGE_MAX_CRIME * 100.0,
                     st.pop,
                     st.crime * 100.0,
-                    self.town.college_streak
+                    crate::calendar::months_text(self.town.college_streak)
                 ))
             }
             _ => None,

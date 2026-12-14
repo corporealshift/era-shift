@@ -35,7 +35,7 @@ pub const WATER_UPKEEP_EXTRA: [f64; 3] = [0.0, 8.0, 16.0];
 /// Months wells (and an open reservoir) stay foul after a flood.
 pub const FOUL_WEEKS: u8 = crate::calendar::weeks_in(6) as u8;
 /// Floodwater lies through April and May, gone when June comes.
-pub const FLOOD_WEEKS: u8 = 9;
+pub const FLOOD_WEEKS: u8 = (crate::calendar::week_of_month(5) - crate::calendar::week_of_month(3)) as u8;
 /// The part of the epidemic risk clean water can't remove.
 pub const NOT_WATERBORNE: f32 = 0.35;
 

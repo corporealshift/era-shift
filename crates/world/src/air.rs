@@ -198,7 +198,8 @@ impl Game {
         let pax = self.airport_passengers(k);
         let fees = crate::calendar::weekly(FEE * pax as f64 * crate::era::prosperity(self.year_f()) as f64);
         let upkeep = crate::calendar::weekly(s.kind.upkeep() * crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64);
-        t += &format!("; {:.0} passengers a week, ${fees:.0} in landing fees against ${upkeep:.0} upkeep", pax);
+        let m = crate::calendar::a_month;
+        t += &format!("; {:.0} passengers a month, ${:.0} in landing fees against ${:.0} upkeep", m(pax as f64), m(fees), m(upkeep));
         if !self.air.carriers.is_empty() {
             let names: Vec<String> = self.air.carriers.iter().map(|&id| airline_name(id, self.year())).collect();
             t += &format!("; flights by {}", names.join(", "));

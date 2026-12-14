@@ -2257,7 +2257,7 @@ impl Game {
         let room = self.home_room().0;
         let mut homes = format!("Homes: room for about {} newcomers ({} in empty homes, {} on zoned plots)", room[0] + room[2], room[0], room[2]);
         let g = self.town.growth_avg;
-        homes += &if g >= 0.5 { format!("; about {g:.0} more a week are coming than leaving") } else { "; the town isn't growing just now".into() };
+        homes += &if g >= 0.25 { format!("; about {:.0} more a month are coming than leaving", crate::calendar::a_month(g as f64)) } else { "; the town isn't growing just now".into() };
         if self.town.housing_demand >= 1.0 {
             homes += &format!("; {:.0} waiting for a home", self.town.housing_demand);
         }
@@ -2343,7 +2343,7 @@ impl Game {
                     l += ", abandoned";
                 }
                 match self.level_blocker(k) {
-                    None if b.level < 3 => l += &format!("\nImproving: {}/{} weeks", b.streak, LEVEL_WEEKS[(b.level - 1) as usize]),
+                    None if b.level < 3 => l += &format!("\nImproving: {} of {}", crate::calendar::months_text(b.streak), crate::calendar::months_text(LEVEL_WEEKS[(b.level - 1) as usize])),
                     Some(why) if why != "top level" => l += &format!("\nNext level: {why}"),
                     _ => {}
                 }
@@ -2363,7 +2363,7 @@ impl Game {
         };
         if p.building.is_some_and(|b| b.kind == BKind::Farmstead) {
             let crop = format!("{:?}", self.crop(k)).to_lowercase();
-            out += &format!("\nA {crop} plot: feeds {:.0} people a week (soil {:.2}){}", self.farm_output(k), self.soil(p.centre), if s.crop_lost { "; the flood ruined this year's crop" } else { "" });
+            out += &format!("\nA {crop} plot: feeds {:.0} people (soil {:.2}){}", self.farm_output(k), self.soil(p.centre), if s.crop_lost { "; the flood ruined this year's crop" } else { "" });
         }
         if p.zone.is_some() || p.building.is_some() {
             out += &format!(

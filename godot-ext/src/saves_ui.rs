@@ -131,8 +131,7 @@ impl EraCity {
             Some(m) if m == g.week => "Your town is saved as it stands.".into(),
             Some(m) => {
                 let n = g.week.saturating_sub(m);
-                let weeks = if n == 1 { "a week ago; that week".to_string() } else { format!("{n} weeks ago; those weeks") };
-                format!("Your town ({date}) was last saved {weeks} will be lost.")
+                format!("Your town ({date}) was last saved {} ago; what has happened since will be lost.", era_world::calendar::months_text(n))
             }
             None => format!("Your town ({date}) has never been saved and will be lost."),
         }

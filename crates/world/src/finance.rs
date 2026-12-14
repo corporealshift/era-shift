@@ -202,7 +202,7 @@ impl Game {
         }
         let amt = self.bond_size();
         if self.debt() + amt > self.credit_limit() + 1.0 {
-            return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a week of income", self.debt(), self.town.stats.income));
+            return Some(format!("No buyers: the town already owes ${:.0} on bonds against ${:.0} a month of income", self.debt(), crate::calendar::a_month(self.town.stats.income)));
         }
         None
     }
@@ -228,7 +228,13 @@ impl Game {
         if let Some(m) = self.history.last_money.as_mut() {
             *m += amt;
         }
-        let msg = format!("The town sells ${amt:.0} of bonds ({grade}) at {:.1}% APR: ${payment:.0} a week for {BOND_WEEKS} weeks. Owed on bonds: ${:.0}.", annual * 100.0, self.debt());
+        let msg = format!(
+            "The town sells ${amt:.0} of bonds ({grade}) at {:.1}% APR: ${:.0} a month for {} years. Owed on bonds: ${:.0}.",
+            annual * 100.0,
+            crate::calendar::a_month(payment),
+            BOND_WEEKS / crate::calendar::WEEKS,
+            self.debt()
+        );
         self.say(&msg);
         msg
     }
@@ -375,11 +381,11 @@ impl Game {
         if self.credit.receivership {
             format!(", IN RECEIVERSHIP (ceiling -${:.0})", -self.ruin_at())
         } else if let Some(m) = self.notice_left() {
-            format!(", CREDITORS in {m} wk")
+            format!(", CREDITORS in {}", crate::calendar::months_text(m))
         } else if self.money < 0.0 {
             ", overdrawn".into()
         } else if let Some(m) = self.months_to_broke().filter(|&m| m < 36.0) {
-            format!(", broke in {:.0} wk", m.ceil())
+            format!(", broke in {}", crate::calendar::months_text(m.ceil() as u32))
         } else {
             String::new()
         }
@@ -439,16 +445,20 @@ impl Game {
                 -insolvent, -ruin
             ));
         } else if self.notice_left() == Some(3) {
-            self.say("Three weeks left on the creditors' notice.");
+            self.say(&format!("{} left on the creditors' notice.", crate::calendar::months_text(3).replacen('a', "A", 1)));
         }
         let alarm = self.alarm();
         if alarm > self.credit.alarm_said {
             match alarm {
                 1 => {
                     let m = self.months_to_broke().unwrap_or(0.0);
-                    self.say(&format!("The treasurer warns: the town is losing ${:.0} a week. At this rate the money runs out in about {:.0} weeks.", -self.trend(), m.ceil()));
+                    self.say(&format!(
+                        "The treasurer warns: the town is losing ${:.0} a month. At this rate the money runs out in about {}.",
+                        crate::calendar::a_month(-self.trend()),
+                        crate::calendar::months_text(m.ceil() as u32)
+                    ));
                 }
-                2 => self.say(&format!("The town is overdrawn. The bank charges {:.2}% a week ({:.0}% APR) on what's owed; at -${:.0} the creditors step in.", OVERDRAFT_RATE * 100.0, OVERDRAFT_ANNUAL_RATE * 100.0, -self.insolvent_at())),
+                2 => self.say(&format!("The town is overdrawn. The bank charges {:.2}% a month ({:.0}% APR) on what's owed; at -${:.0} the creditors step in.", crate::calendar::a_month(OVERDRAFT_RATE * 100.0), OVERDRAFT_ANNUAL_RATE * 100.0, -self.insolvent_at())),
                 _ => {}
             }
         }
@@ -530,7 +540,7 @@ mod tests {
 
     #[test]
     fn bonds_apr_dynamic_size_credit_rating_prepay_and_overdraft() {
-        assert_eq!(BOND_WEEKS, 520);
+        assert_eq!(BOND_WEEKS, 10 * crate::calendar::WEEKS, "ten years");
         let mut g = Game::open(9);
         assert_eq!(g.bond_size(), 5_000.0);
         g.year_set(2020);
@@ -545,7 +555,7 @@ mod tests {
         g.issue_bond();
         let b = &g.credit.bonds[0];
         let owed_before = b.owed;
-        assert!((b.rate * 52.0 - apr).abs() < 1e-6, "bond weekly rate matches annual APR / 52");
+        assert!((b.rate * crate::calendar::WEEKS as f64 - apr).abs() < 1e-6, "a tick's rate is the yearly APR over the ticks in a year");
         let pmt_before = b.payment;
 
         // Partial prepayment of $2,000 reduces owed and scheduled weekly payment proportionally.

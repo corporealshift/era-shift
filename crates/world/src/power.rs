@@ -452,7 +452,7 @@ impl Game {
         } else {
             let idx = crate::era::prosperity(self.year_f()) as f64;
             let net = crate::calendar::weekly(POWER_RATE * idx * out as f64 - kind.fixed * (0.65 + 0.35 * idx) - kind.fuel * out as f64);
-            t += &format!("; ${net:+.0} a week");
+            t += &format!("; ${:+.0} a month", crate::calendar::a_month(net));
         }
         if !s.private && s.staffing() < SHORT_STAFFED {
             t += &format!("\n{}", short_of_staff(s));

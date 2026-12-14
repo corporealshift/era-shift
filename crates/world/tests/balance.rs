@@ -927,7 +927,7 @@ fn balance_1885_to_2020() {
             println!("  {} w{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.week % WEEKS, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}  steps:built/short/capped/ahead capex:spent bank:weeks", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/wk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}  steps:built/short/capped/ahead capex:spent bank:weeks", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/tk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
     for y in &years {
         println!(
             "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1} steps:{}/{}/{}/{} capex:{:.0} bank:{:.0}  {}",
@@ -937,11 +937,11 @@ fn balance_1885_to_2020() {
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.week, t0.elapsed().as_secs_f32(), g.credit.collapsed);
     let parked: Vec<_> = g.net.segs.iter().filter(|s| s.kerb.on()).map(|s| s.kerb).collect();
     println!(
-        "street parking: {} roads, {} spaces, {:.0} taken; meters ${:.1} a week",
+        "street parking: {} roads, {} spaces, {:.0} taken; meters ${:.1} a month",
         parked.len(),
         parked.iter().map(|k| k.spaces as u32).sum::<u32>(),
         parked.iter().map(|k| k.taken()).sum::<f32>(),
-        era_world::calendar::weekly(g.meter_income())
+        g.meter_income()
     );
     if let Ok(path) = std::env::var("BALANCE_CSV") {
         let mut out = String::from("year,pop,housing,jobs,jobless,vacant,money,net,tax,demand_h,demand_s,demand_m,buildings,plots,streets,land,services,behind,unpaved,worn,bonds,crime,commute,car,events\n");

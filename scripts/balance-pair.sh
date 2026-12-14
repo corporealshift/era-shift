@@ -26,7 +26,7 @@ years='^(1886|1890|1900|1910|1915|1920|1930|1940|1946|1950|1960|1970|1980|1990|2
 for m in "${maps[@]}"; do
     echo
     echo "map $m                plain                     |                 eager"
-    echo "year    pop    money  net/wk  homes |   pop     money  net/wk  homes  built/short/none"
+    echo "year    pop    money  net/tk  homes |   pop     money  net/tk  homes  built/short/none"
     join <(awk -v y="$years" '$1 ~ y {split($10, d, "/"); printf "%s %s %s %s %s\n", $1, $2, $7, $8, d[1]}' "$out/plain-$m.txt") \
          <(awk -v y="$years" '$1 ~ y {split($10, d, "/"); match($0, /steps:[0-9\/]+/); printf "%s %s %s %s %s %s\n", $1, $2, $7, $8, d[1], substr($0, RSTART + 6, RLENGTH - 6)}' "$out/eager-$m.txt") |
         awk '{printf "%s %6s %8s %7s %6s | %5s %9s %7s %6s  %s\n", $1, $2, $3, $4, $5, $6, $7, $8, $9, $10}'

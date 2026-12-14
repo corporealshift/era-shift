@@ -425,7 +425,8 @@ impl Game {
             _ => "",
         };
         let staff = if s.kind.staff() > 0 { format!(", {}/{} staff", s.staff, s.kind.staff()) } else { String::new() };
-        let w = crate::calendar::weekly;
+        // The rates are reckoned a month, as the card shows them.
+        let w = |x: f64| x;
         let upkeep = w(s.kind.upkeep() * self.civic_upkeep(s.kind) * self.town.service_budget as f64);
         let take = w(self.takings_of(s));
         let from = match s.kind {
@@ -434,11 +435,11 @@ impl Game {
             _ => "at the door",
         };
         let money = if s.kind == Service::CountyFair {
-            format!("; ${upkeep:.0} a week to keep, ${:.0} a week at the gate each August", w(FAIR_GATE * d as f64 * s.staffing() as f64))
+            format!("; ${upkeep:.0} a month to keep, ${:.0} a month at the gate each August", w(FAIR_GATE * d as f64 * s.staffing() as f64))
         } else if take > 0.0 {
-            format!("; ${upkeep:.0} a week to keep, ${take:.0} {from}")
+            format!("; ${upkeep:.0} a month to keep, ${take:.0} {from}")
         } else {
-            format!("; ${upkeep:.0} a week to keep")
+            format!("; ${upkeep:.0} a month to keep")
         };
         let name = if s.kind == Service::WaterTower { format!("{} water tower", self.town_name()) } else { s.kind.name().to_string() };
         let pull = match s.kind {
@@ -687,11 +688,11 @@ pub fn blurb(s: Service) -> String {
     };
     if s == Service::HistoricDistrict {
         return format!(
-            "Historic district (${HISTORIC_COST:.0} a plot in 1885 money, ${:.2} a week for each old building it keeps): from 1966, paint it over the old streets. On its plots, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Their land is worth more and visitors come, but the old streets get no denser. Drag to paint, shift-click a whole side of a street; start on a painted plot to take plots out",
-            crate::calendar::weekly(HISTORIC_GRANT)
+            "Historic district (${HISTORIC_COST:.0} a plot in 1885 money, ${:.2} a month for each old building it keeps): from 1966, paint it over the old streets. On its plots, buildings fifty years old or more are kept as they were built: never pulled down for something denser or rebuilt in a newer style, and grants help keep them up. Their land is worth more and visitors come, but the old streets get no denser. Drag to paint, shift-click a whole side of a street; start on a painted plot to take plots out",
+            HISTORIC_GRANT
         );
     }
-    format!("{} (${:.0} to build in 1885 money, ${:.0} a week): {what}", s.name(), s.cost(), crate::calendar::weekly(s.upkeep()))
+    format!("{} (${:.0} to build in 1885 money, ${:.0} a month): {what}", s.name(), s.cost(), s.upkeep())
 }
 
 /// A made-up town name for a valley's seed.

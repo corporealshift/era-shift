@@ -125,16 +125,16 @@ impl OfferKind {
                 "The company keeps the fares. When cars come it goes bust, and from 1916 the town pays to keep the track.",
             ),
             OfferKind::WorldsFair => (
-                "Eighteen months of visitors: $225 a week, new residents, and a lift in desirability for 6 units around.",
+                "Eighteen months of visitors: $450 a month, new residents, and a lift in desirability for 6 units around.",
                 "A $4,000 cleanup bill when it closes, and a derelict fairground that blights its block until you clear it.",
             ),
-            OfferKind::Asylum => ("50 steady state jobs and $80 a week from the state, for ever.", "Nobody wants to live next to it: land within 4 units loses a lot of desirability."),
+            OfferKind::Asylum => ("50 steady state jobs and $160 a month from the state, for ever.", "Nobody wants to live next to it: land within 4 units loses a lot of desirability."),
             OfferKind::Highway => (
                 "A federal highway across the whole map: a wide, fast road, paid for by the state.",
                 "It goes straight through: every building in its path is demolished and its people displaced.",
             ),
             OfferKind::PublicWorks => (
-                "For three years federal money employs up to 150 of the town's jobless and pays the town $75 a week.",
+                "For three years federal money employs up to 150 of the town's jobless and pays the town $150 a month.",
                 "The town must put up $1,500 now, and when the programme ends the jobs go with it.",
             ),
             OfferKind::PowerFranchise => (
@@ -150,7 +150,7 @@ impl OfferKind {
                 "Existing non-historic dilapidated buildings on those blocks are demolished right away.",
             ),
             OfferKind::OfficePark => (
-                "Local development deal brings $110 a week in commercial revenue for ten years.",
+                "Local development deal brings $220 a month in commercial revenue for ten years.",
                 "Costs $1,800 up front for municipal infrastructure hookups.",
             ),
             OfferKind::HistoricGrant => (
@@ -565,11 +565,10 @@ mod tests {
     use crate::plots::{BKind, Building};
 
     #[test]
-    fn offers_say_what_a_week_pays() {
-        use crate::calendar::weekly;
+    fn offers_say_what_a_month_pays() {
         let says = |k: OfferKind, x: f64| {
             let (good, _) = k.terms();
-            assert!(good.contains(&format!("${:.0} a week", weekly(x))), "{k:?}: {good}");
+            assert!(good.contains(&format!("${x:.0} a month")), "{k:?}: {good}");
         };
         says(OfferKind::WorldsFair, 450.0);
         says(OfferKind::Asylum, 160.0);

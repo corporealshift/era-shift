@@ -420,7 +420,7 @@ fn town_now(g: &Game) -> String {
     let (water, sewers) = g.water_shares();
     let yf = g.year_f();
     format!(
-        "Commutes: walk {:.0}%, streetcar {:.0}%, car {:.0}%; on average {:.0} min. Car owners {:.0}%; freight by lorry {:.0}%\nCrime {:.0}%; fires {} ({} burned out). Piped water {:.0}%; sewers {:.0}%\nServices ${:.0} a week. Most people ever {}. Land: {} squares bought",
+        "Commutes: walk {:.0}%, streetcar {:.0}%, car {:.0}%; on average {:.0} min. Car owners {:.0}%; freight by lorry {:.0}%\nCrime {:.0}%; fires {} ({} burned out). Piped water {:.0}%; sewers {:.0}%\nServices ${:.0} a month. Most people ever {}. Land: {} squares bought",
         st.walk_trips as f32 / trips * 100.0,
         st.transit_trips as f32 / trips * 100.0,
         st.car_trips as f32 / trips * 100.0,
@@ -432,7 +432,7 @@ fn town_now(g: &Game) -> String {
         g.town.burned_total,
         water * 100.0,
         sewers * 100.0,
-        g.history.ledger.services,
+        era_world::calendar::a_month(g.history.ledger.services),
         g.credit.peak_pop,
         g.land.bought,
     )
@@ -568,7 +568,8 @@ fn overview(w: &Data, recs: &[Record], me: &Gd<EraCity>) -> Vec<Gd<Control>> {
 
 fn budget(w: &Data, recs: &[Record]) -> Vec<Gd<Control>> {
     let mut out = Vec::new();
-    out.push(chart("Each week (monthly avg)", &[line("income", GREEN, recs, |r| r.income), line("spending", RED, recs, |r| r.expenses)], recs, money, W_FULL, 150));
+    let m = |x: f32| era_world::calendar::a_month(x as f64) as f32;
+    out.push(chart("Each month", &[line("income", GREEN, recs, |r| m(r.income)), line("spending", RED, recs, |r| m(r.expenses))], recs, money, W_FULL, 150));
     out.push(chart("The town's money", &[line("in hand", GREEN, recs, |r| r.money), line("bonds owed", RED, recs, |r| r.debt)], recs, money, W_FULL, 120));
     // The books: last year in full, this year so far.
     let (this, last) = (&w.this, &w.last);

@@ -11,6 +11,81 @@
 use crate::geom::*;
 use crate::net::{bbox, Net, Seg};
 
+/// Where each plot meets the roads (`Ways::spot_near` from the middle of
+/// its front), kept from one tick to the next with a hash of all it was
+/// worked out from: every way's curve, kind and whether plots front it,
+/// and every plot's front. Most ticks nothing of that changes, and
+/// working it out again for every plot was the dearest part of a tick.
+#[derive(Clone, Default)]
+pub struct Kept(Option<(u64, std::sync::Arc<Vec<Option<crate::route::Spot>>>)>);
+
+/// Not part of what makes two games the same.
+impl PartialEq for Kept {
+    fn eq(&self, _: &Kept) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept")
+    }
+}
+
+/// FNV-1a, for `fronts_key`.
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+/// What the plots' spots are worked out from, hashed (see `Kept`).
+fn fronts_key(g: &crate::game::Game) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let pt = |h: &mut Fnv, q: P| h.write_u64(q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32);
+    h.write_u64(g.net.segs.len() as u64);
+    for s in 0..g.net.segs.len() {
+        for q in g.net.bez(s) {
+            pt(&mut h, q);
+        }
+        g.net.segs[s].way.hash(&mut h);
+        h.write_u64(g.net.fronted(s) as u64);
+    }
+    h.write_u64(g.plots.len() as u64);
+    for p in &g.plots {
+        pt(&mut h, p.front[0]);
+        pt(&mut h, p.front[1]);
+    }
+    h.finish()
+}
+
+impl crate::game::Game {
+    /// Where each plot meets the roads, by the tick's index: as last tick
+    /// if nothing it depends on changed (see `Kept`).
+    pub(crate) fn plot_fronts(&mut self, idx: &Tick) -> Vec<Option<crate::route::Spot>> {
+        let key = fronts_key(self);
+        if let Some((k, f)) = &self.fronts_kept.0
+            && *k == key
+        {
+            return f.to_vec();
+        }
+        let f: Vec<Option<crate::route::Spot>> = self.plots.iter().map(|p| idx.ways.spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect();
+        self.fronts_kept = Kept(Some((key, std::sync::Arc::new(f.clone()))));
+        f
+    }
+}
+
 /// Cells over a box, each listing the items in it.
 struct Cells {
     lo: P,
@@ -101,6 +176,48 @@ pub struct Ways {
     cells: Cells,
     /// Each segment's `samples`, made once.
     samples: Vec<Vec<(f32, P)>>,
+    /// Each segment's `blocks_of` its samples.
+    blocks: Vec<Vec<(P, P)>>,
+}
+
+/// Samples in a block (`blocks_of`).
+pub(crate) const BLOCK: usize = 16;
+
+/// The box round each run of `BLOCK` windows of a way's samples (block b:
+/// samples b·BLOCK to b·BLOCK + BLOCK), so a search can pass over the runs
+/// too far off to matter: a long way (the road in, the railway, an avenue
+/// across a city) has thousands of samples.
+pub(crate) fn blocks_of(sm: &[(f32, P)]) -> Vec<(P, P)> {
+    (0..sm.len().saturating_sub(1))
+        .step_by(BLOCK)
+        .map(|i| {
+            let run = &sm[i..(i + BLOCK + 1).min(sm.len())];
+            let lo = run.iter().fold([f32::MAX; 2], |l, q| [l[0].min(q.1[0]), l[1].min(q.1[1])]);
+            let hi = run.iter().fold([f32::MIN; 2], |h, q| [h[0].max(q.1[0]), h[1].max(q.1[1])]);
+            (lo, hi)
+        })
+        .collect()
+}
+
+/// Block b's samples (its windows and the sample after).
+pub(crate) fn block_run(sm: &[(f32, P)], b: usize) -> &[(f32, P)] {
+    &sm[b * BLOCK..(b * BLOCK + BLOCK + 1).min(sm.len())]
+}
+
+/// How far p lies from a box (0 inside it).
+pub(crate) fn box_distance((lo, hi): (P, P), p: P) -> f32 {
+    let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.0);
+    let dy = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.0);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Slack on a box's distance for the rounding of a point between two
+/// samples (lerp can land a hair outside their box).
+const BOX_SLACK: f32 = 1e-3;
+
+/// Whether anything in block `bx` could lie within r of p.
+pub(crate) fn block_near(bx: (P, P), p: P, r: f32) -> bool {
+    box_distance(bx, p) <= r + BOX_SLACK
 }
 
 /// Cell size for the ways: about a short street's length.
@@ -121,7 +238,9 @@ impl Ways {
         for (s, (l, h)) in boxes.into_iter().enumerate() {
             cells.insert(l, h, s);
         }
-        Ways { cells, samples: (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect() }
+        let samples: Vec<Vec<(f32, P)>> = (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect();
+        let blocks = samples.iter().map(|sm| blocks_of(sm)).collect();
+        Ways { cells, samples, blocks }
     }
 
     /// Every segment whose box comes within `r` of `p`, and some others,
@@ -135,7 +254,32 @@ impl Ways {
     pub fn nearest_on(&self, net: &Net, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<(usize, f32, P, f32)> {
         let mut cand = Vec::new();
         self.around(p, r, &mut cand);
-        net.nearest_sampled(&cand, p, r, ok, |s, _| std::borrow::Cow::Borrowed(&self.samples[s]))
+        // As `Net::nearest_sampled`, but past the blocks of samples whose
+        // box lies farther than r (nothing in them could be the answer).
+        let mut best: Option<(usize, f32, P, f32)> = None;
+        for s in cand {
+            if !ok(&net.segs[s]) {
+                continue;
+            }
+            let (lo, hi) = bbox(&net.bez(s));
+            if !(p[0] >= lo[0] - r && p[0] <= hi[0] + r && p[1] >= lo[1] - r && p[1] <= hi[1] + r) {
+                continue;
+            }
+            let sm = &self.samples[s];
+            for (b, &bx) in self.blocks[s].iter().enumerate() {
+                if !block_near(bx, p, r) {
+                    continue;
+                }
+                for w in block_run(sm, b).windows(2) {
+                    let (q, f) = crate::net::closest_on(w[0].1, w[1].1, p);
+                    let d = dist(q, p);
+                    if d <= r && best.is_none_or(|bb| d < bb.3) {
+                        best = Some((s, w[0].0 + (w[1].0 - w[0].0) * f, q, d));
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// `route::spot_near` by this index: the same answer.

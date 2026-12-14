@@ -128,8 +128,7 @@ pub struct Building {
     pub kind: BKind,
     /// 1 to 3.
     pub level: u8,
-    /// Weeks since it was built (months in saves before weeks: see
-    /// `Game::months_to_weeks`).
+    /// Ticks since it was built.
     #[serde(alias = "age_months")]
     pub age_weeks: u32,
     /// Which of the kind's looks.
@@ -629,26 +628,15 @@ impl Buckets {
 /// along the way's edge where it comes nearest, and past the end of a way
 /// (at a corner, a T, a dead end) that line runs on across land the way
 /// doesn't cover, and once cut plots there short or away.
-fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], ways: &Buckets, poly: Vec<P>, skip: &[usize]) -> Vec<P> {
+fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], ways: &Buckets, poly: Vec<P>, skip: &[usize]) -> Vec<P> {
     let mut poly = poly;
     let c = centroid(&poly);
     let mut others: Vec<usize> = ways.near(c).to_vec();
     others.retain(|o| !skip.contains(o));
     for &o in &others {
-        let mut best: Option<(f32, P, P)> = None;
-        for wv in sm[o].windows(2) {
-            let (a, b) = (wv[0].1, wv[1].1);
-            let ab = sub(b, a);
-            let f = (dot(sub(c, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
-            let q = lerp(a, b, f);
-            let dd = dist(q, c);
-            if best.is_none_or(|bb| dd < bb.0) {
-                best = Some((dd, q, norm(ab)));
-            }
-        }
-        let Some((_, q, d)) = best else { continue };
+        let Some((_, q, d)) = nearest_window(&sm[o], &bl[o], c) else { continue };
         let h = net.segs[o].way.half();
-        if !runs_onto(&poly, &sm[o], h) {
+        if !runs_onto(&poly, &sm[o], &bl[o], h) {
             continue;
         }
         let mut nn = left(d);
@@ -663,19 +651,58 @@ fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], ways: &Buckets, poly: Vec<P>, 
     poly
 }
 
+/// The window of a way's samples `sm` nearest c (`bl`: their
+/// `near::blocks_of`): (distance, nearest point, direction), the first of
+/// the nearest, as a scan of every window in order finds it. Only the
+/// blocks that could hold one as near as the nearest block's best are
+/// scanned (a plot beside the railway looked at all four thousand of its
+/// samples).
+fn nearest_window(sm: &[(f32, P)], bl: &[(P, P)], c: P) -> Option<(f32, P, P)> {
+    use crate::near::{block_near, block_run, box_distance};
+    let window = |wv: &[(f32, P)]| {
+        let (a, b) = (wv[0].1, wv[1].1);
+        let ab = sub(b, a);
+        let f = (dot(sub(c, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+        let q = lerp(a, b, f);
+        (dist(q, c), q, ab)
+    };
+    let first = (0..bl.len()).min_by(|&x, &y| box_distance(bl[x], c).total_cmp(&box_distance(bl[y], c)))?;
+    let bound = block_run(sm, first).windows(2).map(|w| window(w).0).fold(f32::INFINITY, f32::min);
+    let mut best: Option<(f32, P, P)> = None;
+    for (b, &bx) in bl.iter().enumerate() {
+        if !block_near(bx, c, bound) {
+            continue;
+        }
+        for wv in block_run(sm, b).windows(2) {
+            let (dd, q, ab) = window(wv);
+            if best.is_none_or(|bb| dd < bb.0) {
+                best = Some((dd, q, norm(ab)));
+            }
+        }
+    }
+    best
+}
+
 /// Whether a plot outline runs onto a way `h` either side of the line
 /// through `pts`: a corner of it on the way, or the way through it.
-fn runs_onto(poly: &[P], pts: &[(f32, P)], h: f32) -> bool {
+/// (`bl`: `near::blocks_of(pts)`, to pass over the runs too far off.)
+fn runs_onto(poly: &[P], pts: &[(f32, P)], bl: &[(P, P)], h: f32) -> bool {
+    use crate::near::{block_near, block_run};
     let on = |q: P| {
-        pts.windows(2).any(|w| {
-            let (a, b) = (w[0].1, w[1].1);
-            let ab = sub(b, a);
-            let f = (dot(sub(q, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
-            dist(lerp(a, b, f), q) < h - 1e-3
+        bl.iter().enumerate().filter(|&(_, &bx)| block_near(bx, q, h)).any(|(b, _)| {
+            block_run(pts, b).windows(2).any(|w| {
+                let (a, b) = (w[0].1, w[1].1);
+                let ab = sub(b, a);
+                let f = (dot(sub(q, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+                dist(lerp(a, b, f), q) < h - 1e-3
+            })
         })
     };
-    let within = |q: P| edges_in(poly).iter().all(|&(o, n)| dot(sub(q, o), n) > 1e-3);
-    poly.iter().any(|&q| on(q)) || pts.iter().any(|&(_, q)| within(q))
+    let edges = edges_in(poly);
+    let within = |q: P| edges.iter().all(|&(o, n)| dot(sub(q, o), n) > 1e-3);
+    let (lo, hi) = poly.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+    let overlaps = |&(blo, bhi): &(P, P)| blo[0] <= hi[0] + 1e-3 && bhi[0] >= lo[0] - 1e-3 && blo[1] <= hi[1] + 1e-3 && bhi[1] >= lo[1] - 1e-3;
+    poly.iter().any(|&q| on(q)) || bl.iter().enumerate().filter(|(_, bx)| overlaps(bx)).any(|(b, _)| block_run(pts, b).iter().any(|&(_, q)| within(q)))
 }
 
 /// The street's direction at each of its points `pts` (the segments
@@ -773,24 +800,13 @@ fn corner(net: &Net, nd: usize, own: usize, r0: P, toward: P, half: f32, depth: 
 /// the plot back to its share. `fm`: the middle of its front; `back`:
 /// from the road toward its back; `depth`: how deep it would run.
 #[allow(clippy::too_many_arguments)]
-fn share_back(net: &Net, sm: &[Vec<(f32, P)>], backs: &Buckets, poly: Vec<P>, skip: &[usize], fm: P, back: P, depth: f32) -> Vec<P> {
+fn share_back(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], backs: &Buckets, poly: Vec<P>, skip: &[usize], fm: P, back: P, depth: f32) -> Vec<P> {
     let mut poly = poly;
     let c = centroid(&poly);
     let mut others: Vec<usize> = backs.near(c).to_vec();
     others.retain(|o| !skip.contains(o));
     for &o in &others {
-        let mut best: Option<(f32, P, P)> = None;
-        for wv in sm[o].windows(2) {
-            let (a, b) = (wv[0].1, wv[1].1);
-            let ab = sub(b, a);
-            let f = (dot(sub(c, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
-            let q = lerp(a, b, f);
-            let dd = dist(q, c);
-            if best.is_none_or(|bb| dd < bb.0) {
-                best = Some((dd, q, norm(ab)));
-            }
-        }
-        let Some((_, q, d)) = best else { continue };
+        let Some((_, q, d)) = nearest_window(&sm[o], &bl[o], c) else { continue };
         let mut nn = left(d);
         if dot(sub(c, q), nn) < 0.0 {
             nn = mul(nn, -1.0);
@@ -930,6 +946,7 @@ fn stretches(net: &Net, sm: &[Vec<(f32, P)>]) -> Vec<(usize, Vec<usize>, Vec<P>,
 pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
     let net = &g.net;
     let sm: Vec<Vec<(f32, P)>> = (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect();
+    let bl: Vec<Vec<(P, P)>> = sm.iter().map(|s| crate::near::blocks_of(s)).collect();
     let mut ways = Buckets::new(g.map.size());
     for (s, pts) in sm.iter().enumerate() {
         let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
@@ -1071,9 +1088,9 @@ pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
                 if poly.len() < 3 {
                     return Err(true);
                 }
-                poly = clear_of_ways(net, &sm, &ways, poly, &chain);
+                poly = clear_of_ways(net, &sm, &bl, &ways, poly, &chain);
                 if any_deep && poly.len() >= 3 {
-                    poly = share_back(net, &sm, &backs, poly, &chain, lerp(e0, e1, 0.5), nm, depth);
+                    poly = share_back(net, &sm, &bl, &backs, poly, &chain, lerp(e0, e1, 0.5), nm, depth);
                 }
                 if poly.len() < 3 {
                     return Err(true);
@@ -1209,10 +1226,10 @@ impl Game {
     /// plots stay unless a way now runs over their building or their road
     /// has gone; the rest are laid out afresh around them.
     pub fn refresh_plots(&mut self) {
-        let keep = self.kept_plots();
-        self.plots = lay_out(self, &keep);
-        self.redraw_ground();
-        self.mark_corners();
+        let keep = crate::prof!("plots: kept", self.kept_plots());
+        self.plots = crate::prof!("plots: lay_out", lay_out(self, &keep));
+        crate::prof!("plots: redraw_ground", self.redraw_ground());
+        crate::prof!("plots: mark_corners", self.mark_corners());
         // Plots kept from before take their street from the fresh layout of
         // the plot nearest them on the same side.
         let fresh: Vec<(P, u32, bool)> = self.plots[keep.len()..].iter().map(|p| (lerp(p.front[0], p.front[1], 0.5), p.street, p.left)).collect();

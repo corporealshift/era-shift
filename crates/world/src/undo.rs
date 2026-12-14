@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn undo_takes_a_street_back_and_refunds_it() {
-        let mut g = Game::new(1);
+        let mut g = Game::classic(1);
         let before = (g.money, g.net.segs.len(), g.plots.len());
         let step = street(&mut g);
         assert!(g.money < before.0 && g.net.segs.len() > before.1);
@@ -263,7 +263,7 @@ mod tests {
         g.undo(step).unwrap();
         assert_eq!((g.money, g.net.segs.len()), (before.0, before.1));
         assert_eq!(g.plots.len(), before.2);
-        let fresh = Game::new(1);
+        let fresh = Game::classic(1);
         assert!(g.map.ground.height == fresh.map.ground.height, "the ground as it was");
         assert!(g.map.ground.woods == fresh.map.ground.woods, "the woods as they were");
         assert!(g.net == fresh.net && g.plots == fresh.plots && g.services == fresh.services && g.land == fresh.land);
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn undoing_zoning_leaves_other_growth_alone() {
-        let mut g = Game::new(1);
+        let mut g = Game::classic(1);
         let s = street(&mut g);
         drop(s);
         // Zone two plots, as two builds.
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_click_that_changes_nothing_is_not_a_step_and_old_builds_expire() {
-        let mut g = Game::new(1);
+        let mut g = Game::classic(1);
         let m = g.undo_mark();
         assert!(g.undo_step(m, "nothing").is_none());
         let step = street(&mut g);

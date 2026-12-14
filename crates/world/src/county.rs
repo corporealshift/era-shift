@@ -423,7 +423,7 @@ mod tests {
 
     /// A town of `people`, in `year`.
     fn town_of(seed: u64, year: i32, people: u16) -> Game {
-        let mut g = Game::new(seed);
+        let mut g = Game::classic(seed);
         g.year_set(year);
         g.money = 1e6;
         let k = (0..g.plots.len()).find(|&k| g.owns(g.plots[k].centre)).unwrap();

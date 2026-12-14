@@ -16,7 +16,8 @@
 //! `scripts/balance-pair.sh [MAP...]` runs both players side by side.
 //!
 //! `cargo test --release -p era-world --test balance -- --ignored --nocapture`
-//! BALANCE_SEED picks the valley (default 1); BALANCE_NOISE=k throws its dice
+//! BALANCE_SEED picks the valley (default 1), played in its region
+//! (BALANCE_CLASSIC=1: on the classic map, the valley's square alone); BALANCE_NOISE=k throws its dice
 //! differently (to see what chance alone does); BALANCE_CSV writes the yearly
 //! figures; BALANCE_SAVE writes the town at the end.
 
@@ -373,7 +374,8 @@ struct Year {
 #[ignore]
 fn balance_1885_to_2020() {
     let seed: u64 = std::env::var("BALANCE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let mut g = Game::new(seed);
+    // BALANCE_CLASSIC=1: the classic map, the start square on its own.
+    let mut g = if std::env::var("BALANCE_CLASSIC").is_ok_and(|v| v == "1") { Game::classic(seed) } else { Game::new(seed) };
     // BALANCE_NOISE=k: the same valley with other luck (the ticks' dice are
     // thrown from the map's seed), to see how far a town varies by chance.
     if let Some(k) = std::env::var("BALANCE_NOISE").ok().and_then(|s| s.parse::<u64>().ok()) {
@@ -422,8 +424,12 @@ fn balance_1885_to_2020() {
                 let line: Vec<P> = g.map.rail.clone();
                 let mut spots: Vec<P> = Vec::new();
                 for w in line.windows(2) {
-                    for k in 0..20 {
-                        spots.push(lerp(w[0], w[1], k as f32 / 20.0));
+                    // 20 a stretch, or one every 6.4 units along a longer
+                    // one than the classic map's (a region's).
+                    let len = dist(w[0], w[1]);
+                    let n = if len <= 130.0 { 20 } else { (len / 6.4).ceil() as usize };
+                    for k in 0..n {
+                        spots.push(lerp(w[0], w[1], k as f32 / n as f32));
                     }
                 }
                 spots.sort_by(|a, b| d2(*a, origin).total_cmp(&d2(*b, origin)));
@@ -926,7 +932,7 @@ fn balance_1885_to_2020() {
         }
         let before = g.money;
         let (logn, nb) = (g.log.len(), g.plots.iter().filter(|p| p.building.is_some()).count());
-        let st = g.week_tick();
+        let st = era_world::prof!("(the whole tick)", g.week_tick());
         pnet += g.power_net();
         nets.push(g.money - before);
         let nb2 = g.plots.iter().filter(|p| p.building.is_some()).count();
@@ -959,6 +965,15 @@ fn balance_1885_to_2020() {
             );
         }
         std::fs::write(path, out).unwrap();
+    }
+    // With the `prof` feature, where the time went.
+    #[cfg(feature = "prof")]
+    {
+        let mut parts = era_world::prof::take();
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (name, secs) in parts.iter().take(20) {
+            eprintln!("prof {name}: {secs:.1} s");
+        }
     }
     if let Ok(path) = std::env::var("BALANCE_SAVE") {
         std::fs::write(path, g.encode()).unwrap();

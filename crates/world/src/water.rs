@@ -86,6 +86,10 @@ struct Filed {
 }
 
 impl Water {
+    pub fn new(sea: Vec<P>, rivers: Vec<River>, lakes: Vec<Vec<P>>) -> Water {
+        Water { sea, rivers, lakes, index: Index::default() }
+    }
+
     fn shape_counts(&self) -> (usize, usize, usize, usize) {
         let pts = self.sea.len() + self.rivers.iter().map(|r| r.line.len()).sum::<usize>() + self.lakes.iter().map(|l| l.len()).sum::<usize>();
         (self.sea.len(), self.rivers.len(), self.lakes.len(), pts)

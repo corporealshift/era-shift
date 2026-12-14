@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use era_art::freeworld::{chunk_key, chunks, terrain_chunk, CHUNK};
 use era_art::mesh::Mesh as ArtMesh;
 use era_world::Map;
-use godot::classes::{Material, MeshInstance3D, Node3D};
+use godot::classes::{Material, MeshInstance3D, MultiMeshInstance3D, Node3D};
 use godot::prelude::*;
 
 type ChunkId = (i32, i32);
@@ -199,35 +199,152 @@ const TREE_REACH: f32 = 160.0;
 /// model (`Model::TreeFar`), a few dozen triangles instead of hundreds.
 const TREE_DETAIL: f32 = 36.0;
 
-/// The trees and scatter, by chunk, so only those near the camera are
-/// sent to be drawn each frame.
+/// How many chunks' fixed trees are made in a frame (all at once when
+/// asked `now`).
+const TREES_A_FRAME: usize = 6;
+
+/// The trees and scatter, by chunk. A chunk near the camera's target, where
+/// some of its trees are in full detail, is sent to be drawn each frame
+/// (`near`); one farther off is drawn from fixed instance sets of its own,
+/// one a model, all its trees far-off, made when first needed and again
+/// only when its trees change (`update`). Farther than `TREE_REACH` none.
 #[derive(Default)]
 pub struct Trees {
     by_chunk: HashMap<ChunkId, Vec<era_art::Instance>>,
+    /// Each chunk's fixed nodes and what they hold (its trees' hash).
+    fixed: HashMap<ChunkId, (u64, Vec<Gd<MultiMeshInstance3D>>)>,
+    root: Option<Gd<Node3D>>,
+}
+
+/// A chunk's trees' hash, to see when they change.
+fn trees_hash(v: &[era_art::Instance]) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for t in v {
+        for x in [t.pos[0], t.pos[1], t.pos[2], t.yaw, t.scale[0]] {
+            h = (h ^ x.to_bits() as u64).wrapping_mul(1099511628211);
+        }
+        h = (h ^ crate::model_code(t.model)).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+/// How far a chunk's box lies from p.
+fn box_dist(c: ChunkId, p: [f32; 2]) -> f32 {
+    let lo = [c.0 as f32 * CHUNK, c.1 as f32 * CHUNK];
+    let dx = (lo[0] - p[0]).max(p[0] - lo[0] - CHUNK).max(0.0);
+    let dz = (lo[1] - p[1]).max(p[1] - lo[1] - CHUNK).max(0.0);
+    dx.hypot(dz)
 }
 
 impl Trees {
-    pub fn new(list: Vec<era_art::Instance>) -> Trees {
+    pub fn make_root(&mut self) -> Gd<Node3D> {
+        let mut root = Node3D::new_alloc();
+        root.set_name("TreeChunks");
+        self.root = Some(root.clone());
+        root
+    }
+
+    /// The woods' trees now (as the town clears them): chunks whose trees
+    /// changed let their fixed nodes go, to be made again.
+    pub fn set(&mut self, list: Vec<era_art::Instance>) {
         let mut by_chunk: HashMap<ChunkId, Vec<era_art::Instance>> = HashMap::new();
         for t in list {
             by_chunk.entry(((t.pos[0] / CHUNK).floor() as i32, (t.pos[2] / CHUNK).floor() as i32)).or_default().push(t);
         }
-        Trees { by_chunk }
+        let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, (h, _))| by_chunk.get(c).is_none_or(|v| trees_hash(v) != *h)).map(|(c, _)| *c).collect();
+        for c in stale {
+            self.drop_fixed(c);
+        }
+        self.by_chunk = by_chunk;
     }
 
-    /// Those in the chunks near the camera's target, the farther ones as
-    /// their far-off models.
-    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = era_art::Instance> + '_ {
+    fn drop_fixed(&mut self, c: ChunkId) {
+        if let Some((_, nodes)) = self.fixed.remove(&c) {
+            for mut n in nodes {
+                if let Some(root) = self.root.as_mut() {
+                    root.remove_child(&n);
+                }
+                n.queue_free();
+            }
+        }
+    }
+
+    /// Let go of every chunk (a new game or a loaded one).
+    pub fn clear(&mut self) {
+        let all: Vec<ChunkId> = self.fixed.keys().copied().collect();
+        for c in all {
+            self.drop_fixed(c);
+        }
+        self.by_chunk.clear();
+    }
+
+    /// Is a chunk this far from the target near enough to be sent each
+    /// frame (some of its trees in full detail)?
+    fn is_near(d: f32, cam_dist: f32) -> bool {
+        d < (TREE_DETAIL - 0.5 * cam_dist).max(0.0) + 2.0
+    }
+
+    /// Show the fixed trees of the chunks within reach but not near, making
+    /// those not made yet (a few a frame, or all `now`); hide the rest.
+    /// `meshes` gives each model's mesh, `mat` the trees' material.
+    pub fn update(&mut self, target: [f32; 2], cam_dist: f32, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
         let reach = TREE_REACH + 0.5 * cam_dist;
+        let mut want: Vec<(f32, ChunkId)> = Vec::new();
+        for &c in self.by_chunk.keys() {
+            let d = box_dist(c, target);
+            let show = d < reach && !Self::is_near(d, cam_dist);
+            if let Some((_, nodes)) = self.fixed.get_mut(&c) {
+                for n in nodes.iter_mut() {
+                    if n.is_visible() != show {
+                        n.set_visible(show);
+                    }
+                }
+            } else if show {
+                want.push((d, c));
+            }
+        }
+        want.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = if now { want.len() } else { TREES_A_FRAME };
+        for (_, c) in want.into_iter().take(n) {
+            let v = &self.by_chunk[&c];
+            let mut by_model: HashMap<era_art::Model, Vec<f32>> = HashMap::new();
+            for t in v {
+                let m = match t.model {
+                    era_art::Model::Tree(k) => era_art::Model::TreeFar(k),
+                    m => m,
+                };
+                by_model.entry(m).or_default().extend_from_slice(&crate::instance_floats(t));
+            }
+            let mut nodes = Vec::new();
+            for (model, buf) in by_model {
+                let Some(mesh) = meshes.get(&model).and_then(|m| m.get_mesh()) else { continue };
+                let mut mm = godot::classes::MultiMesh::new_gd();
+                mm.set_transform_format(godot::classes::multi_mesh::TransformFormat::TRANSFORM_3D);
+                mm.set_use_colors(true);
+                mm.set_use_custom_data(true);
+                mm.set_mesh(&mesh);
+                mm.set_instance_count((buf.len() / 20) as i32);
+                mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));
+                let mut node = MultiMeshInstance3D::new_alloc();
+                node.set_multimesh(&mm);
+                node.set_material_override(mat);
+                if let Some(root) = self.root.as_mut() {
+                    root.add_child(&node);
+                }
+                nodes.push(node);
+            }
+            self.fixed.insert(c, (trees_hash(v), nodes));
+        }
+    }
+
+    /// The trees of the chunks near the camera's target, to draw this
+    /// frame: in full detail close to it, the farther ones as their far-off
+    /// models.
+    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = era_art::Instance> + '_ {
         let detail = (TREE_DETAIL - 0.5 * cam_dist).max(0.0);
         self.by_chunk
             .iter()
-            .filter(move |(c, _)| {
-                let lo = [c.0 as f32 * CHUNK, c.1 as f32 * CHUNK];
-                let dx = (lo[0] - target[0]).max(target[0] - lo[0] - CHUNK).max(0.0);
-                let dz = (lo[1] - target[1]).max(target[1] - lo[1] - CHUNK).max(0.0);
-                dx.hypot(dz) < reach
-            })
+            .filter(move |(c, _)| Self::is_near(box_dist(**c, target), cam_dist))
             .flat_map(|(_, v)| v.iter())
             .map(move |&t| match t.model {
                 era_art::Model::Tree(k) if (t.pos[0] - target[0]).hypot(t.pos[2] - target[1]) > detail => era_art::Instance { model: era_art::Model::TreeFar(k), ..t },

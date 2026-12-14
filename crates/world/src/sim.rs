@@ -732,8 +732,7 @@ impl Game {
         // What's near what, until the town grows this tick (see near::Tick).
         let idx = crate::prof!("index", crate::near::Tick::new(self));
         // Where everything meets the roads.
-        let fronts: Vec<Option<Spot>> =
-            crate::prof!("spots", self.plots.iter().map(|p| idx.ways.spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect());
+        let fronts: Vec<Option<Spot>> = crate::prof!("spots", self.plot_fronts(&idx));
         let spots: Vec<Option<Spot>> = fronts.iter().map(|sp| sp.filter(|sp| reach[sp.seg])).collect();
         let site_spots: Vec<Option<Spot>> = self
             .services

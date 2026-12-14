@@ -646,6 +646,8 @@ pub struct EraCity {
     // scene nodes
     material: Option<Gd<godot::classes::ShaderMaterial>>,
     water_mat: Option<Gd<godot::classes::ShaderMaterial>>,
+    /// The animated sea's plane, fitted to each game's map (`fit_sea`).
+    sea_plane: Option<Gd<MeshInstance3D>>,
     terrain_node: Option<Gd<MeshInstance3D>>,
     highlight: Option<Gd<MeshInstance3D>>,
     unowned_node: Option<Gd<MeshInstance3D>>,
@@ -956,6 +958,7 @@ impl INode3D for EraCity {
             mouse_moved: false,
             material: None,
             water_mat: None,
+            sea_plane: None,
             terrain_node: None,
             highlight: None,
             unowned_node: None,
@@ -1583,7 +1586,7 @@ impl INode3D for EraCity {
                 MouseButton::RIGHT => self.orbiting = pressed,
                 MouseButton::MIDDLE => self.panning = pressed,
                 MouseButton::WHEEL_UP if pressed => self.dist = (self.dist * 0.9).max(4.0),
-                MouseButton::WHEEL_DOWN if pressed => self.dist = (self.dist / 0.9).min(150.0),
+                MouseButton::WHEEL_DOWN if pressed => self.dist = (self.dist / 0.9).min(self.max_dist()),
                 _ => {}
             }
             return;
@@ -1619,8 +1622,28 @@ impl EraCity {
     /// The camera's home: over the middle of the valley.
     pub(crate) fn home_target(&self) -> Vector3 {
         let o = self.valley();
-        let e = self.map_size();
-        Vector3::new(o[0] + e[0] / 4.0, 0.0, o[1] + e[1] / 4.0 + 2.0)
+        let e = self.free.as_ref().map_or([era_world::mapgen::CLASSIC[0] / 2.0, era_world::mapgen::CLASSIC[1] / 2.0], |g| g.map.valley().1);
+        Vector3::new(o[0] + e[0] / 2.0, 0.0, o[1] + e[1] / 2.0 + 2.0)
+    }
+
+    /// The farthest the camera draws back: enough to see most of the map.
+    pub(crate) fn max_dist(&self) -> f32 {
+        let ms = self.map_size();
+        150.0f32.max(0.62 * ms[0].max(ms[1]))
+    }
+
+    /// The animated sea's plane over the map and 300 units beyond it; and
+    /// the box Godot culls each model's instances by, over the map.
+    fn fit_sea(&mut self) {
+        let ms = self.map_size();
+        for mm in self.multis.values_mut() {
+            mm.set_custom_aabb(godot::builtin::Aabb::new(Vector3::new(-20.0, -10.0, -20.0), Vector3::new(ms[0] + 40.0, 70.0, ms[1] + 40.0)));
+        }
+        let Some(water) = self.sea_plane.as_mut() else { return };
+        let mut plane = godot::classes::PlaneMesh::new_gd();
+        plane.set_size(Vector2::new(ms[0] + 600.0, ms[1] + 600.0));
+        water.set_mesh(&plane);
+        water.set_position(Vector3::new(ms[0] / 2.0, terrain::WATER_Y + 0.015, ms[1] / 2.0));
     }
 
     pub(crate) fn apply_graphics_settings(&mut self) {
@@ -1636,6 +1659,28 @@ impl EraCity {
             sun.set_param(Param::SHADOW_MAX_DISTANCE, if st.high_shadows { 95.0 } else { 65.0 });
         }
     }
+}
+
+/// An instance as MultiMesh buffer data: its transform (3 x 4), its tint
+/// and its custom data (see `Instance::custom`).
+pub(crate) fn instance_floats(inst: &era_art::Instance) -> [f32; 20] {
+    let (s, c) = inst.yaw.sin_cos();
+    let [sx, sy, sz] = inst.scale;
+    let [px, py, pz] = inst.pos;
+    let (t, gd) = (inst.tint, inst.custom());
+    // Its axes in the world: sideways, up and forward (the nose raised by
+    // its pitch).
+    let (sp, cp) = inst.pitch.sin_cos();
+    let (x, y, z) = ([c, 0.0, -s], [-s * sp, cp, -c * sp], [s * cp, sp, c * cp]);
+    [x[0] * sx, y[0] * sy, z[0] * sz, px, x[1] * sx, y[1] * sy, z[1] * sz, py, x[2] * sx, y[2] * sy, z[2] * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3]]
+}
+
+/// A model as a number, for hashing.
+pub(crate) fn model_code(m: Model) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    m.hash(&mut h);
+    h.finish()
 }
 
 #[godot_api]
@@ -1906,10 +1951,15 @@ impl EraCity {
         self.free_rise = Default::default();
         self.building_chunks.clear();
         self.ground_chunks.clear();
+        self.free_trees.clear();
         self.ui_era = ui_era(g.year());
         // A tick of the town before is let go (its thread ends on its own).
         self.ticking = None;
         self.free = Some(g);
+        self.fit_sea();
+        // Over the valley, at once.
+        self.target = self.home_target();
+        self.cam_shown = None;
         self.free_drawn = None;
         self.free_ground = None;
         self.free_wear_key = None;
@@ -2443,22 +2493,21 @@ impl EraCity {
         self.terrain_node = Some(terrain);
         let ground_root = self.ground_chunks.make_root();
         self.base_mut().add_child(&ground_root);
+        let tree_root = self.free_trees.make_root();
+        self.base_mut().add_child(&tree_root);
         // Animated sea: one plane just above the baked water. Land sits higher
         // and hides it, so it only shows over the sea and the harbour.
         let mut shader = godot::classes::Shader::new_gd();
         shader.set_code(WATER_SHADER);
         let mut wmat = godot::classes::ShaderMaterial::new_gd();
         wmat.set_shader(&shader);
-        let mut plane = godot::classes::PlaneMesh::new_gd();
-        plane.set_size(Vector2::new(600.0, 600.0));
         let mut water = MeshInstance3D::new_alloc();
-        water.set_mesh(&plane);
         water.set_material_override(&wmat);
         self.water_mat = Some(wmat);
         water.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
-        let ms = self.map_size();
-        water.set_position(Vector3::new(ms[0] / 2.0, terrain::WATER_Y + 0.015, ms[1] / 2.0));
         self.base_mut().add_child(&water);
+        self.sea_plane = Some(water);
+        self.fit_sea();
         let mut around = MeshInstance3D::new_alloc();
         around.set_name("Around");
         around.set_material_override(&mat);
@@ -3112,6 +3161,7 @@ impl EraCity {
         let off = Vector3::new(dist * pitch.cos() * yaw.sin(), dist * pitch.sin(), dist * pitch.cos() * yaw.cos());
         if let Some(cam) = self.camera.as_mut() {
             cam.look_at_from_position(target + off, target);
+            cam.set_far(400.0f32.max(2.6 * dist));
         }
     }
 
@@ -3343,8 +3393,11 @@ impl EraCity {
         d.sky_top = grey(d.sky_top, 0.9 * w.cloud);
         d.sky_horizon = grey(d.sky_horizon, 0.8 * w.cloud);
         d.ambient *= 1.0 + 0.12 * w.cloud;
+        // Thinner as the camera draws back past 150 units (where the
+        // haze was set), so the whole region still shows.
+        let far = (150.0 / self.dist).min(1.0);
         if let Some(env) = self.env.as_mut() {
-            env.set_fog_density(0.0014 + 0.013 * fall);
+            env.set_fog_density((0.0014 + 0.013 * fall) * far);
         }
         let c3 = |c: [f32; 3]| Color::from_rgb(c[0], c[1], c[2]);
         let day_k = (d.ambient / 0.55).min(1.0);
@@ -3716,7 +3769,7 @@ impl EraCity {
             if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeWays") {
                 n.set_mesh(&ways);
             }
-            self.free_trees = ground::Trees::new(trees);
+            self.free_trees.set(trees);
             if *FPS {
                 godot_print!("[free] {what} redrawn in {:.0} ms", t0.elapsed().as_secs_f32() * 1e3);
             }
@@ -3790,7 +3843,7 @@ impl EraCity {
                 n.set_mesh(&mesh);
             }
             if let Some(t) = trees {
-                self.free_trees = ground::Trees::new(t);
+                self.free_trees.set(t);
                 self.free_trees_zoned = zoned;
             }
             self.free_plots_key = Some(pk);
@@ -3899,18 +3952,12 @@ impl EraCity {
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
+        if let Some(mat) = self.multi_nodes.get(&Model::TreeFar(0)).and_then(|n| n.get_material_override()) {
+            let now = self.shot.is_some() || self.free_selftest.is_some();
+            self.free_trees.update([self.target.x, self.target.z], self.dist, &self.multis, &mat, now);
+        }
         for inst in self.free_trees.near([self.target.x, self.target.z], self.dist).chain(moving.iter().copied()).chain(town.iter().copied()) {
-            let (s, c) = inst.yaw.sin_cos();
-            let [sx, sy, sz] = inst.scale;
-            let [px, py, pz] = inst.pos;
-            let (t, gd) = (inst.tint, inst.custom());
-            // Its axes in the world: sideways, up and forward (the nose
-            // raised by its pitch).
-            let (sp, cp) = inst.pitch.sin_cos();
-            let (x, y, z) = ([c, 0.0, -s], [-s * sp, cp, -c * sp], [s * cp, sp, c * cp]);
-            by_model.entry(inst.model).or_default().extend_from_slice(&[
-                x[0] * sx, y[0] * sy, z[0] * sz, px, x[1] * sx, y[1] * sy, z[1] * sz, py, x[2] * sx, y[2] * sy, z[2] * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3],
-            ]);
+            by_model.entry(inst.model).or_default().extend_from_slice(&instance_floats(&inst));
         }
         for (model, mm) in self.multis.iter_mut() {
             let buf = by_model.remove(model).unwrap_or_default();

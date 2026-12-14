@@ -105,11 +105,21 @@ pub struct Map {
     pub rail: Vec<P>,
     pub road: Vec<P>,
     pub summary: MapSummary,
+    /// The valley the town starts in: its corner and its extent.
+    pub valley: (P, P),
 }
 
 impl Map {
+    /// The classic map for `seed`: the start square on its own, 128
+    /// units a side (tests; the game plays on `region`).
     pub fn new(seed: u64) -> Map {
         mapgen::generate(seed)
+    }
+
+    /// The region for `seed`, 512 units a side, the classic map's square
+    /// set in it (see `mapgen::region`).
+    pub fn region(seed: u64) -> Map {
+        mapgen::region(seed)
     }
 
     /// Flat dry land `size` units across, with no water, railway or road
@@ -117,7 +127,8 @@ impl Map {
     pub fn flat(seed: u64, size: P) -> Map {
         let mut ground = ground::Ground::flat(size);
         ground.height.v.iter_mut().for_each(|h| *h = water::SHORE);
-        Map { seed, ground, water: Default::default(), rail: Vec::new(), road: Vec::new(), summary: MapSummary { coast_north: false, river: false, lakes: 0, kind: ValleyKind::default(), has_sea: false } }
+        let valley = ([size[0] / 4.0, size[1] / 4.0], [size[0] / 2.0, size[1] / 2.0]);
+        Map { seed, ground, water: Default::default(), rail: Vec::new(), road: Vec::new(), summary: MapSummary { coast_north: false, river: false, lakes: 0, kind: ValleyKind::default(), has_sea: false }, valley }
     }
 
     /// The map's extent, in world units (an old tile was one unit).
@@ -125,11 +136,9 @@ impl Map {
         self.ground.size
     }
 
-    /// The valley the town starts in: its corner and its extent, the
-    /// middle half of the map.
+    /// The valley the town starts in: its corner and its extent.
     pub fn valley(&self) -> (P, P) {
-        let s = self.size();
-        ([s[0] / 4.0, s[1] / 4.0], [s[0] / 2.0, s[1] / 2.0])
+        self.valley
     }
 
     /// Is p in the valley the town started in?

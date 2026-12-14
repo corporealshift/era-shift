@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_county_lane_widens_on_the_towns_land_and_becomes_the_towns() {
-        let mut g = Game::new(1);
+        let mut g = Game::classic(1);
         g.money = 1e6;
         let n = g.map.road.len();
         let (end, back) = (g.map.road[n - 1], g.map.road[n - 2]);

@@ -468,7 +468,7 @@ mod flood_tests {
         // Chunk by chunk at full detail, the same points and colours as
         // the whole map drawn at once; coarser, fewer of them, still
         // reaching the chunk's edges.
-        let g = era_world::game::Game::new(1);
+        let g = era_world::game::Game::classic(1);
         let f = g.map.ground.drawn();
         let whole = terrain(&g.map);
         let (cx, cz) = chunks(&g.map);

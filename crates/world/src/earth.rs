@@ -192,7 +192,7 @@ mod tests {
 
     /// A town on a slope with a street across it, owning all its land.
     fn hillside() -> (Game, P) {
-        let mut g = Game::new(1);
+        let mut g = Game::classic(1);
         g.money = 1e6;
         g.land.owned.clear();
         g.net = Default::default();

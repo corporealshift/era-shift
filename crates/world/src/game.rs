@@ -20,8 +20,7 @@ pub struct Game {
     pub map: Map,
     pub net: Net,
     pub money: f64,
-    /// Weeks since January of `START_YEAR`: a tick each (see `calendar`).
-    /// Saves before weeks counted months here (`months_to_weeks`).
+    /// Ticks since January of `START_YEAR` (see `calendar`).
     #[serde(alias = "month")]
     pub week: u32,
     #[serde(default)]
@@ -73,6 +72,10 @@ pub struct Game {
     /// A levelling drag under way (not saved).
     #[serde(skip)]
     pub drag: crate::earth::Drag,
+    /// Where each plot met the roads last tick, kept while the ways and the
+    /// plots stand as they did (not saved; see `near::Kept`).
+    #[serde(skip)]
+    pub(crate) fronts_kept: crate::near::Kept,
 }
 
 /// See `Game::ground_laid`: 1 since ports have quays.
@@ -123,7 +126,14 @@ pub struct Plan {
 impl Game {
     /// A new game in the valley for `seed`, with the railway across it and
     /// the road in from the west edge already there.
+    /// A new game in the region for `seed` (`Map::region`).
     pub fn new(seed: u64) -> Game {
+        Game::on(Map::region(seed))
+    }
+
+    /// A new game on the classic map for `seed`, the start square on its
+    /// own (tests).
+    pub fn classic(seed: u64) -> Game {
         Game::on(Map::new(seed))
     }
 
@@ -138,7 +148,7 @@ impl Game {
     /// A new game on the map given: the town owns the middle, and the
     /// railway and the road in are laid.
     pub fn on(map: Map) -> Game {
-        let mut g = Game { map, net: Net::default(), money: START_MONEY, week: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default() };
+        let mut g = Game { map, net: Net::default(), money: START_MONEY, week: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default(), fronts_kept: Default::default() };
         g.own_middle();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
@@ -351,11 +361,11 @@ impl Game {
 
     /// `build_way`, the road's plots deep if `deep`.
     pub fn build_way_deep(&mut self, b: &Bez, way: Way, raised: bool, deep: bool) -> Plan {
-        let (plan, net, segs) = self.plan_way_deep(b, way, raised, deep);
+        let (plan, net, segs) = crate::prof!("build: plan", self.plan_way_deep(b, way, raised, deep));
         if plan.problem.is_none() {
             self.net = net;
             self.money -= plan.cost;
-            self.settle(&segs);
+            crate::prof!("build: settle", self.settle(&segs));
             self.refresh_plots();
         }
         plan
@@ -458,39 +468,9 @@ impl Game {
     pub fn redraw_ground(&mut self) {
         let f = &self.map.ground.height;
         let (step, nx, ny) = (f.step, f.nx, f.ny);
-        // Each lattice point: how far past the nearest bed's edge it lies
-        // (`BANK` or more: too far to matter), and that way's height there.
-        let mut best: Vec<(f32, f32)> = vec![(BANK, 0.0); nx * ny];
-        let mut sag = vec![0.0f32; best.len()];
-        // Under ways where they overlap (where they meet, cross or end at
-        // each other), the lowest of them, so none comes up through another.
-        let mut under = vec![f32::INFINITY; best.len()];
-        // Beside the ways, the nearest of another way (or junction) too,
-        // where it is near enough to bank the ground as well: between two
-        // ways close together the ground runs straight from one's edge to
-        // the other's, where taking only the nearest one's left a pit or a
-        // cliff where their banks met (two streets close together on a
-        // hill left a pit between the rows). Each with what it is (a way's
-        // segment, or past them a junction).
-        let mut first: Vec<(f32, f32, usize)> = vec![(BANK, 0.0, usize::MAX); best.len()];
-        let mut second: Vec<(f32, f32, usize)> = vec![(BANK, 0.0, usize::MAX); best.len()];
-        let mut beside = |k: usize, e: f32, y: f32, who: usize| {
-            if e < 0.0 || e >= BANK {
-                return;
-            }
-            if who == first[k].2 {
-                first[k] = (first[k].0.min(e), if e < first[k].0 { y } else { first[k].1 }, who);
-            } else if e < first[k].0 {
-                second[k] = first[k];
-                first[k] = (e, y, who);
-            } else if who == second[k].2 {
-                if e < second[k].0 {
-                    second[k] = (e, y, who);
-                }
-            } else if e < second[k].0 {
-                second[k] = (e, y, who);
-            }
-        };
+        // Each lattice point near a way (`Beside`), in tiles made where
+        // one is.
+        let mut work: Tiles<Beside> = Tiles::new(nx, ny, Beside::FAR);
         let mut any = false;
         for s in 0..self.net.segs.len() {
             let pr = self.net.profile(&self.map, s);
@@ -533,23 +513,23 @@ impl Game {
                         if e >= BANK {
                             continue;
                         }
-                        let k = j * nx + i;
+                        let pt = work.at_mut(i, j);
                         let y = ya + (yb - ya) * t;
                         if e < 0.0 {
                             // (Only beside the window: past its ends its
                             // height is the next window's to say.)
                             if raw == t {
-                                under[k] = under[k].min(y);
+                                pt.under = pt.under.min(y);
                             }
                             // The bends near enough that a triangle of the
                             // ground reaching from here could span them.
                             let at = w[0].s + (w[1].s - w[0].s) * t;
                             let near = (wk.saturating_sub(1)..(wk + 3).min(n)).filter(|&q| (pr[q].s - at).abs() <= SPAN).map(|q| bend[q]).fold(0.0, f32::max);
-                            sag[k] = sag[k].max(near);
+                            pt.sag = pt.sag.max(near);
                         }
-                        beside(k, e, y, s);
-                        if e < best[k].0 {
-                            best[k] = (e, y);
+                        pt.beside(e, y, s);
+                        if e < pt.best.0 {
+                            pt.best = (e, y);
                             any = true;
                         }
                     }
@@ -578,13 +558,13 @@ impl Game {
                     if e >= BANK {
                         continue;
                     }
-                    let k = jj * nx + ii;
+                    let pt = work.at_mut(ii, jj);
                     if e < 0.0 {
-                        under[k] = under[k].min(y);
+                        pt.under = pt.under.min(y);
                     }
-                    beside(k, e, y, self.net.segs.len() + n);
-                    if e < best[k].0 {
-                        best[k] = (e, y);
+                    pt.beside(e, y, self.net.segs.len() + n);
+                    if e < pt.best.0 {
+                        pt.best = (e, y);
                         any = true;
                     }
                 }
@@ -595,25 +575,27 @@ impl Game {
             return;
         }
         let mut look = self.map.ground.height.clone();
-        for (k, &(e, y)) in best.iter().enumerate() {
+        work.each(|i, j, pt| {
+            let k = j * nx + i;
+            let (e, y) = pt.best;
             if e < BANK {
-                let ((e1, y1, _), (e2, y2, _)) = (first[k], second[k]);
+                let ((e1, y1, _), (e2, y2, _)) = (pt.first, pt.second);
                 if e >= 0.0 && e2 < BANK {
                     // Between two: straight from one edge to the other, and
                     // held to that the more for having both near.
                     let y = (y1 * e2 + y2 * e1) / (e1 + e2).max(1e-4);
                     let pull = 1.0 - (1.0 - bank_pull(e1)) * (1.0 - bank_pull(e2));
                     look.v[k] += (y - look.v[k]) * pull;
-                    continue;
+                    return;
                 }
                 // A little under a way where it bends up, so the ground's
                 // straight triangles can't cut the corner through it (but
                 // not beyond its edges, so its kerbs stay on the ground).
-                let y = under[k].min(y) - if e <= -VERGE { SAG * sag[k] } else { 0.0 };
+                let y = pt.under.min(y) - if e <= -VERGE { SAG * pt.sag } else { 0.0 };
                 look.v[k] += (y - look.v[k]) * bank_pull(e);
             }
-        }
-        self.level_lots(&mut look, &best);
+        });
+        self.level_lots(&mut look, &work);
         self.grade_look(&mut look);
         self.map.ground.look = crate::ground::Look(Some(look));
     }
@@ -628,9 +610,9 @@ impl Game {
     /// further inside has it, so the bank between them is as steep as the
     /// lattice draws. Not under the ways (`best`), nor in the water (nor
     /// at all for a lot reaching into it).
-    fn level_lots(&self, look: &mut Field, best: &[(f32, f32)]) {
+    fn level_lots(&self, look: &mut Field, ways: &Tiles<Beside>) {
         let (step, nx, ny) = (look.step, look.nx, look.ny);
-        let mut pad: Vec<(f32, f32)> = vec![(0.0, 0.0); look.v.len()];
+        let mut pad: Tiles<(f32, f32)> = Tiles::new(nx, ny, (0.0, 0.0));
         for p in &self.plots {
             if p.foot.iter().chain([&p.centre]).any(|&q| wet(&self.map.ground, q)) {
                 continue;
@@ -645,25 +627,25 @@ impl Game {
             let j1 = (((hi[1] + LOT_BLEND) / step).ceil() as usize).min(ny - 1);
             for j in j0..=j1 {
                 for i in i0..=i1 {
-                    let k = j * nx + i;
                     let q = [i as f32 * step, j as f32 * step];
-                    if best[k].0 < 0.0 || wet(&self.map.ground, q) {
+                    if ways.at(i, j).best.0 < 0.0 || wet(&self.map.ground, q) {
                         continue;
                     }
                     let d = crate::ground::poly_distance(&poly, q);
                     let t = if d <= 0.0 { 1.0 } else { (1.0 - d / LOT_BLEND).max(0.0) };
                     let t = t * t * (3.0 - 2.0 * t);
-                    if t > pad[k].0 {
-                        pad[k] = (t, y);
+                    if t > pad.at(i, j).0 {
+                        *pad.at_mut(i, j) = (t, y);
                     }
                 }
             }
         }
-        for (k, &(t, y)) in pad.iter().enumerate() {
+        pad.each(|i, j, &(t, y)| {
+            let k = j * nx + i;
             if t > 0.0 {
                 look.v[k] += (y - look.v[k]) * t;
             }
-        }
+        });
     }
 
     /// Lay the quays of ports in saves from before ports had them.
@@ -755,6 +737,108 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
         }
     }
     None
+}
+
+/// A lattice point near the ways, as `redraw_ground` works it out.
+#[derive(Clone, Copy)]
+struct Beside {
+    /// How far past the nearest bed's edge it lies (`BANK` or more: too
+    /// far to matter), and that way's height there.
+    best: (f32, f32),
+    /// How sharply the way over it bends up (under a way only).
+    sag: f32,
+    /// Under ways where they overlap (where they meet, cross or end at
+    /// each other), the lowest of them, so none comes up through another.
+    under: f32,
+    /// Beside the ways, the nearest of another way (or junction) too,
+    /// where it is near enough to bank the ground as well: between two
+    /// ways close together the ground runs straight from one's edge to
+    /// the other's, where taking only the nearest one's left a pit or a
+    /// cliff where their banks met (two streets close together on a hill
+    /// left a pit between the rows). Each with what it is (a way's
+    /// segment, or past them a junction).
+    first: (f32, f32, usize),
+    second: (f32, f32, usize),
+}
+
+impl Beside {
+    const FAR: Beside = Beside { best: (BANK, 0.0), sag: 0.0, under: f32::INFINITY, first: (BANK, 0.0, usize::MAX), second: (BANK, 0.0, usize::MAX) };
+
+    /// `who`'s edge lies `e` off, its height there y.
+    fn beside(&mut self, e: f32, y: f32, who: usize) {
+        if e < 0.0 || e >= BANK {
+            return;
+        }
+        let (first, second) = (&mut self.first, &mut self.second);
+        if who == first.2 {
+            *first = (first.0.min(e), if e < first.0 { y } else { first.1 }, who);
+        } else if e < first.0 {
+            *second = *first;
+            *first = (e, y, who);
+        } else if who == second.2 {
+            if e < second.0 {
+                *second = (e, y, who);
+            }
+        } else if e < second.0 {
+            *second = (e, y, who);
+        }
+    }
+}
+
+/// Lattice points across in a tile of `Tiles`.
+const TILE: usize = 32;
+
+/// Values over the ground's lattice in square tiles, each made when
+/// something is first put in it (the rest read as `blank`): over a
+/// region's 2049² points `redraw_ground` made and went over a quarter of
+/// a gigabyte of them a redraw, nearly all far from any way.
+struct Tiles<T> {
+    nx: usize,
+    ny: usize,
+    tx: usize,
+    /// Each tile's index in `tiles`, or u32::MAX if not made.
+    slot: Vec<u32>,
+    tiles: Vec<Vec<T>>,
+    blank: T,
+}
+
+impl<T: Copy> Tiles<T> {
+    fn new(nx: usize, ny: usize, blank: T) -> Self {
+        let tx = nx.div_ceil(TILE);
+        Tiles { nx, ny, tx, slot: vec![u32::MAX; tx * ny.div_ceil(TILE)], tiles: Vec::new(), blank }
+    }
+
+    fn at(&self, i: usize, j: usize) -> T {
+        match self.slot[(j / TILE) * self.tx + i / TILE] {
+            u32::MAX => self.blank,
+            s => self.tiles[s as usize][(j % TILE) * TILE + i % TILE],
+        }
+    }
+
+    fn at_mut(&mut self, i: usize, j: usize) -> &mut T {
+        let t = (j / TILE) * self.tx + i / TILE;
+        if self.slot[t] == u32::MAX {
+            self.slot[t] = self.tiles.len() as u32;
+            self.tiles.push(vec![self.blank; TILE * TILE]);
+        }
+        &mut self.tiles[self.slot[t] as usize][(j % TILE) * TILE + i % TILE]
+    }
+
+    /// Each point of the tiles made (on the lattice), with its i and j.
+    fn each(&self, mut f: impl FnMut(usize, usize, &T)) {
+        for (t, &s) in self.slot.iter().enumerate() {
+            if s == u32::MAX {
+                continue;
+            }
+            let (i0, j0) = (t % self.tx * TILE, t / self.tx * TILE);
+            let tile = &self.tiles[s as usize];
+            for j in j0..(j0 + TILE).min(self.ny) {
+                for i in i0..(i0 + TILE).min(self.nx) {
+                    f(i, j, &tile[(j - j0) * TILE + (i - i0)]);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

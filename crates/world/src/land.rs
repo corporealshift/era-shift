@@ -47,16 +47,17 @@ pub struct Land {
 }
 
 impl Game {
-    /// Own only the middle of the map, and the square where the road in
+    /// Own only the middle of the valley, and the square where the road in
     /// ends (a new game: the free map's road can stop short of the middle).
     pub fn own_middle(&mut self) {
         let (pw, ph) = self.parcels();
         let mut owned = vec![false; pw * ph];
-        for py in (ph / 2).saturating_sub(1)..=ph / 2 {
-            for px in (pw / 2).saturating_sub(1)..=pw / 2 {
-                if px < pw && py < ph {
-                    owned[py * pw + px] = true;
-                }
+        let (o, e) = self.map.valley();
+        let c = [o[0] + e[0] / 2.0, o[1] + e[1] / 2.0];
+        let h = PARCEL / 2.0;
+        for (dx, dy) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
+            if let Some(k) = self.parcel_of([c[0] + dx, c[1] + dy]) {
+                owned[k] = true;
             }
         }
         if let Some(k) = self.map.road.last().and_then(|&p| self.parcel_of(p)) {
@@ -67,7 +68,7 @@ impl Game {
 
     /// A new game owning the whole map (scripted shots and tests).
     pub fn open(seed: u64) -> Game {
-        let mut g = Game::new(seed);
+        let mut g = Game::classic(seed);
         g.own_all();
         g
     }
@@ -233,8 +234,21 @@ mod tests {
     use crate::net::Way;
 
     #[test]
+    fn a_town_in_a_region_owns_its_valleys_middle_and_its_road_end() {
+        let g = Game::new(1);
+        let (o, e) = g.map.valley();
+        let c = [o[0] + e[0] / 2.0, o[1] + e[1] / 2.0];
+        for d in [[-4.0, -4.0], [4.0, -4.0], [-4.0, 4.0], [4.0, 4.0]] {
+            assert!(g.owns([c[0] + d[0], c[1] + d[1]]), "the valley's middle");
+        }
+        assert!(g.owns(g.map.road[1]), "the road's end");
+        assert!(!g.owns([256.0, 256.0]) || g.map.in_valley([256.0, 256.0]));
+        assert!(g.land.owned.iter().filter(|&&o| o).count() <= 5);
+    }
+
+    #[test]
     fn the_town_builds_on_its_own_land_and_buys_more() {
-        let mut g = Game::new(9);
+        let mut g = Game::classic(9);
         g.money = 1e6;
         let mid = [g.map.size()[0] / 2.0, g.map.size()[1] / 2.0];
         assert!(g.owns(mid) && !g.owns([mid[0] + 40.0, mid[1]]));
@@ -258,7 +272,7 @@ mod tests {
     #[test]
     fn the_town_keeps_up_builds_and_clears_only_its_own_land() {
         use crate::services::{place, Service};
-        let mut g = Game::new(9);
+        let mut g = Game::classic(9);
         g.money = 1e6;
         let mid = [g.map.size()[0] / 2.0, g.map.size()[1] / 2.0];
         // The starting valley isn't the town's unless it owns it.
@@ -289,7 +303,7 @@ mod tests {
 
     #[test]
     fn buyable_parcels_tracks_adjacent_money_and_era_cap() {
-        let mut g = Game::new(9);
+        let mut g = Game::classic(9);
         let adj = g.adjacent_unowned();
         assert!(!adj.is_empty());
         assert_eq!(g.buyable_parcels(), adj);

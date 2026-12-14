@@ -178,7 +178,7 @@ mod tests {
         // A tile-game save in the same folder is never listed or written.
         std::fs::write(d.join("slot-1.sav"), b"ERA-SHIFT SAVE\n{}").unwrap();
         std::fs::write(d.join("town.json"), b"{}").unwrap();
-        let mut g = Game::new(5);
+        let mut g = Game::classic(5);
         g.town_id = 9;
         g.save_slot(Slot::Manual(2)).unwrap();
         let list = list_saves();

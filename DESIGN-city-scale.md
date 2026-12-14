@@ -43,12 +43,14 @@ What they mean for the plan:
    (128 x 128 units, about 4.2 km²), not squares on a fixed grid: dragged
    out touching the town's land, sides no longer than 4 to 1, and a
    limit by era (see the details below).
-4. **Plots & density:** plot size follows the road type, with no setting
-   on the tool; expressways and raised roads already have no plots
-   (`Net::fronted`). Density follows **demand, desirability and land
-   value** (not land value alone), with modular era skyscrapers on big
-   footprints (see part 3). Skip a grid/block road tool and area zoning
-   brush for now.
+4. **Plots, density & variety:** plot size follows the road type, with
+   no setting on the tool; expressways and raised roads already have no
+   plots (`Net::fronted`). Density follows **demand, desirability and
+   land value** (not land value alone), with modular era skyscrapers on
+   big footprints and **~5x today's building variety** via procedural
+   seed-driven building generation baked directly into chunks (see part
+   2 and part 3). Skip a grid/block road tool and area zoning brush for
+   now.
 5. **Growth:** the rate walks a line. Covering every service is what it
    takes to grow at all, and then only slowly. A happier city grows
    faster. Landmarks add to the growth rate itself, and export jobs
@@ -219,10 +221,19 @@ the car.
   elsewhere.
 - Drawing in chunks (say 64 units — 8x8 chunks across 512): ground in
   detail near the camera and coarser farther off; ways and **static
-  buildings baked into one merged `ArrayMesh` per chunk** (rebuilt only
-  when a chunk changes, with a cheap extruded-block LOD mesh for far
-  chunks) instead of `models x chunks` MultiMeshes; keep MultiMeshes for
-  moving vehicles, trees and props.
+  buildings baked directly into one merged `ArrayMesh` per chunk**
+  (built in parallel on worker threads only when a chunk changes, with a
+  cheap extruded-block LOD mesh for far chunks).
+- **Drop eager `Model::all()` MultiMeshes for static buildings:** today
+  the engine builds ~1,500+ `MultiMeshInstance3D` nodes at startup (and
+  doubles every home variant for `Model::Driven`) and scans all of them
+  every frame. Multiplying building variants by 5x under that design
+  would explode to ~7,500+ eager GPU meshes and scene-tree nodes. Baking
+  static buildings straight into chunk meshes cuts `self.multis` down to
+  only dynamic/repeated instances (vehicles, pedestrians, trees, props —
+  ~250 models), gives **zero draw-call or startup penalty for 5x+
+  building variety**, and eliminates the `Model::Driven` duplication
+  (driveways and garages compose directly into the chunk mesh).
 - Camera-local live traffic: `FreeTraffic` spawns and simulates its
   visible vehicles within an active radius around the camera (driven by
   the sim's road volumes in the nearby chunks), so 600 visible cars
@@ -277,7 +288,28 @@ land value.
      stretching existing 1x1 boxes): 1895 Chicago steel-frame brick and
      terra-cotta, 1928 Art Deco setbacks, 1960 International glass box,
      1985 Postmodern granite crown, and 2005+ tapered glass supertalls.
-6. **What a big building needs:** road and transit capacity, parking from
+6. **5x building variety via seed-driven modular architecture:**
+   - Replace the small fixed variant tables (`BUILDING_VARIANTS = 8`,
+     `LATER_VARIANTS = 6`, `WORKS_VARIANTS = 4`, `WIDE_VARIANTS = 4`)
+     with **combinatorial parametric generation** keyed by each plot's
+     `(kind, era, style, footprint, seed)` (plus subtle per-building
+     height/width variation, facade mirroring, and richer era brick,
+     stone, siding, stucco and roof palettes).
+   - Compose independent architectural axes per building class —
+     **massing/footprint** (L-plan, T-plan, recessed court, bay-front,
+     stepped setback) x **roof form** (gable, hip, mansard, gambrel,
+     parapet, sawtooth, stepped crown) x **facade/fenestration**
+     (arched, bay, ribbon, punched, curtain-wall) x **ground-floor &
+     trim** (porches, stoops, storefronts, awnings, balconies, cornices,
+     rooftop water tanks & mechanical penthouses) — delivering 5x+ real
+     silhouette and streetscape diversity across homes, shops, mills,
+     mid-rises and skyscrapers without maintaining 5x duplicated static
+     model enums.
+   - Because chunk baking compiles buildings straight into each chunk's
+     `ArrayMesh` on worker threads, high variant counts cost **zero**
+     extra draw calls and **zero** extra startup time; far chunks share
+     a lightweight silhouette LOD pass.
+7. **What a big building needs:** road and transit capacity, parking from
    the motor age, water pressure, fire ladders. Each is an era refit, so
    tall buildings feed the era-against-budget tension.
 
@@ -325,12 +357,12 @@ Newcomers still need work and homes. Around that rule:
 1. **The sim at today's size, no gameplay change:** plots keep their
    road, neighbour maps, the tick on its own thread, then districts.
    Checked against today on maps 1 and 47.
-2. **The map's size in the map, baked per-chunk meshes & camera-local
-   traffic;** then the 512-unit region, its land past the edge, and land
-   in rectangles.
+2. **The map's size in the map, baked per-chunk meshes (dropping static
+   building MultiMeshes) & camera-local traffic;** then the 512-unit
+   region, its land past the edge, and land in rectangles.
 3. **Real speeds,** retuning service reaches.
-4. **Plots by road, filled blocks, demand-driven density/merges, and
-   modular era skyscrapers.**
+4. **Plots by road, filled blocks, demand-driven density/merges,
+   5x seed-driven building variety, and modular era skyscrapers.**
 5. **Growth and the economy:** the growth rule, committed export jobs,
    scaled costs & regional services, balanced at city size with the new
    test player.
@@ -356,10 +388,13 @@ The four details the proposal left open, with his answers:
    **512 units** (67 km², 16 tiles of 128), wired density explicitly to
    **demand, desirability and land value** (including thriving-shop
    office buyouts, direct high-demand building, proportional per-tick
-   caps, and modular era skyscrapers), committed **export jobs** across
-   all eras plus larger regional services, specified **one baked
-   `ArrayMesh` per chunk** + **camera-local traffic**, and explicitly
-   deferred any grid/block road tool or area zoning brush for now.
+   caps, and modular era skyscrapers), added **~5x building variety**
+   via seed-driven combinatorial architecture baked directly into
+   per-chunk `ArrayMesh`es on worker threads (eliminating eager static
+   building MultiMeshes and `Model::Driven` duplication), committed
+   **export jobs** across all eras plus larger regional services,
+   specified **camera-local traffic**, and explicitly deferred any
+   grid/block road tool or area zoning brush for now.
 
 Sources for the Cities: Skylines figures:
 [PC Gamer](https://pcgamer.com/cities-skylines-2-map-size),

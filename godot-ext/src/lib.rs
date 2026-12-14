@@ -21,6 +21,7 @@ macro_rules! free_mut {
     }};
 }
 
+mod chunks;
 mod dsp;
 mod free_ui;
 mod icons;
@@ -839,6 +840,8 @@ pub struct EraCity {
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// New buildings going up, and when the last chime for one rang.
     free_rise: era_art::freetown::Rise,
+    /// Per-chunk baked static building renderer (worker-thread baking + atomic handoff).
+    building_chunks: chunks::ChunkRenderer,
     last_chime: f32,
     /// Names on the shop signs near the camera, refreshed every few frames.
     sign_labels: Vec<Gd<godot::classes::Label3D>>,
@@ -1076,6 +1079,7 @@ impl INode3D for EraCity {
             free_road_plots: RoadPlots::default(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
+            building_chunks: chunks::ChunkRenderer::new(),
             last_chime: 0.0,
             sign_labels: Vec::new(),
             sign_tick: 0,
@@ -1889,6 +1893,7 @@ impl EraCity {
         self.undo_mark = None;
         self.free_traffic = era_art::freetraffic::FreeTraffic::new(g.map.seed ^ 0x5eed);
         self.free_rise = Default::default();
+        self.building_chunks.clear();
         self.ui_era = ui_era(g.year());
         // A tick of the town before is let go (its thread ends on its own).
         self.ticking = None;
@@ -2512,6 +2517,8 @@ impl EraCity {
         ghost_mat.set_render_priority(14);
         let ghost_root = Node3D::new_alloc();
         self.base_mut().add_child(&ghost_root);
+        let chunk_root = self.building_chunks.make_root();
+        self.base_mut().add_child(&chunk_root);
         self.offer_ghost_root = Some(ghost_root);
         self.offer_ghost_mat = Some(ghost_mat);
         self.material = Some(mat);
@@ -3778,11 +3785,19 @@ impl EraCity {
         }
         self.shop_lettering();
         self.update_need_icons();
+        let gk = self.free_ground.unwrap_or(0);
+        let sync_bake = self.shot.is_some() || self.free_selftest.is_some();
+        let mut town = if let (Some(game), Some(mat)) = (self.free.as_ref(), self.material.as_mut()) {
+            self.building_chunks
+                .update(game, self.clock, self.free_overlay, &mut self.free_rise, gk, mat, sync_bake)
+                .instances
+        } else {
+            return;
+        };
         let Some(game) = self.free.as_ref() else { return };
         let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
-        let mut town = era_art::freetown::buildings(game, self.clock, self.free_overlay, &mut self.free_rise);
         // Markers over abandoned buildings stay big enough to see as the
         // view draws back.
         let grow = (self.dist / 16.0).clamp(1.0, 5.0);

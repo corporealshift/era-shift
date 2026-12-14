@@ -18,6 +18,8 @@ varying flat float is_bldg;
 /// A building's wear (`freetown::wear_look`): 0 as built, 1 shabby, 2 run
 /// down, 3 empty and boarded up, 4 spruced up.
 varying flat float look;
+/// 1.0 for vertices from a chunk-baked building mesh (`UV2.y >= 1.5`), 0.0 otherwise.
+varying flat float baked_v;
 /// A vehicle's own paint (red below 0: none), and its lamps (see
 /// `Instance::lamps`): brake, left and right signals, when they blink.
 varying flat vec3 paint;
@@ -57,6 +59,11 @@ uniform float glow_step = 0.125;
 /// apart from the map's corner, for lots draped over it.
 uniform sampler2D heights : filter_nearest, repeat_disable;
 uniform float height_step = 0.25;
+/// World-space overlay colour map for baked static building chunks (`chunks::overlay_grid`).
+uniform sampler2D overlay_map : filter_nearest, repeat_disable, hint_default_transparent;
+uniform vec2 overlay_origin = vec2(0.0);
+uniform vec2 overlay_size = vec2(128.0);
+uniform bool overlay_on = false;
 
 /// The drawn ground's height at a point on the map, as the terrain mesh
 /// has it: two flat triangles per lattice cell, split from (i+1, j) to
@@ -117,74 +124,87 @@ const float ROADMARK = 37.0;
 const float CARGLASS = 38.0;
 
 void vertex() {
-	float reach = INSTANCE_CUSTOM.w;
 	paint = vec3(-1.0);
 	brake = 0.0;
 	blink_side = 0.0;
 	blink_at = 0.0;
 	side = VERTEX.x;
-	if (reach < 0.0) {
-		float f = floor(-reach - 1.0 + 0.5);
-		float bits = mod(f, 8.0);
-		paint = INSTANCE_CUSTOM.rgb;
-		brake = mod(bits, 2.0);
-		blink_side = mod(floor(bits / 2.0), 2.0) - floor(bits / 4.0);
-		blink_at = floor(f / 8.0) / 16.0;
-		reach = 0.0;
-	}
-	look = 0.0;
-	bool is_building = false;
-	if (reach < 100.0) {
-		look = floor(reach / 10.0);
-		reach -= look * 10.0;
-		is_building = reach > 0.001;
-	}
-	if (reach > 0.0 && VERTEX.y < reach) {
-		vec3 o = MODEL_MATRIX[3].xyz;
-		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		bool has_heights = textureSize(heights, 0).x > 1;
-		float plane_g = INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
-		float g = (reach > 1500.0 || (reach < 100.0 && has_heights)) ? ground_at(w.xz) : plane_g;
-		float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
-		float shift = g - o.y;
+	if (UV2.y >= 1.5) {
+		baked_v = 1.0;
+		seed = UV.x;
+		base_y = UV.y;
+		look = UV2.x;
+		is_bldg = UV2.y > 2.5 ? 1.0 : 0.0;
+		seed_tree = 0.02 + 0.96 * UV.x;
+		code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+		wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	} else {
+		baked_v = 0.0;
+		float reach = INSTANCE_CUSTOM.w;
+		if (reach < 0.0) {
+			float f = floor(-reach - 1.0 + 0.5);
+			float bits = mod(f, 8.0);
+			paint = INSTANCE_CUSTOM.rgb;
+			brake = mod(bits, 2.0);
+			blink_side = mod(floor(bits / 2.0), 2.0) - floor(bits / 4.0);
+			blink_at = floor(f / 8.0) / 16.0;
+			reach = 0.0;
+		}
+		look = 0.0;
+		bool is_building = false;
 		if (reach < 100.0) {
-			if (VERTEX.y <= 0.002) {
-				shift = min(shift - 0.10, -0.02);
-			} else if (VERTEX.y <= 0.0095) {
-				shift = shift + 0.004;
-			} else {
-				shift = 0.0;
+			look = floor(reach / 10.0);
+			reach -= look * 10.0;
+			is_building = reach > 0.001;
+		}
+		if (reach > 0.0 && VERTEX.y < reach) {
+			vec3 o = MODEL_MATRIX[3].xyz;
+			vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+			bool has_heights = textureSize(heights, 0).x > 1;
+			float plane_g = INSTANCE_CUSTOM.z + INSTANCE_CUSTOM.x * (w.x - o.x) + INSTANCE_CUSTOM.y * (w.z - o.z);
+			float g = (reach > 1500.0 || (reach < 100.0 && has_heights)) ? ground_at(w.xz) : plane_g;
+			float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
+			float shift = g - o.y;
+			if (reach < 100.0) {
+				if (VERTEX.y <= 0.002) {
+					shift = min(shift - 0.10, -0.02);
+				} else if (VERTEX.y <= 0.0095) {
+					shift = shift + 0.004;
+				} else {
+					shift = 0.0;
+				}
+			}
+			VERTEX.y += shift / sy;
+		}
+		code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+		if (code == BODY) {
+			code = PAINT;
+			if (paint.r >= 0.0) {
+				COLOR.rgb = paint;
 			}
 		}
-		VERTEX.y += shift / sy;
-	}
-	code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
-	if (code == BODY) {
-		code = PAINT;
-		if (paint.r >= 0.0) {
-			COLOR.rgb = paint;
+		vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		// Gentle breeze in tree canopies, stronger higher off the ground.
+		if (code == LEAVES || code == FOLIAGE) {
+			float h_rel = max(wpos.y - MODEL_MATRIX[3].y, 0.0);
+			float wind = 0.012 * clamp(h_rel * 3.0, 0.0, 1.2) * (1.0 + 0.6 * wet);
+			float phase = TIME * 1.65 + wpos.x * 1.9 + wpos.z * 1.3;
+			float sway_x = (sin(phase) + 0.45 * sin(phase * 2.3 + wpos.y * 5.0)) * wind;
+			float sway_z = (cos(phase * 0.85 + 1.1) + 0.35 * sin(phase * 1.9)) * wind * 0.7;
+			wpos.x += sway_x;
+			wpos.z += sway_z;
+			VERTEX = (inverse(MODEL_MATRIX) * vec4(wpos, 1.0)).xyz;
 		}
+		wp = wpos;
+		wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+		vec2 o = MODEL_MATRIX[3].xz;
+		float inst = fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
+		seed = fract(UV.x + inst);
+		seed_tree = 0.02 + 0.96 * inst;
+		base_y = MODEL_MATRIX[3].y;
+		is_bldg = is_building ? 1.0 : 0.0;
 	}
-	vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	// Gentle breeze in tree canopies, stronger higher off the ground.
-	if (code == LEAVES || code == FOLIAGE) {
-		float h_rel = max(wpos.y - MODEL_MATRIX[3].y, 0.0);
-		float wind = 0.012 * clamp(h_rel * 3.0, 0.0, 1.2) * (1.0 + 0.6 * wet);
-		float phase = TIME * 1.65 + wpos.x * 1.9 + wpos.z * 1.3;
-		float sway_x = (sin(phase) + 0.45 * sin(phase * 2.3 + wpos.y * 5.0)) * wind;
-		float sway_z = (cos(phase * 0.85 + 1.1) + 0.35 * sin(phase * 1.9)) * wind * 0.7;
-		wpos.x += sway_x;
-		wpos.z += sway_z;
-		VERTEX = (inverse(MODEL_MATRIX) * vec4(wpos, 1.0)).xyz;
-	}
-	wp = wpos;
-	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	vec2 o = MODEL_MATRIX[3].xz;
-	float inst = fract(sin(dot(floor(o * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
-	seed = fract(UV.x + inst);
-	seed_tree = 0.02 + 0.96 * inst;
-	base_y = MODEL_MATRIX[3].y;
-	is_bldg = is_building ? 1.0 : 0.0;
 }
 
 float hash2(vec2 p) {
@@ -386,7 +406,17 @@ void fragment() {
 			discard;
 		}
 	}
-	vec3 c = to_linear(COLOR.rgb);
+	vec3 base_srgb = COLOR.rgb;
+	if (baked_v > 0.5 && overlay_on) {
+		vec2 ouv = (wp.xz - overlay_origin) / max(overlay_size, vec2(1.0));
+		if (ouv.x >= 0.0 && ouv.x <= 1.0 && ouv.y >= 0.0 && ouv.y <= 1.0) {
+			vec4 ov = texture(overlay_map, ouv);
+			if (ov.a > 0.005) {
+				base_srgb = mix(base_srgb, ov.rgb, ov.a);
+			}
+		}
+	}
+	vec3 c = to_linear(base_srgb);
 	if (code == FOAM) {
 		c = mix(vec3(0.50, 0.62, 0.70), vec3(0.78, 0.84, 0.86), COLOR.r);
 	}

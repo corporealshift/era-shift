@@ -424,7 +424,7 @@ fn boathouse_at(g: &Game, p: &Plot) -> Option<([f32; 3], f32)> {
 /// car park behind a home on a deep plot in the motor age; once its
 /// street is spruced up, a new porch at each free front door of a house
 /// and a new awning and planters on a shopfront.
-fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, out: &mut Vec<Instance>) {
+pub(crate) fn add_ons(g: &Game, k: usize, p: &Plot, m: Model, look: u8, base: &Instance, out: &mut Vec<Instance>) {
     let b = p.building.unwrap();
     if matches!(m, Model::Cabin(..))
         && let Some((at, yaw)) = boathouse_at(g, p)
@@ -510,7 +510,7 @@ fn out_back(g: &Game, k: usize, b: &era_world::plots::Building, m: Model, base: 
 /// to be drawn with its side yard kept clear (`Model::Driven`), and where
 /// its drive runs down beside it (`models::drive_x`). None for anything
 /// else, and for a house with no room down either side for a drive.
-fn garage_drive(g: &Game, k: usize, b: &era_world::plots::Building, m: Model) -> Option<(crate::models::Home, f32)> {
+pub(crate) fn garage_drive(g: &Game, k: usize, b: &era_world::plots::Building, m: Model) -> Option<(crate::models::Home, f32)> {
     if g.year() < era_world::era::SHIFT_YEAR || !matches!(b.kind, BKind::Cottage | BKind::Detached) || !g.home_garage(k) {
         return None;
     }
@@ -519,7 +519,7 @@ fn garage_drive(g: &Game, k: usize, b: &era_world::plots::Building, m: Model) ->
 }
 
 /// A model's box: x and z extents and its top (measured once).
-fn model_box(m: Model) -> [f32; 5] {
+pub(crate) fn model_box(m: Model) -> [f32; 5] {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     static BOXES: LazyLock<Mutex<HashMap<Model, [f32; 5]>>> = LazyLock::new(Default::default);
@@ -536,7 +536,7 @@ fn model_box(m: Model) -> [f32; 5] {
 /// The look and layout of each plot laid out as park: the era's look
 /// (parks on plots are always up to date); its biggest plot has the
 /// layout the park is known by, the rest the others, mixed.
-fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
+pub(crate) fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
     use crate::models::{park_look, PARK_VARIANTS};
     let look = park_look(g.tech_for(era_world::services::Service::Park));
     let mut out = HashMap::new();
@@ -569,10 +569,281 @@ type Ident = (BKind, u8, u8, u8, u8);
 #[derive(Default)]
 pub struct Rise {
     seen: HashMap<(u32, u32), (Ident, f32)>,
+    was_burning: std::collections::HashSet<(u32, u32)>,
     week: Option<u32>,
     last: f32,
     /// Where buildings finished going up in the last call.
     pub finished: Vec<P>,
+}
+
+/// Output of `dynamic_buildings`: everything that animates per frame or is
+/// waiting for its static chunk bake to finish.
+pub struct DynamicSplit {
+    /// Dynamic instances drawn via `MultiMesh` this frame (rising/burning
+    /// buildings, buildings in `handoff`, dust, smoke, flames, alert markers,
+    /// shop signs/emblems, and animated farm fields).
+    pub instances: Vec<Instance>,
+    /// Plot centre-bit keys currently rising or burning (excluded from chunk baking).
+    pub changing: std::collections::HashSet<(u32, u32)>,
+    /// Plots that just transitioned from rising/burning to settled this frame.
+    pub newly_settled: Vec<((u32, u32), P)>,
+}
+
+/// Stable centre-bit key identifying a plot across frames/ticks.
+#[inline]
+pub fn plot_key(p: &Plot) -> (u32, u32) {
+    (p.centre[0].to_bits(), p.centre[1].to_bits())
+}
+
+/// Emit the static settled instances (building + add-ons, parking lot, or park)
+/// for plot `k`, without overlay tinting (baked chunks apply overlays in the shader).
+pub(crate) fn settled_plot_instances(g: &Game, k: usize, p: &Plot, parks: &HashMap<usize, (u8, u8)>, out: &mut Vec<Instance>) {
+    if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
+        return;
+    }
+    if p.parking {
+        let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+        drape(&mut lot, g);
+        out.push(lot);
+        return;
+    }
+    if let Some(&(look, var)) = parks.get(&k) {
+        let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
+        drape(&mut park, g);
+        out.push(park);
+        let back = mul(p.face, -1.0);
+        for j in 1..3 {
+            let sh = mul(back, j as f32);
+            let foot = p.foot.map(|q| add(q, sh));
+            let c = add(p.centre, sh);
+            if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
+                break;
+            }
+            let more = 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8;
+            let mut park = Instance::new(Model::Park(look, more), [c[0], 0.0, c[1]], p.yaw());
+            drape(&mut park, g);
+            out.push(park);
+        }
+        return;
+    }
+    let Some(m) = model(p, g.year()) else { return };
+    let b = p.building.unwrap();
+    let deep = if b.roomy_now() { ROOMY_DEPTH } else { 1.0 };
+    let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
+    let drawn = garage_drive(g, k, &b, m).map_or(m, |(h, _)| Model::Driven(h));
+    let mut inst = Instance::new(drawn, [c[0], 0.0, c[1]], p.yaw());
+    inst.scale[2] *= deep;
+    if deep > 1.0 {
+        let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
+        let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));
+        stand(&mut inst, g, &foot);
+    } else {
+        stand(&mut inst, g, &p.foot);
+    }
+    let look = wear_look(p);
+    let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept(p) { 4 } else { look };
+    inst.ground[3] += WEAR_STEP * look as f32;
+    let burn = p.st.burn;
+    if !b.ruin && burn > 0 {
+        inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
+    } else if b.abandoned && !b.ruin {
+        inst.scale[1] *= 0.92;
+        inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
+    }
+    let base = inst;
+    out.push(inst);
+    if b.fire == 0 && !b.ruin {
+        add_ons(g, k, p, m, look, &base, out);
+    }
+}
+
+/// Per-frame dynamic half of `buildings()`: emits rising buildings, burning
+/// buildings, buildings in `handoff` (still awaiting their chunk rebake), dust,
+/// smoke, flames, abandoned alert markers, shop signs/emblems and animated farm
+/// fields. Settled buildings themselves are baked per chunk by `crate::chunks`.
+pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &mut Rise, handoff: &std::collections::HashSet<(u32, u32)>) -> DynamicSplit {
+    let year = g.year();
+    let mut out = Vec::new();
+    let mut changing = std::collections::HashSet::new();
+    let mut newly_settled = Vec::new();
+    let mut now_burning = std::collections::HashSet::new();
+    let live = rise.week.is_some_and(|m| g.week == m || g.week == m + 1);
+    rise.week = Some(g.week);
+    rise.finished.clear();
+    let mut seen = HashMap::with_capacity(rise.seen.len());
+    for (k, p) in g.plots.iter().enumerate() {
+        if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
+            field(g, k, time, &mut out);
+            continue;
+        }
+        if p.parking {
+            continue;
+        }
+        let Some(m) = model(p, year) else { continue };
+        let b = p.building.unwrap();
+        let key = plot_key(p);
+        let id = (b.kind, b.level, b.wide, b.variant, b.style);
+        let born = match rise.seen.get(&key) {
+            Some(&(id0, t0)) if id0 == id => t0,
+            Some(_) if live && !b.ruin => time,
+            None if live && !b.ruin && b.age_weeks == 0 => time,
+            _ => -100.0,
+        };
+        seen.insert(key, (id, born));
+        let age = time - born;
+        let rising = age < BUILD_SECONDS;
+        let burning = b.fire > 0;
+        if burning {
+            now_burning.insert(key);
+        }
+        if rising || burning {
+            changing.insert(key);
+        }
+        let finished_rise = born > -50.0 && rise.last - born < BUILD_SECONDS && age >= BUILD_SECONDS;
+        if finished_rise {
+            rise.finished.push(p.centre);
+        }
+        let finished_burn = !burning && rise.was_burning.contains(&key);
+        if (finished_rise || finished_burn) && !rising && !burning {
+            newly_settled.push((key, p.centre));
+        }
+
+        let in_handoff = handoff.contains(&key) || finished_rise || finished_burn;
+        let draw_body = rising || burning || in_handoff;
+        let needs_base = draw_body
+            || (born > -50.0 && (0.0..DUST_SECONDS).contains(&age))
+            || (!b.abandoned && b.occ > 0 && !b.ruin)
+            || (b.abandoned && !b.ruin)
+            || (b.ruin && p.st.burn > 18);
+        if !needs_base {
+            if age >= BUILD_SECONDS
+                && let Some((sign, emblem, _)) = sign_at(g, p, m)
+            {
+                out.push(sign);
+                out.extend(emblem);
+            }
+            continue;
+        }
+
+        let deep = if b.roomy_now() { ROOMY_DEPTH } else { 1.0 };
+        let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
+        let drawn = garage_drive(g, k, &b, m).map_or(m, |(h, _)| Model::Driven(h));
+        let mut inst = Instance::new(drawn, [c[0], 0.0, c[1]], p.yaw());
+        inst.scale[2] *= deep;
+        if deep > 1.0 {
+            let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
+            let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));
+            stand(&mut inst, g, &foot);
+        } else {
+            stand(&mut inst, g, &p.foot);
+        }
+        let look = wear_look(p);
+        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept(p) { 4 } else { look };
+        inst.ground[3] += WEAR_STEP * look as f32;
+        let y = inst.pos[1];
+        let burn = p.st.burn;
+        if burning {
+            let flick = 0.5 + 0.5 * (time * 7.0 + k as f32).sin();
+            let char = (b.fire as f32 * 0.25).min(0.7);
+            inst.tint = mix(darken(inst.tint, 1.0 - char), [1.0, 0.45, 0.15, 1.0], 0.25 + 0.15 * flick);
+        } else if !b.ruin && burn > 0 {
+            inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
+        } else if b.abandoned && !b.ruin {
+            inst.scale[1] *= 0.92;
+            inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
+        }
+        inst.scale[1] *= smoothstep(age / BUILD_SECONDS).max(0.02);
+        if born > -50.0 && (0.0..DUST_SECONDS).contains(&age) {
+            let size = if b.wide > 1 { 1.4 } else { 1.0 };
+            let ph = age / DUST_SECONDS;
+            let fade = (1.0 - ph) * (age * 5.0).min(1.0);
+            let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
+            for q in 0..12 {
+                let a = q as f32 / 12.0 * std::f32::consts::TAU + h(40 + q) * 0.6;
+                let r = (0.28 + 0.3 * ph + 0.06 * h(50 + q)) * size;
+                let mut d = Instance::new(Model::Smoke, [p.centre[0] + r * a.cos(), y + 0.05 + 0.12 * ph, p.centre[1] + r * a.sin()], 0.0);
+                let sz = (1.6 + 2.4 * ph) * f32::sqrt(size);
+                d.scale = [sz * 1.3, sz * 0.8, sz * 1.3];
+                let gg = 0.85 + 0.1 * h(60 + q);
+                d.tint = [0.95 * gg, 0.88 * gg, 0.74 * gg, fade];
+                out.push(d);
+            }
+        }
+        inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
+        let (sy, sz, inst_yaw, at) = (inst.scale[1], inst.scale[2], inst.yaw, inst.pos);
+        let base = inst;
+        if draw_body {
+            out.push(inst);
+            if age >= BUILD_SECONDS && !burning && !b.ruin {
+                add_ons(g, k, p, m, look, &base, &mut out);
+            }
+        }
+        if age >= BUILD_SECONDS && !burning && !b.ruin && !b.abandoned && b.occ > 0 {
+            chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
+        }
+        if b.abandoned && !b.ruin && !burning && age >= BUILD_SECONDS {
+            let top = y + model_box(m)[4] * sy;
+            let bob = 0.05 * (time * 2.2 + k as f32).sin();
+            out.push(Instance::new(Model::Alert, [at[0], top + 0.22 + bob, at[2]], time * 1.3 + k as f32));
+        }
+        if age >= BUILD_SECONDS
+            && let Some((sign, emblem, _)) = sign_at(g, p, m)
+        {
+            out.push(sign);
+            out.extend(emblem);
+        }
+        let c = [at[0], y, at[2]];
+        if burning {
+            let h = y + model_box(m)[4] * sy;
+            let [x0, x1, z0, z1, _] = model_box(m);
+            let (sn, cs) = inst_yaw.sin_cos();
+            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz * sz, c[2] - sn * lx + cs * lz * sz];
+            let n = 4 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
+            for q in 0..n {
+                let a = q as f32 * 2.399 + k as f32;
+                let u = (((k * 31 + q * 17) % 11) as f32 + 0.5) / 11.0;
+                let (at, fy) = if q % 3 == 2 {
+                    (world(x0 + (x1 - x0) * u, z0 + (z1 - z0) * (1.0 - u)), h)
+                } else {
+                    let (lx, lz) = match q % 4 {
+                        0 => (x0 - 0.03, z0 + (z1 - z0) * u),
+                        1 => (x1 + 0.03, z0 + (z1 - z0) * u),
+                        2 => (x0 + (x1 - x0) * u, z0 - 0.03),
+                        _ => (x0 + (x1 - x0) * u, z1 + 0.03),
+                    };
+                    (world(lx, lz), y + (h - y) * (0.2 + 0.6 * u))
+                };
+                let f = 0.8 + 0.3 * (time * (8.0 + q as f32) + a).sin();
+                let mut fl = Instance::new(Model::Flame, [at[0], fy - 0.08, at[1]], time * 0.9 + a);
+                let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32) * if b.wide > 1 { 1.3 } else { 1.0 };
+                fl.scale = [sz, sz * 1.3, sz];
+                out.push(fl);
+            }
+            for q in 0..6 {
+                let ph = (time * 0.35 + q as f32 / 6.0 + (k % 7) as f32 * 0.13).fract();
+                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
+                let sz = 1.2 + ph * 3.5;
+                s.scale = [sz, sz, sz];
+                let gr = 0.12 + 0.2 * ph;
+                s.tint = [gr, gr, gr, 0.95 * (1.0 - ph)];
+                out.push(s);
+            }
+        } else if b.ruin && burn > 18 {
+            for q in 0..3 {
+                let ph = (time * 0.25 + q as f32 / 3.0 + (k % 7) as f32 * 0.13).fract();
+                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.3, y + 0.2 + ph * 1.2, c[2]], 0.0);
+                let sz = 0.6 + ph * 1.6;
+                s.scale = [sz, sz, sz];
+                let gr = 0.35 + 0.25 * ph;
+                s.tint = [gr, gr, gr, 0.7 * (1.0 - ph)];
+                out.push(s);
+            }
+        }
+    }
+    rise.seen = seen;
+    rise.was_burning = now_burning;
+    rise.last = time;
+    DynamicSplit { instances: out, changing, newly_settled }
 }
 
 fn smoothstep(x: f32) -> f32 {

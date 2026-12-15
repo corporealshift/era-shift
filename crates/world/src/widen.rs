@@ -116,6 +116,7 @@ mod tests {
     fn the_county_lane_widens_on_the_towns_land_and_becomes_the_towns() {
         let mut g = Game::classic(1);
         g.money = 1e6;
+        g.own_classic_middle();
         let n = g.map.road.len();
         let (end, back) = (g.map.road[n - 1], g.map.road[n - 2]);
         // Off the town's land the county keeps it as it is.

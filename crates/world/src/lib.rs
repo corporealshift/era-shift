@@ -144,6 +144,17 @@ impl Map {
         self.valley
     }
 
+    /// The square the town starts in, which it owns from the start: the
+    /// valley with half its width round it (the classic map's square, set
+    /// in a region), on the map.
+    pub fn start_square(&self) -> (P, P) {
+        let (o, e) = self.valley();
+        let s = self.size();
+        let lo = [(o[0] - e[0] / 2.0).max(0.0), (o[1] - e[1] / 2.0).max(0.0)];
+        let hi = [(o[0] + 1.5 * e[0]).min(s[0]), (o[1] + 1.5 * e[1]).min(s[1])];
+        (lo, hi)
+    }
+
     /// Is p in the valley the town started in?
     pub fn in_valley(&self, p: P) -> bool {
         let (o, e) = self.valley();

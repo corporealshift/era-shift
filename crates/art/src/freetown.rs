@@ -1690,8 +1690,11 @@ pub fn key(g: &Game, all: bool) -> u64 {
     eat(g.offers.fair_until.is_some() as u64);
     eat(snowy(g) as u64);
     eat(((g.year() >= 1915) as u64) | (((g.year() >= 1920) as u64) << 1) | (((g.year() >= 1925) as u64) << 2) | (((g.year() >= 1930) as u64) << 3) | (((g.year() >= 1945) as u64) << 4));
-    for (k, &o) in g.land.owned.iter().enumerate() {
-        eat((k as u64) << 1 | o as u64);
+    eat(g.land.all as u64);
+    for r in &g.land.rects {
+        for v in [r[0][0], r[0][1], r[1][0], r[1][1]] {
+            eat(v.to_bits() as u64);
+        }
     }
     for s in &g.net.segs {
         eat((s.tram as u64) | ((s.bus as u64) << 1));
@@ -2774,7 +2777,7 @@ pub fn offer_preview(g: &Game, offer: &era_world::events::Offer) -> OfferPreview
         let half = era_world::net::Way::Boulevard.half();
         let elev = {
             let mut probe = g.clone();
-            probe.land.owned.clear();
+            probe.own_all();
             probe.money = 1e12;
             probe.plan_way(&bz, era_world::net::Way::Boulevard, false).0.elev
         };

@@ -306,7 +306,7 @@ impl Game {
         }
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut g = self.clone();
-        g.land.owned.clear();
+        g.own_all();
         g.money = 1e12;
         rows.into_iter().take(8).map(|(_, l)| l).find(|l| g.plan_way(&straight(l[0], l[1]), Way::Boulevard, false).0.problem.is_none())
     }
@@ -421,9 +421,9 @@ impl Game {
                 let Some(l) = o.line else { return };
                 let before: u32 = self.population();
                 let built = self.plots.iter().filter(|p| p.building.is_some()).count();
-                let (owned, money) = (std::mem::take(&mut self.land.owned), self.money);
+                let (land, money) = (std::mem::replace(&mut self.land, crate::land::Land::everything()), self.money);
                 let plan = self.build_way(&straight(l[0], l[1]), Way::Boulevard, false);
-                (self.land.owned, self.money) = (owned, money);
+                (self.land, self.money) = (land, money);
                 if let Some(why) = plan.problem {
                     self.say(&format!("The state couldn't build the highway: {why}."));
                     return;

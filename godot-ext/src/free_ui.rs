@@ -114,7 +114,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                     FreeAct::Kerb,
                     "Street parking (Shift+P), from 1915: click a side of a street to park it, shift-click for both sides; click it again to take it up. Shift+P again chooses parallel, diagonal or perpendicular (the last two on avenues and wider); M puts meters on it from 1935. Parked cars ease \"no room for cars\" for the homes and shops along it, but take road space: the road carries fewer cars before it slows",
                 ),
-                one("K Land", FreeAct::Land, "Buy land (K): a whole square next to the town's own"),
+                one("K Land", FreeAct::Land, "Buy land (K): drag out a rectangle touching the town's land"),
                 one(
                     "Road in",
                     FreeAct::RoadIn,

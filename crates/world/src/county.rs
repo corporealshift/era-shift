@@ -215,12 +215,14 @@ impl Game {
         }
         // The town's edge nearest p, where its land meets the county's,
         // and the way out from it.
+        let s = self.map.size();
+        let on = |q: P| q[0] >= 0.0 && q[1] >= 0.0 && q[0] < s[0] && q[1] < s[1];
         let mut best: Option<(f32, P, P)> = None;
         for d in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
             let mut t = -4.0f32;
             while t < 4.0 {
                 let (a, b) = (add(p, mul(d, t)), add(p, mul(d, t + 0.05)));
-                if self.owns(a) && !self.owns(b) && self.parcel_of(b).is_some() && best.is_none_or(|x| t.abs() < x.0) {
+                if self.owns(a) && !self.owns(b) && on(b) && best.is_none_or(|x| t.abs() < x.0) {
                     best = Some((t.abs(), add(a, mul(d, -INSIDE)), d));
                 }
                 t += 0.05;
@@ -231,10 +233,10 @@ impl Game {
             if d[0] > 0.5 { self.map.size()[0] } else if d[0] < -0.5 { 0.0 } else { to[0] },
             if d[1] > 0.5 { self.map.size()[1] } else if d[1] < -0.5 { 0.0 } else { to[1] },
         ];
-        // Over the county's land all the way (the map's far edges lie just
-        // past the last squares, which `owns` counts as the town's).
+        // Over the county's land all the way (off the map, which `owns`
+        // counts as the town's, doesn't count).
         let n = (dist(from, to) / 0.5).ceil() as usize;
-        let town = |q: P| self.parcel_of(q).is_some_and(|k| self.owns_parcel(k));
+        let town = |q: P| on(q) && self.land.holds(q);
         if (0..n.saturating_sub(2)).any(|k| town(lerp(from, to, k as f32 / n as f32))) {
             return Err("It would cross the town's land on its way in: try another side".into());
         }
@@ -423,9 +425,10 @@ mod tests {
     use super::*;
     use crate::plots::{BKind, Building, Zone};
 
-    /// A town of `people`, in `year`.
+    /// A town of `people`, in `year`, owning the middle of the classic map.
     fn town_of(seed: u64, year: i32, people: u16) -> Game {
         let mut g = Game::classic(seed);
+        g.own_classic_middle();
         g.year_set(year);
         g.money = 1e6;
         let k = (0..g.plots.len()).find(|&k| g.owns(g.plots[k].centre)).unwrap();

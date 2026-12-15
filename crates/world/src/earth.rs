@@ -194,7 +194,7 @@ mod tests {
     fn hillside() -> (Game, P) {
         let mut g = Game::classic(1);
         g.money = 1e6;
-        g.land.owned.clear();
+        g.own_all();
         g.net = Default::default();
         g.plots.clear();
         g.services.clear();
@@ -287,8 +287,7 @@ mod tests {
         let q = g.map.ground.height.pos(deep % g.map.ground.height.nx, deep / g.map.ground.height.nx);
         assert_eq!(g.plan_level(q, 1.0).unwrap_err(), "Not in the water");
         // Land the town doesn't own.
-        let (pw, ph) = g.parcels();
-        g.land.owned = vec![false; pw * ph];
+        g.land = Default::default();
         assert!(g.plan_level(shore, 1.0).unwrap_err().starts_with("The town doesn't own"));
     }
 

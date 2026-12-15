@@ -880,6 +880,8 @@ pub struct EraCity {
     free_hist_on: bool,
     /// A levelling drag under way (see `LevelDrag`).
     free_level: Option<LevelDrag>,
+    /// Where a purchase of land being dragged out began.
+    free_land_from: Option<[f32; 2]>,
     /// The Info tool's card, while it's open.
     free_inspect: Option<inspect_ui::InspectCard>,
     inspect_panel: Option<Gd<PanelContainer>>,
@@ -1112,6 +1114,7 @@ impl INode3D for EraCity {
             free_painting: false,
             free_hist_on: true,
             free_level: None,
+            free_land_from: None,
             free_inspect: None,
             inspect_panel: None,
             inspect_labels: Vec::new(),
@@ -1205,6 +1208,11 @@ impl INode3D for EraCity {
         self.hover_force = point("--hover");
         if let Some(p) = point("--draw-from") {
             self.free_pts = vec![p];
+        }
+        // --land-from x,z: the land tool, a purchase dragged out from there.
+        if let Some(p) = point("--land-from") {
+            self.free_line = Some(free_ui::FreeAct::Land);
+            self.free_land_from = Some(p);
         }
         if args.iter().any(|a| a == "--dozer") {
             self.free_dozer = true;
@@ -2203,6 +2211,29 @@ impl EraCity {
         }
     }
 
+    /// A drag with the mouse from a to b on the free world, by input events.
+    fn free_drag(&mut self, a: [f32; 2], b: [f32; 2]) {
+        let (sa, sb) = (self.free_screen(a), self.free_screen(b));
+        let motion = |at: Vector2| {
+            let mut m = InputEventMouseMotion::new_gd();
+            m.set_position(at);
+            m.set_global_position(at);
+            m.upcast::<InputEvent>()
+        };
+        let button = |at: Vector2, pressed: bool| {
+            let mut e = InputEventMouseButton::new_gd();
+            e.set_button_index(MouseButton::LEFT);
+            e.set_position(at);
+            e.set_global_position(at);
+            e.set_pressed(pressed);
+            e.upcast::<InputEvent>()
+        };
+        self.push(motion(sa));
+        self.push(button(sa, true));
+        self.push(motion(sb));
+        self.push(button(sb, false));
+    }
+
     /// Scripted use of the free world's drawing tool, by input events
     /// only: a street on from the road's end, a bent one on from there,
     /// then bulldozing the first. Prints what happened and quits.
@@ -2216,6 +2247,14 @@ impl EraCity {
         self.target = Vector3::new(end[0] + 4.0, era_art::freeworld::surface_y(&g.map, end[0] + 4.0, end[1] - 3.0), end[1] - 3.0);
         (self.yaw, self.pitch, self.dist) = (0.3, 1.1, 22.0);
         let pt = |dx: f32, dz: f32| [end[0] + dx, end[1] + dz];
+        // Buying land: from just inside the start square's east side, out.
+        let (sq0, sq1) = g.map.start_square();
+        let (from, to) = ([sq1[0] - 2.0, (sq0[1] + sq1[1]) / 2.0], [sq1[0] + 40.0, (sq0[1] + sq1[1]) / 2.0 + 30.0]);
+        let land = (g.land.bought, g.land.rects.len());
+        if (56..=57).contains(&f) {
+            self.target = Vector3::new(sq1[0], 0.0, (sq0[1] + sq1[1]) / 2.0);
+            (self.yaw, self.pitch, self.dist) = (0.3, 1.2, 140.0);
+        }
         match f {
             10 => self.free_seen.push(seen),
             12 => self.push_key(Key::KEY_2),
@@ -2241,6 +2280,13 @@ impl EraCity {
             52 => self.push_key_mod(Key::Z, true),
             54 => self.free_seen.push(seen),
             55 => self.push_key_alt(Key::T),
+            56 => {
+                if let Some(g) = free_mut!(self) {
+                    g.money = g.money.max(1e6);
+                }
+                self.push_key(Key::K);
+            }
+            57 => self.free_drag(from, to),
             58 => {
                 let s = &self.free_seen;
                 let ok = [
@@ -2253,6 +2299,7 @@ impl EraCity {
                     ("Ctrl+Z took the bulldozing back (the street, its zoning, the salvage)", s[7].0 == s[5].0 && s[7].2 == s[5].2 && (s[7].1 - s[5].1).abs() < 0.5),
                     ("Ctrl+Z again took the police station back, refunded", s[8].3 == 0 && (s[8].1 - s[4].1).abs() < 0.5),
                     ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
+                    ("dragging out land (K) bought it", land == (1, 2)),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -4107,29 +4154,23 @@ impl EraCity {
                 }
             }
         }
-        // Buy land (K): show buyable adjacent parcels and highlight the 16x16 square under the cursor.
+        // Buy land (K): the town line drawn boldly (its posts and rope
+        // are lost from as far off as land is bought), and the rectangle
+        // being dragged out, green if it can be bought, red if not.
+        let bw = (0.004 * self.dist).clamp(0.2, 1.2);
         if self.free_line == Some(free_ui::FreeAct::Land) {
-            let hovered = self.free_hover.and_then(|p| game.parcel_of(p));
-            let buyable = game.buyable_parcels();
-            if buyable.is_empty() {
-                for k in game.adjacent_unowned() {
-                    if Some(k) != hovered {
-                        draw_parcel(&mut hm, map, k, [0.85, 0.45, 0.15, 0.14], [0.85, 0.45, 0.15, 0.65], 0.14);
-                    }
-                }
-            } else {
-                for k in buyable {
-                    if Some(k) != hovered {
-                        draw_parcel(&mut hm, map, k, [0.12, 0.72, 0.24, 0.24], [0.05, 0.58, 0.16, 0.90], 0.16);
-                    }
-                }
+            for [a, b] in game.town_line() {
+                draw_band(&mut hm, map, a, b, [0.98, 0.80, 0.22, 0.95], bw);
             }
-            if let Some(k) = hovered {
-                if game.land_refused(k).is_none() {
-                    draw_parcel(&mut hm, map, k, [0.10, 0.85, 0.25, 0.34], [0.04, 0.72, 0.18, 1.0], 0.22);
-                } else {
-                    draw_parcel(&mut hm, map, k, [0.92, 0.18, 0.14, 0.30], [0.85, 0.10, 0.10, 1.0], 0.22);
-                }
+        }
+        if self.free_line == Some(free_ui::FreeAct::Land)
+            && let (Some(a), Some(b)) = (self.free_land_from, self.free_hover)
+        {
+            let plan = game.plan_land(a, b);
+            if plan.problem.is_none() {
+                draw_rect(&mut hm, map, plan.rect, [0.10, 0.85, 0.25, 0.30], [0.04, 0.72, 0.18, 1.0], bw);
+            } else {
+                draw_rect(&mut hm, map, plan.rect, [0.92, 0.18, 0.14, 0.26], [0.85, 0.10, 0.10, 1.0], bw);
             }
         }
         // An engine shed about to go up: its outline, and the doorway.
@@ -4600,7 +4641,8 @@ impl EraCity {
                     self.free_service = None;
                     self.free_pts.clear();
                 }
-                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() || self.free_service.is_some() => {
+                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() || self.free_service.is_some() || self.free_land_from.is_some() => {
+                    self.free_land_from = None;
                     self.free_pts.clear();
                     self.free_zone = None;
                     self.free_service = None;
@@ -4614,6 +4656,24 @@ impl EraCity {
         {
             if !mb.is_pressed() {
                 self.free_painting = false;
+                // A purchase of land dragged out: bought on letting go.
+                if let Some(a) = self.free_land_from.take()
+                    && self.free_line == Some(free_ui::FreeAct::Land)
+                {
+                    let b = self.pick_free(mb.get_position()).or(self.free_hover).unwrap_or(a);
+                    match free_mut!(self).map(|g| g.buy_land(a, b)) {
+                        Some(Ok(cost)) => {
+                            self.synth.play(sound::Sfx::Build);
+                            self.show_toast(&format!("Bought the land, ${cost:.0}"));
+                        }
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
                 // A levelling drag ends: the ground drawn again, the plots
                 // laid out on it again.
                 if let Some(d) = self.free_level.take() {
@@ -4909,17 +4969,8 @@ impl EraCity {
                     return true;
                 }
                 Some(free_ui::FreeAct::Land) => {
-                    match free_mut!(self).map(|g| g.buy_land(p)) {
-                        Some(Ok(cost)) => {
-                            self.synth.play(sound::Sfx::Build);
-                            self.show_toast(&format!("Bought the land, ${cost:.0}"));
-                        }
-                        Some(Err(why)) => {
-                            self.synth.play(sound::Sfx::Denied);
-                            self.show_toast(&why);
-                        }
-                        None => {}
-                    }
+                    // Dragged out from here; bought on letting go.
+                    self.free_land_from = Some(p);
                     return true;
                 }
                 Some(free_ui::FreeAct::Levee) => {
@@ -5105,10 +5156,19 @@ impl EraCity {
                     let asked = if asked.is_empty() { String::new() } else { format!("\nBeing laid: {}", asked.join("; ")) };
                     format!("Road in: {what}{asked}")
                 } else if self.free_line == Some(free_ui::FreeAct::Land) {
-                    let what = match g.parcel_of(p).map(|k| g.land_refused(k)) {
-                        Some(None) => format!("${:.0} for this square", g.land_cost()),
-                        Some(Some(why)) => why,
-                        None => "off the map".into(),
+                    let most = g.land_allowance();
+                    let what = match self.free_land_from {
+                        Some(a) => {
+                            let plan = g.plan_land(a, p);
+                            let w = plan.rect[1][0] - plan.rect[0][0];
+                            let h = plan.rect[1][1] - plan.rect[0][1];
+                            let size = format!("{:.0} by {:.0}, {:.0}% of a whole purchase", w, h, 100.0 * plan.new_area / most);
+                            match plan.problem {
+                                None => format!("{size}: ${:.0}; let go to buy", plan.cost),
+                                Some(why) => format!("{size}: {why}"),
+                            }
+                        }
+                        None => format!("drag from the town's land out over the land to buy (up to {:.0} square units new; ${:.0} for all of it)", most, g.land_cost()),
                     };
                     let left = match g.land_left() {
                         Some(n) => format!("; {n} more allowed this era"),
@@ -5457,17 +5517,43 @@ const TRAFFIC_NEAR: f32 = 28.0;
 const TRAFFIC_FAR: f32 = 240.0;
 
 /// Draw a terrain-following parcel overlay and border for parcel index `k`.
-fn draw_parcel(hm: &mut ArtMesh, map: &era_world::Map, k: usize, fill: [f32; 4], border: [f32; 4], bw: f32) {
-    let (lo, hi) = era_world::land::parcel_box(map.size(), k);
+/// A band `bw` wide along a to b (a side of the town's land), draped on
+/// the ground.
+fn draw_band(hm: &mut ArtMesh, map: &era_world::Map, a: [f32; 2], b: [f32; 2], colour: [f32; 4], bw: f32) {
+    let water_y = era_art::freeworld::draw_y(era_world::water::WATER_LEVEL);
+    let py = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z).max(water_y) + 0.09;
+    let d = era_world::geom::norm(era_world::geom::sub(b, a));
+    let n = [-d[1] * bw / 2.0, d[0] * bw / 2.0];
+    // Out past each end by half the width, to close the corners.
+    let (a, b) = ([a[0] - d[0] * bw / 2.0, a[1] - d[1] * bw / 2.0], [b[0] + d[0] * bw / 2.0, b[1] + d[1] * bw / 2.0]);
+    let segs = (era_world::geom::dist(a, b) / 1.0).ceil().clamp(1.0, 1024.0) as usize;
+    for i in 0..segs {
+        let p0 = era_world::geom::lerp(a, b, i as f32 / segs as f32);
+        let p1 = era_world::geom::lerp(a, b, (i + 1) as f32 / segs as f32);
+        let (y0, y1) = (py(p0[0], p0[1]), py(p1[0], p1[1]));
+        hm.quad_out(
+            [p0[0] - n[0], y0, p0[1] - n[1]],
+            [p1[0] - n[0], y1, p1[1] - n[1]],
+            [p1[0] + n[0], y1, p1[1] + n[1]],
+            [p0[0] + n[0], y0, p0[1] + n[1]],
+            colour,
+            [p0[0], y0 - 1.0, p0[1]],
+        );
+    }
+}
+
+/// A rectangle of land shaded over the ground (draped on it, a quad every
+/// 4 units or so), with a border `bw` wide inside its edge.
+fn draw_rect(hm: &mut ArtMesh, map: &era_world::Map, [lo, hi]: era_world::land::Rect, fill: [f32; 4], border: [f32; 4], bw: f32) {
     let water_y = era_art::freeworld::draw_y(era_world::water::WATER_LEVEL);
     let py = |x: f32, z: f32| era_art::freeworld::surface_y(map, x, z).max(water_y) + 0.06;
-    const SUB: usize = 4;
-    for j in 0..SUB {
-        let z0 = lo[1] + (hi[1] - lo[1]) * (j as f32 / SUB as f32);
-        let z1 = lo[1] + (hi[1] - lo[1]) * ((j + 1) as f32 / SUB as f32);
-        for i in 0..SUB {
-            let x0 = lo[0] + (hi[0] - lo[0]) * (i as f32 / SUB as f32);
-            let x1 = lo[0] + (hi[0] - lo[0]) * ((i + 1) as f32 / SUB as f32);
+    let (sx, sz) = (((hi[0] - lo[0]) / 4.0).ceil().clamp(1.0, 64.0) as usize, ((hi[1] - lo[1]) / 4.0).ceil().clamp(1.0, 64.0) as usize);
+    for j in 0..sz {
+        let z0 = lo[1] + (hi[1] - lo[1]) * (j as f32 / sz as f32);
+        let z1 = lo[1] + (hi[1] - lo[1]) * ((j + 1) as f32 / sz as f32);
+        for i in 0..sx {
+            let x0 = lo[0] + (hi[0] - lo[0]) * (i as f32 / sx as f32);
+            let x1 = lo[0] + (hi[0] - lo[0]) * ((i + 1) as f32 / sx as f32);
             let (y00, y10, y11, y01) = (py(x0, z0), py(x1, z0), py(x1, z1), py(x0, z1));
             hm.quad_out([x0, y00, z0], [x1, y10, z0], [x1, y11, z1], [x0, y01, z1], fill, [x0, y00 - 1.0, z0]);
         }
@@ -5478,11 +5564,11 @@ fn draw_parcel(hm: &mut ArtMesh, map: &era_world::Map, k: usize, fill: [f32; 4],
         ([hi[0], hi[1]], [lo[0], hi[1]], [0.0, -1.0]),
         ([lo[0], hi[1]], [lo[0], lo[1]], [1.0, 0.0]),
     ];
-    const ESEG: usize = 16;
     for (a, b, n) in edges {
-        for i in 0..ESEG {
-            let t0 = i as f32 / ESEG as f32;
-            let t1 = (i + 1) as f32 / ESEG as f32;
+        let eseg = (era_world::geom::dist(a, b) / 1.0).ceil().clamp(1.0, 256.0) as usize;
+        for i in 0..eseg {
+            let t0 = i as f32 / eseg as f32;
+            let t1 = (i + 1) as f32 / eseg as f32;
             let p0 = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
             let p1 = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
             let q0 = [p0[0] + n[0] * bw, p0[1] + n[1] * bw];

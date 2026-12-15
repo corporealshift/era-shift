@@ -285,41 +285,56 @@ impl Player {
         None
     }
 
-    /// Buy the parcel next to the town's land nearest the road's end,
-    /// mostly dry, if it can be paid for.
+    /// Buy a start square's worth of land off a side of the town's land
+    /// (a square as wide as the start square, off the middle or either
+    /// end of the side), mostly dry, nearest the road's end, if it can be
+    /// paid for.
     fn buy(&mut self, g: &mut Game) -> Option<f64> {
-        let owned = |k: usize| g.land.owned.is_empty() || g.land.owned[k];
-        let (pw, ph) = g.parcels();
-        let mut cands: Vec<(f32, usize)> = (0..pw * ph)
-            .filter(|&k| !owned(k))
-            .filter(|&k| {
-                let (x, y) = ((k % pw) as i32, (k / pw) as i32);
-                [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
-                    let (nx, ny) = (x + dx, y + dy);
-                    nx >= 0 && ny >= 0 && (nx as usize) < pw && (ny as usize) < ph && owned(ny as usize * pw + nx as usize)
-                })
-            })
-            .filter(|&k| {
-                let (lo, hi) = g.parcel_box(k);
-                let dry = (0..25).filter(|q| !g.map.wet([lo[0] + (hi[0] - lo[0]) * ((q % 5) as f32 + 0.5) / 5.0, lo[1] + (hi[1] - lo[1]) * ((q / 5) as f32 + 0.5) / 5.0])).count();
-                dry >= 18
-            })
-            .map(|k| {
-                let (lo, hi) = g.parcel_box(k);
-                (d2(lerp(lo, hi, 0.5), self.origin), k)
-            })
-            .collect();
+        let (s0, s1) = g.map.start_square();
+        let side = s1[0] - s0[0];
+        let most = g.land_allowance();
+        let mut cands: Vec<(f32, P, P)> = Vec::new();
+        for r in g.land.rects.clone() {
+            let (lo, hi) = (r[0], r[1]);
+            for along in [0.0f32, 0.5, 1.0] {
+                // Each side: its edge, the way out, and where along it.
+                let x = lo[0] + (hi[0] - lo[0]) * along;
+                let z = lo[1] + (hi[1] - lo[1]) * along;
+                let h = side / 2.0;
+                for (a, b) in [
+                    ([hi[0], z - h], [hi[0] + side, z + h]),
+                    ([lo[0], z - h], [lo[0] - side, z + h]),
+                    ([x - h, hi[1]], [x + h, hi[1] + side]),
+                    ([x - h, lo[1]], [x + h, lo[1] - side]),
+                ] {
+                    let plan = g.plan_land(a, b);
+                    if plan.new_area < 0.75 * most || plan.problem.as_deref().is_some_and(|w| w.contains("touching") || w.contains("already")) {
+                        continue;
+                    }
+                    let [rl, rh] = plan.rect;
+                    let new = (0..49)
+                        .map(|q| [rl[0] + (rh[0] - rl[0]) * ((q % 7) as f32 + 0.5) / 7.0, rl[1] + (rh[1] - rl[1]) * ((q / 7) as f32 + 0.5) / 7.0])
+                        .filter(|&p| !g.owns(p))
+                        .collect::<Vec<P>>();
+                    let dry = new.iter().filter(|&&p| !g.map.wet(p)).count();
+                    if new.is_empty() || dry * 10 < new.len() * 7 {
+                        continue;
+                    }
+                    cands.push((d2(lerp(rl, rh, 0.5), self.origin), a, b));
+                }
+            }
+        }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let &(_, k) = cands.first()?;
-        if g.land_refused(k).is_some() {
+        let &(_, a, b) = cands.first()?;
+        let plan = g.plan_land(a, b);
+        if plan.problem.as_deref().is_some_and(|w| !w.contains("money")) {
             return None;
         }
-        if g.land_cost() + reserve() > g.money {
+        if plan.cost + reserve() > g.money {
             self.short = true;
             return None;
         }
-        let (lo, hi) = g.parcel_box(k);
-        let cost = g.buy_land(lerp(lo, hi, 0.5)).ok()?;
+        let cost = g.buy_land(a, b).ok()?;
         self.bought += 1;
         Some(cost)
     }
@@ -695,7 +710,10 @@ fn balance_1885_to_2020() {
                             spots.push(lerp(w[0], w[1], k as f32 / 20.0));
                         }
                     }
-                    spots.retain(|&p| g.owns(p) && depots.iter().all(|&d| d2(d, p) > (1.6 * reach).powi(2)));
+                    // Where the line runs by the town as built (owning the
+                    // whole start square, it could put one anywhere on it).
+                    let built: Vec<P> = g.plots.iter().filter(|q| q.building.is_some()).map(|q| q.centre).collect();
+                    spots.retain(|&p| g.owns(p) && depots.iter().all(|&d| d2(d, p) > (1.6 * reach).powi(2)) && built.iter().any(|&q| d2(q, p) <= reach * reach));
                     spots.sort_by(|a, b| d2(*a, mid).total_cmp(&d2(*b, mid)));
                     if let Some(&p) = spots.first() {
                         if place(&mut g, Service::Depot, p).is_some() {

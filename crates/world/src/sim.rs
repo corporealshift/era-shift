@@ -2810,7 +2810,7 @@ mod tests {
         // owns, builds and grows within it, and nothing runs off it.
         let mut g = Game::flat(9, [48.0, 48.0]);
         g.money = 1e6;
-        assert_eq!((g.map.size(), g.parcels(), g.land.owned.len()), ([48.0, 48.0], (3, 3), 9));
+        assert_eq!((g.map.size(), g.land.all), ([48.0, 48.0], true));
         assert!(g.map.in_valley([24.0, 24.0]) && !g.map.in_valley([6.0, 24.0]));
         g.map.road = vec![[0.0, 24.0], [12.0, 24.0]];
         let p = g.build_way(&straight([0.0, 24.0], [12.0, 24.0]), Way::Street, false).problem;

@@ -16,7 +16,8 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// saved in binary (JSON took seconds at that size); older saves don't
 /// load.
 /// 7: a region keeps the land beyond its edges (`mapgen::Beyond`).
-pub const VERSION: u32 = 7;
+/// 8: the town's land is rectangles bought (`land::Land`), not squares.
+pub const VERSION: u32 = 8;
 
 impl Game {
     /// The town as save-file bytes.

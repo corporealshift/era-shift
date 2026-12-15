@@ -123,11 +123,11 @@ impl Game {
         g
     }
 
-    /// A new game on the map given: the town owns the middle, and the
+    /// A new game on the map given: the town owns its start square, and the
     /// railway and the road in are laid.
     pub fn on(map: Map) -> Game {
         let mut g = Game { map, net: Net::default(), money: START_MONEY, week: 0, plots: Vec::new(), services: Vec::new(), town: Default::default(), log: Vec::new(), utilities: Default::default(), farm_book: Default::default(), land: Default::default(), credit: Default::default(), offers: Default::default(), history: Default::default(), town_id: 0, ground_laid: GROUND_LAID, power: Default::default(), air: Default::default(), sheds: Vec::new(), roads_in: Default::default(), drag: Default::default(), fronts_kept: Default::default(), laid_kept: Default::default() };
-        g.own_middle();
+        g.own_start();
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {

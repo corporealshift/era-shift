@@ -138,7 +138,6 @@ impl ChunkRenderer {
     }
 
     /// Return `(full_chunks, far_chunks, total_vertices)` currently uploaded.
-    #[allow(dead_code)]
     pub fn stats(&self) -> (usize, usize, usize) {
         let mut full = 0;
         let mut far = 0;

@@ -3715,11 +3715,17 @@ impl EraCity {
         if *FPS && (self.clock % 2.0) < 0.02 && self.clock > 1.0 {
             use godot::classes::performance::Monitor;
             let pf = godot::classes::Performance::singleton();
+            let (full, far, verts) = self.building_chunks.stats();
             godot_print!(
-                "[free] fps {:.0}, {:.0} draw calls, {:.2} M triangles",
+                "[free] fps {:.0}, {:.0} draw calls, {:.2} M triangles, video memory {:.0} MB, memory {:.0} MB; building chunks {} full, {} far, {:.2} M vertices",
                 godot::classes::Engine::singleton().get_frames_per_second(),
                 pf.get_monitor(Monitor::RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
-                pf.get_monitor(Monitor::RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1e6
+                pf.get_monitor(Monitor::RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1e6,
+                pf.get_monitor(Monitor::RENDER_VIDEO_MEM_USED) / 1048576.0,
+                pf.get_monitor(Monitor::MEMORY_STATIC) / 1048576.0,
+                full,
+                far,
+                verts as f64 / 1e6
             );
         }
         let Some(game) = self.free.as_ref() else { return };

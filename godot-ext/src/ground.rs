@@ -203,6 +203,55 @@ const TREE_DETAIL: f32 = 36.0;
 /// asked `now`).
 const TREES_A_FRAME: usize = 6;
 
+/// Trees are drawn only on screen (Kyle: "I think the trees should only
+/// render on screen"): a chunk's trees show when its box comes within
+/// this of the camera's view (for the shadows of trees just off it)...
+const SHOW_MARGIN: f32 = 4.0;
+/// ...the trees beyond a region are asked for this near it, to be ready
+/// as the camera turns...
+const ASK_MARGIN: f32 = 16.0;
+/// ...and a chunk's drawn trees, and the trees made beyond a region, are
+/// let go once it is this far out of view.
+const KEEP_MARGIN: f32 = CHUNK;
+
+/// How high a chunk's box reaches before its trees are made (the ground
+/// rises to about 12).
+const UNMADE_Y: [f32; 2] = [-1.0, 16.0];
+
+/// What the camera sees: the planes of its frustum, each a unit normal
+/// pointing out of it and its distance along that from the origin (as
+/// Godot's `Camera3D::get_frustum` gives them). No planes: it sees all.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub planes: Vec<([f32; 3], f32)>,
+}
+
+impl View {
+    /// Does the box lo..hi lie in view, or within `margin` of it?
+    pub fn sees(&self, lo: [f32; 3], hi: [f32; 3], margin: f32) -> bool {
+        self.planes.iter().all(|&(n, d)| {
+            // The box's corner farthest in from the plane.
+            let p = [if n[0] > 0.0 { lo[0] } else { hi[0] }, if n[1] > 0.0 { lo[1] } else { hi[1] }, if n[2] > 0.0 { lo[2] } else { hi[2] }];
+            n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d <= margin
+        })
+    }
+
+    /// Does a chunk, its trees reaching from y[0] up to y[1], lie in view
+    /// or within `margin` of it?
+    fn sees_chunk(&self, c: ChunkId, y: [f32; 2], margin: f32) -> bool {
+        let (x, z) = (c.0 as f32 * CHUNK, c.1 as f32 * CHUNK);
+        self.sees([x, y[0], z], [x + CHUNK, y[1], z + CHUNK], margin)
+    }
+}
+
+/// How high a chunk's trees reach: from the lowest one's foot to the
+/// highest one's top (a tree is under a unit tall at full scale).
+fn tree_heights(v: &[era_art::Instance]) -> [f32; 2] {
+    let lo = v.iter().map(|t| t.pos[1]).fold(f32::MAX, f32::min);
+    let hi = v.iter().map(|t| t.pos[1] + 2.0 * t.scale[1].max(1.0)).fold(f32::MIN, f32::max);
+    if v.is_empty() { [0.0, 0.0] } else { [lo - 0.5, hi] }
+}
+
 /// The trees and scatter, by chunk. A chunk near the camera's target, where
 /// some of its trees are in full detail, is sent to be drawn each frame
 /// (`near`); one farther off is drawn from fixed instance sets of its own,
@@ -218,6 +267,8 @@ pub struct Trees {
     by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)>,
     /// Each chunk's fixed nodes and what they hold (its trees' key).
     fixed: HashMap<ChunkId, (u64, Vec<Gd<MultiMeshInstance3D>>)>,
+    /// How high each chunk's trees reach, for its trees' key.
+    heights: HashMap<ChunkId, (u64, [f32; 2])>,
     root: Option<Gd<Node3D>>,
     beyond: Beyond,
 }
@@ -302,7 +353,30 @@ impl Trees {
         for c in stale {
             self.drop_fixed(c);
         }
+        self.heights.retain(|c, (k, _)| by_chunk.get(c).is_some_and(|v| v.0 == *k));
+        for (c, (k, v)) in &by_chunk {
+            self.heights.entry(*c).or_insert_with(|| (*k, tree_heights(v)));
+        }
         self.by_chunk = by_chunk;
+    }
+
+    /// How high a chunk's trees reach (made or not).
+    fn heights_of(&self, c: ChunkId) -> [f32; 2] {
+        self.heights.get(&c).map_or(UNMADE_Y, |h| h.1)
+    }
+
+    /// Take in a chunk's trees made beyond the region.
+    fn take_beyond(&mut self, c: ChunkId, trees: Vec<era_art::Instance>) {
+        let gen_id = self.beyond.gen_id;
+        self.heights.insert(c, (gen_id, tree_heights(&trees)));
+        self.by_chunk.insert(c, (gen_id, Arc::new(trees)));
+    }
+
+    /// Let go of a chunk's trees made beyond the region.
+    fn drop_beyond(&mut self, c: ChunkId) {
+        self.drop_fixed(c);
+        self.by_chunk.remove(&c);
+        self.heights.remove(&c);
     }
 
     /// The land beyond the region now (`map`, None for the classic map):
@@ -310,8 +384,7 @@ impl Trees {
     pub fn set_beyond(&mut self, map: Option<Arc<Map>>) {
         let gone: Vec<ChunkId> = self.by_chunk.keys().copied().filter(|c| self.beyond.map.is_some() && self.beyond.is_beyond(*c)).collect();
         for c in gone {
-            self.drop_fixed(c);
-            self.by_chunk.remove(&c);
+            self.drop_beyond(c);
         }
         self.beyond.gen_id = self.beyond.gen_id.wrapping_add(1);
         self.beyond.asked.clear();
@@ -320,22 +393,30 @@ impl Trees {
     }
 
     /// Bring the trees beyond the region up to date with the camera: take
-    /// in the chunks made, ask for those now within reach (or make them at
-    /// once, `now`), and let go of those well out of it.
-    fn reach_beyond(&mut self, target: [f32; 2], reach: f32, now: bool) {
+    /// in the chunks made, ask for those now within reach and in view (or
+    /// make them at once, `now`), and let go of those well out of either.
+    fn reach_beyond(&mut self, target: [f32; 2], reach: f32, view: &View, now: bool) {
         let Some(map) = self.beyond.map.clone() else { return };
+        let mut made = Vec::new();
         if let Some(rx) = self.beyond.rx.as_ref() {
             while let Ok((gen_id, c, trees)) = rx.try_recv() {
                 if gen_id == self.beyond.gen_id {
-                    self.beyond.asked.remove(&c);
-                    self.by_chunk.insert(c, (gen_id, Arc::new(trees)));
+                    made.push((c, trees));
                 }
             }
         }
-        let far: Vec<ChunkId> = self.by_chunk.keys().copied().filter(|&c| self.beyond.is_beyond(c) && box_dist(c, target) > reach + 2.0 * CHUNK).collect();
+        for (c, trees) in made {
+            self.beyond.asked.remove(&c);
+            self.take_beyond(c, trees);
+        }
+        let far: Vec<ChunkId> = self
+            .by_chunk
+            .keys()
+            .copied()
+            .filter(|&c| self.beyond.is_beyond(c) && (box_dist(c, target) > reach + 2.0 * CHUNK || !view.sees_chunk(c, self.heights_of(c), KEEP_MARGIN)))
+            .collect();
         for c in far {
-            self.drop_fixed(c);
-            self.by_chunk.remove(&c);
+            self.drop_beyond(c);
         }
         let n = (reach / CHUNK).ceil() as i32 + 1;
         let (ti, tj) = ((target[0] / CHUNK).floor() as i32, (target[1] / CHUNK).floor() as i32);
@@ -344,7 +425,7 @@ impl Trees {
             for i in ti - n..=ti + n {
                 let c = (i, j);
                 let d = box_dist(c, target);
-                if self.beyond.is_beyond(c) && d < reach && !self.by_chunk.contains_key(&c) && !self.beyond.asked.contains(&c) {
+                if self.beyond.is_beyond(c) && d < reach && !self.by_chunk.contains_key(&c) && !self.beyond.asked.contains(&c) && view.sees_chunk(c, UNMADE_Y, ASK_MARGIN) {
                     want.push((d, c));
                 }
             }
@@ -352,7 +433,7 @@ impl Trees {
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, c) in want {
             if now {
-                self.by_chunk.insert(c, (self.beyond.gen_id, Arc::new(era_art::beyond::trees(&map, c))));
+                self.take_beyond(c, era_art::beyond::trees(&map, c));
             } else {
                 self.beyond.ask(c, map.clone());
             }
@@ -377,6 +458,7 @@ impl Trees {
             self.drop_fixed(c);
         }
         self.by_chunk.clear();
+        self.heights.clear();
         self.beyond.gen_id = self.beyond.gen_id.wrapping_add(1);
         self.beyond.asked.clear();
         self.beyond.map = None;
@@ -388,16 +470,21 @@ impl Trees {
         d < (TREE_DETAIL - 0.5 * cam_dist).max(0.0) + 2.0
     }
 
-    /// Show the fixed trees of the chunks within reach but not near, making
-    /// those not made yet (a few a frame, or all `now`); hide the rest.
-    /// `meshes` gives each model's mesh, `mat` the trees' material.
-    pub fn update(&mut self, target: [f32; 2], cam_dist: f32, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
+    /// Show the fixed trees of the chunks within reach but not near and
+    /// in view, making those not made yet (a few a frame, or all `now`);
+    /// hide the rest, and let go of those well out of view. `meshes` gives
+    /// each model's mesh, `mat` the trees' material.
+    pub fn update(&mut self, target: [f32; 2], cam_dist: f32, view: &View, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
         let reach = TREE_REACH + 0.5 * cam_dist;
-        self.reach_beyond(target, reach, now);
+        self.reach_beyond(target, reach, view, now);
+        let unseen: Vec<ChunkId> = self.fixed.keys().copied().filter(|&c| !view.sees_chunk(c, self.heights_of(c), KEEP_MARGIN)).collect();
+        for c in unseen {
+            self.drop_fixed(c);
+        }
         let mut want: Vec<(f32, ChunkId)> = Vec::new();
         for &c in self.by_chunk.keys() {
             let d = box_dist(c, target);
-            let show = d < reach && !Self::is_near(d, cam_dist);
+            let show = d < reach && !Self::is_near(d, cam_dist) && view.sees_chunk(c, self.heights_of(c), SHOW_MARGIN);
             if let Some((_, nodes)) = self.fixed.get_mut(&c) {
                 for n in nodes.iter_mut() {
                     if n.is_visible() != show {
@@ -445,15 +532,49 @@ impl Trees {
     /// The trees of the chunks near the camera's target, to draw this
     /// frame: in full detail close to it, the farther ones as their far-off
     /// models.
-    pub fn near(&self, target: [f32; 2], cam_dist: f32) -> impl Iterator<Item = era_art::Instance> + '_ {
+    pub fn near<'a>(&'a self, target: [f32; 2], cam_dist: f32, view: &'a View) -> impl Iterator<Item = era_art::Instance> + 'a {
         let detail = (TREE_DETAIL - 0.5 * cam_dist).max(0.0);
         self.by_chunk
             .iter()
-            .filter(move |(c, _)| Self::is_near(box_dist(**c, target), cam_dist))
+            .filter(move |(c, _)| Self::is_near(box_dist(**c, target), cam_dist) && view.sees_chunk(**c, self.heights_of(**c), SHOW_MARGIN))
             .flat_map(|(_, (_, v))| v.iter())
             .map(move |&t| match t.model {
                 era_art::Model::Tree(k) if (t.pos[0] - target[0]).hypot(t.pos[2] - target[1]) > detail => era_art::Instance { model: era_art::Model::TreeFar(k), ..t },
                 _ => t,
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_is_seen_when_its_box_is_in_the_view_or_near_it() {
+        // Looking along -z from the origin, 90 degrees across each way, its
+        // planes' normals pointing out of the view as Godot gives them.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let view = View { planes: vec![([s, 0.0, s], 0.0), ([-s, 0.0, s], 0.0), ([0.0, s, s], 0.0), ([0.0, -s, s], 0.0), ([0.0, 0.0, 1.0], -0.1)] };
+        // Ahead of it, beside it, behind it.
+        assert!(view.sees([-1.0, -1.0, -11.0], [1.0, 1.0, -9.0], 0.0));
+        assert!(!view.sees([30.0, -1.0, -11.0], [32.0, 1.0, -9.0], 0.0));
+        assert!(!view.sees([-1.0, -1.0, 9.0], [1.0, 1.0, 11.0], 0.0));
+        // Just off to the side: seen only with a margin.
+        assert!(!view.sees([12.0, -1.0, -10.0], [14.0, 1.0, -9.0], 0.0));
+        assert!(view.sees([12.0, -1.0, -10.0], [14.0, 1.0, -9.0], 4.0));
+        // A big box round the camera is seen.
+        assert!(view.sees([-50.0, -50.0, -50.0], [50.0, 50.0, 50.0], 0.0));
+        // No planes: all seen.
+        assert!(View::default().sees([1e6, 0.0, 1e6], [1e6 + 1.0, 1.0, 1e6 + 1.0], 0.0));
+        // Chunk (0, -1) lies ahead (z from -64 to 0); (0, 1) behind.
+        assert!(view.sees_chunk((0, -1), [0.0, 1.0], 0.0));
+        assert!(!view.sees_chunk((0, 1), [0.0, 1.0], 0.0));
+    }
+
+    #[test]
+    fn a_chunks_trees_reach_from_the_lowest_foot_to_the_highest_top() {
+        let t = |y: f32| era_art::Instance { pos: [0.0, y, 0.0], scale: [1.0, 1.2, 1.0], ..era_art::Instance::new(era_art::Model::TreeFar(0), [0.0, 0.0, 0.0], 0.0) };
+        assert_eq!(tree_heights(&[t(1.0), t(3.0)]), [0.5, 5.4]);
+        assert_eq!(tree_heights(&[]), [0.0, 0.0]);
     }
 }

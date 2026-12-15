@@ -4059,11 +4059,15 @@ impl EraCity {
         town.extend(self.free_poles.iter().copied());
         // Headlamps and lit buildings' lamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
+        // Trees only on screen: what the camera sees, as placed this frame.
+        let view = ground::View {
+            planes: self.camera.as_ref().map_or(Vec::new(), |c| c.get_frustum().iter_shared().map(|p| ([p.normal.x, p.normal.y, p.normal.z], p.d)).collect()),
+        };
         if let Some(mat) = self.multi_nodes.get(&Model::TreeFar(0)).and_then(|n| n.get_material_override()) {
             let now = self.shot.is_some() || self.free_selftest.is_some();
-            self.free_trees.update([self.target.x, self.target.z], self.dist, &self.multis, &mat, now);
+            self.free_trees.update([self.target.x, self.target.z], self.dist, &view, &self.multis, &mat, now);
         }
-        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist).chain(moving.iter().copied()).chain(town.iter().copied()) {
+        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist, &view).chain(moving.iter().copied()).chain(town.iter().copied()) {
             by_model.entry(inst.model).or_default().extend_from_slice(&instance_floats(&inst));
         }
         for (model, mm) in self.multis.iter_mut() {

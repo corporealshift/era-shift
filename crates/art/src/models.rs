@@ -16,6 +16,10 @@ mod cycle;
 mod motor;
 pub use cycle::{CYCLE_FRAMES, CYCLE_LOOKS, CYCLE_STEP};
 pub use motor::{bus_era, car_era, exhaust, loco_era, truck_era, BOXCARS, BUS_ERAS, CARS, CAR_BODIES, CAR_ERAS, LOCO_ERAS, TRUCK_ERAS};
+mod buildings;
+pub use buildings::{ProcClass, ProcSpec};
+mod skyscrapers;
+pub use skyscrapers::{FLOOR_H, LodTier, SkySpec};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 
@@ -217,6 +221,10 @@ pub enum Model {
     Flame,
     Smoke,
     ParkedCar(u8),
+    /// Modular true-scale era skyscraper or tall tower fitted to an arbitrary footprint.
+    Skyscraper(SkySpec),
+    /// Combinatorial seed-driven everyday building fitted to an arbitrary footprint.
+    Proc(ProcSpec),
     /// A marker floating over a building that wants the player's eye: a
     /// glowing violet diamond, unlike any fire (over an abandoned one,
     /// `freetown::buildings`).
@@ -281,7 +289,53 @@ impl Model {
                 | Model::GrainElevator(_)
                 | Model::Farmstead(..)
                 | Model::Grounds(_)
+                | Model::Skyscraper(_)
+                | Model::Proc(_)
         )
+    }
+
+    /// Parse a `--gallery` model token, supporting both `Model::all()` Debug
+    /// names and parametric `Skyscraper(style,w_q,d_q,floors,res,seed)` or
+    /// `Proc(class,style,w_q,d_q,floors,seed)` tokens.
+    pub fn parse_gallery(token: &str) -> Option<Model> {
+        let s = token.replace(' ', "");
+        if let Some(inner) = s.strip_prefix("Skyscraper(").and_then(|x| x.strip_suffix(')')) {
+            let p: Vec<&str> = inner.split(',').collect();
+            if p.len() >= 6 {
+                return Some(Model::Skyscraper(SkySpec {
+                    style: p[0].parse().ok()?,
+                    w_q: p[1].parse().ok()?,
+                    d_q: p[2].parse().ok()?,
+                    floors: p[3].parse().ok()?,
+                    residential: p[4] == "true" || p[4] == "1",
+                    seed: p[5].parse().ok()?,
+                }));
+            }
+        }
+        if let Some(inner) = s.strip_prefix("Proc(").and_then(|x| x.strip_suffix(')')) {
+            let p: Vec<&str> = inner.split(',').collect();
+            if p.len() >= 6 {
+                let class = match p[0] {
+                    "Home" | "0" => ProcClass::Home,
+                    "Row" | "1" => ProcClass::Row,
+                    "Apt" | "2" => ProcClass::Apt,
+                    "Shop" | "3" => ProcClass::Shop,
+                    "Industrial" | "Ind" | "4" => ProcClass::Industrial,
+                    _ => return None,
+                };
+                return Some(Model::Proc(ProcSpec {
+                    class,
+                    style: p[1].parse().ok()?,
+                    w_q: p[2].parse().ok()?,
+                    d_q: p[3].parse().ok()?,
+                    floors: p[4].parse().ok()?,
+                    seed: p[5].parse().ok()?,
+                    corner: p.get(6).and_then(|v| v.parse().ok()).unwrap_or(0),
+                    clear_drive: false,
+                }));
+            }
+        }
+        None
     }
 
     pub fn all() -> Vec<Model> {
@@ -528,6 +582,8 @@ impl Model {
             }
             Model::Retail(s, v, l) => later_retail(&mut m, s, v, l),
             Model::Works(s, v, l) => later_works(&mut m, s, v, l),
+            Model::Skyscraper(spec) => return spec.build(),
+            Model::Proc(spec) => return spec.build(),
             Model::Depot(tier) => depot(&mut m, tier),
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),

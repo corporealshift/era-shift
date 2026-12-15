@@ -1376,8 +1376,8 @@ impl INode3D for EraCity {
             self.clock = t;
         }
         // --gallery "Model;Model;..." (as Debug prints them, e.g.
-        // "House(0,1,2)") --gallery-at x,z,step[,yaw[,per_row]]: stand those
-        // models in rows on the ground, for looking at new art.
+        // "House(0,1,2)" or "Skyscraper(1,8,8,40,false,0)" or "Proc(Home,1,4,4,2,7)")
+        // --gallery-at x,z,step[,yaw[,per_row]]: stand those models in rows on the ground.
         if let Some(spec) = arg("--gallery") {
             let names: HashMap<String, Model> = Model::all().into_iter().map(|m| (format!("{m:?}").replace(' ', ""), m)).collect();
             let at: Vec<f32> = arg("--gallery-at").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -1385,8 +1385,8 @@ impl INode3D for EraCity {
             let yaw = at.get(3).copied().unwrap_or(0.0);
             let per = at.get(4).copied().unwrap_or(8.0).max(1.0) as usize;
             for (i, name) in spec.split(';').map(|n| n.replace(' ', "")).filter(|n| !n.is_empty()).enumerate() {
-                match names.get(&name) {
-                    Some(&m) => self.gallery.push((m, [x0 + (i % per) as f32 * step, z0 + (i / per) as f32 * step], yaw)),
+                match Model::parse_gallery(&name).or_else(|| names.get(&name).copied()) {
+                    Some(m) => self.gallery.push((m, [x0 + (i % per) as f32 * step, z0 + (i / per) as f32 * step], yaw)),
                     None => godot_print!("[free] gallery: no model {name}"),
                 }
             }
@@ -1654,6 +1654,53 @@ impl EraCity {
         self.free.as_ref().and_then(|g| g.map.beyond.as_ref()).map_or(0.0, |b| b.past)
     }
 
+    /// Lazily create and register a `MultiMesh` + `MultiMeshInstance3D` for
+    /// `model` on first use so combinatorial procedural buildings cost zero
+    /// startup time and zero unused GPU meshes.
+    fn ensure_multi(&mut self, model: Model) {
+        if self.multis.contains_key(&model) {
+            return;
+        }
+        let ms = self.map_size();
+        let mut mm = MultiMesh::new_gd();
+        mm.set_transform_format(TransformFormat::TRANSFORM_3D);
+        mm.set_use_colors(true);
+        mm.set_use_custom_data(true);
+        mm.set_mesh(&to_array_mesh(&model.build()));
+        mm.set_custom_aabb(godot::builtin::Aabb::new(
+            Vector3::new(-20.0, -10.0, -20.0),
+            Vector3::new(ms[0] + 40.0, 70.0, ms[1] + 40.0),
+        ));
+        let mut node = MultiMeshInstance3D::new_alloc();
+        node.set_multimesh(&mm);
+        match model {
+            Model::Smoke => {
+                let mut shader = godot::classes::Shader::new_gd();
+                shader.set_code(include_str!("smoke.gdshader"));
+                let mut sm = godot::classes::ShaderMaterial::new_gd();
+                sm.set_shader(&shader);
+                node.set_material_override(&sm);
+                self.smoke_mat = Some(sm);
+                node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+            }
+            Model::Flame => {
+                let mut fm = vertex_color_material();
+                fm.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+                node.set_material_override(&fm);
+                node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+            }
+            _ => {
+                if let Some(mat) = self.material.as_ref() {
+                    node.set_material_override(mat);
+                }
+            }
+        }
+        node.set_visible(false);
+        self.base_mut().add_child(&node);
+        self.multis.insert(model, mm);
+        self.multi_nodes.insert(model, node);
+    }
+
     /// The animated sea's plane over the map and 300 units beyond it (out
     /// to the horizon round a region); and the box Godot culls each
     /// model's instances by, over the map.
@@ -1777,6 +1824,9 @@ impl EraCity {
                 let g = self.free.as_ref().unwrap();
                 era_art::freetown::offer_preview(g, &open_offer)
             };
+            for inst in &preview.instances {
+                self.ensure_multi(inst.model);
+            }
             if let Some(root) = self.offer_ghost_root.as_mut() {
                 for i in (0..root.get_child_count()).rev() {
                     if let Some(mut ch) = root.get_child(i) {
@@ -2545,6 +2595,7 @@ impl EraCity {
 
     fn build_scene_nodes(&mut self) {
         let mat = surface_material();
+        self.material = Some(mat.clone());
         let mut terrain = MeshInstance3D::new_alloc();
         terrain.set_material_override(&mat);
         self.base_mut().add_child(&terrain);
@@ -2571,41 +2622,16 @@ impl EraCity {
         around.set_material_override(&mat);
         self.base_mut().add_child(&around);
 
-        for model in Model::all() {
-            let mut mm = MultiMesh::new_gd();
-            mm.set_transform_format(TransformFormat::TRANSFORM_3D);
-            mm.set_use_colors(true);
-            // The ground under each one (see `Instance::ground`).
-            mm.set_use_custom_data(true);
-            mm.set_mesh(&to_array_mesh(&model.build()));
-            // A box over the whole map: the one Godot works out from the
-            // instances can go stale as small ones move (fires and smoke
-            // vanished from it).
-            mm.set_custom_aabb(godot::builtin::Aabb::new(Vector3::new(-20.0, -10.0, -20.0), Vector3::new(170.0, 60.0, 170.0)));
-            let mut node = MultiMeshInstance3D::new_alloc();
-            node.set_multimesh(&mm);
-            match model {
-                Model::Smoke => {
-                    let mut shader = godot::classes::Shader::new_gd();
-                    shader.set_code(include_str!("smoke.gdshader"));
-                    let mut sm = godot::classes::ShaderMaterial::new_gd();
-                    sm.set_shader(&shader);
-                    node.set_material_override(&sm);
-                    self.smoke_mat = Some(sm);
-                    node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
-                }
-                Model::Flame => {
-                    let mut fm = vertex_color_material();
-                    fm.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
-                    node.set_material_override(&fm);
-                    node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
-                }
-                _ => node.set_material_override(&mat),
-            }
-            node.set_visible(false);
-            self.base_mut().add_child(&node);
-            self.multis.insert(model, mm);
-            self.multi_nodes.insert(model, node);
+        // Lazily create MultiMeshes on demand instead of eagerly building all
+        // 1,850+ static building models at startup. Pre-seed only Smoke/Flame
+        // (for their special shaders) and nature scatter used by `free_trees`.
+        let mut preload = vec![Model::Smoke, Model::Flame];
+        preload.extend((0..era_art::models::TREE_VARIANTS).map(Model::TreeFar));
+        preload.extend((0..3).map(Model::Boulder));
+        preload.extend((0..2).map(Model::Reeds));
+        preload.extend((0..era_art::models::PROPS).map(Model::Prop));
+        for model in preload {
+            self.ensure_multi(model);
         }
 
         let mut hl_mat = StandardMaterial3D::new_gd();
@@ -3985,7 +4011,6 @@ impl EraCity {
             return;
         };
         let Some(game) = self.free.as_ref() else { return };
-        let map = &game.map;
         let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
         // Markers over abandoned buildings stay big enough to see as the
@@ -4070,6 +4095,10 @@ impl EraCity {
         for inst in self.free_trees.near([self.target.x, self.target.z], self.dist, &view).chain(moving.iter().copied()).chain(town.iter().copied()) {
             by_model.entry(inst.model).or_default().extend_from_slice(&instance_floats(&inst));
         }
+        let missing: Vec<Model> = by_model.keys().copied().filter(|m| !self.multis.contains_key(m)).collect();
+        for m in missing {
+            self.ensure_multi(m);
+        }
         for (model, mm) in self.multis.iter_mut() {
             let buf = by_model.remove(model).unwrap_or_default();
             let n = (buf.len() / 20) as i32;
@@ -4085,6 +4114,8 @@ impl EraCity {
         }
         // The way being drawn: its centre line (red where it can't be
         // built) and its points; else a small disc under the cursor.
+        let Some(game) = self.free.as_ref() else { return };
+        let map = &game.map;
         let mut hm = ArtMesh::new();
         if let Some(ov) = self.offer_overlay.as_ref() {
             hm.append(ov, 0.0, [0.0, 0.0, 0.0]);

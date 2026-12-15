@@ -122,6 +122,7 @@ const float BODY = 35.0;
 const float SIGNAL = 36.0;
 const float ROADMARK = 37.0;
 const float CARGLASS = 38.0;
+const float CURTAIN = 39.0;
 
 void vertex() {
 	paint = vec3(-1.0);
@@ -710,6 +711,53 @@ void fragment() {
 			emit = wt * wt * k * 1.75;
 			c = mix(c, wt * 0.32, 0.65);
 		}
+	} else if (code == CURTAIN) {
+		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		float fres = pow(1.0 - abs(dot(v, wn)), 2.4);
+		vec2 uv = wall_uv();
+		float h_rel = max(wp.y - base_y, 0.0);
+		float fh = 0.15;
+		float bw = 0.14;
+		float fl = floor(h_rel / fh);
+		float fy = fract(h_rel / fh);
+		float bx = floor(uv.x / bw);
+		float fx = fract(uv.x / bw);
+		float d_mull = detail(0.032);
+		float d_band = detail(0.06);
+		bool is_spandrel = fy < 0.26;
+		bool is_mullion = (fx < 0.085 || fx > 0.915);
+		float frame_mask = max(is_spandrel ? d_band : 0.0, is_mullion ? d_mull : 0.0);
+		// Per-room and per-floor hashes for realistic office/apartment variation.
+		float floor_h = hash2(vec2(fl * 1.37, floor(seed * 97.0) + 3.1));
+		float room_h = hash2(vec2(bx + floor(seed * 53.0) * 1.7, fl * 2.13));
+		float pair_h = hash2(vec2(floor(bx * 0.5) + floor(seed * 41.0), fl * 1.91));
+		vec3 sky = mix(vec3(0.24, 0.36, 0.54), vec3(0.56, 0.68, 0.82), clamp(wn.y * 0.5 + 0.5, 0.0, 1.0)) * clamp(day, 0.10, 1.0);
+		vec3 room_tint = mix(vec3(0.14, 0.17, 0.22), vec3(0.32, 0.28, 0.22), room_h);
+		float blind = smoothstep(0.42, 0.58, room_h) * smoothstep(0.45, 0.55, fy);
+		vec3 glass_c = mix(c * 0.34 + room_tint * 0.20, room_tint * 0.52, blind * 0.42);
+		glass_c = mix(glass_c, sky * (0.76 + 0.26 * fy), 0.26 + 0.64 * fres);
+		vec3 spandrel_c = c * 0.42 + vec3(0.04, 0.045, 0.055);
+		c = mix(glass_c, spandrel_c, frame_mask * 0.88);
+		rough = mix(0.05, 0.36, frame_mask);
+		spec = mix(1.0, 0.55, frame_mask);
+		metal = mix(0.14, 0.42, frame_mask);
+		// Subtle window bevel relief along spandrels and mullions.
+		bump_g = vec2(is_mullion ? (fx < 0.5 ? 0.35 : -0.35) * d_mull : 0.0, is_spandrel ? 0.35 * d_band : 0.0);
+		bump_str = 0.22;
+		// Nighttime skyscraper illumination: clustered office suites + apartment lights, dark mechanical bands.
+		bool mech_floor = (mod(fl, 16.0) == 15.0) && fl > 4.0;
+		if (lights > 0.0 && !is_spandrel && !mech_floor && look < 2.5) {
+			float suite_lit = mix(room_h, pair_h, 0.58) * (0.55 + 0.65 * floor_h);
+			float thresh = lights * 0.44;
+			if (suite_lit < thresh) {
+				vec3 cool_office = vec3(0.84, 0.92, 1.02);
+				vec3 warm_room = window_tint * vec3(1.06, 0.92, 0.76);
+				vec3 wt = mix(warm_room, cool_office, smoothstep(0.38, 0.68, floor_h));
+				float k = (0.58 + 0.46 * fy) * (0.62 + 0.52 * room_h) * (1.0 - frame_mask * 0.92);
+				emit = wt * wt * k * 1.18;
+				c = mix(c, wt * 0.28, 0.50 * (1.0 - frame_mask));
+			}
+		}
 	} else if (code == CROP_GRAIN || code == CROP_ROW) {
 		vec2 cell = floor(xz);
 		bool along_x = fract(sin(dot(cell, vec2(41.3, 17.9))) * 9731.0) < 0.5;
@@ -980,7 +1028,7 @@ void fragment() {
 
 	// Snow on sky-facing surfaces; calmer albedo so highlights don't clip,
 	// and softer organic road slush instead of speckled dots.
-	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != FLOOD && code != WATER && code != PAINT && code != METAL) {
+	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != CURTAIN && code != FLOOD && code != WATER && code != PAINT && code != METAL) {
 		float cover = snow * smoothstep(0.35, 0.8, wn.y);
 		bool street = code == SETTS || code == ASPHALT || code == MACADAM || code == PAVING || code == DIRT || code == BALLAST;
 		if (street) {

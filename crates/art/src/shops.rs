@@ -133,6 +133,13 @@ pub fn sign_style(model: Model) -> Option<u8> {
         Model::Retail(0, ..) => Some(2),
         Model::Retail(1 | 2, ..) => Some(3),
         Model::Retail(..) => Some(4),
+        Model::Proc(spec) if spec.class == crate::models::ProcClass::Shop => Some(match spec.style {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 | 4 => 3,
+            _ => 4,
+        }),
         _ => None,
     }
 }

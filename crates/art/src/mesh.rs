@@ -184,6 +184,10 @@ pub mod mat {
     pub const ROADMARK: u8 = 37;
     /// Automotive tinted glass: glossy sky reflection without night room glow.
     pub const CARGLASS: u8 = 38;
+    /// Skyscraper/high-rise curtain-wall glazing: tiles crisp mullions,
+    /// spandrel floor bands, and individual per-office night lights in the
+    /// shader so 60-100 floor towers look rich at a fraction of the vertices.
+    pub const CURTAIN: u8 = 39;
 
     pub const fn alpha(code: u8) -> f32 {
         1.0 - code as f32 / 64.0

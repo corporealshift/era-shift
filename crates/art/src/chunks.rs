@@ -283,7 +283,10 @@ pub fn chunk_hashes(g: &Game, changing: &HashSet<(u32, u32)>, ground_key: u64) -
         h = fnv(h, p.centre[1].to_bits() as u64);
         h = fnv(h, p.face[0].to_bits() as u64);
         h = fnv(h, p.face[1].to_bits() as u64);
-        h = fnv(h, p.parking as u64);
+        h = fnv(h, (p.parking as u64) | (((p.corner as i64 as u64) & 0xff) << 2));
+        for &fc in &p.foot {
+            h = fnv(h, ((fc[0].to_bits() as u64) << 32) | (fc[1].to_bits() as u64));
+        }
         if let Some(&(pl, pv)) = parks.get(&k) {
             h = fnv(h, ((pl as u64) << 8) | pv as u64);
         }
@@ -366,10 +369,10 @@ struct LodStyle {
 }
 
 fn lod_mat_safe(code: u8, fallback: u8) -> f32 {
-    // Avoid mapping an entire Far building wall to GLASS/LAMP/NEON (which would
-    // make the whole block glow solid yellow at night).
+    // Avoid mapping an entire Far building wall to GLASS/CURTAIN/LAMP/NEON
+    // (which would make a plain far block glow unnaturally at night).
     let safe = match code {
-        mat::GLASS | mat::LAMP | mat::NEON | mat::FLOOD => fallback,
+        mat::GLASS | mat::CURTAIN | mat::LAMP | mat::NEON | mat::FLOOD => fallback,
         _ => code,
     };
     mat::alpha(safe)
@@ -430,7 +433,7 @@ fn compute_lod_style(m: Model) -> LodStyle {
                 }
             }
             // Downweight pure glass slightly when picking wall colour unless the facade is mostly glass.
-            let w = if code == mat::GLASS { area * 0.45 } else { area };
+            let w = if code == mat::GLASS || code == mat::CURTAIN { area * 0.45 } else { area };
             wall_rgb[0] += c[0] * w;
             wall_rgb[1] += c[1] * w;
             wall_rgb[2] += c[2] * w;
@@ -578,6 +581,44 @@ fn build_lod_block(mesh: &mut Mesh, x0: f32, x1: f32, z0: f32, z1: f32, h: f32, 
     }
 }
 
+/// Emit one silhouette stage of a multi-tier skyscraper into `mesh` (supports
+/// setbacks, bundled tubes, tapered supertall shafts, and pyramidal caps).
+fn build_lod_tier(mesh: &mut Mesh, t: crate::models::LodTier) {
+    let cx = 0.5 * (t.x0 + t.x1);
+    let cz = 0.5 * (t.z0 + t.z1);
+    let sc = t.top_scale.clamp(0.2, 1.0);
+    let tx0 = cx + (t.x0 - cx) * sc;
+    let tx1 = cx + (t.x1 - cx) * sc;
+    let tz0 = cz + (t.z0 - cz) * sc;
+    let tz1 = cz + (t.z1 - cz) * sc;
+    let inside = [cx, 0.5 * (t.y0 + t.y1), cz];
+
+    let b00 = [t.x0, t.y0, t.z0];
+    let b10 = [t.x1, t.y0, t.z0];
+    let b11 = [t.x1, t.y0, t.z1];
+    let b01 = [t.x0, t.y0, t.z1];
+    let t00 = [tx0, t.y1, tz0];
+    let t10 = [tx1, t.y1, tz0];
+    let t11 = [tx1, t.y1, tz1];
+    let t01 = [tx0, t.y1, tz1];
+
+    mesh.quad_out(b00, b10, t10, t00, t.wall, inside);
+    mesh.quad_out(b10, b11, t11, t10, t.wall, inside);
+    mesh.quad_out(b11, b01, t01, t11, t.wall, inside);
+    mesh.quad_out(b01, b00, t00, t01, t.wall, inside);
+
+    if t.cap_h > 0.03 {
+        let apex = [cx, t.y1 + t.cap_h, cz];
+        let cap_in = [cx, t.y1 - 0.1, cz];
+        mesh.tri_out(t00, t10, apex, t.roof, cap_in);
+        mesh.tri_out(t10, t11, apex, t.roof, cap_in);
+        mesh.tri_out(t11, t01, apex, t.roof, cap_in);
+        mesh.tri_out(t01, t00, apex, t.roof, cap_in);
+    } else {
+        mesh.quad_out(t00, t10, t11, t01, t.roof, inside);
+    }
+}
+
 /// Emit a single 4-vertex / 2-triangle draped pad quad for far parking lots or parks.
 fn build_lod_pad(mesh: &mut Mesh, half: f32, col: Rgba) {
     let y = 0.015;
@@ -647,21 +688,29 @@ pub fn bake_chunk_lod(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) 
         if b.kind == era_world::plots::BKind::Farmstead && !b.ruin && g.crop(k) != era_world::farms::Crop::Farmstead {
             continue;
         }
-        let style = model_lod_style(m);
-        let [x0, x1, z0, z1, h] = style.bounds;
-        if h <= 0.02 {
-            continue;
-        }
         scratch.positions.clear();
         scratch.normals.clear();
         scratch.colors.clear();
         scratch.indices.clear();
-        build_lod_block(&mut scratch, x0, x1, z0, z1, h, style);
+        if let Model::Skyscraper(spec) = m {
+            for tier in spec.lod_tiers() {
+                build_lod_tier(&mut scratch, tier);
+            }
+        } else {
+            let style = model_lod_style(m);
+            let [x0, x1, z0, z1, h] = style.bounds;
+            if h <= 0.02 {
+                continue;
+            }
+            build_lod_block(&mut scratch, x0, x1, z0, z1, h, style);
+        }
 
         let deep = if b.roomy_now() { freetown::ROOMY_DEPTH } else { 1.0 };
         let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
         let mut inst = Instance::new(m, [c[0], 0.0, c[1]], p.yaw());
-        inst.scale[2] *= deep;
+        if freetown::stretch_roomy(m) {
+            inst.scale[2] *= deep;
+        }
         if deep > 1.0 {
             let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
             let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));

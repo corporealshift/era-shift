@@ -108,6 +108,8 @@ pub struct Map {
     pub summary: MapSummary,
     /// The valley the town starts in: its corner and its extent.
     pub valley: (P, P),
+    /// A region's land beyond its edges, drawn out to the horizon.
+    pub beyond: Option<mapgen::Beyond>,
 }
 
 impl Map {
@@ -129,7 +131,7 @@ impl Map {
         let mut ground = ground::Ground::flat(size);
         ground.height.v.iter_mut().for_each(|h| *h = water::SHORE);
         let valley = ([size[0] / 4.0, size[1] / 4.0], [size[0] / 2.0, size[1] / 2.0]);
-        Map { seed, ground, water: Default::default(), rail: Vec::new(), road: Vec::new(), summary: MapSummary { coast_north: false, river: false, lakes: 0, kind: ValleyKind::default(), has_sea: false }, valley }
+        Map { seed, ground, water: Default::default(), rail: Vec::new(), road: Vec::new(), summary: MapSummary { coast_north: false, river: false, lakes: 0, kind: ValleyKind::default(), has_sea: false }, valley, beyond: None }
     }
 
     /// The map's extent, in world units (an old tile was one unit).

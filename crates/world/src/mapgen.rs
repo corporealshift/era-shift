@@ -94,7 +94,7 @@ struct Laid {
 }
 
 /// How a valley's ground is shaped (see `sculpt_ground`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Shape {
     s: u64,
     gorge_at: Option<P>,
@@ -110,7 +110,7 @@ impl Laid {
     /// The classic map: the valley on its own, 128 units a side.
     fn classic(&self, seed: u64) -> Map {
         let g = sculpt_ground(&self.water, &[self.rail.clone(), self.road.clone()], &self.shape, SIZE, [OX, OY], None);
-        Map { seed, ground: g, water: self.water.clone(), rail: self.rail.clone(), road: self.road.clone(), summary: self.summary, valley: ([OX, OY], [VW, VH]) }
+        Map { seed, ground: g, water: self.water.clone(), rail: self.rail.clone(), road: self.road.clone(), summary: self.summary, valley: ([OX, OY], [VW, VH]), beyond: None }
     }
 }
 
@@ -570,33 +570,61 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
 /// woods. In a region (`ridges`: the start square's corner) ridges rise
 /// away from the start square and the beds stop short of the water (the
 /// lines bridge it).
+/// The hills at p, before the water flattens them (see `sculpt_ground`):
+/// the valley's own (`sh`, its noise from `o`), kept low by the railway
+/// (`rail`), and with `ridges` the ridges rising away from the start
+/// square with that corner.
+fn hills(sh: &Shape, rail: &[P], o: P, ridges: Option<P>, p: P) -> f32 {
+    let Shape { s, gorge_at, hill_amp, hill_scale, ridge_gorge, .. } = *sh;
+    let (ox, oy) = (o[0], o[1]);
+    let d_rail = line_distance(rail, p);
+    let flat = ((d_rail - 3.0).max(0.0) / 8.0).min(1.0);
+    let town_flat = if let Some(c) = gorge_at { ((dist(p, c) - 10.0).max(0.0) / 8.0).min(1.0) } else { 1.0 };
+    let n = fbm(s ^ 0x4111, p[0] - ox, p[1] - oy, hill_scale);
+    let mut hill = (((n - 0.42) * 2.4).max(0.0) * hill_amp * flat).min(if ridge_gorge { 5.0 } else { 4.0 });
+    if ridge_gorge {
+        // Twin valley walls rising farther back from the rail pass.
+        let wall = ((d_rail - 14.0).max(0.0) / 22.0).min(1.0) * 2.4;
+        hill = (hill + wall * (0.4 + 0.6 * n) * town_flat).min(5.0);
+    }
+    if let Some(c) = ridges {
+        // Ridges, none within 8 units of the start square, at full
+        // height 64 out: crests where broad noise crosses its middle.
+        let fade = ((outside_square(c, p) - 8.0) / 56.0).clamp(0.0, 1.0);
+        if fade > 0.0 {
+            let crest = (1.0 - ((fbm(s ^ 0x41D6, p[0] - ox, p[1] - oy, 90.0) - 0.5) * 4.0).abs().min(1.0)).powi(2);
+            let tall = fbm(s ^ 0x41D7, p[0] - ox, p[1] - oy, 150.0);
+            hill = (hill + crest * (1.0 + 5.0 * tall) * fade * flat).min(7.0);
+        }
+    }
+    hill
+}
+
+/// How wooded p is, 0..1, with the ground `h` high there and `clear` the
+/// distance to the nearest railway or road (see `sculpt_ground`).
+fn woods_at(sh: &Shape, o: P, h: f32, clear: f32, p: P) -> f32 {
+    if h < SHORE * 0.5 {
+        return 0.0;
+    }
+    let f = fbm(sh.s ^ 0xF0E5, p[0] - o[0], p[1] - o[1], sh.wood_scale) + 0.15 * (h - SHORE);
+    let mut v = ((f - sh.forest_cut) * 4.0).clamp(0.0, 1.0);
+    if clear < 1.5 {
+        v *= 0.3;
+    }
+    v
+}
+
+/// The ground for a valley or a region: hills (`hills`), flattened by the
+/// water, kept walkable, the water's beds carved, the railway and road on
+/// level beds, and woods. The classic map's hills sink to the shore's
+/// height at its edges; a region's run on past them (`Beyond`).
 fn sculpt_ground(water: &Water, lines: &[Vec<P>; 2], sh: &Shape, size: P, o: P, ridges: Option<P>) -> Ground {
-    let Shape { s, gorge_at, hill_amp, hill_scale, forest_cut, wood_scale, slope_lim, ridge_gorge } = *sh;
+    let slope_lim = sh.slope_lim;
     let rail = &lines[0];
     let mut g = Ground::flat(size);
-    let (ox, oy) = (o[0], o[1]);
-    let edge_taper = |p: P| (p[0].min(p[1]).min(size[0] - p[0]).min(size[1] - p[1]) / 6.0).clamp(0.0, 1.0);
+    let edge_taper = |p: P| if ridges.is_some() { 1.0 } else { (p[0].min(p[1]).min(size[0] - p[0]).min(size[1] - p[1]) / 6.0).clamp(0.0, 1.0) };
     g.height.each_near([0.0, 0.0], size, 0.0, |p, h| {
-        let d_rail = line_distance(rail, p);
-        let flat = ((d_rail - 3.0).max(0.0) / 8.0).min(1.0);
-        let town_flat = if let Some(c) = gorge_at { ((dist(p, c) - 10.0).max(0.0) / 8.0).min(1.0) } else { 1.0 };
-        let n = fbm(s ^ 0x4111, p[0] - ox, p[1] - oy, hill_scale);
-        let mut hill = (((n - 0.42) * 2.4).max(0.0) * hill_amp * flat).min(if ridge_gorge { 5.0 } else { 4.0 });
-        if ridge_gorge {
-            // Twin valley walls rising farther back from the rail pass.
-            let wall = ((d_rail - 14.0).max(0.0) / 22.0).min(1.0) * 2.4;
-            hill = (hill + wall * (0.4 + 0.6 * n) * town_flat).min(5.0);
-        }
-        if let Some(c) = ridges {
-            // Ridges, none within 8 units of the start square, at full
-            // height 64 out: crests where broad noise crosses its middle.
-            let fade = ((outside_square(c, p) - 8.0) / 56.0).clamp(0.0, 1.0);
-            if fade > 0.0 {
-                let crest = (1.0 - ((fbm(s ^ 0x41D6, p[0] - ox, p[1] - oy, 90.0) - 0.5) * 4.0).abs().min(1.0)).powi(2);
-                let tall = fbm(s ^ 0x41D7, p[0] - ox, p[1] - oy, 150.0);
-                hill = (hill + crest * (1.0 + 5.0 * tall) * fade * flat).min(7.0);
-            }
-        }
+        let hill = hills(sh, rail, o, ridges, p);
         let near = (water.edge_distance(p) / 3.0).clamp(0.0, 1.0);
         *h = SHORE + hill * near * edge_taper(p);
     });
@@ -634,17 +662,8 @@ fn sculpt_ground(water: &Water, lines: &[Vec<P>; 2], sh: &Shape, size: P, o: P, 
     let wsize = g.size;
     g.woods.each_near([0.0, 0.0], wsize, 0.0, |p, v| {
         let h = hg.sample(p);
-        if h < SHORE * 0.5 {
-            *v = 0.0;
-            return;
-        }
-        let f = fbm(s ^ 0xF0E5, p[0] - ox, p[1] - oy, wood_scale) + 0.15 * (h - SHORE);
-        let clear = lines.iter().map(|l| line_distance(l, p)).fold(f32::MAX, f32::min);
-        let mut v2 = ((f - forest_cut) * 4.0).clamp(0.0, 1.0);
-        if clear < 1.5 {
-            v2 *= 0.3;
-        }
-        *v = v2;
+        let clear = if h < SHORE * 0.5 { f32::MAX } else { lines.iter().map(|l| line_distance(l, p)).fold(f32::MAX, f32::min) };
+        *v = woods_at(sh, o, h, clear, p);
     });
     g
 }
@@ -681,9 +700,14 @@ pub fn region(seed: u64) -> Map {
     let lines = [rail.clone(), road.clone()];
     let from_lines = |p: P| line_distance(&rail, p).min(line_distance(&road, p));
 
-    // The sea's shore carried on both ways, clear of the lines.
-    let sea = carry_sea_on(&laid.water.sea, corner, size, s ^ 0x5EA0, &from_lines);
+    // The sea's shore carried on both ways, clear of the lines; and on to
+    // the horizon.
+    let sea = carry_sea_on(&laid.water.sea, corner, size, PAST, s ^ 0x5EA0, &from_lines);
     let in_sea = |p: P| sea.len() >= 3 && poly_distance(&sea, p) < 0.0;
+    let far_sea = carry_sea_on(&laid.water.sea, corner, size, BEYOND, s ^ 0x5EA0, &from_lines);
+    let far_water = Water::new(far_sea.clone(), Vec::new(), Vec::new());
+    let in_far_sea = |p: P| far_sea.len() >= 3 && far_water.edge_distance(p) < 0.0;
+    let mut far_rivers: Vec<River> = Vec::new();
 
     // The rivers carried on from the ends that ran off the square, as far
     // as the sea.
@@ -693,6 +717,7 @@ pub fn region(seed: u64) -> Map {
         let line: Vec<P> = rv.line.iter().map(|&p| mv(p)).collect();
         let mut front = Vec::new();
         let mut back = Vec::new();
+        let (mut far_front, mut far_back) = (Vec::new(), Vec::new());
         for at_start in [true, false] {
             let n = line.len();
             if n < 2 {
@@ -701,19 +726,32 @@ pub fn region(seed: u64) -> Map {
             let (end, prev) = if at_start { (line[0], line[(6).min(n - 1)]) } else { (line[n - 1], line[n - 1 - (6).min(n - 1)]) };
             let local = norm(sub(end, prev));
             let Some(out) = way_out(sub(end, corner), local) else { continue };
-            let mut more = carry_on(end, local, out, size, s ^ (0x7173 + 2 * k as u64 + at_start as u64), 0.9, 1.0, &|_| f32::MAX);
+            let far = carry_on(end, local, out, size, BEYOND, s ^ (0x7173 + 2 * k as u64 + at_start as u64), 0.9, 1.0, &|_| f32::MAX);
+            // As far as `PAST` beyond the edge it's the river in the region.
+            let outside = |p: P| p[0] < -PAST || p[1] < -PAST || p[0] > size[0] + PAST || p[1] > size[1] + PAST;
+            let mut more: Vec<P> = far.iter().position(|&p| outside(p)).map_or(far.clone(), |k| far[..=k].to_vec());
             if let Some(cut) = more.iter().position(|&p| in_sea(p)) {
                 more.truncate(cut + 2);
             }
+            let mut far = far;
+            if let Some(cut) = far.iter().position(|&p| in_far_sea(p)) {
+                far.truncate(cut + 2);
+            }
             if at_start {
                 front = more;
+                far_front = far;
             } else {
                 back = more;
+                far_back = far;
             }
         }
         let mut whole: Vec<P> = front.iter().rev().copied().collect();
         whole.extend(&line);
         whole.extend(&back);
+        let mut far_whole: Vec<P> = far_front.iter().rev().copied().collect();
+        far_whole.extend(&line);
+        far_whole.extend(&far_back);
+        far_rivers.push(River { line: far_whole, width: rv.width });
         let mut ext = front;
         ext.extend(back);
         carried.push((rivers.len(), ext));
@@ -771,9 +809,116 @@ pub fn region(seed: u64) -> Map {
         }
     }
 
+    // Beyond the edge: the rivers that ran off it carried on to the
+    // horizon (with the region's branches and lakes, for the edge), the
+    // sea, and the railway and road straight on.
+    far_rivers.extend(rivers[far_rivers.len()..].iter().cloned());
+    let o = add(corner, [OX, OY]);
+    let beyond = Beyond {
+        past: BEYOND,
+        shape: laid.shape,
+        o,
+        corner,
+        water: Water::new(far_sea, far_rivers, lakes.clone()),
+        lines: [straight_on(&rail, size, BEYOND), straight_on(&road, size, BEYOND)],
+    };
     let water = Water::new(sea, rivers, lakes);
-    let ground = sculpt_ground(&water, &lines, &laid.shape, size, add(corner, [OX, OY]), Some(corner));
-    Map { seed, ground, water, rail, road, summary: laid.summary, valley: (add(corner, [OX, OY]), [VW, VH]) }
+    let ground = sculpt_ground(&water, &lines, &laid.shape, size, o, Some(corner));
+    Map { seed, ground, water, rail, road, summary: laid.summary, valley: (o, [VW, VH]), beyond: Some(beyond) }
+}
+
+/// How far past a region's edge its lines are carried (`carry_on`): the
+/// rivers and the sea's shore that ran off it.
+const PAST: f32 = 10.0;
+
+/// How far past a region's edge the land beyond goes (`Beyond`): seven
+/// regions' sides, so the haze has swallowed it before it ends.
+pub const BEYOND: f32 = 3584.0;
+
+/// A line through a region (its ends at the region's edges, or within it)
+/// carried straight on from each end at an edge, `past` units beyond.
+fn straight_on(line: &[P], size: P, past: f32) -> Vec<P> {
+    let n = line.len();
+    if n < 2 {
+        return line.to_vec();
+    }
+    let at_edge = |p: P| p[0] <= 0.01 || p[1] <= 0.01 || p[0] >= size[0] - 0.01 || p[1] >= size[1] - 0.01;
+    let big = [size[0] + 2.0 * past, size[1] + 2.0 * past];
+    let on = |p: P, d: P| sub(to_edge(add(p, [past, past]), d, big), [past, past]);
+    let mut out = Vec::with_capacity(n + 2);
+    if at_edge(line[0]) {
+        out.push(on(line[0], sub(line[0], line[1])));
+    }
+    out.extend_from_slice(line);
+    if at_edge(line[n - 1]) {
+        out.push(on(line[n - 1], sub(line[n - 1], line[n - 2])));
+    }
+    out
+}
+
+/// The land beyond a region's edges, out to the horizon (`past` units
+/// beyond): the same generator's, so the hills and woods, the sea, the
+/// rivers that ran off the region, and the railway and road in, carry on.
+/// Only drawn: nothing is built there.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Beyond {
+    pub past: f32,
+    shape: Shape,
+    /// Where the valley's noise is measured from, and the start square's
+    /// corner (the ridges rise away from it).
+    o: P,
+    corner: P,
+    /// The sea and the rivers carried on to the horizon, and the region's
+    /// lakes.
+    pub water: Water,
+    /// The railway and the road in, carried on.
+    pub lines: [Vec<P>; 2],
+}
+
+impl Beyond {
+    /// The ground's height at p, as the region's generator shapes it,
+    /// for ground sampled every `step` units there: hills flattened near
+    /// water (and level for a step either side of a river, rising over
+    /// half a step more, so a river drawn over the land lies on level
+    /// ground however coarse), the sea's and lakes' beds, and the railway
+    /// and road on level beds; with the distances from p to the sea or a
+    /// lake and to a river (`Water::edge_distances`). The rivers aren't
+    /// carved: they are drawn over the land.
+    pub fn ground(&self, p: P, step: f32) -> (f32, f32, f32) {
+        let w = &self.water;
+        let hill = hills(&self.shape, &self.lines[0], self.o, Some(self.corner), p);
+        let (open, river) = w.edge_distances(p);
+        let level = step.min(crate::water::WATER_REACH * 0.6);
+        let rise = (0.5 * step).clamp(3.0, crate::water::WATER_REACH - level);
+        let near = (open.min(river) / 3.0).clamp(0.0, 1.0).min(((river - level) / rise).clamp(0.0, 1.0));
+        let mut h = SHORE + hill * near;
+        // The sea's and lakes' beds (as `Water::carve`, bank 1.5).
+        if open < 0.0 {
+            h = (crate::water::WATER_LEVEL + open * 0.6).max(crate::water::BED);
+        } else if open < 1.5 {
+            let t = open / 1.5;
+            let t = t * t * (3.0 - 2.0 * t);
+            h = crate::water::WATER_LEVEL + open * 0.6 + (h - crate::water::WATER_LEVEL - open * 0.6) * t;
+        }
+        // The railway and road on level beds (as `sculpt_ground`).
+        if open.min(river) >= 1.5 {
+            for l in &self.lines {
+                let d = line_distance(l, p);
+                if d < 0.7 {
+                    h = SHORE;
+                } else if d < 1.5 {
+                    h = SHORE + (h - SHORE) * (d - 0.7) / 0.8;
+                }
+            }
+        }
+        (h, open, river)
+    }
+
+    /// How wooded p is, 0..1, with the ground `h` high there.
+    pub fn woods(&self, p: P, h: f32) -> f32 {
+        let clear = if h < SHORE * 0.5 { f32::MAX } else { self.lines.iter().map(|l| line_distance(l, p)).fold(f32::MAX, f32::min) };
+        woods_at(&self.shape, self.o, h, clear, p)
+    }
 }
 
 /// Where the start square goes in the region: against the side (or two)
@@ -842,20 +987,23 @@ fn turn(a: f32, b: f32) -> f32 {
 }
 
 /// A line carried on from `from` (heading `local`) out past a region
-/// `size` across (10 units beyond its edge): a point every `step` units,
+/// `size` across (`past` units beyond its edge): a point every `step` units,
 /// wandering up to about `wander` radians either side of `out` (the way
 /// out of the start square, which it never turns more than 69 degrees
 /// from, so it never comes back), and steering clear of anything closer
 /// than 6 units by `keep_off`.
+/// Carried farther (`past` more), the line is the same as far as it went,
+/// and goes on.
 #[allow(clippy::too_many_arguments)]
-fn carry_on(from: P, local: P, out: P, size: P, seed: u64, wander: f32, step: f32, keep_off: &dyn Fn(P) -> f32) -> Vec<P> {
+fn carry_on(from: P, local: P, out: P, size: P, past: f32, seed: u64, wander: f32, step: f32, keep_off: &dyn Fn(P) -> f32) -> Vec<P> {
     let heading = |d: P| d[1].atan2(d[0]);
     let a_out = heading(out);
     let a_local = a_out + turn(heading(local), a_out).clamp(-1.2, 1.2);
     let w0 = fbm(seed, 0.0, 0.0, 40.0);
-    let within = |p: P| p[0] >= -10.0 && p[1] >= -10.0 && p[0] <= size[0] + 10.0 && p[1] <= size[1] + 10.0;
+    let within = |p: P| p[0] >= -past && p[1] >= -past && p[0] <= size[0] + past && p[1] <= size[1] + past;
+    let most = 4 * (size[0] + size[1] + 4.0 * (past - PAST)) as usize;
     let (mut p, mut t, mut pts) = (from, 0.0f32, Vec::new());
-    while within(p) && pts.len() < 4 * (size[0] + size[1]) as usize {
+    while within(p) && pts.len() < most {
         t += step;
         let w = (fbm(seed, t, 0.0, 40.0) - w0) * 2.5 * wander;
         let k = (t / 16.0).min(1.0);
@@ -878,11 +1026,11 @@ fn carry_on(from: P, local: P, out: P, size: P, seed: u64, wander: f32, step: f3
     pts
 }
 
-/// The sea's shore carried on both ways out past the region's edges, and
-/// the sea closed round the region's edge on its side. `sea` is the start
-/// square's (start-square coordinates): its shore is the run of points
-/// not beyond the square at both coordinates.
-fn carry_sea_on(sea: &[P], corner: P, size: P, seed: u64, keep_off: &dyn Fn(P) -> f32) -> Vec<P> {
+/// The sea's shore carried on both ways out `past` units beyond the
+/// region's edges, and the sea closed round there on its side. `sea` is
+/// the start square's (start-square coordinates): its shore is the run of
+/// points not beyond the square at both coordinates.
+fn carry_sea_on(sea: &[P], corner: P, size: P, past: f32, seed: u64, keep_off: &dyn Fn(P) -> f32) -> Vec<P> {
     let n = sea.len();
     if n < 3 {
         return Vec::new();
@@ -919,7 +1067,7 @@ fn carry_sea_on(sea: &[P], corner: P, size: P, seed: u64, keep_off: &dyn Fn(P) -
     for (k, (end, prev)) in [at(0, (6).min(len - 1)), at(len - 1, len - 1 - (6).min(len - 1))].into_iter().enumerate() {
         let local = norm(sub(end, prev));
         let more = match way_out(end, local) {
-            Some(out) => carry_on(add(end, corner), local, out, size, seed + k as u64, 0.6, 2.0, keep_off),
+            Some(out) => carry_on(add(end, corner), local, out, size, past, seed + k as u64, 0.6, 2.0, keep_off),
             None => Vec::new(),
         };
         ends.push(more);
@@ -927,9 +1075,9 @@ fn carry_sea_on(sea: &[P], corner: P, size: P, seed: u64, keep_off: &dyn Fn(P) -
     let mut line: Vec<P> = ends[0].iter().rev().copied().collect();
     line.extend(shore.iter().map(|&p| add(p, corner)));
     line.extend(&ends[1]);
-    // Closed round the box 10 units beyond the region's edge, whichever
-    // way round holds the sea.
-    let (lo, hi) = (-10.0, size[0] + 10.0);
+    // Closed round the box `past` units beyond the region's edge,
+    // whichever way round holds the sea.
+    let (lo, hi) = (-past, size[0] + past);
     let onto = |p: P| {
         let p = [p[0].clamp(lo, hi), p[1].clamp(lo, hi)];
         let gaps = [p[1] - lo, hi - p[0], hi - p[1], p[0] - lo];

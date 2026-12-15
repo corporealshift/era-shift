@@ -2,6 +2,7 @@
 //! ways, town and traffic as meshes and model instances. Engine-agnostic:
 //! the Godot extension draws them.
 
+pub mod beyond;
 pub mod chunks;
 pub mod freeoverlay;
 pub mod freetown;

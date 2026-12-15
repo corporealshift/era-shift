@@ -208,6 +208,9 @@ const TREES_A_FRAME: usize = 6;
 /// (`near`); one farther off is drawn from fixed instance sets of its own,
 /// one a model, all its trees far-off, made when first needed and again
 /// only when its trees change (`update`). Farther than `TREE_REACH` none.
+/// Round a region, the woods beyond its edges (`era_art::beyond::trees`)
+/// have trees too, in chunks made on threads of their own as they come
+/// within reach and let go again when well out of it.
 #[derive(Default)]
 pub struct Trees {
     /// Each chunk's trees, and their key (what they're made from:
@@ -216,6 +219,57 @@ pub struct Trees {
     /// Each chunk's fixed nodes and what they hold (its trees' key).
     fixed: HashMap<ChunkId, (u64, Vec<Gd<MultiMeshInstance3D>>)>,
     root: Option<Gd<Node3D>>,
+    beyond: Beyond,
+}
+
+/// The trees beyond a region's edges: the map they're made from (None:
+/// no land beyond), the region's chunks across and down, which making of
+/// it they're for, and the chunks asked for and not yet made.
+#[derive(Default)]
+struct Beyond {
+    map: Option<Arc<Map>>,
+    inside: (i32, i32),
+    gen_id: u64,
+    asked: std::collections::HashSet<ChunkId>,
+    tx: Option<mpsc::Sender<(u64, ChunkId, Arc<Map>)>>,
+    rx: Option<mpsc::Receiver<(u64, ChunkId, Vec<era_art::Instance>)>>,
+}
+
+/// Threads making the trees beyond a region.
+const BEYOND_THREADS: usize = 3;
+
+impl Beyond {
+    fn is_beyond(&self, c: ChunkId) -> bool {
+        c.0 < 0 || c.1 < 0 || c.0 >= self.inside.0 || c.1 >= self.inside.1
+    }
+
+    /// Ask for a chunk's trees (starting the threads the first time).
+    fn ask(&mut self, c: ChunkId, map: Arc<Map>) {
+        if self.tx.is_none() {
+            let (tx, rx) = mpsc::channel::<(u64, ChunkId, Arc<Map>)>();
+            let (done_tx, done_rx) = mpsc::channel();
+            let rx = Arc::new(std::sync::Mutex::new(rx));
+            for k in 0..BEYOND_THREADS {
+                let (rx, done_tx) = (rx.clone(), done_tx.clone());
+                let _ = std::thread::Builder::new().name(format!("trees-beyond-{k}")).spawn(move || {
+                    loop {
+                        let next = rx.lock().map(|r| r.recv());
+                        let Ok(Ok((gen_id, c, map))) = next else { return };
+                        if done_tx.send((gen_id, c, era_art::beyond::trees(&map, c))).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            self.tx = Some(tx);
+            self.rx = Some(done_rx);
+        }
+        if let Some(tx) = self.tx.as_ref()
+            && tx.send((self.gen_id, c, map)).is_ok()
+        {
+            self.asked.insert(c);
+        }
+    }
 }
 
 /// How far a chunk's box lies from p.
@@ -235,14 +289,74 @@ impl Trees {
     }
 
     /// The woods' trees now (as the town clears them): chunks whose trees
-    /// changed let their fixed nodes go, to be made again.
+    /// changed let their fixed nodes go, to be made again. (The trees
+    /// beyond a region's edges stay.)
     pub fn set(&mut self, list: Vec<era_art::freeworld::TreeChunk>) {
-        let by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)> = list.into_iter().map(|(c, k, v)| (c, (k, v))).collect();
+        let mut by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)> = list.into_iter().map(|(c, k, v)| (c, (k, v))).collect();
+        for (c, v) in &self.by_chunk {
+            if self.beyond.is_beyond(*c) && self.beyond.map.is_some() {
+                by_chunk.insert(*c, v.clone());
+            }
+        }
         let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, (h, _))| by_chunk.get(c).is_none_or(|(k, _)| k != h)).map(|(c, _)| *c).collect();
         for c in stale {
             self.drop_fixed(c);
         }
         self.by_chunk = by_chunk;
+    }
+
+    /// The land beyond the region now (`map`, None for the classic map):
+    /// the trees beyond made for what was there before go.
+    pub fn set_beyond(&mut self, map: Option<Arc<Map>>) {
+        let gone: Vec<ChunkId> = self.by_chunk.keys().copied().filter(|c| self.beyond.map.is_some() && self.beyond.is_beyond(*c)).collect();
+        for c in gone {
+            self.drop_fixed(c);
+            self.by_chunk.remove(&c);
+        }
+        self.beyond.gen_id = self.beyond.gen_id.wrapping_add(1);
+        self.beyond.asked.clear();
+        self.beyond.inside = map.as_ref().map_or((0, 0), |m| chunks(m));
+        self.beyond.map = map.filter(|m| m.beyond.is_some());
+    }
+
+    /// Bring the trees beyond the region up to date with the camera: take
+    /// in the chunks made, ask for those now within reach (or make them at
+    /// once, `now`), and let go of those well out of it.
+    fn reach_beyond(&mut self, target: [f32; 2], reach: f32, now: bool) {
+        let Some(map) = self.beyond.map.clone() else { return };
+        if let Some(rx) = self.beyond.rx.as_ref() {
+            while let Ok((gen_id, c, trees)) = rx.try_recv() {
+                if gen_id == self.beyond.gen_id {
+                    self.beyond.asked.remove(&c);
+                    self.by_chunk.insert(c, (gen_id, Arc::new(trees)));
+                }
+            }
+        }
+        let far: Vec<ChunkId> = self.by_chunk.keys().copied().filter(|&c| self.beyond.is_beyond(c) && box_dist(c, target) > reach + 2.0 * CHUNK).collect();
+        for c in far {
+            self.drop_fixed(c);
+            self.by_chunk.remove(&c);
+        }
+        let n = (reach / CHUNK).ceil() as i32 + 1;
+        let (ti, tj) = ((target[0] / CHUNK).floor() as i32, (target[1] / CHUNK).floor() as i32);
+        let mut want: Vec<(f32, ChunkId)> = Vec::new();
+        for j in tj - n..=tj + n {
+            for i in ti - n..=ti + n {
+                let c = (i, j);
+                let d = box_dist(c, target);
+                if self.beyond.is_beyond(c) && d < reach && !self.by_chunk.contains_key(&c) && !self.beyond.asked.contains(&c) {
+                    want.push((d, c));
+                }
+            }
+        }
+        want.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, c) in want {
+            if now {
+                self.by_chunk.insert(c, (self.beyond.gen_id, Arc::new(era_art::beyond::trees(&map, c))));
+            } else {
+                self.beyond.ask(c, map.clone());
+            }
+        }
     }
 
     fn drop_fixed(&mut self, c: ChunkId) {
@@ -263,6 +377,9 @@ impl Trees {
             self.drop_fixed(c);
         }
         self.by_chunk.clear();
+        self.beyond.gen_id = self.beyond.gen_id.wrapping_add(1);
+        self.beyond.asked.clear();
+        self.beyond.map = None;
     }
 
     /// Is a chunk this far from the target near enough to be sent each
@@ -276,6 +393,7 @@ impl Trees {
     /// `meshes` gives each model's mesh, `mat` the trees' material.
     pub fn update(&mut self, target: [f32; 2], cam_dist: f32, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
         let reach = TREE_REACH + 0.5 * cam_dist;
+        self.reach_beyond(target, reach, now);
         let mut want: Vec<(f32, ChunkId)> = Vec::new();
         for &c in self.by_chunk.keys() {
             let d = box_dist(c, target);

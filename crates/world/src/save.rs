@@ -15,7 +15,8 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// 6: the game is played in a region 512 units a side (`Map::region`) and
 /// saved in binary (JSON took seconds at that size); older saves don't
 /// load.
-pub const VERSION: u32 = 6;
+/// 7: a region keeps the land beyond its edges (`mapgen::Beyond`).
+pub const VERSION: u32 = 7;
 
 impl Game {
     /// The town as save-file bytes.
@@ -49,7 +50,7 @@ impl Game {
             return Err(format!("this save is from a newer version of the game (format {version})"));
         }
         if version < VERSION {
-            return Err(format!("this save is from before the 512-unit region (format {version}) and can't be opened"));
+            return Err(format!("this save is from an older version of the game (format {version}) and can't be opened"));
         }
         let _ = meta;
         let mut raw = Vec::new();
@@ -171,7 +172,7 @@ mod tests {
         let mut z = flate2::write::GzEncoder::new(&mut old, flate2::Compression::fast());
         z.write_all(b"{}").unwrap();
         z.finish().unwrap();
-        assert!(Game::decode(&old).unwrap_err().contains("before the 512-unit region"));
+        assert!(Game::decode(&old).unwrap_err().contains("from an older version"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -818,6 +818,9 @@ pub struct EraCity {
     free_drawn: Option<u64>,
     /// The ground drawn: its heights' and woods' key.
     free_ground: Option<u64>,
+    /// What the land beyond the region was drawn for
+    /// (`era_art::beyond::key`).
+    free_beyond: Option<u64>,
     /// The drawing tool: the way it lays, raised or not, bulldozing, and
     /// the points of the way being drawn (its start and, with shift, a bend).
     free_way: era_world::net::Way,
@@ -1075,6 +1078,7 @@ impl INode3D for EraCity {
             trees_kept: Default::default(),
             free_drawn: None,
             free_ground: None,
+            free_beyond: None,
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_deep: false,
@@ -1636,16 +1640,24 @@ impl EraCity {
         150.0f32.max(0.62 * ms[0].max(ms[1]))
     }
 
-    /// The animated sea's plane over the map and 300 units beyond it; and
-    /// the box Godot culls each model's instances by, over the map.
+    /// How far past the map's edges the land beyond it goes (0 for the
+    /// classic map, which has none).
+    fn beyond_past(&self) -> f32 {
+        self.free.as_ref().and_then(|g| g.map.beyond.as_ref()).map_or(0.0, |b| b.past)
+    }
+
+    /// The animated sea's plane over the map and 300 units beyond it (out
+    /// to the horizon round a region); and the box Godot culls each
+    /// model's instances by, over the map.
     fn fit_sea(&mut self) {
         let ms = self.map_size();
+        let past = self.beyond_past().max(300.0);
         for mm in self.multis.values_mut() {
             mm.set_custom_aabb(godot::builtin::Aabb::new(Vector3::new(-20.0, -10.0, -20.0), Vector3::new(ms[0] + 40.0, 70.0, ms[1] + 40.0)));
         }
         let Some(water) = self.sea_plane.as_mut() else { return };
         let mut plane = godot::classes::PlaneMesh::new_gd();
-        plane.set_size(Vector2::new(ms[0] + 600.0, ms[1] + 600.0));
+        plane.set_size(Vector2::new(ms[0] + 2.0 * past, ms[1] + 2.0 * past));
         water.set_mesh(&plane);
         water.set_position(Vector3::new(ms[0] / 2.0, terrain::WATER_Y + 0.015, ms[1] / 2.0));
     }
@@ -1959,6 +1971,7 @@ impl EraCity {
         self.cam_shown = None;
         self.free_drawn = None;
         self.free_ground = None;
+        self.free_beyond = None;
         self.free_wear_key = None;
         self.free_flood_key = None;
         self.free_plots_key = None;
@@ -2291,7 +2304,8 @@ impl EraCity {
         let mut sky_mat = ProceduralSkyMaterial::new_gd();
         sky_mat.set_sky_top_color(Color::from_rgb(0.38, 0.55, 0.80));
         sky_mat.set_sky_horizon_color(Color::from_rgb(0.78, 0.84, 0.90));
-        sky_mat.set_ground_bottom_color(Color::from_rgb(0.25, 0.30, 0.25));
+        // Below the horizon, past the land beyond the region, the haze.
+        sky_mat.set_ground_bottom_color(Color::from_rgb(0.78, 0.84, 0.90));
         let mut sky = Sky::new_gd();
         sky.set_material(&sky_mat);
         let mut env = Environment::new_gd();
@@ -3156,9 +3170,12 @@ impl EraCity {
         };
         self.cam_shown = Some((target, yaw, pitch, dist));
         let off = Vector3::new(dist * pitch.cos() * yaw.sin(), dist * pitch.sin(), dist * pitch.cos() * yaw.cos());
+        // Out to the horizon round a region (the land beyond its edges).
+        let ms = self.map_size();
+        let far = 400.0f32.max(2.6 * dist).max(self.beyond_past() + ms[0].max(ms[1]));
         if let Some(cam) = self.camera.as_mut() {
             cam.look_at_from_position(target + off, target);
-            cam.set_far(400.0f32.max(2.6 * dist));
+            cam.set_far(far);
         }
     }
 
@@ -3407,8 +3424,7 @@ impl EraCity {
             sky.set_sky_top_color(c3(d.sky_top));
             sky.set_sky_horizon_color(c3(d.sky_horizon));
             sky.set_ground_horizon_color(c3(d.sky_horizon));
-            let g = 0.25 * (d.ambient / 0.55);
-            sky.set_ground_bottom_color(Color::from_rgb(g, g * 1.2, g));
+            sky.set_ground_bottom_color(c3(d.sky_horizon));
         }
         if let Some(env) = self.env.as_mut() {
             // Crisp contrast in daylight, richer readable moonlight blue at night.
@@ -3734,14 +3750,21 @@ impl EraCity {
             // it is by far the biggest mesh.
             let gk = ground_key(&game.map);
             // (The ground itself is drawn in chunks: see `ground_chunks`.)
+            // A region's land beyond is drawn on its own (below); the
+            // classic map's flat surroundings with the ground.
             let fresh = (self.free_ground != Some(gk)).then(|| {
-                let mut around = era_art::freeworld::surroundings(&game.map);
+                let mut around = if game.map.beyond.is_some() { era_art::mesh::Mesh::new() } else { era_art::freeworld::surroundings(&game.map) };
                 around.append(&era_art::freeworld::water_sheet(&game.map), 0.0, [0.0, 0.0, 0.0]);
                 to_array_mesh(&around)
             });
+            // The land beyond a region's edges, out to the horizon: again
+            // only when the region's heights along its edges change.
+            let bk = era_art::beyond::key(&game.map);
+            let far = (bk != self.free_beyond).then(|| era_art::beyond::beyond(&game.map).map(|(land, rivers)| (to_array_mesh(&land), to_array_mesh(&rivers))));
             let ways = to_array_mesh(&era_art::ways::ways(game));
             let trees = self.trees_kept.update(game);
             let what = if fresh.is_some() { "ground and ways" } else { "ways" };
+
             if let Some(around) = fresh {
                 if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
                     n.set_mesh(&around);
@@ -3773,6 +3796,37 @@ impl EraCity {
                 n.set_mesh(&ways);
             }
             self.free_trees.set(trees);
+            if let Some(far) = far {
+                let mats = (self.terrain_node.as_ref().and_then(|t| t.get_material_override()), self.water_mat.clone());
+                for (name, water) in [("Beyond", false), ("BeyondWater", true)] {
+                    if self.base().try_get_node_as::<MeshInstance3D>(name).is_none() {
+                        let mut n = MeshInstance3D::new_alloc();
+                        n.set_name(name);
+                        if water {
+                            if let Some(m) = mats.1.as_ref() {
+                                n.set_material_override(m);
+                            }
+                        } else if let Some(m) = mats.0.as_ref() {
+                            n.set_material_override(m);
+                        }
+                        n.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+                        self.base_mut().add_child(&n);
+                    }
+                    if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>(name) {
+                        match &far {
+                            Some((land, rivers)) => {
+                                n.set_mesh(if water { rivers } else { land });
+                                n.set_visible(true);
+                            }
+                            None => n.set_visible(false),
+                        }
+                    }
+                }
+                self.free_beyond = bk;
+                self.fit_sea();
+                let map = self.free.as_ref().filter(|g| g.map.beyond.is_some()).map(|g| std::sync::Arc::new(g.map.clone()));
+                self.free_trees.set_beyond(map);
+            }
             if *FPS {
                 godot_print!("[free] {what} redrawn in {:.0} ms", t0.elapsed().as_secs_f32() * 1e3);
             }

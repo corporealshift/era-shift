@@ -444,6 +444,28 @@ fn share(seek: &mut [(usize, u32)], k: u32, mut got: impl FnMut(usize, u32)) {
     }
 }
 
+/// The `need` nearest of `cand` by `key` (then by its second figure),
+/// nearest first: as a stable sort of them all would put them, ties in the
+/// order they came, without sorting the rest. (At real speeds a commute
+/// reaches the whole town, so every household is a candidate for every
+/// service's jobs, and every workplace for every district.)
+fn nearest_first<T>(cand: &[T], need: usize, key: impl Fn(&T) -> [f32; 2]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..cand.len()).collect();
+    let cmp = |a: &usize, b: &usize| {
+        let (ka, kb) = (key(&cand[*a]), key(&cand[*b]));
+        ka[0].total_cmp(&kb[0]).then(ka[1].total_cmp(&kb[1])).then(a.cmp(b))
+    };
+    if need == 0 {
+        return Vec::new();
+    }
+    if need < order.len() {
+        order.select_nth_unstable_by(need - 1, cmp);
+        order.truncate(need);
+    }
+    order.sort_unstable_by(cmp);
+    order
+}
+
 /// A trip between where a search set out (`from`) and a spot (`to`):
 /// minutes without a car and how it comes in, and by car.
 #[derive(Clone, Copy)]
@@ -1002,8 +1024,10 @@ impl Game {
                     cand.push((if walk { wy.tt + 1e-3 } else { wy.tt.min(wy.tc) }, h, true, wy));
                 }
             }
-            cand.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, h, car, wy) in cand {
+            // Each takes at least one worker: only the nearest as many as
+            // there are places open can be taken.
+            for i in nearest_first(&cand, wk.open as usize, |c| [c.0, 0.0]) {
+                let (_, h, car, wy) = cand[i];
                 if wk.open == 0 {
                     break;
                 }
@@ -1094,11 +1118,15 @@ impl Game {
                     // what each still seeks.)
                     let mut seek: Vec<(usize, u32)> = d.homes.iter().map(|&h| (h, pool[h].0)).collect();
                     let mut rem = owners;
-                    cand.sort_by(|a, b| a.1.tt.min(a.1.tc).total_cmp(&b.1.tt.min(b.1.tc)));
-                    for (w, c) in &cand {
+                    // (Each workplace takes at least one: only the nearest as
+                    // many as there are owners can be taken.)
+                    let firsts = nearest_first(&cand, owners as usize, |c| [c.1.tt.min(c.1.tc), 0.0]);
+                    let mut taken = 0;
+                    for (w, c) in firsts.iter().map(|&i| &cand[i]) {
                         if rem == 0 {
                             break;
                         }
+                        taken += 1;
                         let k = rem.min(works[*w].open as u32);
                         if k == 0 {
                             continue;
@@ -1131,8 +1159,10 @@ impl Game {
                         *n += pool[*h].1;
                     }
                     let mut rem: u32 = seek.iter().map(|x| x.1).sum();
-                    cand.sort_by(|a, b| a.1.tt.total_cmp(&b.1.tt));
-                    for (w, c) in &cand {
+                    // (Those the car owners filled take no one now: past
+                    // them, each takes at least one. Ties go as the car
+                    // owners had them.)
+                    for (w, c) in nearest_first(&cand, rem as usize + taken, |c| [c.1.tt, c.1.tt.min(c.1.tc)]).into_iter().map(|i| &cand[i]) {
                         if rem == 0 || c.tt > COMMUTE_BUDGET {
                             break;
                         }
@@ -2801,12 +2831,14 @@ mod tests {
             let b = p.building.unwrap();
             assert!(b.occ <= b.cap, "{b:?}");
         }
-        // Police cover the street near the station (a wagon goes about 13
-        // units in its 8 minutes), not the far end.
+        // Police cover the town round the station (a wagon goes about 37
+        // units in its time), more strongly the nearer it.
         let station = g.services[0].centre();
         let built = || g.plots.iter().filter(|p| p.building.is_some());
         assert!(built().filter(|p| dist(p.centre, station) < 10.0).all(|p| p.st.police > 0.2));
-        assert!(built().filter(|p| dist(p.centre, station) > 15.0).all(|p| p.st.police == 0.0));
+        let by_dist = |p: &&crate::plots::Plot| dist(p.centre, station);
+        let (near, far) = (built().min_by(|a, b| by_dist(a).total_cmp(&by_dist(b))).unwrap(), built().max_by(|a, b| by_dist(a).total_cmp(&by_dist(b))).unwrap());
+        assert!(far.st.police > 0.0 && far.st.police < near.st.police, "{} {}", far.st.police, near.st.police);
     }
 
     #[test]

@@ -307,19 +307,25 @@ impl Service {
             Service::HistoricDistrict => 0,
         }
     }
-    /// Minutes its crews or pupils travel (0: it serves by distance), by
-    /// horse before the motor age and by car after. These are the minutes
-    /// they had before real speeds came in (`route::SPEEDUP`), cut to
-    /// reach as far as they did then.
-    pub fn reach(self) -> f32 {
-        let before = match self {
-            Service::Police => 8.0,
-            Service::Fire => 6.0,
-            Service::School => 10.0,
-            Service::Hospital | Service::Sanatorium => 12.0,
+    /// How far its crews or pupils go by car, in units (about 16 m; 0: it
+    /// serves by distance). About Cities: Skylines' range (Kyle, choosing
+    /// it for real speeds: "Go with 1"): police and fire 1.2 km, schools
+    /// 800 m, hospitals 2 km. Before, at a tenth of real speeds, they went
+    /// 27, 20, 33 and 40 units.
+    pub fn reach_units(self) -> f32 {
+        match self {
+            Service::Police | Service::Fire => 75.0,
+            Service::School => 50.0,
+            Service::Hospital | Service::Sanatorium => 125.0,
             _ => 0.0,
-        };
-        before / crate::route::SPEEDUP
+        }
+    }
+
+    /// Minutes its crews or pupils travel (0: it serves by distance): its
+    /// reach at a car's speed. Horse-drawn, before the motor age, they go
+    /// half as far in the time (`route::HORSE_MIN`).
+    pub fn reach(self) -> f32 {
+        self.reach_units() * crate::route::CAR_MIN
     }
 }
 

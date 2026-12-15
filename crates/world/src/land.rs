@@ -13,12 +13,12 @@ pub const LAND_ASPECT: f32 = 4.0;
 
 /// What a whole purchase (a start square's area of new land) costs at
 /// first, in 1885's money; each after costs this much more than the last.
-/// A smaller one costs its share. (First numbers: Kyle to set.)
+/// A smaller one costs its share. (Kyle: "Prices look fine".)
 pub const LAND_BASE_COST: f64 = 20_000.0;
 pub const LAND_COST_GROWTH: f64 = 1.25;
 
 /// Purchases the town may have made by the end of the era starting at
-/// each year (None: no cap). (First numbers: Kyle to set.)
+/// each year (None: no cap). (Kyle: "Prices look fine".)
 pub const PURCHASE_CAPS: [(i32, Option<u32>); 6] = [(0, Some(1)), (1915, Some(3)), (1945, Some(6)), (1970, Some(9)), (1985, Some(12)), (2000, None)];
 
 /// A rectangle of land: its corners (min, max).

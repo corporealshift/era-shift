@@ -165,7 +165,7 @@ fn pct(v: f32) -> String {
 }
 
 fn minutes(v: f32) -> String {
-    format!("{v:.0} min")
+    format!("{} min", era_world::route::show_minutes(v))
 }
 
 fn rich(text: &str, size: i32) -> Gd<RichTextLabel> {
@@ -420,11 +420,11 @@ fn town_now(g: &Game) -> String {
     let (water, sewers) = g.water_shares();
     let yf = g.year_f();
     format!(
-        "Commutes: walk {:.0}%, streetcar {:.0}%, car {:.0}%; on average {:.0} min. Car owners {:.0}%; freight by lorry {:.0}%\nCrime {:.0}%; fires {} ({} burned out). Piped water {:.0}%; sewers {:.0}%\nServices ${:.0} a month. Most people ever {}. Land: {} squares bought",
+        "Commutes: walk {:.0}%, streetcar {:.0}%, car {:.0}%; on average {} min. Car owners {:.0}%; freight by lorry {:.0}%\nCrime {:.0}%; fires {} ({} burned out). Piped water {:.0}%; sewers {:.0}%\nServices ${:.0} a month. Most people ever {}. Land: {} purchases",
         st.walk_trips as f32 / trips * 100.0,
         st.transit_trips as f32 / trips * 100.0,
         st.car_trips as f32 / trips * 100.0,
-        st.avg_commute,
+        era_world::route::show_minutes(st.avg_commute),
         era_world::era::car_share(yf) * 100.0,
         era_world::era::truck_share(yf) * 100.0,
         st.crime * 100.0,

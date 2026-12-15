@@ -13,15 +13,33 @@ pub const CAR: usize = 1;
 /// Riding a streetcar.
 pub const RIDE: usize = 2;
 pub const MODES: usize = 3;
-/// Minutes a unit by streetcar, and waiting for one to come.
-pub const RIDE_MIN: f32 = 0.5;
+/// Real speeds (DESIGN-city-scale.md, step 3; Kyle: "real speeds, I
+/// think"), a unit being about 16 m. Until then everything went about a
+/// tenth as fast: 2 minutes a unit on foot, 0.3 by car, 0.5 by streetcar
+/// and 0.6 for a horse.
+///
+/// Minutes a unit by streetcar (about 15 km/h), and waiting for one to
+/// come.
+pub const RIDE_MIN: f32 = 0.064;
 pub const TRAM_WAIT: f32 = 5.0;
-/// Minutes a unit on foot, by car in free flow, and for a horse-drawn
-/// police wagon or engine (services before the motor age).
-pub const WALK_MIN: f32 = 2.0;
-pub const CAR_MIN: f32 = 0.3;
-pub const HORSE_MIN: f32 = 0.6;
+/// Minutes a unit on foot (5 km/h), by car in free flow on a street (30
+/// km/h; `car_factor` for the other ways), and for a horse-drawn police
+/// wagon or engine (services before the motor age; half a car's speed, as
+/// it was).
+pub const WALK_MIN: f32 = 0.19;
+pub const CAR_MIN: f32 = 0.032;
+pub const HORSE_MIN: f32 = 0.064;
+/// The longest commute: 40 minutes, now about 3 km on foot and 20 by car.
 pub const COMMUTE_BUDGET: f32 = 40.0;
+/// Minutes as shown: to a tenth under 10 (at real speeds a small town's
+/// commute is a minute or two), whole ones above.
+pub fn show_minutes(m: f32) -> String {
+    if m < 9.95 { format!("{m:.1}") } else { format!("{m:.0}") }
+}
+
+/// How much faster things go than before real speeds (by car): what was
+/// reached in m minutes is reached in m / this.
+pub const SPEEDUP: f32 = 0.3 / CAR_MIN;
 
 /// How much faster (lower) or slower a car goes on each kind of way.
 pub fn car_factor(w: Way) -> f32 {
@@ -294,7 +312,7 @@ mod tests {
         let s = Search::run(&gr, &seeds, 1e6);
         let n30 = g.net.nearest_node([30.0, 20.0], 0.5, |_| true).unwrap();
         let n40 = g.net.nearest_node([40.0, 20.0], 0.5, |_| true).unwrap();
-        assert!((s.at(n30, WALK) - 9.0 * WALK_MIN).abs() < 0.3, "{}", s.at(n30, WALK));
+        assert!((s.at(n30, WALK) - 9.0 * WALK_MIN).abs() < 0.3 * WALK_MIN / 2.0, "{}", s.at(n30, WALK));
         assert!(s.at(n30, CAR) < s.at(n30, WALK) / 5.0);
         assert!(s.at(n40, WALK).is_infinite());
         assert!(s.at(n40, CAR).is_finite());

@@ -696,7 +696,7 @@ impl EraCity {
             format!("Tax {:.0}/{:.0}%", g.res_tax(), g.biz_tax())
         };
         let mut top = format!(
-            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {:.0} min",
+            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {} min",
             era_world::calendar::day_of(g.week),
             MONTHS[g.month_of_year() as usize],
             g.year(),
@@ -708,7 +708,7 @@ impl EraCity {
             net,
             g.money_outlook(),
             st.jobs,
-            st.avg_commute,
+            era_world::route::show_minutes(st.avg_commute),
         );
         // While the town lives on its own farms, how well they feed it.
         let (_, food, matters) = g.food();

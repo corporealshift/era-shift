@@ -307,15 +307,19 @@ impl Service {
             Service::HistoricDistrict => 0,
         }
     }
-    /// Minutes its crews or pupils travel (0: it serves by distance).
+    /// Minutes its crews or pupils travel (0: it serves by distance), by
+    /// horse before the motor age and by car after. These are the minutes
+    /// they had before real speeds came in (`route::SPEEDUP`), cut to
+    /// reach as far as they did then.
     pub fn reach(self) -> f32 {
-        match self {
+        let before = match self {
             Service::Police => 8.0,
             Service::Fire => 6.0,
             Service::School => 10.0,
             Service::Hospital | Service::Sanatorium => 12.0,
             _ => 0.0,
-        }
+        };
+        before / crate::route::SPEEDUP
     }
 }
 

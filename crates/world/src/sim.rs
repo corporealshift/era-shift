@@ -195,8 +195,13 @@ const MERGE_P: f32 = 0.04;
 /// Streetcar track: to lay, to take up, and to keep a unit a month.
 pub const TRAM_COST: f64 = 60.0;
 /// Minutes a driver loses finding a place to park in the motor age, where
-/// the workplace has no lot near and no wide road out front.
+/// the workplace has no lot near and no wide road out front (real
+/// minutes: at real speeds a car is worth it only from about 50 units off).
 pub const PARKING_PENALTY: f32 = 8.0;
+/// How near jobs (for homes) or homes (for workplaces) lift a plot: fully
+/// where they're on its street, not at all this many minutes off (the
+/// 40-minute commute before real speeds, to reach as far as it did).
+pub const ACCESS_MINUTES: f32 = COMMUTE_BUDGET / route::SPEEDUP;
 pub const TRAM_LIFT_COST: f64 = 10.0;
 pub const TRAM_UPKEEP: f64 = 1.5;
 /// Bus routes along paved roads (from 1925): to set up, end, and keep a month.
@@ -1408,8 +1413,8 @@ impl Game {
             }
         }
         let home_seeds = seeds_of(true);
-        let to_jobs = (!job_seeds.is_empty()).then(|| Search::run(&g, &job_seeds, COMMUTE_BUDGET));
-        let to_homes = (!home_seeds.is_empty()).then(|| Search::run(&g, &home_seeds, COMMUTE_BUDGET));
+        let to_jobs = (!job_seeds.is_empty()).then(|| Search::run(&g, &job_seeds, ACCESS_MINUTES));
+        let to_homes = (!home_seeds.is_empty()).then(|| Search::run(&g, &home_seeds, ACCESS_MINUTES));
         let time = |s: &Option<Search>, sp: Spot| -> f32 {
             let Some(s) = s else { return f32::INFINITY };
             let tw = s.transit_to_spot(&g, sp).0.min(1e3);
@@ -1460,7 +1465,7 @@ impl Game {
                     if era2 && sg.vol > 1.0 {
                         poll += 0.12 * (sg.vol / route::capacity_of(sg)).min(2.0);
                     }
-                    ((1.0 - t / COMMUTE_BUDGET).clamp(0.0, 1.0), ((jam - 1.0) / 3.0).clamp(0.0, 1.0) * 0.3)
+                    ((1.0 - t / ACCESS_MINUTES).clamp(0.0, 1.0), ((jam - 1.0) / 3.0).clamp(0.0, 1.0) * 0.3)
                 }
                 None => (0.0, 0.0),
             };
@@ -2870,15 +2875,22 @@ mod tests {
 
     #[test]
     fn commuters_load_the_road_and_cars_come_with_the_motor_age() {
-        let (mut g, [x, y]) = town(9);
+        // Homes and works across an avenue (whose works have room to park
+        // out front: at real speeds no one drives across the street to
+        // hunt for a space).
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.year_set(1935);
+        let built = g.build_way(&straight([x, y], [x + 16.0, y]), Way::Avenue, false);
+        assert!(built.problem.is_none(), "{:?}", built.problem);
         // (Power is another test's business.)
         g.town.power_from = 3000.0;
         // A motor-age town paves its streets (dirt puts people off).
         for sg in g.net.segs.iter_mut() {
             sg.paved = crate::modern::ASPHALT;
         }
-        let a = g.plot_at([x + 2.5, y + 0.9]).or(g.plot_at([x + 2.5, y - 0.9])).unwrap();
+        let a = (0..g.plots.len()).find(|&k| g.plots[k].centre[0] > x + 1.0 && (g.plots[k].centre[1] - y).abs() < 4.0).unwrap();
         g.zone_side(a, Some(Zone::Res));
         let b = (0..g.plots.len()).find(|&k| g.plots[k].street == g.plots[a].street && g.plots[k].left != g.plots[a].left).unwrap();
         g.zone_side(b, Some(Zone::Ind));
@@ -2893,24 +2905,31 @@ mod tests {
     #[test]
     fn people_ride_the_streetcar_along_a_long_street() {
         // Homes at one end of a long street, a police station at the
-        // other: by streetcar, more get to work and quicker.
+        // other: by streetcar, more get to work and quicker. (At real
+        // speeds, past the wait for a car, riding beats walking only from
+        // about 60 units: the street runs 78.)
         let run = |tram: bool| {
             let mut g = Game::open(9);
             g.money = 1e6;
             let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
-            g.build_way(&straight([x, y], [x + 30.0, y]), Way::Street, false);
+            g.build_way(&straight([x, y], [x + 78.0, y]), Way::Street, false);
             for k in 0..g.plots.len() {
                 let c = g.plots[k].centre;
-                if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 30.0 {
-                    if c[0] < x + 8.0 {
-                        g.zone_plot(k, Some(Zone::Res));
-                    }
+                if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 8.0 {
+                    g.zone_plot(k, Some(Zone::Res));
                 }
             }
-            let side = if g.plot_at([x + 26.0, y + 1.2]).is_some() { 1.2 } else { -1.2 };
-            g.build_service(crate::services::Service::Police, [x + 26.0, y + side]).unwrap();
+            let side = if g.plot_at([x + 74.0, y + 1.2]).is_some() { 1.2 } else { -1.2 };
+            g.build_service(crate::services::Service::Police, [x + 74.0, y + side]).unwrap();
             if tram {
-                g.toggle_tram([x + 15.0, y]).unwrap();
+                // Track the whole way (the street may be in pieces).
+                let mut t = 1.0;
+                while t < 78.0 {
+                    if g.plan_tram([x + t, y]).is_ok_and(|(_, lay, _)| lay) {
+                        g.toggle_tram([x + t, y]).unwrap();
+                    }
+                    t += 2.0;
+                }
             }
             let mut last = Stats::default();
             for _ in 0..60 {

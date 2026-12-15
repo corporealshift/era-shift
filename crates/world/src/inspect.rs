@@ -706,7 +706,7 @@ impl Game {
             out.lines.push(format!("{} on its deep plot: it suits cars", if flats { "A car park behind" } else { "A garage out back" }));
         }
         if res && b.occ > 0 {
-            out.lines.push(format!("{} working ({} drive), {:.0} minutes to work", s.employed, s.cars, s.commute));
+            out.lines.push(format!("{} working ({} drive), {} minutes to work", s.employed, s.cars, crate::route::show_minutes(s.commute)));
             let idle = b.occ.saturating_sub(s.employed);
             if idle > 0 {
                 out.problems.push(format!(
@@ -1012,11 +1012,17 @@ mod tests {
     #[test]
     fn a_power_plant_far_from_homes_says_why_it_has_no_staff() {
         // Kyle's power plant: built where no one lives within a commute.
-        let mut g = Game::open(9);
+        // (At real speeds 40 minutes on foot is over 200 units, more than
+        // the classic map: so on a flat one 512 across, before cars, the
+        // plant 236 units down the street from the homes.)
+        let mut map = crate::Map::flat(9, [512.0, 512.0]);
+        map.road = vec![[0.0, 256.0], [100.0, 256.0]];
+        let mut g = Game::on(map);
+        g.own_all();
         g.money = 1e7;
         g.year_set(1905);
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
-        g.build_way(&straight([x, y], [x + 60.0, y]), Way::Street, false);
+        g.build_way(&straight([x, y], [x + 240.0, y]), Way::Street, false);
         for k in 0..g.plots.len() {
             let c = g.plots[k].centre;
             if (c[1] - y).abs() < 2.0 && c[0] > x && c[0] < x + 6.0 {
@@ -1026,8 +1032,8 @@ mod tests {
         for _ in 0..24 {
             g.week_tick();
         }
-        let side = if g.service_at([x + 56.0, y + 1.5]).is_none() && g.plot_at([x + 56.0, y + 1.5]).is_some() { 1.5 } else { -1.5 };
-        g.build_service(Service::Power, [x + 56.0, y + side]).unwrap();
+        let side = if g.service_at([x + 236.0, y + 1.5]).is_none() && g.plot_at([x + 236.0, y + 1.5]).is_some() { 1.5 } else { -1.5 };
+        g.build_service(Service::Power, [x + 236.0, y + side]).unwrap();
         g.week_tick();
         let k = g.services.iter().position(|s| s.kind == Service::Power).unwrap();
         let card = g.inspect(g.services[k].centre()).unwrap();

@@ -611,7 +611,7 @@ impl Game {
         out.push(match st.avg_commute {
             c if c > 35.0 => (2, format!("Commutes average {c:.0} minutes: jobs are far from homes, or streets jammed.")),
             c if c > 25.0 => (1, format!("Commutes average {c:.0} minutes.")),
-            c => (0, format!("Commutes average {c:.0} minutes.")),
+            c => (0, format!("Commutes average {} minutes.", crate::route::show_minutes(c))),
         });
         for (name, share, strength) in self.coverage_shares() {
             if share < 0.5 {

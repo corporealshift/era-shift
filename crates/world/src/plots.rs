@@ -295,6 +295,11 @@ impl BKind {
 }
 
 impl Building {
+    /// Whether a business is doing well: open and at least 60% staffed.
+    pub fn thriving(&self) -> bool {
+        !self.abandoned && self.occupancy() >= 0.6
+    }
+
     pub fn new(kind: BKind, variant: u8) -> Building {
         Building { kind, level: 1, age_weeks: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false, idle: 0 }
     }

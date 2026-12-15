@@ -252,7 +252,8 @@ parts, which can run side by side:
 
 - **Part A (Claude): plot sizes by road, and density driven by demand.**
   What the sim builds where: each building's footprint, use, era and
-  floors, and how full it is. Not started: it waits for Kyle's go.
+  floors, and how full it is. Under way since 15 Dec 2026 (Kyle: "Start
+  part A"); items marked **Done** below are in.
 - **Part B (Gemini): building design and variety, with era
   skyscrapers.** What each building looks like, drawn to the footprint,
   era and floors that part A hands it.
@@ -294,6 +295,25 @@ brush stay skipped for now.
    - Per-tick construction, merge and infill caps scale **proportionally
      with city size and unmet demand** (removing small fixed limits like
      `OFFICE_INFILL_MAX = 2` and fixed `MERGE_MAX` / `INFILL_MAX`).
+
+   **Done** (15 Dec 2026), with today's kinds of building:
+   - `Game::wants` says what the town is short of (homes, shops, offices,
+     each 0 to 2) and `Game::pressure` multiplies that by a plot's
+     desirability and land value. Infill and merging run at half to three
+     times their old pace by it, and strong demand on a desirable plot
+     also lifts the kind of home chosen, in full from 2,500 people and
+     hardly in a village (built dense from the start, test towns stood
+     still for 35 years).
+   - From 1970, with the town short of jobs, developers buy out thriving
+     stores on dear land by transit for offices, two single stores side by
+     side taken together. Half-empty stores sell without transit.
+   - From 1970, an empty avenue or boulevard plot under high pressure
+     builds a tower block or offices outright, with the empty plot beside
+     it. Earlier mid-rises still go by land value, one plot at a time.
+   - The weekly caps keep their old figures up to 2,500 people, then grow
+     with the town and its unmet demand.
+
+   Offices before 1970 come with item 5.
 4. **Merging past two:** busy neighbours merge along a whole block face
    (4-8 plots) and back to back, up to a whole block, driven by demand,
    desirability and land value.
@@ -539,7 +559,7 @@ Newcomers still need work and homes. Around that rule:
 3. **Real speeds,** retuning service reaches.
 4. **Plots and buildings,** in two parts that can run side by side:
    - **A (Claude): plots by road, filled blocks, demand-driven
-     density, merges and floors.** Waits for Kyle's go.
+     density, merges and floors.** Under way.
    - **B (Gemini): 5x seed-driven building variety, buildings fitted to
      their footprints, and modular era skyscrapers.** Can start on
      today's footprints.

@@ -177,7 +177,27 @@ const LV_TOWNHOUSE: f32 = 0.6;
 const LV_GARDEN: f32 = 0.65;
 const LV_TOWER: f32 = 0.8;
 const LV_OFFICE: f32 = 0.7;
+/// The most stores bought out for offices, homes rebuilt denser and plots
+/// merged in a week in a town of up to 2,500 with its demand about met
+/// (`Game::density_cap`: more as the town grows and as demand goes
+/// unmet).
 const OFFICE_INFILL_MAX: u32 = 2;
+/// Density pressure (`Game::pressure`) at which infill and merging go at
+/// their base pace: the town's demand about matched on a plot of middling
+/// desirability and land value. They go at half that pace with less, and
+/// up to three times with more.
+const PRESSURE_REF: f32 = 0.3;
+/// Pressure at which a newly zoned avenue or boulevard plot and the one
+/// beside it build a tower block or an office building outright.
+const DIRECT_PRESSURE: f32 = 0.6;
+/// How far strong demand on a desirable plot lifts the land value a new
+/// home is chosen by (`Game::home_kind`): at twice the usual demand on a
+/// plot of desirability 1, by this much (less in a small town:
+/// `Wants::lift`).
+const DEMAND_LIFT: f32 = 0.15;
+/// Town size each density cap is set for (`Game::density_cap`), and from
+/// which demand lifts homes in full (`Wants::lift`).
+const CAP_POP: f32 = 2500.0;
 /// Streetcar suburbs (as the tile game's density.rs).
 pub const SUBURB_YEAR: i32 = 1888;
 pub const SUBURB_CAP: u16 = 8;
@@ -209,7 +229,7 @@ pub const BUS_YEAR: i32 = 1925;
 pub const BUS_COST: f64 = 40.0;
 pub const BUS_LIFT_COST: f64 = 10.0;
 pub const BUS_UPKEEP: f64 = 0.6;
-const MERGE_MAX: usize = 2;
+const MERGE_MAX: u32 = 2;
 const MERGE_AGE: u32 = 48;
 const MERGE_LV: f32 = 0.5;
 const DENSE_LV: f32 = 0.4;
@@ -1903,16 +1923,27 @@ impl Game {
         if com_n > 0 {
             com_n = (com_n as f32 * biz_mul).round() as i32;
         }
+        // From 1970, with the pressure up, an avenue or boulevard plot and
+        // the empty one beside it build a tower block or offices outright.
+        let want = self.wants();
+        let modern = self.year() >= era::MODERN_YEAR;
+        let mut office_n = if modern { self.office_need() } else { 0.0 };
+        let depots = if office_n >= 1.0 { self.depot_spots() } else { Vec::new() };
+        let mut gone = vec![false; self.plots.len()];
         for k in lots {
-            if rng.next() > 0.35 {
+            if rng.next() > 0.35 || gone[k] {
                 continue;
             }
             let zone = self.plots[k].zone.unwrap();
             let motor = rng.next() < motor_p;
+            let big = if motor && modern { self.direct_big(k, zone, &want, office_n, &depots, &gone) } else { None };
             let kind = match zone {
                 Zone::Res if res_n > 0 => {
                     res_n -= 1;
-                    self.home_for(k, motor, false)
+                    match &big {
+                        Some((kind, _, _)) => *kind,
+                        None => self.home_kind(k, motor, false, self.demand_lift(k, &want)),
+                    }
                 }
                 Zone::Ind if ind_n > 0 => {
                     // Mills need the railway until the lorries come.
@@ -1922,6 +1953,10 @@ impl Game {
                     }
                     ind_n -= 1;
                     if motor { BKind::Factory } else { BKind::Mill }
+                }
+                Zone::Com if big.is_some() => {
+                    office_n -= 1.0;
+                    BKind::Office
                 }
                 Zone::Com if com_n > 0 => {
                     com_n -= 1;
@@ -1935,6 +1970,10 @@ impl Game {
                 }
                 _ => continue,
             };
+            if let Some((_, j, p)) = big.filter(|b| b.0 == kind) {
+                self.plots[k] = p;
+                gone[j] = true;
+            }
             if zone == Zone::Res {
                 self.town.housing_demand = (self.town.housing_demand - kind.capacity() as f32).max(0.0);
             }
@@ -1943,6 +1982,9 @@ impl Game {
             let mut b = Building::new(kind, variant);
             b.style = style;
             b.setting = self.setting_for(k, kind);
+            if kind.big() {
+                b.wide = 2;
+            }
             // A home on a deep plot builds on back into its yard.
             b.roomy = zone == Zone::Res && self.plots[k].builds_back();
             b.cap = b.level_cap();
@@ -1963,6 +2005,43 @@ impl Game {
             self.plots[k].building = Some(b);
             st.built += 1;
         }
+        if gone.contains(&true) {
+            let mut k = 0;
+            self.plots.retain(|_| {
+                k += 1;
+                !gone[k - 1]
+            });
+        }
+    }
+
+    /// What plot k (empty, zoned `zone`) builds outright with the empty
+    /// plot beside it, if anything: on an avenue or boulevard with the
+    /// pressure at `DIRECT_PRESSURE`, a tower block where one suits the
+    /// land and at least half of one is looking for homes, or offices
+    /// (`office_n` of them wanted) on transit. With the
+    /// plot beside it and the two as one (`Game::joined`).
+    fn direct_big(&self, k: usize, zone: Zone, want: &Wants, office_n: f32, depots: &[P], gone: &[bool]) -> Option<(BKind, usize, crate::plots::Plot)> {
+        let kind = match zone {
+            Zone::Res if self.pressure(k, want.res) >= DIRECT_PRESSURE && self.town.housing_demand >= 0.5 * BKind::Tower.capacity() as f32 => BKind::Tower,
+            Zone::Com if office_n >= 1.0 && self.plots[k].st.land_value >= LV_OFFICE && self.pressure(k, want.office) >= DIRECT_PRESSURE => BKind::Office,
+            _ => return None,
+        };
+        if !matches!(self.front_way(k), Some(Way::Avenue | Way::Boulevard)) {
+            return None;
+        }
+        let fits = match kind {
+            BKind::Tower => self.home_kind(k, true, true, self.demand_lift(k, want)) == BKind::Tower,
+            _ => self.on_transit(k, depots),
+        };
+        if !fits {
+            return None;
+        }
+        let empty = |j: usize| {
+            let p = &self.plots[j];
+            !gone[j] && p.zone == Some(zone) && p.building.is_none() && p.st.linked && !p.parking && !p.green && !p.historic
+        };
+        let j = self.beside(k, empty)?;
+        Some((kind, j, self.joined(k, j)?))
     }
 
     /// Age wears buildings, rents keep them up, empty ones rot: reckoned
@@ -2231,45 +2310,32 @@ impl Game {
         let n = self.plots.len();
         let mut gone = vec![false; n];
         let mut done = 0;
-        let vacancy = {
-            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
-            if cap > 0 { 1.0 - occ as f32 / cap as f32 } else { 0.0 }
-        };
+        let want = self.wants();
+        let cap = self.density_cap(MERGE_MAX, want.res.max(want.com));
         for a in 0..n {
-            if done >= MERGE_MAX {
+            if done >= cap {
                 break;
             }
             if gone[a] {
                 continue;
             }
             let Some(kind) = self.ready_to_merge(a) else { continue };
-            if kind.zone() == Zone::Res && !kind.wealthy() && self.town.housing_demand < 10.0 && vacancy > 0.03 {
+            if kind.zone() == Zone::Res && !kind.wealthy() && self.town.housing_demand < 10.0 && want.vacancy > 0.03 {
                 continue;
             }
-            let pa = &self.plots[a];
-            let Some(b) = (0..n).find(|&b| {
-                let pb = &self.plots[b];
-                b != a
-                    && !gone[b]
-                    && pb.street == pa.street
-                    && pb.left == pa.left
-                    && dist(pa.front[1], pb.front[0]).min(dist(pa.front[0], pb.front[1])) < 0.08
-                    && self.ready_to_merge(b) == Some(kind)
-            }) else {
-                continue;
+            let Some(b) = self.beside(a, |b| !gone[b] && self.ready_to_merge(b) == Some(kind)) else { continue };
+            // Homes and shops merge as the town wants more of them on
+            // desirable, dear land; wealthy homes and works as they did.
+            let pace = match kind.zone() {
+                Zone::Res if !kind.wealthy() => self.pace(a, want.res),
+                Zone::Com => self.pace(a, want.com),
+                _ => 1.0,
             };
-            if rng.next() > MERGE_P {
+            if rng.next() > MERGE_P * pace {
                 continue;
             }
-            let (pa, pb) = (self.plots[a].clone(), self.plots[b].clone());
-            let mut pts = pa.poly.clone();
-            pts.extend(pb.poly.iter().copied());
-            let poly = tidy(&hull(&pts));
-            if poly.len() < 3 || poly.len() > MAX_SIDES || crate::plots::area(&poly).abs() > (pa.area() + pb.area()) * 1.1 {
-                continue;
-            }
-            let (first, second) = if dist(pa.front[1], pb.front[0]) < 0.08 { (&pa, &pb) } else { (&pb, &pa) };
-            let (ba, bb) = (pa.building.unwrap(), pb.building.unwrap());
+            let Some(joined) = self.joined(a, b) else { continue };
+            let (ba, bb) = (self.plots[a].building.unwrap(), self.plots[b].building.unwrap());
             let mut nb = Building::new(kind, ba.variant);
             nb.setting = ba.setting;
             nb.level = ba.level.max(bb.level);
@@ -2281,13 +2347,8 @@ impl Game {
             if kind.zone() == Zone::Res {
                 self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32 + all.saturating_sub(nb.occ) as f32).max(0.0);
             }
-            let p = &mut self.plots[a];
-            p.front = [first.front[0], second.front[1]];
-            p.foot = [first.foot[0], second.foot[1], second.foot[2], first.foot[3]];
-            p.face = norm(add(pa.face, pb.face));
-            p.centre = lerp(pa.centre, pb.centre, 0.5);
-            p.poly = poly;
-            p.building = Some(nb);
+            self.plots[a] = joined;
+            self.plots[a].building = Some(nb);
             gone[b] = true;
             done += 1;
         }
@@ -3348,6 +3409,28 @@ mod tests {
     }
 }
 
+/// What the town is short of, for density pressure (`Game::pressure`):
+/// each 0 to 2, 1 about the usual shortfall.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wants {
+    /// Homes: unmet housing demand against a hundredth of the town, and
+    /// up to 1 more as the empty homes fall from 5% to none.
+    pub res: f32,
+    /// Shops: the shop jobs the town lacks against 3% of it.
+    pub com: f32,
+    /// Offices (from 1970): office buildings' worth of jobs it's short of,
+    /// against two.
+    pub office: f32,
+    /// The share of the town's homes standing empty.
+    pub vacancy: f32,
+    /// How far housing demand lifts the land value new homes are chosen
+    /// by (`Game::demand_lift`): none at the usual demand or less, up to
+    /// `DEMAND_LIFT` at twice it, and less in a town under `CAP_POP`. A
+    /// village has land beside it to spread onto: built dense from the
+    /// start, map 47's test towns stood still at 340 people for 35 years.
+    pub lift: f32,
+}
+
 impl Game {
     /// The decade-style buildings go up in now.
     pub fn style_now(&self) -> u8 {
@@ -3379,11 +3462,17 @@ impl Game {
 
     /// The home that suits plot k today (`wide`: on two plots merged).
     pub fn home_for(&self, k: usize, motor: bool, wide: bool) -> BKind {
+        self.home_kind(k, motor, wide, 0.0)
+    }
+
+    /// `home_for`, with the land value it goes by lifted by `lift`
+    /// (`Game::demand_lift`).
+    pub fn home_kind(&self, k: usize, motor: bool, wide: bool, lift: f32) -> BKind {
         let st = &self.plots[k].st;
         if !motor && self.suburb_site(k) {
             return BKind::Cottage;
         }
-        let lv = if st.desir < 0.35 { st.land_value.min(LV_ROWHOUSE - 0.01) } else { st.land_value };
+        let lv = if st.desir < 0.35 { st.land_value.min(LV_ROWHOUSE - 0.01) } else { st.land_value + lift };
         if motor {
             let y = self.year();
             let fm = lerp(self.plots[k].front[0], self.plots[k].front[1], 0.5);
@@ -3408,6 +3497,108 @@ impl Game {
         }
     }
 
+    /// What the town is short of (`Wants`), for density pressure.
+    pub fn wants(&self) -> Wants {
+        let pop = self.population() as f32;
+        let (mut cap, mut occ, mut com_cap) = (0u32, 0u32, 0.0f32);
+        for b in self.plots.iter().filter_map(|p| p.building) {
+            match b.zone() {
+                Zone::Res => {
+                    cap += b.cap as u32;
+                    occ += b.occ as u32;
+                }
+                Zone::Com => com_cap += b.cap as f32,
+                _ => {}
+            }
+        }
+        let vacancy = if cap > 0 { 1.0 - occ as f32 / cap as f32 } else { 0.0 };
+        let res = (self.town.housing_demand / (0.01 * pop).max(10.0)).min(2.0) + ((0.05 - vacancy) * 20.0).clamp(0.0, 1.0);
+        let com = (pop * 0.12 + self.air_shops() - com_cap) / (0.03 * pop).max(20.0);
+        let office = self.office_need() / 2.0;
+        let res = res.min(2.0);
+        let lift = DEMAND_LIFT * (res - 1.0).clamp(0.0, 1.0) * (pop / CAP_POP).min(1.0);
+        Wants { res, com: com.clamp(0.0, 2.0), office: office.clamp(0.0, 2.0), vacancy, lift }
+    }
+
+    /// Density pressure on plot k: the town's want for what would go up
+    /// there (`Wants`, 0 to 2) times the plot's desirability and land
+    /// value, so neither demand nor dear land alone builds it up.
+    pub fn pressure(&self, k: usize, want: f32) -> f32 {
+        let st = &self.plots[k].st;
+        want * st.desir * st.land_value
+    }
+
+    /// How fast plot k builds up against the base pace: half with little
+    /// pressure, up to three times with a lot.
+    fn pace(&self, k: usize, want: f32) -> f32 {
+        (self.pressure(k, want) / PRESSURE_REF).clamp(0.5, 3.0)
+    }
+
+    /// The most of one kind of rebuilding a week: `base` in a town of up
+    /// to `CAP_POP`, in step with its size beyond, and with its demand
+    /// past the usual.
+    fn density_cap(&self, base: u32, want: f32) -> u32 {
+        let pop = self.population() as f32;
+        (base as f32 * (pop / CAP_POP).max(1.0) * want.max(1.0)).round() as u32
+    }
+
+    /// How much strong housing demand lifts the land value plot k's new
+    /// home is chosen by: `Wants::lift` on the most desirable land, none
+    /// on the least.
+    fn demand_lift(&self, k: usize, want: &Wants) -> f32 {
+        want.lift * self.plots[k].st.desir.clamp(0.0, 1.0)
+    }
+
+    /// Whether plot k is on transit: a streetcar or bus line near, or a
+    /// depot (`depots`) within its land-value reach.
+    fn on_transit(&self, k: usize, depots: &[P]) -> bool {
+        let c = self.plots[k].centre;
+        depots.iter().any(|&d| dist(d, c) < 8.0) || self.net.nearest_on(c, 2.5, |s| s.tram || s.bus).is_some()
+    }
+
+    /// Where the railway's depots stand.
+    fn depot_spots(&self) -> Vec<P> {
+        let rail = Rail::new(self);
+        rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect()
+    }
+
+    /// The kind of way plot k fronts.
+    fn front_way(&self, k: usize) -> Option<Way> {
+        let p = &self.plots[k];
+        route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6).map(|sp| self.net.segs[sp.seg].way)
+    }
+
+    /// The plot beside plot k on its street and side, either way, for
+    /// which `ok` holds.
+    fn beside(&self, k: usize, ok: impl Fn(usize) -> bool) -> Option<usize> {
+        let pa = &self.plots[k];
+        (0..self.plots.len()).find(|&b| {
+            let pb = &self.plots[b];
+            b != k && pb.street == pa.street && pb.left == pa.left && dist(pa.front[1], pb.front[0]).min(dist(pa.front[0], pb.front[1])) < 0.08 && ok(b)
+        })
+    }
+
+    /// Plot a and plot b beside it as one plot two wide (a 3 to 6-sided
+    /// plot, the building across both fronts): plot a's fields kept but
+    /// its outline. None if the two don't make one tidy plot.
+    fn joined(&self, a: usize, b: usize) -> Option<crate::plots::Plot> {
+        let (pa, pb) = (&self.plots[a], &self.plots[b]);
+        let mut pts = pa.poly.clone();
+        pts.extend(pb.poly.iter().copied());
+        let poly = tidy(&hull(&pts));
+        if poly.len() < 3 || poly.len() > MAX_SIDES || crate::plots::area(&poly).abs() > (pa.area() + pb.area()) * 1.1 {
+            return None;
+        }
+        let (first, second) = if dist(pa.front[1], pb.front[0]) < 0.08 { (pa, pb) } else { (pb, pa) };
+        let mut p = pa.clone();
+        p.front = [first.front[0], second.front[1]];
+        p.foot = [first.foot[0], second.foot[1], second.foot[2], first.foot[3]];
+        p.face = norm(add(pa.face, pb.face));
+        p.centre = lerp(pa.centre, pb.centre, 0.5);
+        p.poly = poly;
+        Some(p)
+    }
+
     /// Jobs the town is short of, in office buildings (from 1970).
     pub fn office_need(&self) -> f32 {
         if self.year() < era::MODERN_YEAR {
@@ -3418,25 +3609,54 @@ impl Game {
         ((pop - employed) + pop * 0.05 - (jobs - employed)) / BKind::Office.capacity() as f32
     }
 
+    /// Whether plot k's store would sell to a developer for offices: on
+    /// dear land, and half empty, or else on transit with the town
+    /// wanting offices enough (`want`).
+    fn store_for_sale(&self, k: usize, want: f32, depots: &[P]) -> bool {
+        let p = &self.plots[k];
+        p.building.is_some_and(|b| {
+            matches!(b.kind, BKind::Shop | BKind::Store)
+                && b.fire == 0
+                && !b.ruin
+                && p.st.land_value >= LV_OFFICE
+                && !self.kept_as_built(k)
+                && (!b.thriving() || (self.pressure(k, want) >= PRESSURE_REF && self.on_transit(k, depots)))
+        })
+    }
+
     /// Infill: full, well-kept homes on land grown valuable are replaced by
-    /// denser ones while people are looking for homes; from 1970,
-    /// half-empty stores on dear blocks are rebuilt as offices while the
-    /// town is short of jobs.
+    /// denser ones while people are looking for homes, faster and denser
+    /// the more the town wants homes and the more desirable and dear the
+    /// land (`Game::pressure`). From 1970, while the town is short of jobs,
+    /// stores on dear blocks are bought out and rebuilt as offices: a
+    /// half-empty store block any time, thriving stores where there's
+    /// transit and the pressure's up, two shops side by side taken
+    /// together.
     pub(crate) fn densify(&mut self, rand: &mut dyn FnMut() -> f32) {
         let mut done: Vec<(&'static str, BKind)> = Vec::new();
+        let want = self.wants();
         let mut need = self.office_need();
         let mut offices = 0;
+        let office_cap = self.density_cap(OFFICE_INFILL_MAX, want.office);
+        let depots = if need >= 0.5 { self.depot_spots() } else { Vec::new() };
+        let mut gone = vec![false; self.plots.len()];
         for k in 0..self.plots.len() {
-            if need < 0.5 || offices >= OFFICE_INFILL_MAX {
+            if need < 0.5 || offices >= office_cap {
                 break;
             }
-            let p = &self.plots[k];
-            let Some(b) = p.building else { continue };
-            if !matches!(b.kind, BKind::Shop | BKind::Store) || b.wide < 2 || b.fire > 0 || b.ruin || p.st.land_value < LV_OFFICE || (!b.abandoned && b.occupancy() >= 0.6) || self.kept_as_built(k) {
+            let Some(b) = self.plots[k].building else { continue };
+            if gone[k] || !self.store_for_sale(k, want.office, &depots) {
                 continue;
             }
-            if rand() > INFILL_P {
+            let thriving = b.thriving();
+            if rand() > INFILL_P * if thriving { self.pace(k, want.office) } else { 1.0 } {
                 continue;
+            }
+            if b.wide < 2 {
+                let Some(j) = self.beside(k, |j| !gone[j] && self.plots[j].building.is_some_and(|c| c.wide == 1) && self.store_for_sale(j, want.office, &depots)) else { continue };
+                let Some(p) = self.joined(k, j) else { continue };
+                self.plots[k] = p;
+                gone[j] = true;
             }
             let mut nb = Building::new(BKind::Office, b.variant);
             nb.wide = 2;
@@ -3446,19 +3666,23 @@ impl Game {
             need -= 1.0;
             offices += 1;
         }
-        if offices > 0 {
-            self.say(&format!("Offices are going up: {offices} half-empty store block(s) rebuilt as office buildings."));
+        if gone.contains(&true) {
+            let mut k = 0;
+            self.plots.retain(|_| {
+                k += 1;
+                !gone[k - 1]
+            });
         }
-        let vacancy = {
-            let (cap, occ) = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Res).fold((0u32, 0u32), |a, b| (a.0 + b.cap as u32, a.1 + b.occ as u32));
-            if cap > 0 { 1.0 - occ as f32 / cap as f32 } else { 0.0 }
-        };
-        if self.town.housing_demand < 5.0 && vacancy > 0.05 {
+        if offices > 0 {
+            self.say(&format!("Offices are going up: {offices} store block(s) bought out and rebuilt as office buildings."));
+        }
+        if self.town.housing_demand < 5.0 && want.vacancy > 0.05 {
             return;
         }
         let motor = self.year() >= era::SHIFT_YEAR;
+        let infill_cap = self.density_cap(INFILL_MAX, want.res);
         for k in 0..self.plots.len() {
-            if done.len() as u32 >= INFILL_MAX {
+            if done.len() as u32 >= infill_cap {
                 break;
             }
             let p = &self.plots[k];
@@ -3470,15 +3694,15 @@ impl Game {
                 continue;
             }
             let wide = b.wide > 1;
-            let want = self.home_for(k, motor, wide);
+            let kind = self.home_kind(k, motor, wide, self.demand_lift(k, &want));
             // Merged blocks become towers; a single plot anything smaller.
-            if want.big() != wide || want.capacity() <= b.kind.capacity() || want.era_rank() < b.kind.era_rank() {
+            if kind.big() != wide || kind.capacity() <= b.kind.capacity() || kind.era_rank() < b.kind.era_rank() {
                 continue;
             }
-            if rand() > INFILL_P {
+            if rand() > INFILL_P * self.pace(k, want.res) {
                 continue;
             }
-            let mut nb = Building::new(want, b.variant);
+            let mut nb = Building::new(kind, b.variant);
             nb.wide = b.wide;
             nb.style = self.style_now();
             nb.setting = b.setting;
@@ -3487,7 +3711,7 @@ impl Game {
             nb.occ = b.occ.min(nb.cap);
             self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
             self.plots[k].building = Some(nb);
-            done.push((b.name(), want));
+            done.push((b.name(), kind));
         }
         if !done.is_empty() {
             let mut groups: Vec<((&str, BKind), usize)> = Vec::new();
@@ -3506,6 +3730,214 @@ impl Game {
 #[cfg(test)]
 mod density_tests {
     use super::*;
+
+    /// A game in `year` with an avenue off the road's end, its plots
+    /// zoned `zone`, linked, at desirability `desir` and land value `lv`.
+    fn avenue(year: i32, zone: Zone, desir: f32, lv: f32) -> (Game, Vec<usize>) {
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        g.year_set(year);
+        g.build_way(&straight([x, y], [x + 16.0, y]), Way::Avenue, false);
+        let ks: Vec<usize> = (0..g.plots.len()).filter(|&k| g.front_way(k) == Some(Way::Avenue)).collect();
+        assert!(ks.len() > 8);
+        for &k in &ks {
+            let p = &mut g.plots[k];
+            p.zone = Some(zone);
+            p.st.desir = desir;
+            p.st.land_value = lv;
+            p.st.linked = true;
+        }
+        (g, ks)
+    }
+
+    /// The town's figures for the jobs it's short of: `office_need` from 1970.
+    fn short_of_jobs(g: &mut Game, offices: f32) {
+        let s = &mut g.town.stats;
+        s.pop = 10_000;
+        s.employed = 8_000;
+        s.jobs = 8_000;
+        let need = (2_000.0 + 500.0) / BKind::Office.capacity() as f32;
+        assert!(need >= offices);
+    }
+
+    #[test]
+    fn density_pressure_is_demand_desirability_and_land_value_together() {
+        let (mut g, ks) = avenue(1950, Zone::Res, 0.6, 0.5);
+        let k = ks[0];
+        for &j in &ks {
+            let mut b = Building::new(BKind::Detached, 0);
+            b.occ = b.cap / 2;
+            g.plots[j].building = Some(b);
+        }
+        // Half the homes empty and no one looking: no want, no pressure.
+        g.town.housing_demand = 0.0;
+        let w = g.wants();
+        assert!(w.vacancy > 0.4 && w.res == 0.0, "{w:?}");
+        assert_eq!(g.pressure(k, w.res), 0.0);
+        // Demand of a hundredth of the town is the usual want; twice that
+        // the most.
+        g.town.housing_demand = 0.01 * g.population() as f32 + 10.0;
+        let w1 = g.wants().res;
+        g.town.housing_demand = 1000.0;
+        let w2 = g.wants().res;
+        assert!((1.0..2.0).contains(&w1) && w2 == 2.0, "{w1} {w2}");
+        // The same want builds up desirable, dear land harder.
+        let p = g.pressure(k, 1.0);
+        assert!((p - 0.3).abs() < 1e-5, "{p}");
+        g.plots[k].st.land_value = 0.0;
+        assert_eq!(g.pressure(k, 2.0), 0.0, "demand alone doesn't build up land no one values");
+        g.plots[k].st.land_value = 1.0;
+        g.plots[k].st.desir = 0.0;
+        assert_eq!(g.pressure(k, 2.0), 0.0, "nor on land no one wants to live on");
+        // Pace from half to three times; the caps grow with the town and
+        // its demand.
+        g.plots[k].st.desir = 0.9;
+        assert_eq!(g.pace(k, 0.0), 0.5);
+        assert_eq!(g.pace(k, 2.0), 3.0);
+        let small = g.density_cap(INFILL_MAX, 1.0);
+        assert_eq!(small, INFILL_MAX, "a small town keeps the base cap");
+        for &j in &ks {
+            g.plots[j].building.as_mut().unwrap().occ = 600;
+        }
+        let pop = g.population() as f32;
+        assert!(pop > 4.0 * CAP_POP);
+        assert_eq!(g.density_cap(INFILL_MAX, 2.0), (INFILL_MAX as f32 * pop / CAP_POP * 2.0).round() as u32);
+    }
+
+    #[test]
+    fn strong_demand_on_desirable_land_rebuilds_homes_sooner_and_denser() {
+        // Full cottages on an avenue in 1950: rebuilt as their land and
+        // the demand allow, a few rolls of the dice a week.
+        // In a town of `town` besides them.
+        let run = |town: u16, demand: f32, desir: f32, lv: f32| {
+            let (mut g, ks) = avenue(1950, Zone::Res, desir, lv);
+            let far = (0..g.plots.len()).find(|k| !ks.contains(k)).unwrap();
+            let mut rest = Building::new(BKind::Tower, 0);
+            (rest.wide, rest.cap, rest.occ) = (2, town + town / 10, town);
+            g.plots[far].building = Some(rest);
+            // Two standing empty: a few percent of the homes, so only
+            // the demand counts.
+            for (i, &k) in ks.iter().enumerate() {
+                let mut b = Building::new(BKind::Cottage, 0);
+                b.occ = if i < 2 { 0 } else { b.cap };
+                b.age_weeks = 60;
+                g.plots[k].building = Some(b);
+            }
+            assert!(g.wants().vacancy > 0.05);
+            let mut r = 0.0f32;
+            let mut weeks = 0;
+            while weeks < 40 && g.plots.iter().any(|p| p.building.is_some_and(|b| b.kind == BKind::Cottage && b.occ > 0)) {
+                g.town.housing_demand = demand;
+                g.densify(&mut || {
+                    r = (r + 0.037) % 0.2;
+                    r
+                });
+                weeks += 1;
+            }
+            let kinds: Vec<BKind> = g.plots.iter().filter_map(|p| p.building).map(|b| b.kind).collect();
+            (weeks, kinds)
+        };
+        let (slow, _) = run(2500, 6.0, 0.6, 0.7);
+        let (fast, kinds) = run(2500, 1000.0, 0.6, 0.7);
+        assert!(fast * 2 < slow, "a town crying out for homes rebuilds faster: {fast} weeks against {slow}");
+        assert!(kinds.contains(&BKind::Garden), "{kinds:?}");
+        // Land just short of garden apartments gets them only while the
+        // town is crying out for homes, and only where it's desirable.
+        let (_, usual) = run(2500, 6.0, 0.9, 0.58);
+        let (_, crying) = run(2500, 1000.0, 0.9, 0.58);
+        let (_, drab) = run(2500, 1000.0, 0.4, 0.58);
+        assert!(!usual.contains(&BKind::Garden), "{usual:?}");
+        assert!(crying.contains(&BKind::Garden), "{crying:?}");
+        assert!(!drab.contains(&BKind::Garden), "{drab:?}");
+        // Nor in a village, with land beside it to spread onto.
+        let (_, village) = run(200, 1000.0, 0.9, 0.58);
+        assert!(!village.contains(&BKind::Garden), "{village:?}");
+    }
+
+    #[test]
+    fn thriving_stores_on_a_transit_avenue_are_bought_out_for_offices() {
+        let shops = |transit: bool| {
+            let (mut g, ks) = avenue(1975, Zone::Com, 0.8, 0.85);
+            for &k in &ks {
+                let mut b = Building::new(BKind::Store, 0);
+                b.occ = b.cap;
+                g.plots[k].building = Some(b);
+            }
+            if transit {
+                let c = g.plots[ks[0]].centre;
+                let fm = lerp(g.plots[ks[0]].front[0], g.plots[ks[0]].front[1], 0.5);
+                let s = route::spot_near(&g.net, fm, 1.6).unwrap().seg;
+                g.net.segs[s].bus = true;
+                assert!(g.on_transit(ks[0], &[]), "{c:?}");
+            }
+            short_of_jobs(&mut g, 4.0);
+            let n = g.plots.len();
+            for _ in 0..10 {
+                g.densify(&mut || 0.0);
+            }
+            let offices: Vec<Building> = g.plots.iter().filter_map(|p| p.building).filter(|b| b.kind == BKind::Office).collect();
+            (offices, n - g.plots.len())
+        };
+        let (none, _) = shops(false);
+        assert!(none.is_empty(), "no transit, no buyout of a thriving store");
+        // Nor does a half-empty store between two thriving ones take one
+        // of them with it.
+        let (mut g, ks) = avenue(1975, Zone::Com, 0.8, 0.85);
+        for (i, &k) in ks.iter().enumerate() {
+            let mut b = Building::new(BKind::Store, 0);
+            b.occ = if i == 4 { 0 } else { b.cap };
+            g.plots[k].building = Some(b);
+        }
+        short_of_jobs(&mut g, 4.0);
+        g.densify(&mut || 0.0);
+        assert!(!g.plots.iter().any(|p| p.building.is_some_and(|b| b.kind == BKind::Office)));
+        let (offices, joined) = shops(true);
+        assert!(offices.len() >= 2, "{}", offices.len());
+        assert!(offices.iter().all(|b| b.wide == 2));
+        assert_eq!(joined, offices.len(), "each office on two stores' plots");
+    }
+
+    #[test]
+    fn a_crowded_avenue_builds_tower_blocks_and_offices_outright_from_1970() {
+        let build = |year: i32, zone: Zone, demand: f32| {
+            let (mut g, _) = avenue(year, zone, 0.85, 0.95);
+            short_of_jobs(&mut g, 4.0);
+            let mut rng = Rng(7);
+            for _ in 0..12 {
+                g.town.housing_demand = demand;
+                g.growth(&mut Stats::default(), &mut rng);
+            }
+            g.plots.iter().filter_map(|p| p.building).map(|b| (b.kind, b.wide)).collect::<Vec<_>>()
+        };
+        let towers = build(1975, Zone::Res, 5000.0);
+        assert!(towers.iter().any(|&(k, w)| k == BKind::Tower && w == 2), "{towers:?}");
+        // Not with fewer looking than half a tower block holds.
+        let quiet = build(1975, Zone::Res, 70.0);
+        assert!(!quiet.iter().any(|&(k, _)| k.big()), "{quiet:?}");
+        let early = build(1960, Zone::Res, 5000.0);
+        assert!(!early.iter().any(|&(k, _)| k.big()), "{early:?}");
+        // Offices need transit.
+        let (mut g, ks) = avenue(1975, Zone::Com, 0.85, 0.95);
+        short_of_jobs(&mut g, 4.0);
+        let mut rng = Rng(7);
+        for _ in 0..12 {
+            g.growth(&mut Stats::default(), &mut rng);
+        }
+        assert!(!g.plots.iter().any(|p| p.building.is_some_and(|b| b.kind == BKind::Office)));
+        let fm = lerp(g.plots[ks[0]].front[0], g.plots[ks[0]].front[1], 0.5);
+        let s = route::spot_near(&g.net, fm, 1.6).unwrap().seg;
+        g.net.segs[s].bus = true;
+        for p in g.plots.iter_mut() {
+            if p.building.is_some_and(|b| b.zone() == Zone::Com) {
+                p.building = None;
+            }
+        }
+        for _ in 0..12 {
+            g.growth(&mut Stats::default(), &mut rng);
+        }
+        assert!(g.plots.iter().any(|p| p.building.is_some_and(|b| b.kind == BKind::Office && b.wide == 2)));
+    }
 
     #[test]
     fn dear_land_is_built_up_denser_by_the_era() {

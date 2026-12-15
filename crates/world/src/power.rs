@@ -204,6 +204,14 @@ impl Game {
     /// fairground, a stadium or a drive-in is levelled.
     pub(crate) fn put_site(&mut self, site: Site) {
         self.plots.retain(|pl| pl.building.is_some() || crate::plots::shared(&pl.poly, &site.corners) <= 0.05);
+        // Built plots whose yards it takes are cut back clear of it.
+        for pl in self.plots.iter_mut() {
+            if crate::plots::shared(&pl.poly, &site.corners) > 0.05
+                && let Some(cut) = crate::plots::cut_clear(pl, &site.corners)
+            {
+                pl.poly = cut;
+            }
+        }
         if matches!(site.kind, Service::Port | Service::Lighthouse) || (site.kind == Service::Power && site.tech == HYDRO) {
             self.lay_quay(&site);
         }

@@ -479,8 +479,13 @@ fn nearest_way(g: &Game, idx: Option<&crate::near::Tick>, p: P, r: f32, ok: impl
 }
 
 /// Whether a building stands over enough of a footprint to be in the way.
+/// Whether a site would stand over a building: over the ground a building
+/// stands on, or over a built plot's yard that it can't be cut back from
+/// with its building whole (`plots::cut_clear`).
 pub(crate) fn built_over(g: &Game, corners: &[P; 4], idx: Option<&crate::near::Tick>) -> bool {
-    let built_on = |pl: &crate::plots::Plot| pl.building.is_some() && shared(&pl.poly, corners) > 0.05;
+    let built_on = |pl: &crate::plots::Plot| {
+        pl.building_land().is_some_and(|f| shared(&f, corners) > 0.05 || (shared(&pl.poly, corners) > 0.05 && crate::plots::cut_clear(pl, corners).is_none()))
+    };
     match idx {
         Some(i) => {
             let c = centroid(corners);

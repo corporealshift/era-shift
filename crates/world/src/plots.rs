@@ -43,6 +43,18 @@ pub fn depth_of(net: &Net, s: usize) -> f32 {
     }
 }
 
+/// The widest gap between two roads' edges across which their plots run
+/// back to meet (`share`): a block up to about 9 units between centre
+/// lines (144 m) is built through, not left with an empty middle.
+pub const FILL_GAP: f32 = 8.0;
+/// Where a plot looks for the roads behind it (`roads_behind`): this far
+/// back from its front's middle, halfway to the farthest it shares land
+/// with, so those ways are put in within `BEHIND_REACH` of it (and
+/// their half width): a road behind at a gap of 0 to `FILL_GAP` comes
+/// within half that, square across, and its samples within a little more.
+const BEHIND_AT: f32 = 0.5 * FILL_GAP;
+const BEHIND_REACH: f32 = 0.5 * FILL_GAP + 2.5;
+
 /// The deepest plots any fronted way has (`PLOT_DEPTH` with none deeper).
 fn deepest(net: &Net) -> f32 {
     (0..net.segs.len()).filter(|&s| net.fronted(s)).map(|s| depth_of(net, s)).fold(PLOT_DEPTH, f32::max)
@@ -454,6 +466,20 @@ impl Plot {
         let h = (self.centre[0].to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.centre[1].to_bits() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         (h >> 33) & 1 == 0
     }
+    /// The ground its building stands on: its footprint, and the unit
+    /// behind for a home built back into its yard. The rest of a built
+    /// plot is yard, which a service's site may take (`cut_clear`).
+    pub fn building_land(&self) -> Option<[P; 4]> {
+        let b = self.building?;
+        let mut f = self.foot;
+        if b.roomy_now() && self.room_behind() {
+            let sh = mul(self.face, -FOOT);
+            f[2] = add(f[2], sh);
+            f[3] = add(f[3], sh);
+        }
+        Some(f)
+    }
+
     /// Whether the plot is just laid out: nothing zoned, built or
     /// painted on.
     pub fn bare(&self) -> bool {
@@ -464,6 +490,31 @@ impl Plot {
     pub fn cleared(&self) -> bool {
         self.zone.is_some() || self.building.is_some() || self.parking || self.green
     }
+}
+
+/// A built plot's outline cut back clear of a site (`corners`, convex)
+/// that takes some of its yard: along whichever of the site's sides
+/// leaves it the most land with its building whole (`building_land`).
+/// None if no cut does, or it has no building.
+pub fn cut_clear(p: &Plot, corners: &[P; 4]) -> Option<Vec<P>> {
+    let land = p.building_land()?;
+    let c = centroid(corners);
+    let mut best: Option<Vec<P>> = None;
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let mut n = left(norm(sub(b, a)));
+        if dot(sub(c, a), n) > 0.0 {
+            n = mul(n, -1.0);
+        }
+        if !land.iter().all(|&q| dot(sub(q, a), n) >= -1e-3) {
+            continue;
+        }
+        let cut = tidy(&clip(&p.poly, a, n));
+        if cut.len() >= 3 && best.as_ref().is_none_or(|b| area(&cut).abs() > area(b).abs()) {
+            best = Some(cut);
+        }
+    }
+    best
 }
 
 /// Signed area (positive anticlockwise as drawn, x east, y south).
@@ -788,15 +839,15 @@ const FILL_REACH: f32 = 18.0;
 /// How far round a stretch's points anything its plots are laid from can
 /// lie. They run its half width and its deepest plot back from it, and
 /// round a corner up to 2.5 times that past its ends (`corner`), so lie
-/// within 2.7 times that of its points; and they're cut back from the
-/// ways running onto them (a way's half width), and where there are deep
-/// plots, the ways behind them whose plots they share the land with
-/// (within the two plots' depth and the ways' half widths); and give way
-/// to the plots and sites on them, on the ground under them.
-fn reach_of(net: &Net, chain: &[usize], dmax: f32) -> f32 {
+/// within 2.7 times that of its points; filling a block, they run back to
+/// meet the plots of a road behind (`FILL_GAP` past this one's edge, and
+/// that road's half width); they're cut back from the ways running onto
+/// them (a way's half width); and give way to the plots and sites on
+/// them, on the ground under them.
+fn reach_of(net: &Net, chain: &[usize]) -> f32 {
     let h = net.segs[chain[0]].way.half();
     let d = chain.iter().map(|&s| depth_of(net, s)).fold(0.0, f32::max);
-    2.7 * (h + d) + if dmax > PLOT_DEPTH { 2.0 * dmax + 2.5 } else { 1.5 }
+    (2.7 * (h + d)).max(h + FILL_GAP + 1.0) + 1.5
 }
 /// Ground lattice points across a tile of `Sources::tiles`.
 const KEY_TILE: usize = 32;
@@ -894,12 +945,14 @@ impl Sources {
     }
 }
 
-/// Ids by the unit cell, in tiles of `BUCKET_TILE` cells made when
-/// first put in (over a region, most of the map is empty).
+/// Ids by the cell (`cell` units square: a unit, or coarser for long
+/// reaches), in tiles of `BUCKET_TILE` cells made when first put in (over
+/// a region, most of the map is empty).
 struct Buckets {
     nx: usize,
     ny: usize,
     tx: usize,
+    cell: f32,
     slot: Vec<u32>,
     tiles: Vec<Vec<Vec<usize>>>,
 }
@@ -909,19 +962,39 @@ const BUCKET_TILE: usize = 16;
 
 impl Buckets {
     fn new(size: P) -> Self {
-        let (nx, ny) = (size[0] as usize + 1, size[1] as usize + 1);
+        Buckets::with_cell(size, 1.0)
+    }
+    fn with_cell(size: P, cell: f32) -> Self {
+        let (nx, ny) = ((size[0] / cell) as usize + 1, (size[1] / cell) as usize + 1);
         let tx = nx.div_ceil(BUCKET_TILE);
-        Buckets { nx, ny, tx, slot: vec![u32::MAX; tx * ny.div_ceil(BUCKET_TILE)], tiles: Vec::new() }
+        Buckets { nx, ny, tx, cell, slot: vec![u32::MAX; tx * ny.div_ceil(BUCKET_TILE)], tiles: Vec::new() }
     }
     fn cell(&self, p: P) -> Option<(usize, usize)> {
-        let (x, y) = (p[0].floor(), p[1].floor());
+        let (x, y) = ((p[0] / self.cell).floor(), (p[1] / self.cell).floor());
         (x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.ny).then_some((x as usize, y as usize))
     }
+    /// Put a way in by its samples `pts`, in every cell within `reach` of
+    /// one (each cell a run of samples falls in once).
+    fn add_way(&mut self, pts: &[(f32, P)], reach: f32, id: usize) {
+        let r = (reach / self.cell).ceil() as i32;
+        let mut last = None;
+        for &(_, p) in pts {
+            let c = ((p[0] / self.cell).floor() as i32, (p[1] / self.cell).floor() as i32);
+            if last != Some(c) {
+                last = Some(c);
+                self.add_cell(c, r, id);
+            }
+        }
+    }
     fn add(&mut self, p: P, r: i32, id: usize) {
-        let (cx, cy) = (p[0].floor() as i32, p[1].floor() as i32);
+        self.add_cell(((p[0] / self.cell).floor() as i32, (p[1] / self.cell).floor() as i32), r, id);
+    }
+    fn add_cell(&mut self, (cx, cy): (i32, i32), r: i32, id: usize) {
         for dy in -r..=r {
             for dx in -r..=r {
-                if let Some((x, y)) = self.cell([(cx + dx) as f32 + 0.5, (cy + dy) as f32 + 0.5]) {
+                let (x, y) = (cx + dx, cy + dy);
+                if x >= 0 && y >= 0 && (x as usize) < self.nx && (y as usize) < self.ny {
+                    let (x, y) = (x as usize, y as usize);
                     let t = (y / BUCKET_TILE) * self.tx + x / BUCKET_TILE;
                     if self.slot[t] == u32::MAX {
                         self.slot[t] = self.tiles.len() as u32;
@@ -953,8 +1026,17 @@ fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], ways: &Buc
     let mut poly = poly;
     let c = centroid(&poly);
     // (In ascending order, each once: as the cells list them when every
-    // way is put in, in order.)
+    // way is put in, in order. Looked up from points round the outline
+    // no more than 3 apart, so a way running onto it comes within its
+    // half width and 1.5 of one.)
     let mut others: Vec<usize> = ways.near(c).to_vec();
+    for (k, &a) in poly.iter().enumerate() {
+        let b = poly[(k + 1) % poly.len()];
+        let n = (dist(a, b) / 3.0).ceil().max(1.0) as usize;
+        for j in 0..n {
+            others.extend_from_slice(ways.near(lerp(a, b, j as f32 / n as f32)));
+        }
+    }
     others.sort_unstable();
     others.dedup();
     others.retain(|o| !skip.contains(o));
@@ -1120,54 +1202,58 @@ fn corner(net: &Net, nd: usize, own: usize, r0: P, toward: P, half: f32, depth: 
     Some((past, Some((f, nn))))
 }
 
-/// Where a plot backs onto another street's plots (a street running
-/// alongside behind it), the two share the land between the roads: cut
-/// the plot back to its share. `fm`: the middle of its front; `back`:
-/// from the road toward its back; `depth`: how deep it would run.
+/// The fronted roads behind a plot whose front's middle is `fm` (`back`:
+/// from its road toward its back), looked for from `c`: those running
+/// alongside its road (within 30°), the plot square across from them (not
+/// off an end), and near enough to share the land between (`FILL_GAP`):
+/// each with the gap between the two roads' edges, its point nearest `c`,
+/// and the way from it toward the plot.
+/// (`at`: where the fronted ways are looked up, `BEHIND_AT` behind the
+/// front, those put in within `BEHIND_REACH` and their half widths.)
 #[allow(clippy::too_many_arguments)]
-fn share_back(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], backs: &Buckets, poly: Vec<P>, skip: &[usize], fm: P, back: P, depth: f32) -> Vec<P> {
-    let mut poly = poly;
-    let c = centroid(&poly);
-    let mut others: Vec<usize> = backs.near(c).to_vec();
+fn roads_behind(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], backs: &Buckets, skip: &[usize], c: P, fm: P, back: P, at: P) -> Vec<(usize, f32, P, P)> {
+    let mut others: Vec<usize> = backs.near(at).to_vec();
     others.sort_unstable();
     others.dedup();
     others.retain(|o| !skip.contains(o));
+    let mut out = Vec::new();
     for &o in &others {
+        // (A straight way not alongside: passed over without measuring.)
+        let b = net.bez(o);
+        let chord = sub(b[3], b[0]);
+        let l2 = dot(chord, chord);
+        if l2 > 1e-6 && cross(sub(b[1], b[0]), chord).abs() < 1e-3 * l2 && cross(sub(b[2], b[0]), chord).abs() < 1e-3 * l2 && dot(chord, back).abs() > 0.5 * l2.sqrt() {
+            continue;
+        }
         let Some((_, q, d)) = nearest_window(&sm[o], &bl[o], c) else { continue };
         let mut nn = left(d);
         if dot(sub(c, q), nn) < 0.0 {
             nn = mul(nn, -1.0);
         }
-        // Behind the plot, running alongside its road (within 30°), and
-        // the plot square across from it (not off its end).
         if dot(nn, back) > -0.87 || dot(norm(sub(c, q)), nn) < 0.87 {
             continue;
         }
-        let h = net.segs[o].way.half();
-        let gap = dot(sub(fm, q), nn) - h;
-        let mine = share(depth, depth_of(net, o), gap);
-        if mine < depth - 1e-4 {
-            poly = clip(&poly, add(q, mul(nn, h + gap - mine)), nn);
-            if poly.len() < 3 {
-                break;
-            }
+        let gap = dot(sub(fm, q), nn) - net.segs[o].way.half();
+        if gap <= FILL_GAP {
+            out.push((o, gap, q, nn));
         }
     }
-    poly
+    out
 }
 
-/// How deep a plot `a` deep may run when it backs onto plots `b` deep
-/// with `gap` between the two roads' edges: all of it if they don't
-/// meet; otherwise the two give up the overlap evenly, as long as that
+/// How deep a plot whose road's plots run `a` deep runs when it backs
+/// onto plots `b` deep with `gap` between the two roads' edges: the two
+/// meet, sharing the land between them by their roads' depths (a
+/// boulevard's plots taking three times a street's), as long as that
 /// leaves each room for a building (if not, the shallower keeps its
-/// building's depth and the other the rest). With no room for two
-/// buildings, as ever: the first laid out keeps its own.
+/// building's depth and the other the rest). Farther apart than
+/// `FILL_GAP`, each keeps its own. With no room for two buildings, as
+/// ever: the first laid out keeps its own.
 fn share(a: f32, b: f32, gap: f32) -> f32 {
-    if a + b <= gap || gap < 2.0 * FOOT {
+    if gap > FILL_GAP || gap < 2.0 * FOOT {
         return a;
     }
-    let over = a + b - gap;
-    let (ka, kb) = (a - over / 2.0, b - over / 2.0);
+    let (ka, kb) = (gap * a / (a + b), gap * b / (a + b));
     if ka < FOOT {
         a.min(FOOT)
     } else if kb < FOOT {
@@ -1281,15 +1367,14 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
     let net = &g.net;
     let sm: Vec<Vec<(f32, P)>> = crate::prof!("lay: samples", (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect());
     let bl: Vec<Vec<(P, P)>> = sm.iter().map(|s| crate::near::blocks_of(s)).collect();
-    // Fronted ways near enough for a deep plot to back onto their plots:
-    // with any plots deeper than a unit.
+    // The deepest plots the roads have (filling blocks, deeper still).
     let dmax = deepest(net);
     let any_deep = dmax > PLOT_DEPTH;
     // The ways by where their plots would reach (and with deep plots, the
     // fronted ones by where deep plots behind them would): put in near
     // the stretches laid afresh, as they are.
     let mut ways = Buckets::new(g.map.size());
-    let mut backs = Buckets::new(g.map.size());
+    let mut backs = Buckets::with_cell(g.map.size(), 2.0);
     let mut in_ways = vec![false; net.segs.len()];
     let seg_hash = crate::prof!("lay: seg hashes", Sources::seg_hashes(net));
     let mut seg_cells = crate::near::Cells::new([0.0, 0.0], g.map.size(), KEY_CELL);
@@ -1334,7 +1419,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
     let reach: Vec<Vec<(P, P)>> = strs
         .iter()
         .map(|st| {
-            let (r, pts) = (reach_of(net, &st.1, dmax), &st.2);
+            let (r, pts) = (reach_of(net, &st.1), &st.2);
             (0..pts.len().saturating_sub(1).div_ceil(16).max(1))
                 .map(|k| {
                     let (lo, hi) = box_of(&pts[k * 16..((k + 1) * 16 + 1).min(pts.len())]);
@@ -1414,15 +1499,14 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
         for &s in &near {
             if !in_ways[s] {
                 in_ways[s] = true;
-                let r = (net.segs[s].way.half() + PLOT_DEPTH.max(dmax - 1.0)).ceil() as i32 + 1;
-                for &(_, p) in sm[s].iter().step_by(6) {
-                    ways.add(p, r, s);
-                }
-                if any_deep && net.fronted(s) {
-                    let r = (net.segs[s].way.half() + PLOT_DEPTH + dmax).ceil() as i32 + 1;
-                    for &(_, p) in sm[s].iter().step_by(6) {
-                        backs.add(p, r, s);
-                    }
+                // (By where a plot looks for the ways running onto it: from
+                // points round its outline, none more than 1.5 from it.)
+                ways.add_way(&sm[s], net.segs[s].way.half() + 2.0, s);
+                // (Fronted ways by where the plots in front of a road
+                // behind them, up to `FILL_GAP` off, look for them:
+                // halfway there, `BEHIND_AT`.)
+                if net.fronted(s) {
+                    backs.add_way(&sm[s], net.segs[s].way.half() + BEHIND_REACH, s);
                 }
             }
         }
@@ -1514,14 +1598,22 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                 // A plot from arc length s0 to s1, cut clear of the ways and the
                 // plots laid already (but `skip`): Err(true) if too small or
                 // narrow for its building, Err(false) if the ground won't do.
-                let make = |s0: f32, s1: f32, out: &[Plot], taken: &Buckets, skip: Option<usize>| -> Result<Plot, bool> {
+                // (`shallow`: only as deep as its road's plots, not filling
+                // the block.)
+                let make_d = |s0: f32, s1: f32, out: &[Plot], taken: &Buckets, skip: Option<usize>, shallow: bool| -> Result<Plot, bool> {
                     let (p0, d0) = along(&pts, &cum, s0);
                     let (p1, d1) = along(&pts, &cum, s1);
                     let (pm, dm) = along(&pts, &cum, 0.5 * (s0 + s1));
                     let (n0, n1, nm) = (side(d0), side(d1), side(dm));
-                    let depth = room(depth_at(0.5 * (s0 + s1)), d0, d1, s1 - s0);
                     let e0 = add(p0, mul(n0, half));
                     let e1 = add(p1, mul(n1, half));
+                    // As deep as its road's plots, or back to meet the
+                    // plots of a road behind (filling the block).
+                    let base = depth_at(0.5 * (s0 + s1));
+                    let fm = lerp(e0, e1, 0.5);
+                    let behind = roads_behind(net, &sm, &bl, &backs, &chain, add(fm, mul(nm, 0.5 * FOOT)), fm, nm, add(fm, mul(nm, BEHIND_AT)));
+                    let fill = behind.iter().map(|&(o, gap, _, _)| share(base, depth_of(net, o), gap)).reduce(f32::min).map_or(base, |d| d.max(base));
+                    let depth = room(if shallow { base } else { fill }, d0, d1, s1 - s0);
                     let b0 = add(p0, mul(n0, half + depth));
                     let b1 = add(p1, mul(n1, half + depth));
                     let bm = add(pm, mul(nm, half + depth));
@@ -1545,8 +1637,16 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                         return Err(true);
                     }
                     poly = clear_of_ways(net, &sm, &bl, &ways, poly, &chain);
-                    if any_deep && poly.len() >= 3 {
-                        poly = share_back(net, &sm, &bl, &backs, poly, &chain, lerp(e0, e1, 0.5), nm, depth);
+                    // Where it backs onto a road's plots, the two share the
+                    // land between the roads: cut back to its share.
+                    for &(o, gap, q, nn) in &behind {
+                        if poly.len() < 3 {
+                            break;
+                        }
+                        let mine = share(base.min(depth), depth_of(net, o), gap);
+                        if mine < depth - 1e-4 {
+                            poly = clip(&poly, add(q, mul(nn, net.segs[o].way.half() + gap - mine)), nn);
+                        }
                     }
                     if poly.len() < 3 {
                         return Err(true);
@@ -1554,7 +1654,10 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                     // Give way to plots already laid out nearby.
                     let c = centroid(&poly);
                     let mut nearby: Vec<usize> = Vec::new();
-                    let reach = if dmax > DEEP { 4 } else if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 };
+                    // (Far enough to find any plot it could overlap: its
+                    // corners' reach from its middle, and a cell more.)
+                    let span = poly.iter().map(|&q| dist(q, c)).fold(0.0, f32::max);
+                    let reach = (span.ceil() as i32 + 1).max(if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 });
                     for dy in -reach..=reach {
                         for dx in -reach..=reach {
                             nearby.extend(taken.near([c[0] + dx as f32, c[1] + dy as f32]));
@@ -1619,6 +1722,18 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                     }
                     Ok(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, corner: 0 })
                 };
+                // Filling the block, then where the land behind won't do
+                // (water, a service's grounds, off the map) only as deep as
+                // its road's plots. The plots at a side's ends (`end`) stay
+                // as deep as their road's: they're the corner plots, and
+                // filling they'd take the land the cross street's plots
+                // stand on.
+                let make = |s0: f32, s1: f32, out: &[Plot], taken: &Buckets, skip: Option<usize>, end: bool| -> Result<Plot, bool> {
+                    match make_d(s0, s1, out, taken, skip, end) {
+                        Err(false) if !end => make_d(s0, s1, out, taken, skip, true),
+                        got => got,
+                    }
+                };
                 let put = |p: Plot, id: Option<usize>, out: &mut Vec<Plot>, taken: &mut Taken| {
                     let id = id.unwrap_or(out.len());
                     for &q in &p.poly {
@@ -1646,11 +1761,12 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                     if k + 1 == n {
                         s1 = s1.max(len + m1.map_or(0.0, |m| m.0));
                     }
-                    let mut got = make(s0, s1, &out, &taken.buckets, None);
+                    let end = k == 0 || k + 1 == n;
+                    let mut got = make(s0, s1, &out, &taken.buckets, None, end);
                     if s0 < start {
                         // (Joined, it failed, or came out smaller than on its
                         // own: then on its own.)
-                        let alone = make(if k == 0 { s0.max(start.min(0.0)) } else { start }, s1, &out, &taken.buckets, None);
+                        let alone = make(if k == 0 { s0.max(start.min(0.0)) } else { start }, s1, &out, &taken.buckets, None, end);
                         if alone.as_ref().is_ok_and(|a| got.as_ref().is_err() || got.as_ref().is_ok_and(|j| a.area() >= j.area())) {
                             got = alone;
                         }
@@ -1664,7 +1780,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                         Err(true) if k + 1 < n && s1 - s0 < JOIN_SPAN + 2.0 * (depth_at(s0) - PLOT_DEPTH) => carry = Some(s0),
                         Err(true) if k + 1 == n => {
                             if let Some((id, ps0)) = prev.filter(|&(id, ps0)| id + 1 == out.len() && s1 - ps0 < JOIN_SPAN + MIN_FRONT + 2.0 * (depth_at(s1) - PLOT_DEPTH))
-                                && let Ok(p) = make(ps0, s1, &out, &taken.buckets, Some(id))
+                                && let Ok(p) = make(ps0, s1, &out, &taken.buckets, Some(id), true)
                             {
                                 put(p, Some(id), &mut out, &mut taken);
                             }
@@ -2191,9 +2307,11 @@ mod tests {
     fn plots_backing_onto_each_other_share_the_land_between_the_roads() {
         // (back street's depth, its centre line): two deep streets with
         // 3 between their edges, 1.5 each; deep and shallow with 2.5, the
-        // shallow keeping its 1 and the deep the rest; two deep with
-        // 5.5, each its full 2.
-        for (deep_b, z, want_a, want_b) in [(true, 24.0, 1.5, 1.5), (false, 23.5, 1.5, 1.0), (true, 26.5, 2.0, 2.0)] {
+        // shallow keeping its 1 and the deep the rest; two deep with 5.5,
+        // meeting halfway (filling the block); deep and shallow with 6,
+        // the deep twice as deep; two deep farther apart than `FILL_GAP`,
+        // each its own 2.
+        for (deep_b, z, want_a, want_b) in [(true, 24.0, 1.5, 1.5), (false, 23.5, 1.5, 1.0), (true, 26.5, 2.75, 2.75), (false, 27.0, 4.0, 2.0), (true, 29.5, 2.0, 2.0)] {
             for first_a in [true, false] {
                 let mut g = flat_game();
                 let a = straight([20.0, 20.0], [30.0, 20.0]);
@@ -2207,9 +2325,13 @@ mod tests {
                 }
                 sound(&g);
                 let between = |p: &Plot| p.centre[1] > 20.0 && p.centre[1] < z;
-                let of_a: Vec<f32> = g.plots.iter().filter(|p| between(p) && p.face[1] < 0.0).map(depth).collect();
-                let of_b: Vec<f32> = g.plots.iter().filter(|p| between(p) && p.face[1] > 0.0).map(depth).collect();
-                assert_eq!((of_a.len(), of_b.len()), (11, 11), "back street at {z}");
+                assert_eq!(g.plots.iter().filter(|p| between(p)).count(), 22, "back street at {z}");
+                // (Those at the ends stay as deep as their road's, as
+                // corner plots do.)
+                let mid = |p: &&Plot| between(p) && p.centre[0] > 21.0 && p.centre[0] < 29.0;
+                let of_a: Vec<f32> = g.plots.iter().filter(mid).filter(|p| p.face[1] < 0.0).map(depth).collect();
+                let of_b: Vec<f32> = g.plots.iter().filter(mid).filter(|p| p.face[1] > 0.0).map(depth).collect();
+                assert!(of_a.len() >= 7 && of_b.len() >= 7, "back street at {z}: {} {}", of_a.len(), of_b.len());
                 assert!(of_a.iter().all(|d| (d - want_a).abs() < 0.02), "{of_a:?}");
                 assert!(of_b.iter().all(|d| (d - want_b).abs() < 0.02), "{of_b:?}");
             }
@@ -2220,6 +2342,75 @@ mod tests {
         g.build_way_deep(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false, true);
         g.build_way(&straight([20.0, 22.8], [30.0, 22.8]), Way::Street, false);
         sound(&g);
+    }
+
+    #[test]
+    fn a_blocks_plots_run_back_to_meet_so_its_middle_isnt_left_empty() {
+        // Four streets round a block 12 by 6 between centre lines (11 by
+        // 5 inside the sidewalks), each order they might be drawn in.
+        let sides = [
+            straight([20.0, 20.0], [32.0, 20.0]),
+            straight([32.0, 20.0], [32.0, 26.0]),
+            straight([32.0, 26.0], [20.0, 26.0]),
+            straight([20.0, 26.0], [20.0, 20.0]),
+        ];
+        for order in [[0, 1, 2, 3], [0, 2, 1, 3], [3, 1, 2, 0]] {
+            let mut g = flat_game();
+            for k in order {
+                g.build_way(&sides[k], Way::Street, false);
+            }
+            sound(&g);
+            let inside: Vec<&Plot> = g.plots.iter().filter(|p| p.centre[0] > 20.0 && p.centre[0] < 32.0 && p.centre[1] > 20.0 && p.centre[1] < 26.0).collect();
+            let built: f32 = inside.iter().map(|p| p.area()).sum();
+            let cover = built / (11.0 * 5.0);
+            assert!(cover > 0.85, "{order:?}: {cover} of the block in {} plots", inside.len());
+            // The long sides' middle plots meet halfway.
+            for p in inside.iter().filter(|p| p.centre[0] > 23.0 && p.centre[0] < 29.0 && p.face[0].abs() < 0.1) {
+                assert!((depth(p) - 2.5).abs() < 0.02, "{order:?}: {}", depth(p));
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_streets_plots_meet_those_of_the_next_not_the_one_beyond() {
+        let mut g = flat_game();
+        for y in [20.0, 26.0, 32.0] {
+            g.build_way(&straight([20.0, y], [32.0, y]), Way::Street, false);
+        }
+        sound(&g);
+        let mid: Vec<&Plot> = g.plots.iter().filter(|p| p.centre[0] > 22.0 && p.centre[0] < 30.0).collect();
+        assert!(mid.len() >= 4 * 7, "{}", mid.len());
+        for p in mid {
+            let outer = p.centre[1] < 20.0 || p.centre[1] > 32.0;
+            let want = if outer { PLOT_DEPTH } else { 2.5 };
+            assert!((depth(p) - want).abs() < 0.02, "at {:?}: {}", p.centre, depth(p));
+        }
+    }
+
+    #[test]
+    fn a_site_may_take_a_built_plots_yard_but_not_its_building() {
+        use crate::services::{Service, built_over, site_at};
+        // Plots of two streets 3 apart meet halfway; a home on the back
+        // street's plot behind where a 2-deep site goes on the front one.
+        let mut g = flat_game();
+        g.build_way(&straight([20.0, 20.0], [32.0, 20.0]), Way::Street, false);
+        g.build_way(&straight([20.0, 24.0], [32.0, 24.0]), Way::Street, false);
+        let k = (0..g.plots.len()).filter(|&k| g.plots[k].face[1] > 0.5 && g.plots[k].centre[1] < 24.0).min_by(|&a, &b| dist(g.plots[a].centre, [26.0, 23.0]).total_cmp(&dist(g.plots[b].centre, [26.0, 23.0]))).unwrap();
+        assert!((depth(&g.plots[k]) - 1.5).abs() < 0.02);
+        g.plots[k].building = Some(Building::new(BKind::Cottage, 0));
+        let at = [g.plots[k].centre[0], 21.0];
+        let (site, _) = site_at(&g.net, Service::Power, at).unwrap();
+        assert_eq!(Service::Power.depth(), 2.0);
+        assert!(shared(&g.plots[k].poly, &site.corners) > 0.05, "the site reaches its yard");
+        assert!(!built_over(&g, &site.corners, None), "only its yard");
+        let before = g.plots[k].area();
+        g.put_site(site.clone());
+        let p = g.plots.iter().find(|p| p.building.is_some()).unwrap();
+        assert!(p.area() < before - 0.2 && shared(&p.poly, &site.corners) < 0.01, "{} {}", p.area(), before);
+        sound(&g);
+        // A site over the building itself is refused.
+        let (over, _) = site_at(&g.net, Service::Power, [at[0] + 0.5, 23.0]).unwrap();
+        assert!(built_over(&g, &over.corners, None));
     }
 
     #[test]

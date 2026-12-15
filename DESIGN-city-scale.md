@@ -271,8 +271,15 @@ brush stay skipped for now.
    A one-unit front also keeps today's one-plot models looking right
    until part B fits buildings to their footprints.
 2. **Blocks filled:** plots run back until they meet the plots of the
-   street behind, so the middle of a block isn't wasted, and lots on a
-   boulevard can reach through.
+   street behind, so the middle of a block isn't wasted. **Done** (15 Dec
+   2026): where a road runs behind within 8 units (`FILL_GAP`, edge to
+   edge), the two share the land between by their roads' depths (a
+   boulevard's lots take three times a street's: up to 6 deep). A side's
+   end plots stay at their road's depth, as corner plots, and a plot
+   whose fill would reach water or a service's grounds keeps its road's
+   depth. A service's site may now take a built plot's yard (not the
+   ground its building stands on), cutting the plot back. Lots reaching
+   through to the road behind come with back-to-back merging (item 4).
 3. **Density driven by demand, desirability & land value:**
    - Density pressure is a function of **`demand x desirability x land_value`**,
      not land value alone. Strong housing demand + high desirability

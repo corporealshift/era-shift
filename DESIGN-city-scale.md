@@ -361,10 +361,9 @@ footprints and the floors field without changing what part B reads.
 - Today a building's footprint is a 1-unit square (16 m) at the front of
   its plot. On a road drawn with Deep plots the plot is 2 deep, the
   building at the front and a yard behind; a roomy home builds half as
-  deep again
-  (`ROOMY_DEPTH` 1.5). Two plots merged are 2 x 1 along the street
-  (`Building::wide` 2). On a bend the merged corners are a convex quad,
-  a little off square.
+  deep again (`ROOMY_DEPTH` 1.5). Two plots merged are 2 x 1 along the
+  street (`Building::wide` 2). On a bend the merged corners are a convex
+  quad, a little off square.
 - After part A: fronts of 1 to about 8 units, depths of 1 to about 6 (a
   whole Chicago block is about 6 x 12 units). `foot` stays a convex
   four-cornered shape with its front on the road.

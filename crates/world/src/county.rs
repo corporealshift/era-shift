@@ -328,7 +328,8 @@ impl Game {
             return None;
         }
         let bz = net.bez(s);
-        let stood: Vec<bool> = self.plots.iter().map(|p| !p.bare() && self.stays(p)).collect();
+        let ways = crate::near::Ways::new(&self.net);
+        let stood: Vec<bool> = self.plots.iter().map(|p| !p.bare() && self.stays_by(p, &ways)).collect();
         // Straight back from the road, by the extra width.
         let dh = to.half() - from.half() + 0.01;
         let pts: Vec<P> = samples(&bz).into_iter().map(|x| x.1).collect();
@@ -378,8 +379,9 @@ impl Game {
         self.settle(&[s]);
         // The plots the wider road runs over, moved back.
         let mut moved: Vec<(usize, Plot)> = Vec::new();
+        let ways = crate::near::Ways::new(&self.net);
         for (k, p) in self.plots.iter().enumerate() {
-            if !stood[k] || self.stays(p) {
+            if !stood[k] || self.stays_by(p, &ways) {
                 continue;
             }
             let d = back(p.centre);
@@ -397,7 +399,7 @@ impl Game {
             .iter()
             .map(|(k, np)| {
                 let others = self.plots.iter().enumerate().filter(|&(j, _)| j != *k && stood[j] && !moved.iter().any(|m| m.0 == j)).map(|(_, p)| p).chain(moved.iter().filter(|m| m.0 != *k).map(|m| &m.1));
-                self.stays(np)
+                self.stays_by(np, &ways)
                     && np.poly.iter().chain(np.foot.iter()).all(|&q| ground.inside(q) && !self.map.wet(q))
                     && ground.slope(np.centre) <= MAX_SLOPE
                     && others.into_iter().all(|o| dist(o.centre, np.centre) > 6.0 || shared(&o.poly, &np.poly) < 0.02)

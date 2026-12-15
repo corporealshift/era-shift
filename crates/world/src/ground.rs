@@ -36,6 +36,41 @@ impl Field {
         self.v[k] = v;
     }
 
+    /// A hash of the values in each tile `tile` lattice points across
+    /// (by rows of tiles), to tell where they've changed.
+    pub(crate) fn tile_hashes(&self, tile: usize) -> Vec<u64> {
+        const PRIME: u64 = 0x100_0000_01b3;
+        const START: [u64; 4] = [0xcbf2_9ce4_8422_2325, 0x8422_2325_cbf2_9ce4, 0x9ce4_8422_2325_cbf2, 0x2325_cbf2_9ce4_8422];
+        let (tx, ty) = (self.nx.div_ceil(tile), self.ny.div_ceil(tile));
+        let mut out = vec![0u64; tx * ty];
+        // Four running hashes a tile (each value going to one by its
+        // place in the row), so they don't wait on each other.
+        let mut lanes = vec![START; tx];
+        for j in 0..self.ny {
+            if j % tile == 0 {
+                lanes.iter_mut().for_each(|l| *l = START);
+            }
+            let row = &self.v[j * self.nx..(j + 1) * self.nx];
+            for (l, run) in lanes.iter_mut().zip(row.chunks(tile)) {
+                let (quads, rest) = run.as_chunks::<4>();
+                for q in quads {
+                    for k in 0..4 {
+                        l[k] = (l[k] ^ q[k].to_bits() as u64).wrapping_mul(PRIME);
+                    }
+                }
+                for (k, v) in rest.iter().enumerate() {
+                    l[k] = (l[k] ^ v.to_bits() as u64 ^ 0xff00_0000_0000).wrapping_mul(PRIME);
+                }
+            }
+            if j % tile == tile - 1 || j + 1 == self.ny {
+                for (ti, l) in lanes.iter().enumerate() {
+                    out[(j / tile) * tx + ti] = l[1..].iter().fold(l[0], |h, &x| ((h ^ x).wrapping_mul(PRIME)).rotate_left(29));
+                }
+            }
+        }
+        out
+    }
+
     /// Where lattice point (i, j) is on the map.
     pub fn pos(&self, i: usize, j: usize) -> P {
         [i as f32 * self.step, j as f32 * self.step]
@@ -111,8 +146,10 @@ impl PartialEq for Edits {
 /// ground beside it. Made again whenever the ways or the ground change
 /// (`Game::refresh_plots`), so it never goes into a save, and the rules
 /// never see it.
+/// With it, what it was drawn from (so it's drawn again only where that
+/// has changed).
 #[derive(Clone, Debug, Default)]
-pub struct Look(pub Option<Field>);
+pub struct Look(pub Option<Field>, pub(crate) crate::redraw::Kept);
 
 impl PartialEq for Look {
     /// Made from the rest, so no part of what makes two grounds the same.

@@ -548,7 +548,8 @@ impl Game {
     /// below the street, flat right up to the street, the step dropping
     /// away under the road; where it is above, held at the street's height
     /// for `PAD_HOLD` into the site, under the wall's top.
-    pub(crate) fn grade_look(&self, look: &mut crate::ground::Field) {
+    /// What it writes over (each point and what it held), into `rec`.
+    pub(crate) fn grade_look(&self, look: &mut crate::ground::Field, mut rec: Option<&mut Vec<(usize, f32)>>) {
         for k in 0..self.services.len() {
             let Some(pf) = self.pad_front(k) else { continue };
             let (a, b) = (pf.pts[0].0, pf.pts[pf.pts.len() - 1].0);
@@ -581,6 +582,9 @@ impl Game {
                     } else {
                         continue;
                     };
+                    if let Some(r) = rec.as_deref_mut() {
+                        r.push((j * look.nx + i, look.at(i, j)));
+                    }
                     look.set(i, j, y);
                 }
             }

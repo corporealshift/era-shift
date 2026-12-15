@@ -171,7 +171,7 @@ pub const PROFILE_STEP: f32 = 0.25;
 /// Rounded kerb radius at junctions.
 pub const CORNER_R: f32 = 0.18;
 /// How many pieces of a street a junction may reach through (`Net::reach`).
-const REACH: u8 = 4;
+pub(crate) const REACH: u8 = 4;
 /// How far short of a join a junction stops on the piece before it
 /// rather than reaching through (clear of the join's own bend).
 const ONWARD_CLEAR: f32 = 0.3;

@@ -87,7 +87,7 @@ impl crate::game::Game {
 }
 
 /// Cells over a box, each listing the items in it.
-struct Cells {
+pub(crate) struct Cells {
     lo: P,
     size: f32,
     nx: usize,
@@ -96,7 +96,7 @@ struct Cells {
 }
 
 impl Cells {
-    fn new(lo: P, hi: P, size: f32) -> Cells {
+    pub(crate) fn new(lo: P, hi: P, size: f32) -> Cells {
         let nx = (((hi[0] - lo[0]) / size).floor() as usize + 1).max(1);
         let ny = (((hi[1] - lo[1]) / size).floor() as usize + 1).max(1);
         Cells { lo, size, nx, ny, items: vec![Vec::new(); nx * ny] }
@@ -114,7 +114,7 @@ impl Cells {
         Some((c(x0, self.nx), c(x1, self.nx), c(y0, self.ny), c(y1, self.ny)))
     }
 
-    fn insert(&mut self, lo: P, hi: P, k: usize) {
+    pub(crate) fn insert(&mut self, lo: P, hi: P, k: usize) {
         if let Some((x0, x1, y0, y1)) = self.range(lo, hi) {
             for y in y0..=y1 {
                 for x in x0..=x1 {
@@ -124,8 +124,13 @@ impl Cells {
         }
     }
 
+    /// Whether any item is in the cells the box touches.
+    pub(crate) fn any_in(&self, lo: P, hi: P) -> bool {
+        self.range(lo, hi).is_some_and(|(x0, x1, y0, y1)| (y0..=y1).any(|y| (x0..=x1).any(|x| !self.items[y * self.nx + x].is_empty())))
+    }
+
     /// Items in the cells the box touches, ascending, each once.
-    fn touching(&self, lo: P, hi: P, out: &mut Vec<usize>) {
+    pub(crate) fn touching(&self, lo: P, hi: P, out: &mut Vec<usize>) {
         out.clear();
         if let Some((x0, x1, y0, y1)) = self.range(lo, hi) {
             for y in y0..=y1 {
@@ -179,6 +184,9 @@ pub struct Ways {
     /// Each segment's `blocks_of` its samples.
     blocks: Vec<Vec<(P, P)>>,
 }
+
+/// Wider than any way's half width (for `Ways::over_way`).
+const OVER_REACH: f32 = 1.0;
 
 /// Samples in a block (`blocks_of`).
 pub(crate) const BLOCK: usize = 16;
@@ -283,6 +291,27 @@ impl Ways {
     }
 
     /// `route::spot_near` by this index: the same answer.
+    /// As `Net::over_way`: whether p lies on a way, within its width
+    /// (less `inset`) of its centre line.
+    pub fn over_way(&self, net: &Net, p: P, inset: f32) -> bool {
+        let mut cand = Vec::new();
+        self.around(p, OVER_REACH, &mut cand);
+        cand.into_iter().any(|s| {
+            let h = net.segs[s].way.half() - inset;
+            let (lo, hi) = bbox(&net.bez(s));
+            h > 0.0
+                && p[0] >= lo[0] - h
+                && p[0] <= hi[0] + h
+                && p[1] >= lo[1] - h
+                && p[1] <= hi[1] + h
+                && self.blocks[s]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &bx)| block_near(bx, p, h))
+                    .any(|(b, _)| block_run(&self.samples[s], b).windows(2).any(|w| dist(crate::net::closest_on(w[0].1, w[1].1, p).0, p) < h))
+        })
+    }
+
     pub fn spot_near(&self, net: &Net, p: P, r: f32) -> Option<crate::route::Spot> {
         let (s, t, _, _) = self.nearest_on(net, p, r, |g| g.way.is_road() && g.way != crate::net::Way::Expressway)?;
         crate::route::spot_at(net, s, t)

@@ -15,6 +15,8 @@
 //! a way now runs over them); the empty ones are laid out afresh.
 
 use crate::game::Game;
+use std::collections::HashMap;
+use std::sync::Arc;
 use crate::geom::*;
 use crate::net::Net;
 use crate::water::wet;
@@ -591,26 +593,324 @@ fn along(pts: &[P], cum: &[f32], s: f32) -> (P, P) {
 }
 
 /// A bucket grid of things near each unit square of the map.
+/// The last layout (`lay_out_kept`): what it was laid from, and what each
+/// stretch of street laid. Laid out again, only the stretches near what
+/// has changed since are worked out afresh, the rest taken as they were:
+/// every road built laid the whole town out again, which at city size
+/// would take seconds. Not saved.
+#[derive(Clone, Default)]
+pub struct LaidKept(Option<Arc<Snapshot>>);
+
+/// Not part of what makes two games the same.
+impl PartialEq for LaidKept {
+    fn eq(&self, _: &LaidKept) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for LaidKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LaidKept")
+    }
+}
+
+/// See `LaidKept`.
+pub struct Snapshot {
+    /// The map's size, whether any way has deep plots, and how the ground
+    /// is tiled: if these change, everything is laid afresh.
+    global: u64,
+    /// Each stretch in the order laid: what it is (`Sources::stretch`)
+    /// and what it laid.
+    stretches: Vec<(u64, Arc<Laid>)>,
+    /// What it was laid from (`Sources`).
+    sources: Sources,
+}
+
+/// A stretch's plots as laid (their street left 0), the points they were
+/// put in `Taken` at (by their place among them) in order, and the box
+/// round those points.
+pub struct Laid {
+    plots: Vec<Plot>,
+    adds: Vec<(u32, P)>,
+    lo: P,
+    hi: P,
+}
+
+/// What a layout is laid from, but for the streets themselves: the ways,
+/// the services and sheds, and the plots kept, each by its hash with the
+/// box round it; and the ground's tiles' hashes.
+#[derive(Default)]
+struct Sources {
+    segs: HashMap<u64, Vec<(P, P)>>,
+    sites: HashMap<u64, Vec<(P, P)>>,
+    keep: HashMap<u64, Vec<(P, P)>>,
+    tiles: Vec<u64>,
+}
+
+/// Cells (`KEY_CELL` across) of the map near something changed since the
+/// last layout.
+struct Dirty {
+    cells: crate::near::Cells,
+}
+
+impl Dirty {
+    fn new(size: P) -> Self {
+        Dirty { cells: crate::near::Cells::new([0.0, 0.0], size, DIRTY_CELL) }
+    }
+    fn mark(&mut self, lo: P, hi: P) {
+        self.cells.insert(lo, hi, 0);
+    }
+    fn any(&self, lo: P, hi: P) -> bool {
+        self.cells.any_in(lo, hi)
+    }
+}
+
+/// Which of a sequence of distinct numbers make up a longest run in
+/// ascending order (the rest have moved).
+fn in_order(v: &[usize]) -> Vec<bool> {
+    // Patience sorting: tails[l] is the index ending the best run of
+    // length l + 1 found so far; prev links each to the one before it.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![usize::MAX; v.len()];
+    for i in 0..v.len() {
+        let l = tails.partition_point(|&t| v[t] < v[i]);
+        if l > 0 {
+            prev[i] = tails[l - 1];
+        }
+        if l == tails.len() {
+            tails.push(i);
+        } else {
+            tails[l] = i;
+        }
+    }
+    let mut keep = vec![false; v.len()];
+    let mut i = tails.last().copied().unwrap_or(usize::MAX);
+    while i != usize::MAX {
+        keep[i] = true;
+        i = prev[i];
+    }
+    keep
+}
+
+/// The box round some points.
+fn box_of<'a>(pts: impl IntoIterator<Item = &'a P>) -> (P, P) {
+    pts.into_iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]))
+}
+
+/// Mark what differs between two sets of things by hash: every box of a
+/// hash that isn't there as many times in both.
+fn mark_changed(old: &HashMap<u64, Vec<(P, P)>>, new: &HashMap<u64, Vec<(P, P)>>, dirty: &mut Dirty) {
+    for (h, boxes) in new {
+        if old.get(h).is_none_or(|o| o.len() != boxes.len()) {
+            boxes.iter().for_each(|&(l, u)| dirty.mark(l, u));
+        }
+    }
+    for (h, boxes) in old {
+        if new.get(h).is_none_or(|n| n.len() != boxes.len()) {
+            boxes.iter().for_each(|&(l, u)| dirty.mark(l, u));
+        }
+    }
+}
+
+/// The plots laid so far: each one's points as put in, by where they
+/// reach (`buckets`, as the layout has always looked them up, filled in
+/// only near the stretches laid afresh: `fill`), and by coarser cells.
+struct Taken {
+    buckets: Buckets,
+    pts: Vec<Vec<P>>,
+    in_buckets: Vec<bool>,
+    coarse: crate::near::Cells,
+    /// Points go straight into `buckets` (while a stretch is laid).
+    live: bool,
+    /// The points put in since it was cleared.
+    log: Vec<(u32, P)>,
+}
+
+impl Taken {
+    fn new(size: P) -> Self {
+        Taken { buckets: Buckets::new(size), pts: Vec::new(), in_buckets: Vec::new(), coarse: crate::near::Cells::new([0.0, 0.0], size, KEY_CELL), live: false, log: Vec::new() }
+    }
+
+    fn add(&mut self, q: P, id: usize) {
+        if self.pts.len() <= id {
+            self.pts.resize(id + 1, Vec::new());
+            self.in_buckets.resize(id + 1, false);
+        }
+        self.pts[id].push(q);
+        if self.live || self.in_buckets[id] {
+            self.buckets.add(q, 1, id);
+            self.in_buckets[id] = true;
+        }
+        self.coarse.insert(q, q, id);
+        self.log.push((id as u32, q));
+    }
+
+    /// Put every plot with a point in the box into `buckets`.
+    fn fill(&mut self, lo: P, hi: P, near: &mut Vec<usize>) {
+        self.coarse.touching(lo, hi, near);
+        for &k in near.iter() {
+            if !self.in_buckets[k] {
+                for &q in &self.pts[k] {
+                    self.buckets.add(q, 1, k);
+                }
+                self.in_buckets[k] = true;
+            }
+        }
+    }
+}
+
+/// Cells of the indexes the layout keeps.
+const KEY_CELL: f32 = 4.0;
+/// Cells of where things have changed (`Dirty`).
+const DIRTY_CELL: f32 = 2.0;
+/// How far round a stretch's points the ways and the plots laid already
+/// are put where it looks them up (generously: they only need to be
+/// there if they're near enough to its plots to change them).
+const FILL_REACH: f32 = 18.0;
+
+/// How far round a stretch's points anything its plots are laid from can
+/// lie. They run its half width and its deepest plot back from it, and
+/// round a corner up to 2.5 times that past its ends (`corner`), so lie
+/// within 2.7 times that of its points; and they're cut back from the
+/// ways running onto them (a way's half width), and where there are deep
+/// plots, the ways behind them whose plots they share the land with
+/// (within the two plots' depth and the ways' half widths); and give way
+/// to the plots and sites on them, on the ground under them.
+fn reach_of(net: &Net, chain: &[usize], any_deep: bool) -> f32 {
+    let h = net.segs[chain[0]].way.half();
+    let d = chain.iter().map(|&s| depth_of(net, s)).fold(0.0, f32::max);
+    2.7 * (h + d) + if any_deep { 6.5 } else { 1.5 }
+}
+/// Ground lattice points across a tile of `Sources::tiles`.
+const KEY_TILE: usize = 32;
+/// Bump when `lay_out` changes, so nothing laid before is reused.
+const KEY_VERSION: u64 = 2;
+
+/// FNV-1a over 64-bit words.
+#[derive(Clone, Copy)]
+pub(crate) struct Fnv(pub(crate) u64);
+
+impl Fnv {
+    pub(crate) fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+    pub(crate) fn u(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x100_0000_01b3);
+    }
+    pub(crate) fn p(&mut self, q: P) {
+        self.u(q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32);
+    }
+}
+
+impl Sources {
+    /// Each way's hash (its curve, kind, depth and whether it's fronted
+    /// or raised), and its box.
+    fn seg_hashes(net: &Net) -> Vec<(u64, (P, P))> {
+        (0..net.segs.len())
+            .map(|s| {
+                let b = net.bez(s);
+                let mut h = Fnv::new();
+                b.iter().for_each(|&q| h.p(q));
+                let sg = &net.segs[s];
+                h.u(sg.way as u64);
+                h.u(sg.deep as u64);
+                h.u(net.fronted(s) as u64);
+                h.u(net.raised(s) as u64);
+                (h.0, crate::net::bbox(&b))
+            })
+            .collect()
+    }
+
+    fn new(g: &Game, segs: &[(u64, (P, P))], keep: &[Plot]) -> Self {
+        let group = |items: &mut dyn Iterator<Item = (u64, (P, P))>| {
+            let mut m: HashMap<u64, Vec<(P, P)>> = HashMap::new();
+            for (h, b) in items {
+                m.entry(h).or_default().push(b);
+            }
+            m
+        };
+        let outline = |o: &[P]| {
+            let mut h = Fnv::new();
+            h.u(o.len() as u64);
+            o.iter().for_each(|&q| h.p(q));
+            (h.0, box_of(o))
+        };
+        let segs = group(&mut segs.iter().copied());
+        let sites = group(&mut g.services.iter().map(|s| outline(&s.corners)).chain(g.sheds.iter().map(|s| outline(&s.outline()))));
+        let keep = group(&mut keep.iter().map(|p| outline(&p.poly)));
+        // The ground's heights in tiles.
+        let tiles = g.map.ground.height.tile_hashes(KEY_TILE);
+        Sources { segs, sites, keep, tiles }
+    }
+
+    /// The box of ground tile k.
+    fn tile_box(g: &Game, k: usize) -> (P, P) {
+        let f = &g.map.ground.height;
+        let tx = f.nx.div_ceil(KEY_TILE);
+        let (i, j) = (k % tx, k / tx);
+        let w = KEY_TILE as f32 * f.step;
+        ([i as f32 * w, j as f32 * w], [(i + 1) as f32 * w, (j + 1) as f32 * w])
+    }
+
+    /// What a stretch is: its points, its segments, and its end nodes
+    /// with the ways meeting there.
+    fn stretch(net: &Net, seg_hash: &[(u64, (P, P))], chain: &[usize], pts: &[P], na: usize, nb: usize) -> u64 {
+        let mut h = Fnv::new();
+        h.u(pts.len() as u64);
+        pts.iter().for_each(|&q| h.p(q));
+        h.u(chain.len() as u64);
+        for &s in chain {
+            h.u(seg_hash[s].0);
+        }
+        for n in [na, nb] {
+            h.p(net.nodes[n].p);
+            h.u(net.grade_degree(n) as u64);
+            let ends = net.ends(n);
+            h.u(ends.len() as u64);
+            for e in ends {
+                h.u(seg_hash[e.seg].0);
+                h.u(e.at_a as u64);
+            }
+        }
+        h.u((na == nb) as u64);
+        h.0
+    }
+}
+
+/// Ids by the unit cell, in tiles of `BUCKET_TILE` cells made when
+/// first put in (over a region, most of the map is empty).
 struct Buckets {
     nx: usize,
-    cells: Vec<Vec<usize>>,
+    ny: usize,
+    tx: usize,
+    slot: Vec<u32>,
+    tiles: Vec<Vec<Vec<usize>>>,
 }
+
+/// Cells across a tile of `Buckets`.
+const BUCKET_TILE: usize = 16;
 
 impl Buckets {
     fn new(size: P) -> Self {
-        let nx = size[0] as usize + 1;
-        Buckets { nx, cells: vec![Vec::new(); nx * (size[1] as usize + 1)] }
+        let (nx, ny) = (size[0] as usize + 1, size[1] as usize + 1);
+        let tx = nx.div_ceil(BUCKET_TILE);
+        Buckets { nx, ny, tx, slot: vec![u32::MAX; tx * ny.div_ceil(BUCKET_TILE)], tiles: Vec::new() }
     }
-    fn cell(&self, p: P) -> Option<usize> {
+    fn cell(&self, p: P) -> Option<(usize, usize)> {
         let (x, y) = (p[0].floor(), p[1].floor());
-        (x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.cells.len() / self.nx).then(|| y as usize * self.nx + x as usize)
+        (x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.ny).then_some((x as usize, y as usize))
     }
     fn add(&mut self, p: P, r: i32, id: usize) {
         let (cx, cy) = (p[0].floor() as i32, p[1].floor() as i32);
         for dy in -r..=r {
             for dx in -r..=r {
-                if let Some(c) = self.cell([(cx + dx) as f32 + 0.5, (cy + dy) as f32 + 0.5]) {
-                    let v = &mut self.cells[c];
+                if let Some((x, y)) = self.cell([(cx + dx) as f32 + 0.5, (cy + dy) as f32 + 0.5]) {
+                    let t = (y / BUCKET_TILE) * self.tx + x / BUCKET_TILE;
+                    if self.slot[t] == u32::MAX {
+                        self.slot[t] = self.tiles.len() as u32;
+                        self.tiles.push(vec![Vec::new(); BUCKET_TILE * BUCKET_TILE]);
+                    }
+                    let v = &mut self.tiles[self.slot[t] as usize][(y % BUCKET_TILE) * BUCKET_TILE + x % BUCKET_TILE];
                     if v.last() != Some(&id) {
                         v.push(id);
                     }
@@ -619,7 +919,11 @@ impl Buckets {
         }
     }
     fn near(&self, p: P) -> &[usize] {
-        self.cell(p).map(|c| self.cells[c].as_slice()).unwrap_or(&[])
+        let Some((x, y)) = self.cell(p) else { return &[] };
+        match self.slot[(y / BUCKET_TILE) * self.tx + x / BUCKET_TILE] {
+            u32::MAX => &[],
+            s => self.tiles[s as usize][(y % BUCKET_TILE) * BUCKET_TILE + x % BUCKET_TILE].as_slice(),
+        }
     }
 }
 
@@ -631,7 +935,11 @@ impl Buckets {
 fn clear_of_ways(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], ways: &Buckets, poly: Vec<P>, skip: &[usize]) -> Vec<P> {
     let mut poly = poly;
     let c = centroid(&poly);
+    // (In ascending order, each once: as the cells list them when every
+    // way is put in, in order.)
     let mut others: Vec<usize> = ways.near(c).to_vec();
+    others.sort_unstable();
+    others.dedup();
     others.retain(|o| !skip.contains(o));
     for &o in &others {
         let Some((_, q, d)) = nearest_window(&sm[o], &bl[o], c) else { continue };
@@ -804,6 +1112,8 @@ fn share_back(net: &Net, sm: &[Vec<(f32, P)>], bl: &[Vec<(P, P)>], backs: &Bucke
     let mut poly = poly;
     let c = centroid(&poly);
     let mut others: Vec<usize> = backs.near(c).to_vec();
+    others.sort_unstable();
+    others.dedup();
     others.retain(|o| !skip.contains(o));
     for &o in &others {
         let Some((_, q, d)) = nearest_window(&sm[o], &bl[o], c) else { continue };
@@ -944,282 +1254,428 @@ fn stretches(net: &Net, sm: &[Vec<(f32, P)>]) -> Vec<(usize, Vec<usize>, Vec<P>,
 /// Lay out plots along every street, around the ones in `keep` (which
 /// stay as they are).
 pub fn lay_out(g: &Game, keep: &[Plot]) -> Vec<Plot> {
+    lay_out_kept(g, keep, &LaidKept::default()).0
+}
+
+/// `lay_out`, taking each stretch's plots from `kept` where all it is
+/// laid from is as it was then (see `LaidKept`); with what was laid this
+/// time, to keep for the next.
+pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, LaidKept) {
     let net = &g.net;
-    let sm: Vec<Vec<(f32, P)>> = (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect();
+    let sm: Vec<Vec<(f32, P)>> = crate::prof!("lay: samples", (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect());
     let bl: Vec<Vec<(P, P)>> = sm.iter().map(|s| crate::near::blocks_of(s)).collect();
-    let mut ways = Buckets::new(g.map.size());
-    for (s, pts) in sm.iter().enumerate() {
-        let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
-        for &(_, p) in pts.iter().step_by(6) {
-            ways.add(p, r, s);
-        }
-    }
     // Fronted ways near enough for a deep plot to back onto their plots.
     let any_deep = net.segs.iter().any(|g| g.deep);
+    // The ways by where their plots would reach (and with deep plots, the
+    // fronted ones by where deep plots behind them would): put in near
+    // the stretches laid afresh, as they are.
+    let mut ways = Buckets::new(g.map.size());
     let mut backs = Buckets::new(g.map.size());
-    if any_deep {
-        for (s, pts) in sm.iter().enumerate() {
-            if net.fronted(s) {
-                let r = (net.segs[s].way.half() + PLOT_DEPTH + DEEP).ceil() as i32 + 1;
-                for &(_, p) in pts.iter().step_by(6) {
-                    backs.add(p, r, s);
+    let mut in_ways = vec![false; net.segs.len()];
+    let seg_hash = crate::prof!("lay: seg hashes", Sources::seg_hashes(net));
+    let mut seg_cells = crate::near::Cells::new([0.0, 0.0], g.map.size(), KEY_CELL);
+    for (s, &(_, (lo, hi))) in seg_hash.iter().enumerate() {
+        seg_cells.insert(lo, hi, s);
+    }
+    let sources = crate::prof!("lay: sources", Sources::new(g, &seg_hash, keep));
+    let global = {
+        let mut h = Fnv::new();
+        h.u(KEY_VERSION);
+        h.p(g.map.size());
+        h.u(any_deep as u64);
+        h.u(sources.tiles.len() as u64);
+        h.0
+    };
+    let old = kept.0.as_deref().filter(|o| o.global == global);
+    // Where something has changed since.
+    let mut dirty = Dirty::new(g.map.size());
+    if let Some(o) = old {
+        mark_changed(&o.sources.segs, &sources.segs, &mut dirty);
+        mark_changed(&o.sources.sites, &sources.sites, &mut dirty);
+        mark_changed(&o.sources.keep, &sources.keep, &mut dirty);
+        for (k, (a, b)) in o.sources.tiles.iter().zip(&sources.tiles).enumerate() {
+            if a != b {
+                let (lo, hi) = Sources::tile_box(g, k);
+                dirty.mark(lo, hi);
+            }
+        }
+    }
+    let strs = crate::prof!("lay: stretches", stretches(net, &sm));
+    let ids: Vec<u64> = strs.iter().map(|(_, chain, pts, na, nb)| Sources::stretch(net, &seg_hash, chain, pts, *na, *nb)).collect();
+    let boxes: Vec<(P, P)> = strs
+        .iter()
+        .map(|st| {
+            let (lo, hi) = box_of(&st.2);
+            ([lo[0] - FILL_REACH, lo[1] - FILL_REACH], [hi[0] + FILL_REACH, hi[1] + FILL_REACH])
+        })
+        .collect();
+    // What each stretch's plots are laid from lies within these: its
+    // points in runs, each run's box out to its reach.
+    let reach: Vec<Vec<(P, P)>> = strs
+        .iter()
+        .map(|st| {
+            let (r, pts) = (reach_of(net, &st.1, any_deep), &st.2);
+            (0..pts.len().saturating_sub(1).div_ceil(16).max(1))
+                .map(|k| {
+                    let (lo, hi) = box_of(&pts[k * 16..((k + 1) * 16 + 1).min(pts.len())]);
+                    ([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r])
+                })
+                .collect()
+        })
+        .collect();
+    // Each stretch as it was laid last time (taken in order, where two
+    // are the same), and where it was in the order then.
+    let mut was: Vec<Option<(usize, Arc<Laid>)>> = vec![None; strs.len()];
+    let mut afresh = vec![old.is_none(); strs.len()];
+    if let Some(o) = old {
+        let mut by_id: HashMap<u64, std::collections::VecDeque<(usize, &Arc<Laid>)>> = HashMap::new();
+        for (r, (id, l)) in o.stretches.iter().enumerate() {
+            by_id.entry(*id).or_default().push_back((r, l));
+        }
+        for (k, id) in ids.iter().enumerate() {
+            was[k] = by_id.get_mut(id).and_then(|q| q.pop_front()).map(|(r, l)| (r, l.clone()));
+        }
+        // Where the plots of those gone were.
+        for q in by_id.values() {
+            for (_, l) in q {
+                if !l.adds.is_empty() {
+                    dirty.mark(l.lo, l.hi);
                 }
+            }
+        }
+        // Each stretch gives way to the plots laid before it: those that
+        // have moved in the order (not in the longest run still in the
+        // order they were) are laid afresh, and those near where their
+        // plots were too.
+        let ranked: Vec<(usize, usize)> = was.iter().enumerate().filter_map(|(k, w)| w.as_ref().map(|(r, _)| (k, *r))).collect();
+        let keep_order = in_order(&ranked.iter().map(|&(_, r)| r).collect::<Vec<_>>());
+        for (i, &(k, _)) in ranked.iter().enumerate() {
+            if !keep_order[i] {
+                afresh[k] = true;
+                if let Some((_, l)) = &was[k]
+                    && !l.adds.is_empty()
+                {
+                    dirty.mark(l.lo, l.hi);
+                }
+            }
+        }
+        for (k, w) in was.iter().enumerate() {
+            if w.is_none() {
+                afresh[k] = true;
             }
         }
     }
     let mut out: Vec<Plot> = keep.to_vec();
-    let mut taken = Buckets::new(g.map.size());
+    let mut taken = Taken::new(g.map.size());
     for (id, p) in out.iter().enumerate() {
         for &q in &p.poly {
-            taken.add(q, 1, id);
+            taken.add(q, id);
         }
     }
-    for (street, chain, pts, na, nb) in stretches(net, &sm) {
-        let way = net.segs[chain[0]].way;
-        let half = way.half();
-        let mut cum = vec![0.0f32; pts.len()];
-        for k in 1..pts.len() {
-            cum[k] = cum[k - 1] + dist(pts[k - 1], pts[k]);
-        }
-        let len = *cum.last().unwrap();
-        // The depth at arc length u: its segment's.
-        let mut ends = Vec::with_capacity(chain.len());
-        let mut acc = 0.0f32;
-        for &s in &chain {
-            acc += sm[s].windows(2).map(|w| dist(w[0].1, w[1].1)).sum::<f32>();
-            ends.push(acc);
-        }
-        let depth_at = |u: f32| depth_of(net, chain[ends.partition_point(|&e| e < u).min(chain.len() - 1)]);
-        let tans = tangents(net, &chain, na, &pts);
-        let u0 = if net.grade_degree(na) >= 2 { half } else { -half };
-        let u1 = len - if net.grade_degree(nb) >= 2 { half } else { -half };
-        if u1 <= u0 {
+    let mut laid_now: Vec<(u64, Arc<Laid>)> = Vec::with_capacity(strs.len());
+    let mut near = Vec::new();
+    for (k, (street, chain, pts, na, nb)) in strs.into_iter().enumerate() {
+        let (zlo, zhi) = boxes[k];
+        if !afresh[k]
+            && !reach[k].iter().any(|&(lo, hi)| dirty.any(lo, hi))
+            && let Some((_, l)) = &was[k]
+        {
+            let base = out.len();
+            out.extend(l.plots.iter().map(|p| Plot { street: street as u32, ..p.clone() }));
+            for &(id, q) in &l.adds {
+                taken.add(q, base + id as usize);
+            }
+            laid_now.push((ids[k], l.clone()));
             continue;
         }
-        for left_side in [true, false] {
-            let side = |d: P| if left_side { left(d) } else { right(d) };
-            // How deep plots can run where the street bends toward this
-            // side (`da`, `db`: its directions either end of a stretch
-            // `arc` long): short of where its normals meet. Never less
-            // than a plot's usual depth (which is as it always was).
-            let room = |depth: f32, da: P, db: P, arc: f32| -> f32 {
-                let th = dot(da, db).clamp(-1.0, 1.0).acos();
-                if depth <= PLOT_DEPTH || dot(db, side(da)) <= 0.0 || th < 1e-4 {
-                    return depth;
+        // Laid afresh: the ways and the plots near it put in where it
+        // looks them up.
+        seg_cells.touching(zlo, zhi, &mut near);
+        for &s in &near {
+            if !in_ways[s] {
+                in_ways[s] = true;
+                let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
+                for &(_, p) in sm[s].iter().step_by(6) {
+                    ways.add(p, r, s);
                 }
-                depth.min((arc / th - half - 0.5).max(PLOT_DEPTH))
-            };
-            // Measure this side along the shorter of its front edge and its
-            // back line, so plots on the inside of a bend are still a unit
-            // wide at the back (of the building, on a deep plot: the yard
-            // behind may narrow). m[k]: that measure up to pts[k].
-            let off = |k: usize, w: f32| add(pts[k], mul(side(tans[k]), w));
-            let mut m = vec![0.0f32; pts.len()];
-            for k in 1..pts.len() {
-                let f = dist(off(k - 1, half), off(k, half));
-                let b = dist(off(k - 1, half + PLOT_DEPTH), off(k, half + PLOT_DEPTH));
-                let c = cum[k] - cum[k - 1];
-                let r = if c > 0.0 { f.min(b) / c } else { 1.0 };
-                m[k] = m[k - 1] + c * if r > 0.999 { 1.0 } else { r };
-            }
-            // Arc length on the centre line <-> measure (straight past the
-            // ends, where they are alike).
-            let to_m = |s: f32| -> f32 {
-                if s <= 0.0 {
-                    return s;
-                }
-                if s >= len {
-                    return m[m.len() - 1] + s - len;
-                }
-                let k = cum.partition_point(|&c| c < s).clamp(1, pts.len() - 1);
-                let f = (s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9);
-                m[k - 1] + f * (m[k] - m[k - 1])
-            };
-            let to_s = |v: f32| -> f32 {
-                let last = m[m.len() - 1];
-                if v <= 0.0 {
-                    return v;
-                }
-                if v >= last {
-                    return len + v - last;
-                }
-                let k = m.partition_point(|&c| c < v).clamp(1, pts.len() - 1);
-                let f = (v - m[k - 1]) / (m[k] - m[k - 1]).max(1e-9);
-                cum[k - 1] + f * (cum[k] - cum[k - 1])
-            };
-            let (v0, v1) = (to_m(u0), to_m(u1));
-            let n = ((v1 - v0) / MIN_FRONT + 1e-3).floor() as usize;
-            let width = if n > 0 { (v1 - v0) / n as f32 } else { 0.0 };
-            // Where this side's ends meet the next way round at an angle
-            // (round a bend): run past the node to meet its plots.
-            let last = pts.len() - 1;
-            let m0 = if na != nb { corner(net, na, chain[0], tans[0], side(tans[0]), half, depth_at(0.0)) } else { None };
-            let m1 = if na != nb { corner(net, nb, chain[chain.len() - 1], mul(tans[last], -1.0), side(tans[last]), half, depth_at(len)) } else { None };
-            // A plot from arc length s0 to s1, cut clear of the ways and the
-            // plots laid already (but `skip`): Err(true) if too small or
-            // narrow for its building, Err(false) if the ground won't do.
-            let make = |s0: f32, s1: f32, out: &[Plot], taken: &Buckets, skip: Option<usize>| -> Result<Plot, bool> {
-                let (p0, d0) = along(&pts, &cum, s0);
-                let (p1, d1) = along(&pts, &cum, s1);
-                let (pm, dm) = along(&pts, &cum, 0.5 * (s0 + s1));
-                let (n0, n1, nm) = (side(d0), side(d1), side(dm));
-                let depth = room(depth_at(0.5 * (s0 + s1)), d0, d1, s1 - s0);
-                let e0 = add(p0, mul(n0, half));
-                let e1 = add(p1, mul(n1, half));
-                let b0 = add(p0, mul(n0, half + depth));
-                let b1 = add(p1, mul(n1, half + depth));
-                let bm = add(pm, mul(nm, half + depth));
-                let mut poly = vec![e0, e1, b1, bm, b0];
-                if depth > PLOT_DEPTH {
-                    // (On the inside of a bend the back would dent in.)
-                    poly = hull(&poly);
-                }
-                if area(&poly) < 0.0 {
-                    poly.reverse();
-                }
-                // (Round the inside, the plots before the end may reach it.)
-                for (m, past) in [(m0, s0 < 0.0), (m1, s1 > len)] {
-                    if let Some((run, Some((o, nn)))) = m
-                        && (past || run == 0.0)
-                    {
-                        poly = clip(&poly, o, nn);
+                if any_deep && net.fronted(s) {
+                    let r = (net.segs[s].way.half() + PLOT_DEPTH + DEEP).ceil() as i32 + 1;
+                    for &(_, p) in sm[s].iter().step_by(6) {
+                        backs.add(p, r, s);
                     }
-                }
-                if poly.len() < 3 {
-                    return Err(true);
-                }
-                poly = clear_of_ways(net, &sm, &bl, &ways, poly, &chain);
-                if any_deep && poly.len() >= 3 {
-                    poly = share_back(net, &sm, &bl, &backs, poly, &chain, lerp(e0, e1, 0.5), nm, depth);
-                }
-                if poly.len() < 3 {
-                    return Err(true);
-                }
-                // Give way to plots already laid out nearby.
-                let c = centroid(&poly);
-                let mut nearby: Vec<usize> = Vec::new();
-                let reach = if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 };
-                for dy in -reach..=reach {
-                    for dx in -reach..=reach {
-                        nearby.extend(taken.near([c[0] + dx as f32, c[1] + dy as f32]));
-                    }
-                }
-                nearby.sort();
-                nearby.dedup();
-                // Each it overlaps it is cut back from along one of that
-                // plot's edges: the cuts, of all the ways to choose them
-                // (the few best kept at each step), that leave it the most
-                // land a building deep from the road (then the most land).
-                let score = |p: &[P]| {
-                    let front = clip(p, add(lerp(e0, e1, 0.5), mul(nm, FOOT + 0.05)), mul(nm, -1.0));
-                    (if front.len() >= 3 { area(&front).abs() } else { 0.0 }) + 0.05 * area(p).abs()
-                };
-                let mut beam: Vec<(f32, Vec<P>)> = vec![(score(&poly), poly)];
-                for &q in &nearby {
-                    if Some(q) == skip {
-                        continue;
-                    }
-                    let mut next: Vec<(f32, Vec<P>)> = Vec::new();
-                    for (sc, p) in beam {
-                        if shared(&p, &out[q].poly) < 0.02 {
-                            next.push((sc, p));
-                            continue;
-                        }
-                        for (o, nn) in edges_in(&out[q].poly) {
-                            let cut = clip(&p, o, mul(nn, -1.0));
-                            if cut.len() >= 3 {
-                                next.push((score(&cut), cut));
-                            }
-                        }
-                    }
-                    next.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    next.truncate(6);
-                    beam = next;
-                    if beam.is_empty() {
-                        break;
-                    }
-                }
-                let poly = beam.into_iter().next().map(|b| b.1).unwrap_or_default();
-                if poly.len() < 3 {
-                    return Err(true);
-                }
-                let mut poly = tidy(&poly);
-                if poly.len() < 3 || area(&poly).abs() < FOOT * FOOT - 0.01 {
-                    return Err(true);
-                }
-                if area(&poly) < 0.0 {
-                    poly.reverse();
-                }
-                let Some((centre, foot)) = fit(&poly, e0, e1, nm) else { return Err(true) };
-                if !g.clear_of_services(&poly) {
-                    return Err(false);
-                }
-                // On dry, not too steep land, inside the map.
-                if !g.map.ground.inside(centre)
-                    || foot.iter().chain(poly.iter()).any(|&p| !g.map.ground.inside(p) || wet(&g.map.ground, p))
-                    || g.map.ground.slope(centre) > MAX_SLOPE
-                {
-                    return Err(false);
-                }
-                Ok(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, corner: 0 })
-            };
-            let put = |p: Plot, id: Option<usize>, out: &mut Vec<Plot>, taken: &mut Buckets| {
-                let id = id.unwrap_or(out.len());
-                for &q in &p.poly {
-                    taken.add(q, 1, id);
-                }
-                taken.add(centroid(&p.poly), 1, id);
-                if id == out.len() {
-                    out.push(p);
-                } else {
-                    out[id] = p;
-                }
-            };
-            // A plot too small or narrow for a building (cut short at an
-            // angled corner, or by a plot laid before it) joins the next
-            // along, or at the end of the side the one before.
-            let mut carry: Option<f32> = None;
-            let mut prev: Option<(usize, f32)> = None;
-            for k in 0..n {
-                let start = to_s(v0 + k as f32 * width);
-                let mut s0 = carry.take().unwrap_or(start);
-                let mut s1 = to_s(v0 + (k + 1) as f32 * width);
-                if k == 0 {
-                    s0 = s0.min(-m0.map_or(0.0, |m| m.0));
-                }
-                if k + 1 == n {
-                    s1 = s1.max(len + m1.map_or(0.0, |m| m.0));
-                }
-                let mut got = make(s0, s1, &out, &taken, None);
-                if s0 < start {
-                    // (Joined, it failed, or came out smaller than on its
-                    // own: then on its own.)
-                    let alone = make(if k == 0 { s0.max(start.min(0.0)) } else { start }, s1, &out, &taken, None);
-                    if alone.as_ref().is_ok_and(|a| got.as_ref().is_err() || got.as_ref().is_ok_and(|j| a.area() >= j.area())) {
-                        got = alone;
-                    }
-                }
-                match got {
-                    Ok(p) => {
-                        prev = Some((out.len(), s0));
-                        put(p, None, &mut out, &mut taken);
-                    }
-                    // (A deep plot's corner takes more of the frontage.)
-                    Err(true) if k + 1 < n && s1 - s0 < JOIN_SPAN + 2.0 * (depth_at(s0) - PLOT_DEPTH) => carry = Some(s0),
-                    Err(true) if k + 1 == n => {
-                        if let Some((id, ps0)) = prev.filter(|&(id, ps0)| id + 1 == out.len() && s1 - ps0 < JOIN_SPAN + MIN_FRONT + 2.0 * (depth_at(s1) - PLOT_DEPTH))
-                            && let Ok(p) = make(ps0, s1, &out, &taken, Some(id))
-                        {
-                            put(p, Some(id), &mut out, &mut taken);
-                        }
-                    }
-                    Err(_) => {}
                 }
             }
         }
+        taken.fill(zlo, zhi, &mut near);
+        taken.live = true;
+        let base = out.len();
+        taken.log.clear();
+        'stretch: {
+            let way = net.segs[chain[0]].way;
+            let half = way.half();
+            let mut cum = vec![0.0f32; pts.len()];
+            for k in 1..pts.len() {
+                cum[k] = cum[k - 1] + dist(pts[k - 1], pts[k]);
+            }
+            let len = *cum.last().unwrap();
+            // The depth at arc length u: its segment's.
+            let mut ends = Vec::with_capacity(chain.len());
+            let mut acc = 0.0f32;
+            for &s in &chain {
+                acc += sm[s].windows(2).map(|w| dist(w[0].1, w[1].1)).sum::<f32>();
+                ends.push(acc);
+            }
+            let depth_at = |u: f32| depth_of(net, chain[ends.partition_point(|&e| e < u).min(chain.len() - 1)]);
+            let tans = tangents(net, &chain, na, &pts);
+            let u0 = if net.grade_degree(na) >= 2 { half } else { -half };
+            let u1 = len - if net.grade_degree(nb) >= 2 { half } else { -half };
+            if u1 <= u0 {
+                break 'stretch;
+            }
+            for left_side in [true, false] {
+                let side = |d: P| if left_side { left(d) } else { right(d) };
+                // How deep plots can run where the street bends toward this
+                // side (`da`, `db`: its directions either end of a stretch
+                // `arc` long): short of where its normals meet. Never less
+                // than a plot's usual depth (which is as it always was).
+                let room = |depth: f32, da: P, db: P, arc: f32| -> f32 {
+                    let th = dot(da, db).clamp(-1.0, 1.0).acos();
+                    if depth <= PLOT_DEPTH || dot(db, side(da)) <= 0.0 || th < 1e-4 {
+                        return depth;
+                    }
+                    depth.min((arc / th - half - 0.5).max(PLOT_DEPTH))
+                };
+                // Measure this side along the shorter of its front edge and its
+                // back line, so plots on the inside of a bend are still a unit
+                // wide at the back (of the building, on a deep plot: the yard
+                // behind may narrow). m[k]: that measure up to pts[k].
+                let off = |k: usize, w: f32| add(pts[k], mul(side(tans[k]), w));
+                let mut m = vec![0.0f32; pts.len()];
+                for k in 1..pts.len() {
+                    let f = dist(off(k - 1, half), off(k, half));
+                    let b = dist(off(k - 1, half + PLOT_DEPTH), off(k, half + PLOT_DEPTH));
+                    let c = cum[k] - cum[k - 1];
+                    let r = if c > 0.0 { f.min(b) / c } else { 1.0 };
+                    m[k] = m[k - 1] + c * if r > 0.999 { 1.0 } else { r };
+                }
+                // Arc length on the centre line <-> measure (straight past the
+                // ends, where they are alike).
+                let to_m = |s: f32| -> f32 {
+                    if s <= 0.0 {
+                        return s;
+                    }
+                    if s >= len {
+                        return m[m.len() - 1] + s - len;
+                    }
+                    let k = cum.partition_point(|&c| c < s).clamp(1, pts.len() - 1);
+                    let f = (s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9);
+                    m[k - 1] + f * (m[k] - m[k - 1])
+                };
+                let to_s = |v: f32| -> f32 {
+                    let last = m[m.len() - 1];
+                    if v <= 0.0 {
+                        return v;
+                    }
+                    if v >= last {
+                        return len + v - last;
+                    }
+                    let k = m.partition_point(|&c| c < v).clamp(1, pts.len() - 1);
+                    let f = (v - m[k - 1]) / (m[k] - m[k - 1]).max(1e-9);
+                    cum[k - 1] + f * (cum[k] - cum[k - 1])
+                };
+                let (v0, v1) = (to_m(u0), to_m(u1));
+                let n = ((v1 - v0) / MIN_FRONT + 1e-3).floor() as usize;
+                let width = if n > 0 { (v1 - v0) / n as f32 } else { 0.0 };
+                // Where this side's ends meet the next way round at an angle
+                // (round a bend): run past the node to meet its plots.
+                let last = pts.len() - 1;
+                let m0 = if na != nb { corner(net, na, chain[0], tans[0], side(tans[0]), half, depth_at(0.0)) } else { None };
+                let m1 = if na != nb { corner(net, nb, chain[chain.len() - 1], mul(tans[last], -1.0), side(tans[last]), half, depth_at(len)) } else { None };
+                // A plot from arc length s0 to s1, cut clear of the ways and the
+                // plots laid already (but `skip`): Err(true) if too small or
+                // narrow for its building, Err(false) if the ground won't do.
+                let make = |s0: f32, s1: f32, out: &[Plot], taken: &Buckets, skip: Option<usize>| -> Result<Plot, bool> {
+                    let (p0, d0) = along(&pts, &cum, s0);
+                    let (p1, d1) = along(&pts, &cum, s1);
+                    let (pm, dm) = along(&pts, &cum, 0.5 * (s0 + s1));
+                    let (n0, n1, nm) = (side(d0), side(d1), side(dm));
+                    let depth = room(depth_at(0.5 * (s0 + s1)), d0, d1, s1 - s0);
+                    let e0 = add(p0, mul(n0, half));
+                    let e1 = add(p1, mul(n1, half));
+                    let b0 = add(p0, mul(n0, half + depth));
+                    let b1 = add(p1, mul(n1, half + depth));
+                    let bm = add(pm, mul(nm, half + depth));
+                    let mut poly = vec![e0, e1, b1, bm, b0];
+                    if depth > PLOT_DEPTH {
+                        // (On the inside of a bend the back would dent in.)
+                        poly = hull(&poly);
+                    }
+                    if area(&poly) < 0.0 {
+                        poly.reverse();
+                    }
+                    // (Round the inside, the plots before the end may reach it.)
+                    for (m, past) in [(m0, s0 < 0.0), (m1, s1 > len)] {
+                        if let Some((run, Some((o, nn)))) = m
+                            && (past || run == 0.0)
+                        {
+                            poly = clip(&poly, o, nn);
+                        }
+                    }
+                    if poly.len() < 3 {
+                        return Err(true);
+                    }
+                    poly = clear_of_ways(net, &sm, &bl, &ways, poly, &chain);
+                    if any_deep && poly.len() >= 3 {
+                        poly = share_back(net, &sm, &bl, &backs, poly, &chain, lerp(e0, e1, 0.5), nm, depth);
+                    }
+                    if poly.len() < 3 {
+                        return Err(true);
+                    }
+                    // Give way to plots already laid out nearby.
+                    let c = centroid(&poly);
+                    let mut nearby: Vec<usize> = Vec::new();
+                    let reach = if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 };
+                    for dy in -reach..=reach {
+                        for dx in -reach..=reach {
+                            nearby.extend(taken.near([c[0] + dx as f32, c[1] + dy as f32]));
+                        }
+                    }
+                    nearby.sort();
+                    nearby.dedup();
+                    // Each it overlaps it is cut back from along one of that
+                    // plot's edges: the cuts, of all the ways to choose them
+                    // (the few best kept at each step), that leave it the most
+                    // land a building deep from the road (then the most land).
+                    let score = |p: &[P]| {
+                        let front = clip(p, add(lerp(e0, e1, 0.5), mul(nm, FOOT + 0.05)), mul(nm, -1.0));
+                        (if front.len() >= 3 { area(&front).abs() } else { 0.0 }) + 0.05 * area(p).abs()
+                    };
+                    let mut beam: Vec<(f32, Vec<P>)> = vec![(score(&poly), poly)];
+                    for &q in &nearby {
+                        if Some(q) == skip {
+                            continue;
+                        }
+                        let mut next: Vec<(f32, Vec<P>)> = Vec::new();
+                        for (sc, p) in beam {
+                            if shared(&p, &out[q].poly) < 0.02 {
+                                next.push((sc, p));
+                                continue;
+                            }
+                            for (o, nn) in edges_in(&out[q].poly) {
+                                let cut = clip(&p, o, mul(nn, -1.0));
+                                if cut.len() >= 3 {
+                                    next.push((score(&cut), cut));
+                                }
+                            }
+                        }
+                        next.sort_by(|a, b| b.0.total_cmp(&a.0));
+                        next.truncate(6);
+                        beam = next;
+                        if beam.is_empty() {
+                            break;
+                        }
+                    }
+                    let poly = beam.into_iter().next().map(|b| b.1).unwrap_or_default();
+                    if poly.len() < 3 {
+                        return Err(true);
+                    }
+                    let mut poly = tidy(&poly);
+                    if poly.len() < 3 || area(&poly).abs() < FOOT * FOOT - 0.01 {
+                        return Err(true);
+                    }
+                    if area(&poly) < 0.0 {
+                        poly.reverse();
+                    }
+                    let Some((centre, foot)) = fit(&poly, e0, e1, nm) else { return Err(true) };
+                    if !g.clear_of_services(&poly) {
+                        return Err(false);
+                    }
+                    // On dry, not too steep land, inside the map.
+                    if !g.map.ground.inside(centre)
+                        || foot.iter().chain(poly.iter()).any(|&p| !g.map.ground.inside(p) || wet(&g.map.ground, p))
+                        || g.map.ground.slope(centre) > MAX_SLOPE
+                    {
+                        return Err(false);
+                    }
+                    Ok(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, corner: 0 })
+                };
+                let put = |p: Plot, id: Option<usize>, out: &mut Vec<Plot>, taken: &mut Taken| {
+                    let id = id.unwrap_or(out.len());
+                    for &q in &p.poly {
+                        taken.add(q, id);
+                    }
+                    taken.add(centroid(&p.poly), id);
+                    if id == out.len() {
+                        out.push(p);
+                    } else {
+                        out[id] = p;
+                    }
+                };
+                // A plot too small or narrow for a building (cut short at an
+                // angled corner, or by a plot laid before it) joins the next
+                // along, or at the end of the side the one before.
+                let mut carry: Option<f32> = None;
+                let mut prev: Option<(usize, f32)> = None;
+                for k in 0..n {
+                    let start = to_s(v0 + k as f32 * width);
+                    let mut s0 = carry.take().unwrap_or(start);
+                    let mut s1 = to_s(v0 + (k + 1) as f32 * width);
+                    if k == 0 {
+                        s0 = s0.min(-m0.map_or(0.0, |m| m.0));
+                    }
+                    if k + 1 == n {
+                        s1 = s1.max(len + m1.map_or(0.0, |m| m.0));
+                    }
+                    let mut got = make(s0, s1, &out, &taken.buckets, None);
+                    if s0 < start {
+                        // (Joined, it failed, or came out smaller than on its
+                        // own: then on its own.)
+                        let alone = make(if k == 0 { s0.max(start.min(0.0)) } else { start }, s1, &out, &taken.buckets, None);
+                        if alone.as_ref().is_ok_and(|a| got.as_ref().is_err() || got.as_ref().is_ok_and(|j| a.area() >= j.area())) {
+                            got = alone;
+                        }
+                    }
+                    match got {
+                        Ok(p) => {
+                            prev = Some((out.len(), s0));
+                            put(p, None, &mut out, &mut taken);
+                        }
+                        // (A deep plot's corner takes more of the frontage.)
+                        Err(true) if k + 1 < n && s1 - s0 < JOIN_SPAN + 2.0 * (depth_at(s0) - PLOT_DEPTH) => carry = Some(s0),
+                        Err(true) if k + 1 == n => {
+                            if let Some((id, ps0)) = prev.filter(|&(id, ps0)| id + 1 == out.len() && s1 - ps0 < JOIN_SPAN + MIN_FRONT + 2.0 * (depth_at(s1) - PLOT_DEPTH))
+                                && let Ok(p) = make(ps0, s1, &out, &taken.buckets, Some(id))
+                            {
+                                put(p, Some(id), &mut out, &mut taken);
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        taken.live = false;
+        let adds: Vec<(u32, P)> = taken.log.iter().map(|&(id, q)| (id - base as u32, q)).collect();
+        let (lo, hi) = box_of(adds.iter().map(|a| &a.1));
+        let l = Laid { plots: out[base..].iter().map(|p| Plot { street: 0, ..p.clone() }).collect(), adds, lo, hi };
+        // What it laid differs from last time: the stretches after it near
+        // it are laid afresh too.
+        let same = was[k].as_ref().is_some_and(|(_, w)| w.plots == l.plots && w.adds == l.adds);
+        if !same {
+            if let Some((_, w)) = &was[k]
+                && !w.adds.is_empty()
+            {
+                dirty.mark(w.lo, w.hi);
+            }
+            if !l.adds.is_empty() {
+                dirty.mark(l.lo, l.hi);
+            }
+        }
+        laid_now.push((ids[k], Arc::new(l)));
     }
-    out
+    (out, LaidKept(Some(Arc::new(Snapshot { global, stretches: laid_now, sources }))))
 }
+
 
 impl Game {
     /// Lay the plots out again after the ways changed: zoned and built
@@ -1227,7 +1683,19 @@ impl Game {
     /// has gone; the rest are laid out afresh around them.
     pub fn refresh_plots(&mut self) {
         let keep = crate::prof!("plots: kept", self.kept_plots());
-        self.plots = crate::prof!("plots: lay_out", lay_out(self, &keep));
+        let (plots, laid) = crate::prof!("plots: lay_out", lay_out_kept(self, &keep, &self.laid_kept));
+        // ERA_CHECK_LAID=1: lay everything out afresh as well, and stop if
+        // what was taken from before differs.
+        static CHECK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("ERA_CHECK_LAID").is_ok_and(|v| v == "1"));
+        if *CHECK {
+            let afresh = lay_out(self, &keep);
+            if afresh != plots {
+                let k = afresh.iter().zip(&plots).position(|(a, b)| a != b).unwrap_or(afresh.len().min(plots.len()));
+                panic!("plots laid from before differ from plots laid afresh: {} against {}, first at {k}: {:?} against {:?}", plots.len(), afresh.len(), plots.get(k).map(|p| p.centre), afresh.get(k).map(|p| p.centre));
+            }
+        }
+        self.plots = plots;
+        self.laid_kept = laid;
         crate::prof!("plots: redraw_ground", self.redraw_ground());
         crate::prof!("plots: mark_corners", self.mark_corners());
         // Plots kept from before take their street from the fresh layout of
@@ -1246,21 +1714,23 @@ impl Game {
     /// on them still clear of the ways, on a street, and clear of the
     /// services.
     fn kept_plots(&self) -> Vec<Plot> {
-        self.plots.iter().filter(|p| !p.bare() && self.stays(p)).cloned().collect()
+        let ways = crate::near::Ways::new(&self.net);
+        self.plots.iter().filter(|p| !p.bare() && self.stays_by(p, &ways)).cloned().collect()
     }
 
     /// Whether a plot would stay as it is when plots are laid out again:
     /// still clear of the ways, on a street, and clear of the services.
-    pub(crate) fn stays(&self, p: &Plot) -> bool {
+    /// (`ways`: `near::Ways` of `self.net`.)
+    pub(crate) fn stays_by(&self, p: &Plot, ways: &crate::near::Ways) -> bool {
         let net = &self.net;
         // The footprint a little in from its edges (its front lies on
         // the road's edge). Measured exactly: a mask on a half-unit
         // grid read a unit-deep plot as under its own street on
         // about one street in four, and every new road anywhere
         // then cleared their houses.
-        let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| !net.over_way(q, 0.05));
+        let clear = p.foot.iter().map(|&q| lerp(q, p.centre, 0.25)).chain([p.centre]).all(|q| !ways.over_way(net, q, 0.05));
         let fm = lerp(p.front[0], p.front[1], 0.5);
-        let road = net.nearest_on(fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
+        let road = ways.nearest_on(net, fm, 1.6, |s| s.way.is_road()).is_some_and(|(s, _, _, d)| net.fronted(s) && d < net.segs[s].way.half() + 0.35);
         clear && road && self.clear_of_services(&p.poly)
     }
 
@@ -1274,7 +1744,7 @@ impl Game {
         g.settle(segs);
         let keep = g.kept_plots();
         let n = keep.len();
-        let mut out = lay_out(&g, &keep);
+        let mut out = lay_out_kept(&g, &keep, &self.laid_kept).0;
         out.drain(..n);
         out.retain(|p| !self.plots.iter().any(|q| dist(q.centre, p.centre) < 0.02 && q.poly.len() == p.poly.len()));
         out

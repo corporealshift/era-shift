@@ -210,22 +210,12 @@ const TREES_A_FRAME: usize = 6;
 /// only when its trees change (`update`). Farther than `TREE_REACH` none.
 #[derive(Default)]
 pub struct Trees {
-    by_chunk: HashMap<ChunkId, Vec<era_art::Instance>>,
-    /// Each chunk's fixed nodes and what they hold (its trees' hash).
+    /// Each chunk's trees, and their key (what they're made from:
+    /// `era_art::freeworld::TreesKept`).
+    by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)>,
+    /// Each chunk's fixed nodes and what they hold (its trees' key).
     fixed: HashMap<ChunkId, (u64, Vec<Gd<MultiMeshInstance3D>>)>,
     root: Option<Gd<Node3D>>,
-}
-
-/// A chunk's trees' hash, to see when they change.
-fn trees_hash(v: &[era_art::Instance]) -> u64 {
-    let mut h: u64 = 1469598103934665603;
-    for t in v {
-        for x in [t.pos[0], t.pos[1], t.pos[2], t.yaw, t.scale[0]] {
-            h = (h ^ x.to_bits() as u64).wrapping_mul(1099511628211);
-        }
-        h = (h ^ crate::model_code(t.model)).wrapping_mul(1099511628211);
-    }
-    h
 }
 
 /// How far a chunk's box lies from p.
@@ -246,12 +236,9 @@ impl Trees {
 
     /// The woods' trees now (as the town clears them): chunks whose trees
     /// changed let their fixed nodes go, to be made again.
-    pub fn set(&mut self, list: Vec<era_art::Instance>) {
-        let mut by_chunk: HashMap<ChunkId, Vec<era_art::Instance>> = HashMap::new();
-        for t in list {
-            by_chunk.entry(((t.pos[0] / CHUNK).floor() as i32, (t.pos[2] / CHUNK).floor() as i32)).or_default().push(t);
-        }
-        let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, (h, _))| by_chunk.get(c).is_none_or(|v| trees_hash(v) != *h)).map(|(c, _)| *c).collect();
+    pub fn set(&mut self, list: Vec<era_art::freeworld::TreeChunk>) {
+        let by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)> = list.into_iter().map(|(c, k, v)| (c, (k, v))).collect();
+        let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, (h, _))| by_chunk.get(c).is_none_or(|(k, _)| k != h)).map(|(c, _)| *c).collect();
         for c in stale {
             self.drop_fixed(c);
         }
@@ -306,9 +293,9 @@ impl Trees {
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = if now { want.len() } else { TREES_A_FRAME };
         for (_, c) in want.into_iter().take(n) {
-            let v = &self.by_chunk[&c];
+            let (key, v) = &self.by_chunk[&c];
             let mut by_model: HashMap<era_art::Model, Vec<f32>> = HashMap::new();
-            for t in v {
+            for t in v.iter() {
                 let m = match t.model {
                     era_art::Model::Tree(k) => era_art::Model::TreeFar(k),
                     m => m,
@@ -333,7 +320,7 @@ impl Trees {
                 }
                 nodes.push(node);
             }
-            self.fixed.insert(c, (trees_hash(v), nodes));
+            self.fixed.insert(c, (*key, nodes));
         }
     }
 
@@ -345,7 +332,7 @@ impl Trees {
         self.by_chunk
             .iter()
             .filter(move |(c, _)| Self::is_near(box_dist(**c, target), cam_dist))
-            .flat_map(|(_, v)| v.iter())
+            .flat_map(|(_, (_, v))| v.iter())
             .map(move |&t| match t.model {
                 era_art::Model::Tree(k) if (t.pos[0] - target[0]).hypot(t.pos[2] - target[1]) > detail => era_art::Instance { model: era_art::Model::TreeFar(k), ..t },
                 _ => t,

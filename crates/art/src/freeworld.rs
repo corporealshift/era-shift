@@ -10,6 +10,10 @@ use crate::terrain::{hash, hash01, WATER_Y};
 use crate::Model;
 use era_world::water::{SHORE, WATER_LEVEL};
 use era_world::Map;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+type P = era_world::geom::P;
 
 const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
 const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
@@ -380,8 +384,15 @@ pub fn surroundings(map: &Map) -> Mesh {
 pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
     let mut out = Vec::new();
     let size = map.size();
-    for j in 0..size[1] as usize {
-        for i in 0..size[0] as usize {
+    trees_in(map, clear, [0, 0, size[0] as usize, size[1] as usize], &mut out);
+    out
+}
+
+/// `trees` for the unit cells i0..i1, j0..j1 (`r`), row by row.
+fn trees_in(map: &Map, clear: &era_world::ground::Field, r: [usize; 4], out: &mut Vec<Instance>) {
+    let size = map.size();
+    for j in r[1]..r[3] {
+        for i in r[0]..r[2] {
             let k = j * size[0] as usize + i;
             let c = [i as f32 + 0.5, j as f32 + 0.5];
             let woods = map.ground.woods.sample(c);
@@ -431,7 +442,211 @@ pub fn trees(map: &Map, clear: &era_world::ground::Field) -> Vec<Instance> {
             }
         }
     }
-    out
+}
+
+/// The trees and scatter (`trees`) chunk by chunk (`CHUNK` across), each
+/// chunk's made again only when what they're made from has changed there:
+/// the woods, the ground and the water, and the ways, cleared plots and
+/// services that keep trees off it (`freetown::clear_mask`, kept too).
+/// Making them all again after every road built took a seventh of a
+/// second on a region's map.
+#[derive(Default)]
+pub struct TreesKept {
+    clear: Option<era_world::ground::Field>,
+    /// Every chunk (those with no trees too): its key and its trees.
+    chunks: HashMap<(i32, i32), Keyed>,
+}
+
+/// Trees with the key of what they're made from.
+type Keyed = (u64, Arc<Vec<Instance>>);
+
+/// A chunk of trees: which it is, a key of what they're made from, and
+/// the trees, in the order `trees` gives them.
+pub type TreeChunk = ((i32, i32), u64, Arc<Vec<Instance>>);
+
+/// Something that keeps trees off the ground near it: a way (its curve and
+/// half width with a margin) or a cleared plot or service (its outline).
+enum Clears<'a> {
+    Way(era_world::geom::Bez, f32),
+    Poly(&'a [P]),
+}
+
+/// FNV-1a over words.
+fn fnv(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x100_0000_01b3)
+}
+
+/// The lattice points of `f` `each_near` goes over for the box lo..hi and
+/// reach r (i0, j0, i1, j1).
+fn near_range(f: &era_world::ground::Field, lo: P, hi: P, r: f32) -> [usize; 4] {
+    let i0 = (((lo[0] - r) / f.step).floor().max(0.0)) as usize;
+    let j0 = (((lo[1] - r) / f.step).floor().max(0.0)) as usize;
+    let i1 = (((hi[0] + r) / f.step).ceil() as usize).min(f.nx - 1);
+    let j1 = (((hi[1] + r) / f.step).ceil() as usize).min(f.ny - 1);
+    [i0, j0, i1, j1]
+}
+
+/// Mark where `c` keeps trees off (as `clear_mask` does) in the lattice
+/// points of `f` within `r`.
+fn clear_in(f: &mut era_world::ground::Field, c: &Clears, r: [usize; 4]) {
+    let mut mark = |lo: P, hi: P, reach: f32, hit: &dyn Fn(P) -> bool| {
+        let q = near_range(f, lo, hi, reach);
+        for j in q[1].max(r[1])..=q[3].min(r[3]) {
+            for i in q[0].max(r[0])..=q[2].min(r[2]) {
+                let p = f.pos(i, j);
+                if hit(p) {
+                    f.v[j * f.nx + i] = 1.0;
+                }
+            }
+        }
+    };
+    match c {
+        Clears::Way(b, h) => {
+            for w in era_world::geom::samples(b).windows(2) {
+                let (a, b) = (w[0].1, w[1].1);
+                let lo = [a[0].min(b[0]), a[1].min(b[1])];
+                let hi = [a[0].max(b[0]), a[1].max(b[1])];
+                mark(lo, hi, *h, &|q| era_world::ground::line_distance(&[a, b], q) < *h);
+            }
+        }
+        Clears::Poly(poly) => {
+            let (mut lo, mut hi) = (poly[0], poly[0]);
+            for q in poly.iter() {
+                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+            mark(lo, hi, 0.5, &|q| era_world::ground::poly_distance(poly, q) < 0.3);
+        }
+    }
+}
+
+impl TreesKept {
+    /// Every chunk with trees in it, those whose sources have changed made
+    /// again.
+    pub fn update(&mut self, g: &era_world::game::Game) -> Vec<TreeChunk> {
+        let map = &g.map;
+        let size = map.size();
+        let (cw, chh) = (size[0] as usize, size[1] as usize);
+        let c = CHUNK as usize;
+        let (tx, ty) = (cw.div_ceil(c), chh.div_ceil(c));
+        // What keeps trees off the ground, as `clear_mask` takes it, each
+        // with a hash of itself.
+        let mut items: Vec<(u64, Clears)> = Vec::new();
+        for s in 0..g.net.segs.len() {
+            let b = g.net.bez(s);
+            let h = g.net.segs[s].way.half() + 0.12;
+            let mut k = fnv(0xcbf2_9ce4_8422_2325, 0x3a7);
+            b.iter().for_each(|q| k = fnv(k, q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32));
+            items.push((fnv(k, h.to_bits() as u64), Clears::Way(b, h)));
+        }
+        let polys = g.plots.iter().filter(|p| p.cleared()).map(|p| p.poly.as_slice()).chain(g.services.iter().map(|s| s.corners.as_slice()));
+        for poly in polys {
+            let mut k = fnv(0xcbf2_9ce4_8422_2325, 0x9017);
+            poly.iter().for_each(|q| k = fnv(k, q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32));
+            items.push((k, Clears::Poly(poly)));
+        }
+        // The water's shapes (the trees keep back from its edges).
+        let mut water = fnv(0xcbf2_9ce4_8422_2325, (size[0].to_bits() as u64) << 32 | size[1].to_bits() as u64);
+        let w = &map.water;
+        for line in std::iter::once(&w.sea).chain(w.rivers.iter().map(|r| &r.line)).chain(w.lakes.iter()) {
+            water = fnv(water, line.len() as u64);
+            line.iter().for_each(|q| water = fnv(water, q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32));
+        }
+        w.rivers.iter().for_each(|r| water = fnv(water, r.width.to_bits() as u64));
+        // The clear mask's lattice, made whole the first time.
+        let whole = self.clear.as_ref().is_none_or(|f| f.nx != (size[0] / 0.5).ceil() as usize + 1 || f.ny != (size[1] / 0.5).ceil() as usize + 1);
+        if whole {
+            self.clear = Some(crate::freetown::clear_mask(g));
+            self.chunks.clear();
+        }
+        let clear = self.clear.as_mut().expect("made above");
+        // Each chunk: its cells, the clear mask's lattice points they read,
+        // and its key.
+        let cells = |t: usize| {
+            let (ti, tj) = (t % tx, t / tx);
+            [ti * c, tj * c, ((ti + 1) * c).min(cw), ((tj + 1) * c).min(chh)]
+        };
+        let lattice = |f: &era_world::ground::Field, r: [usize; 4]| [2 * r[0], 2 * r[1], (2 * r[2]).min(f.nx - 1), (2 * r[3]).min(f.ny - 1)];
+        let mut keys: Vec<u64> = Vec::with_capacity(tx * ty);
+        let (wf, hf) = (&map.ground.woods, &map.ground.height);
+        let per = (1.0 / hf.step).round() as usize;
+        for t in 0..tx * ty {
+            let r = cells(t);
+            let mut k = fnv(water, 0x0007_4ee1);
+            // The woods at the cells' corners.
+            for j in r[1]..=r[3].min(wf.ny - 1) {
+                for i in r[0]..=r[2].min(wf.nx - 1) {
+                    k = fnv(k, wf.v[j * wf.nx + i].to_bits() as u64);
+                }
+            }
+            // The ground's heights under them, and a lattice step round
+            // (for the slopes).
+            let (i0, j0) = ((r[0] * per).saturating_sub(1), (r[1] * per).saturating_sub(1));
+            let (i1, j1) = ((r[2] * per + 1).min(hf.nx - 1), (r[3] * per + 1).min(hf.ny - 1));
+            for j in j0..=j1 {
+                let row = &hf.v[j * hf.nx + i0..=j * hf.nx + i1];
+                for pair in row.chunks(2) {
+                    k = fnv(k, pair[0].to_bits() as u64 | (pair.get(1).map_or(0, |v| v.to_bits()) as u64) << 32);
+                }
+            }
+            keys.push(k);
+        }
+        // What keeps trees off each chunk's lattice points, in order.
+        let mut touching: Vec<Vec<usize>> = vec![Vec::new(); tx * ty];
+        for (n, (h, it)) in items.iter().enumerate() {
+            let q = match it {
+                Clears::Way(b, hw) => {
+                    let (lo, hi) = era_world::net::bbox(b);
+                    near_range(clear, lo, hi, *hw)
+                }
+                Clears::Poly(poly) => {
+                    let (mut lo, mut hi) = (poly[0], poly[0]);
+                    for p in poly.iter() {
+                        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                    }
+                    near_range(clear, lo, hi, 0.5)
+                }
+            };
+            if q[0] > q[2] || q[1] > q[3] {
+                continue;
+            }
+            // (Chunks whose lattice points, a lattice step past them
+            // included, it reaches.)
+            let tile = |x: usize, n: usize| (x / (2 * c)).min(n - 1);
+            for tj in tile(q[1].saturating_sub(1), ty)..=tile(q[3] + 1, ty) {
+                for ti in tile(q[0].saturating_sub(1), tx)..=tile(q[2] + 1, tx) {
+                    let t = tj * tx + ti;
+                    keys[t] = fnv(keys[t], *h);
+                    touching[t].push(n);
+                }
+            }
+        }
+        let dirty: Vec<usize> = (0..tx * ty).filter(|&t| self.chunks.get(&((t % tx) as i32, (t / tx) as i32)).is_none_or(|e| e.0 != keys[t])).collect();
+        if !whole {
+            // The clear mask again where it may have changed.
+            for &t in &dirty {
+                let l = lattice(clear, cells(t));
+                for j in l[1]..=l[3] {
+                    clear.v[j * clear.nx + l[0]..=j * clear.nx + l[2]].iter_mut().for_each(|v| *v = 0.0);
+                }
+                for &n in &touching[t] {
+                    clear_in(clear, &items[n].1, l);
+                }
+            }
+        }
+        for &t in &dirty {
+            let id = ((t % tx) as i32, (t / tx) as i32);
+            let mut v = Vec::new();
+            trees_in(map, clear, cells(t), &mut v);
+            self.chunks.insert(id, (keys[t], Arc::new(v)));
+        }
+        // Chunks a smaller map no longer has.
+        self.chunks.retain(|id, _| (id.0 as usize) < tx && (id.1 as usize) < ty);
+        let mut out: Vec<TreeChunk> = self.chunks.iter().filter(|(_, (_, v))| !v.is_empty()).map(|(&id, (k, v))| (id, *k, v.clone())).collect();
+        out.sort_by_key(|e| (e.0.1, e.0.0));
+        out
+    }
 }
 
 #[cfg(test)]

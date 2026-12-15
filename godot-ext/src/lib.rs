@@ -812,6 +812,9 @@ pub struct EraCity {
     // The free world: the point under the cursor, the drawing tools.
     free_hover: Option<[f32; 2]>,
     free_trees: ground::Trees,
+    /// The trees by chunk as last made, to make again only where they've
+    /// changed.
+    trees_kept: era_art::freeworld::TreesKept,
     free_drawn: Option<u64>,
     /// The ground drawn: its heights' and woods' key.
     free_ground: Option<u64>,
@@ -1069,6 +1072,7 @@ impl INode3D for EraCity {
             alarm_before: 0,
             free_hover: None,
             free_trees: Default::default(),
+            trees_kept: Default::default(),
             free_drawn: None,
             free_ground: None,
             free_way: era_world::net::Way::Street,
@@ -1675,14 +1679,6 @@ pub(crate) fn instance_floats(inst: &era_art::Instance) -> [f32; 20] {
     [x[0] * sx, y[0] * sy, z[0] * sz, px, x[1] * sx, y[1] * sy, z[1] * sz, py, x[2] * sx, y[2] * sy, z[2] * sz, pz, t[0], t[1], t[2], t[3], gd[0], gd[1], gd[2], gd[3]]
 }
 
-/// A model as a number, for hashing.
-pub(crate) fn model_code(m: Model) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    m.hash(&mut h);
-    h.finish()
-}
-
 #[godot_api]
 impl EraCity {
     /// Start a new game in valley `seed`.
@@ -1952,6 +1948,7 @@ impl EraCity {
         self.building_chunks.clear();
         self.ground_chunks.clear();
         self.free_trees.clear();
+        self.trees_kept = Default::default();
         self.ui_era = ui_era(g.year());
         // A tick of the town before is let go (its thread ends on its own).
         self.ticking = None;
@@ -3743,7 +3740,7 @@ impl EraCity {
                 to_array_mesh(&around)
             });
             let ways = to_array_mesh(&era_art::ways::ways(game));
-            let trees = era_art::freeworld::trees(&game.map, &era_art::freetown::clear_mask(game));
+            let trees = self.trees_kept.update(game);
             let what = if fresh.is_some() { "ground and ways" } else { "ways" };
             if let Some(around) = fresh {
                 if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("Around") {
@@ -3835,7 +3832,7 @@ impl EraCity {
             let game = self.free.as_ref().unwrap();
             let mesh = to_array_mesh(&era_art::freetown::plots(game, all));
             // Woods give way to zoned and built plots.
-            let trees = (self.free_plots_key.is_none() || zoned != self.free_trees_zoned).then(|| era_art::freeworld::trees(&game.map, &era_art::freetown::clear_mask(game)));
+            let trees = (self.free_plots_key.is_none() || zoned != self.free_trees_zoned).then(|| self.trees_kept.update(game));
             let mat = self.terrain_node.as_ref().and_then(|t| t.get_material_override());
             if self.base().try_get_node_as::<MeshInstance3D>("FreePlots").is_none() {
                 let mut n = MeshInstance3D::new_alloc();

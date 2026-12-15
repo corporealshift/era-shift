@@ -359,9 +359,9 @@ footprints and the floors field without changing what part B reads.
   its yard (convex, 3 to 6 sides). `Plot::corner` says which side a cross
   street runs along (0 none).
 - Today a building's footprint is a 1-unit square (16 m) at the front of
-  its plot. On
-  a road drawn with Deep plots the plot is 2 deep, the building at the
-  front and a yard behind; a roomy home builds half as deep again
+  its plot. On a road drawn with Deep plots the plot is 2 deep, the
+  building at the front and a yard behind; a roomy home builds half as
+  deep again
   (`ROOMY_DEPTH` 1.5). Two plots merged are 2 x 1 along the street
   (`Building::wide` 2). On a bend the merged corners are a convex quad,
   a little off square.

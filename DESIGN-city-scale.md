@@ -264,9 +264,12 @@ brush stay skipped for now.
 #### Part A: plot sizes by road, and density by demand (Claude)
 
 1. **Plots by road** (Kyle's call 4): streets 1 unit deep, avenues 2,
-   boulevards 3, with wider fronts on avenues and boulevards; lanes as
-   streets; expressways and raised roads none. Deep plots stays for
-   streets.
+   boulevards 3; lanes as streets; expressways and raised roads none.
+   Deep plots stays for streets. **Done** (15 Dec 2026). Fronts stay a
+   unit wide on every road: wider lots come of merging (item 4), as
+   developers assemble lots, and the road sets how wide a merge may go.
+   A one-unit front also keeps today's one-plot models looking right
+   until part B fits buildings to their footprints.
 2. **Blocks filled:** plots run back until they meet the plots of the
    street behind, so the middle of a block isn't wasted, and lots on a
    boulevard can reach through.

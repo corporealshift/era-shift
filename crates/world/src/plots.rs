@@ -18,17 +18,34 @@ use crate::game::Game;
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::geom::*;
-use crate::net::Net;
+use crate::net::{Net, Way};
 use crate::water::wet;
 
 /// How deep a plot runs back from the road's edge.
 pub const PLOT_DEPTH: f32 = 1.0;
-/// How deep the plots of a road drawn with Deep plots run.
+/// How deep the plots of a street drawn with Deep plots run.
 pub const DEEP: f32 = 2.0;
+/// How deep an avenue's and a boulevard's plots run (Kyle's call 4,
+/// "auto by road choice": the bigger the road, the bigger the lots).
+pub const AVENUE_DEPTH: f32 = 2.0;
+pub const BOULEVARD_DEPTH: f32 = 3.0;
 
-/// How deep the plots along segment `s` run.
+/// How deep the plots along segment `s` run: by its road, or on a street
+/// or lane drawn with Deep plots, `DEEP`. (Fronts are a unit wide on any
+/// road: bigger buildings come of plots merging.)
 pub fn depth_of(net: &Net, s: usize) -> f32 {
-    if net.segs[s].deep { DEEP } else { PLOT_DEPTH }
+    let sg = &net.segs[s];
+    match sg.way {
+        Way::Avenue => AVENUE_DEPTH,
+        Way::Boulevard => BOULEVARD_DEPTH,
+        _ if sg.deep => DEEP,
+        _ => PLOT_DEPTH,
+    }
+}
+
+/// The deepest plots any fronted way has (`PLOT_DEPTH` with none deeper).
+fn deepest(net: &Net) -> f32 {
+    (0..net.segs.len()).filter(|&s| net.fronted(s)).map(|s| depth_of(net, s)).fold(PLOT_DEPTH, f32::max)
 }
 /// The narrowest frontage, and the building that must fit (a square).
 pub const MIN_FRONT: f32 = 1.0;
@@ -776,15 +793,15 @@ const FILL_REACH: f32 = 18.0;
 /// plots, the ways behind them whose plots they share the land with
 /// (within the two plots' depth and the ways' half widths); and give way
 /// to the plots and sites on them, on the ground under them.
-fn reach_of(net: &Net, chain: &[usize], any_deep: bool) -> f32 {
+fn reach_of(net: &Net, chain: &[usize], dmax: f32) -> f32 {
     let h = net.segs[chain[0]].way.half();
     let d = chain.iter().map(|&s| depth_of(net, s)).fold(0.0, f32::max);
-    2.7 * (h + d) + if any_deep { 6.5 } else { 1.5 }
+    2.7 * (h + d) + if dmax > PLOT_DEPTH { 2.0 * dmax + 2.5 } else { 1.5 }
 }
 /// Ground lattice points across a tile of `Sources::tiles`.
 const KEY_TILE: usize = 32;
 /// Bump when `lay_out` changes, so nothing laid before is reused.
-const KEY_VERSION: u64 = 2;
+const KEY_VERSION: u64 = 3;
 
 /// FNV-1a over 64-bit words.
 #[derive(Clone, Copy)]
@@ -1264,8 +1281,10 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
     let net = &g.net;
     let sm: Vec<Vec<(f32, P)>> = crate::prof!("lay: samples", (0..net.segs.len()).map(|s| samples(&net.bez(s))).collect());
     let bl: Vec<Vec<(P, P)>> = sm.iter().map(|s| crate::near::blocks_of(s)).collect();
-    // Fronted ways near enough for a deep plot to back onto their plots.
-    let any_deep = net.segs.iter().any(|g| g.deep);
+    // Fronted ways near enough for a deep plot to back onto their plots:
+    // with any plots deeper than a unit.
+    let dmax = deepest(net);
+    let any_deep = dmax > PLOT_DEPTH;
     // The ways by where their plots would reach (and with deep plots, the
     // fronted ones by where deep plots behind them would): put in near
     // the stretches laid afresh, as they are.
@@ -1283,6 +1302,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
         h.u(KEY_VERSION);
         h.p(g.map.size());
         h.u(any_deep as u64);
+        h.u(dmax.to_bits() as u64);
         h.u(sources.tiles.len() as u64);
         h.0
     };
@@ -1314,7 +1334,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
     let reach: Vec<Vec<(P, P)>> = strs
         .iter()
         .map(|st| {
-            let (r, pts) = (reach_of(net, &st.1, any_deep), &st.2);
+            let (r, pts) = (reach_of(net, &st.1, dmax), &st.2);
             (0..pts.len().saturating_sub(1).div_ceil(16).max(1))
                 .map(|k| {
                     let (lo, hi) = box_of(&pts[k * 16..((k + 1) * 16 + 1).min(pts.len())]);
@@ -1394,12 +1414,12 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
         for &s in &near {
             if !in_ways[s] {
                 in_ways[s] = true;
-                let r = (net.segs[s].way.half() + PLOT_DEPTH).ceil() as i32 + 1;
+                let r = (net.segs[s].way.half() + PLOT_DEPTH.max(dmax - 1.0)).ceil() as i32 + 1;
                 for &(_, p) in sm[s].iter().step_by(6) {
                     ways.add(p, r, s);
                 }
                 if any_deep && net.fronted(s) {
-                    let r = (net.segs[s].way.half() + PLOT_DEPTH + DEEP).ceil() as i32 + 1;
+                    let r = (net.segs[s].way.half() + PLOT_DEPTH + dmax).ceil() as i32 + 1;
                     for &(_, p) in sm[s].iter().step_by(6) {
                         backs.add(p, r, s);
                     }
@@ -1534,7 +1554,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                     // Give way to plots already laid out nearby.
                     let c = centroid(&poly);
                     let mut nearby: Vec<usize> = Vec::new();
-                    let reach = if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 };
+                    let reach = if dmax > DEEP { 4 } else if any_deep || s1 - s0 > 1.6 * MIN_FRONT { 3 } else { 2 };
                     for dy in -reach..=reach {
                         for dx in -reach..=reach {
                             nearby.extend(taken.near([c[0] + dx as f32, c[1] + dy as f32]));
@@ -2136,6 +2156,35 @@ mod tests {
         h.build_way(&b, Way::Street, false);
         let theirs: Vec<&Vec<P>> = g.plots.iter().filter(|p| p.centre[1] > 35.0).map(|p| &p.poly).collect();
         assert_eq!(theirs, h.plots.iter().map(|p| &p.poly).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_avenues_plots_run_two_deep_a_boulevards_three_the_building_at_the_front() {
+        // Kyle's call 4: "auto by road choice". Each road alone, and then
+        // all three in one town (each as it was alone).
+        let roads = [(Way::Lane, 30.0, PLOT_DEPTH), (Way::Street, 50.0, PLOT_DEPTH), (Way::Avenue, 70.0, AVENUE_DEPTH), (Way::Boulevard, 90.0, BOULEVARD_DEPTH)];
+        let open = || {
+            let mut g = flat_game();
+            g.year_set(1920);
+            g
+        };
+        let mut all = open();
+        for &(way, y, want) in &roads {
+            let b = straight([20.0, y], [30.0, y]);
+            let mut g = open();
+            g.build_way(&b, way, false);
+            assert!(g.plots.len() >= 18, "{way:?}: {}", g.plots.len());
+            for p in &g.plots {
+                assert!((depth(p) - want).abs() < 0.01, "{way:?}: {}", depth(p));
+                // A unit wide (the ends may run on round the road's end).
+                assert!(dist(p.front[0], p.front[1]) < 1.6, "{way:?}: {}", dist(p.front[0], p.front[1]));
+                assert!((dot(sub(p.centre, p.front[0]), mul(p.face, -1.0)) - 0.5).abs() < 0.01);
+            }
+            sound(&g);
+            all.build_way(&b, way, false);
+            let mine: Vec<&Vec<P>> = all.plots.iter().filter(|p| (p.centre[1] - y).abs() < 5.0).map(|p| &p.poly).collect();
+            assert_eq!(mine, g.plots.iter().map(|p| &p.poly).collect::<Vec<_>>(), "{way:?}");
+        }
     }
 
     #[test]

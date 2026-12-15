@@ -177,8 +177,7 @@ impl ChunkRenderer {
         overlay: Overlay,
         rise: &mut Rise,
         ground_key: u64,
-        cam_target: [f32; 2],
-        cam_dist: f32,
+        eye: ([f32; 2], f32),
         mat: &mut Gd<ShaderMaterial>,
         sync_bake: bool,
     ) -> DynamicSplit {
@@ -255,7 +254,7 @@ impl ChunkRenderer {
                     verts: 0,
                 }
             });
-            let lod = chunk_lod_for(cid, cam_target, cam_dist, entry.shown.map(|(_, l)| l));
+            let lod = chunk_lod_for(cid, eye.0, eye.1, entry.shown.map(|(_, l)| l));
             let want = (key, lod);
             if entry.shown == Some(want) || entry.in_flight == Some(want) {
                 continue;

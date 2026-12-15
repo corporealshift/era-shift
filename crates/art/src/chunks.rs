@@ -44,25 +44,36 @@ pub enum ChunkLod {
     Far,
 }
 
-/// Effective distance (`chunk_edge_dist + 0.5 * cam_dist`) within which a
-/// building chunk bakes at `ChunkLod::Full`. Beyond this it switches to
-/// `ChunkLod::Far` (matching `Trees`'s `TREE_DETAIL = 36.0` convention).
-pub const FULL_AT: f32 = 36.0;
+/// How far from the camera itself a building chunk bakes at
+/// `ChunkLod::Full`; beyond, `ChunkLod::Far`. Kyle chose full detail out
+/// to about 100 units, so the usual view (the camera 70 units off) looks
+/// as it did before chunks had blocks: the first rule (full within 36 of
+/// the target, less half the camera's distance) left nearly every house a
+/// plain box at that zoom.
+pub const FULL_AT: f32 = 100.0;
 
 /// Hysteresis margin before a `Full` chunk downgrades to `Far`, preventing
 /// boundary thrashing during gentle camera movement.
 pub const LOD_SLACK: f32 = 8.0;
 
-/// Pick `ChunkLod::Full` or `ChunkLod::Far` for `chunk` given the camera's
-/// ground `target` (`[x, z]`), `cam_dist`, and the chunk's currently displayed
-/// LOD (for hysteresis).
+/// Where the camera is for `chunk_lod_for`: over the ground at `[x, z]`,
+/// `height` above its target, looking at `target` from `dist` away at
+/// `yaw` and `pitch` (as the front end places it).
+pub fn camera_eye(target: [f32; 2], yaw: f32, pitch: f32, dist: f32) -> ([f32; 2], f32) {
+    let flat = dist * pitch.cos();
+    ([target[0] + flat * yaw.sin(), target[1] + flat * yaw.cos()], dist * pitch.sin())
+}
+
+/// Pick `ChunkLod::Full` or `ChunkLod::Far` for `chunk` given where the
+/// camera is (`camera_eye`: over `eye`, `height` above the ground) and the
+/// chunk's currently displayed LOD (for hysteresis).
 #[inline]
-pub fn chunk_lod_for(chunk: ChunkId, target: [f32; 2], cam_dist: f32, shown: Option<ChunkLod>) -> ChunkLod {
+pub fn chunk_lod_for(chunk: ChunkId, eye: [f32; 2], height: f32, shown: Option<ChunkLod>) -> ChunkLod {
     let lo_x = chunk.0 as f32 * CHUNK_SIZE;
     let lo_z = chunk.1 as f32 * CHUNK_SIZE;
-    let dx = (lo_x - target[0]).max(target[0] - lo_x - CHUNK_SIZE).max(0.0);
-    let dz = (lo_z - target[1]).max(target[1] - lo_z - CHUNK_SIZE).max(0.0);
-    let d = dx.hypot(dz) + 0.5 * cam_dist;
+    let dx = (lo_x - eye[0]).max(eye[0] - lo_x - CHUNK_SIZE).max(0.0);
+    let dz = (lo_z - eye[1]).max(eye[1] - lo_z - CHUNK_SIZE).max(0.0);
+    let d = (dx * dx + dz * dz + height.max(0.0) * height.max(0.0)).sqrt();
     if d < FULL_AT {
         ChunkLod::Full
     } else if shown == Some(ChunkLod::Full) && d < FULL_AT + LOD_SLACK {
@@ -895,15 +906,18 @@ mod tests {
         // Far away from chunk -> Far.
         assert_eq!(chunk_lod_for(cid, [cx + 120.0, cz + 120.0], 24.0, None), ChunkLod::Far);
         // Zoomed way out even right over the chunk -> Far.
-        assert_eq!(chunk_lod_for(cid, [cx, cz], FULL_AT * 2.0 + 4.0, None), ChunkLod::Far);
+        assert_eq!(chunk_lod_for(cid, [cx, cz], FULL_AT + 4.0, None), ChunkLod::Far);
+        // The usual view (70 off, pitch 0.85) of a chunk at the target -> Full.
+        let (eye, h) = camera_eye([cx, cz], 0.6, 0.85, 70.0);
+        assert_eq!(chunk_lod_for(cid, eye, h, None), ChunkLod::Full);
         // In the hysteresis band [FULL_AT, FULL_AT + LOD_SLACK):
         // previously Far stays Far, previously Full stays Full.
-        let edge_x = hi_x + FULL_AT - 8.0; // dx = FULL_AT - 8; with cam_dist=24 -> d = FULL_AT + 4
-        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 24.0, Some(ChunkLod::Far)), ChunkLod::Far);
-        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 24.0, Some(ChunkLod::Full)), ChunkLod::Full);
+        let edge_x = hi_x + FULL_AT + 4.0;
+        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 0.0, Some(ChunkLod::Far)), ChunkLod::Far);
+        assert_eq!(chunk_lod_for(cid, [edge_x, cz], 0.0, Some(ChunkLod::Full)), ChunkLod::Full);
         // Beyond FULL_AT + LOD_SLACK -> downgrades to Far even if previously Full.
         let far_x = hi_x + FULL_AT + LOD_SLACK;
-        assert_eq!(chunk_lod_for(cid, [far_x, cz], 24.0, Some(ChunkLod::Full)), ChunkLod::Far);
+        assert_eq!(chunk_lod_for(cid, [far_x, cz], 0.0, Some(ChunkLod::Full)), ChunkLod::Far);
     }
 
     #[test]
@@ -990,7 +1004,8 @@ mod tests {
             let mut verts = 0usize;
             let mut bytes = 0usize;
             for &cid in &cids {
-                match chunk_lod_for(cid, c, cam_dist, None) {
+                let (eye, h) = camera_eye(c, 0.6, 0.85, cam_dist);
+                match chunk_lod_for(cid, eye, h, None) {
                     ChunkLod::Full => {
                         n_full += 1;
                         let (v, b) = per_chunk_full[&cid];

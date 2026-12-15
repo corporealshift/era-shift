@@ -245,16 +245,28 @@ the car.
   old save conversions (`months_to_weeks`, `weeks_to_halves`) go with the
   old format.
 
-### 3. Plots, density by demand, and skyscrapers
+### 3. Plots, density by demand, and skyscrapers (step 4)
 
-No density zoning: size comes from the road, demand, desirability and
-land value.
+Kyle, 15 Dec 2026: "Gemini will handle the buildings." Step 4 is in two
+parts, which can run side by side:
+
+- **Part A (Claude): plot sizes by road, and density driven by demand.**
+  What the sim builds where: each building's footprint, use, era and
+  floors, and how full it is. Not started: it waits for Kyle's go.
+- **Part B (Gemini): building design and variety, with era
+  skyscrapers.** What each building looks like, drawn to the footprint,
+  era and floors that part A hands it.
+
+Neither part has density zoning: size comes from the road, demand,
+desirability and land value. A grid/block road tool and an area zoning
+brush stay skipped for now.
+
+#### Part A: plot sizes by road, and density by demand (Claude)
 
 1. **Plots by road** (Kyle's call 4): streets 1 unit deep, avenues 2,
    boulevards 3, with wider fronts on avenues and boulevards; lanes as
    streets; expressways and raised roads none. Deep plots stays for
-   streets. (Grid/block road tool and area zoning brush are skipped for
-   now.)
+   streets.
 2. **Blocks filled:** plots run back until they meet the plots of the
    street behind, so the middle of a block isn't wasted, and lots on a
    boulevard can reach through.
@@ -275,43 +287,198 @@ land value.
 4. **Merging past two:** busy neighbours merge along a whole block face
    (4-8 plots) and back to back, up to a whole block, driven by demand,
    desirability and land value.
-5. **Modular era skyscrapers & building ladder:**
-   - Ladder by footprint, era, demand and land value: one plot as now;
-     2-3 plots: blocks, department stores, mid-rise offices; half a
-     block: towers of 20-40 floors (~1,000 people or 2,000-5,000 office
-     jobs); a whole block on an avenue or boulevard with transit: true
-     skyscrapers (40-60+ floors). Early skyscrapers can rise downtown in
-     the rail age (steel frames and lifts came in the 1890s), not only
-     from 1970.
-   - True-scale **modular skyscraper archetypes** (podium + stepped shaft
-     + crown/spire, fitted cleanly to arbitrary merged footprints without
-     stretching existing 1x1 boxes): 1895 Chicago steel-frame brick and
-     terra-cotta, 1928 Art Deco setbacks, 1960 International glass box,
-     1985 Postmodern granite crown, and 2005+ tapered glass supertalls.
-6. **5x building variety via seed-driven modular architecture:**
+5. **The sim decides the floors:** each building gets its floors from its
+   footprint, era, demand, desirability and land value, up to the era's
+   top in part B's table. Its room (homes or jobs) follows from its
+   floors and floor area, so a building holds as many as it looks as if
+   it holds. Part A adds `Building::floors` for part B to draw, and the
+   kinds that come earlier than now, starting with downtown office
+   buildings from 1890 (the early skyscrapers). Part A adds them to part
+   B's tables as they land.
+6. **What a big building needs:** road and transit capacity, parking from
+   the motor age, water pressure, fire ladders. Each is an era refit, so
+   tall buildings feed the era-against-budget tension.
+
+#### Part B: building design and variety, with era skyscrapers (Gemini)
+
+1. **Modular era skyscrapers:** true-scale archetypes (podium, stepped
+   shaft, crown or spire) fitted to the footprint, not one-plot boxes
+   stretched. There is one for each era style, from the rail age on and
+   not only from 1970 as now: 1895 Chicago steel frame in brick and
+   terra cotta (style 0); 1928 Art Deco setbacks (style 1); the 1950s
+   International slab and the 1960s glass box (styles 2 and 3); 1985
+   Postmodern granite crown (style 4); 2005 on, tapered glass supertalls
+   (style 5).
+2. **5x building variety, seed-driven:**
    - Replace the small fixed variant tables (`BUILDING_VARIANTS = 8`,
      `LATER_VARIANTS = 6`, `WORKS_VARIANTS = 4`, `WIDE_VARIANTS = 4`)
-     with **combinatorial parametric generation** keyed by each plot's
-     `(kind, era, style, footprint, seed)` (plus subtle per-building
-     height/width variation, facade mirroring, and richer era brick,
-     stone, siding, stucco and roof palettes).
-   - Compose independent architectural axes per building class —
+     with **combinatorial parametric generation** keyed by each
+     building's `(kind, style, footprint, floors, seed)`, with subtle
+     per-building height and width variation, facade mirroring, and
+     richer era brick, stone, siding, stucco and roof palettes.
+   - Compose independent architectural axes per building class:
      **massing/footprint** (L-plan, T-plan, recessed court, bay-front,
      stepped setback) x **roof form** (gable, hip, mansard, gambrel,
      parapet, sawtooth, stepped crown) x **facade/fenestration**
-     (arched, bay, ribbon, punched, curtain-wall) x **ground-floor &
+     (arched, bay, ribbon, punched, curtain-wall) x **ground floor and
      trim** (porches, stoops, storefronts, awnings, balconies, cornices,
-     rooftop water tanks & mechanical penthouses) — delivering 5x+ real
-     silhouette and streetscape diversity across homes, shops, mills,
-     mid-rises and skyscrapers without maintaining 5x duplicated static
-     model enums.
-   - Because chunk baking compiles buildings straight into each chunk's
-     `ArrayMesh` on worker threads, high variant counts cost **zero**
-     extra draw calls and **zero** extra startup time; far chunks share
-     a lightweight silhouette LOD pass.
-7. **What a big building needs:** road and transit capacity, parking from
-   the motor age, water pressure, fire ladders. Each is an era refit, so
-   tall buildings feed the era-against-budget tension.
+     rooftop water tanks and mechanical penthouses). The aim is 5x+ real
+     silhouette and streetscape variety across homes, shops, mills,
+     mid-rises and skyscrapers, without 5x duplicated model enums.
+3. **Every building fitted to its footprint:** any front from 1 to about
+   8 units and any depth from 1 to about 6, from one plot to a whole
+   block, drawn to `Plot::foot` rather than as a fixed-size model at the
+   plot's centre.
+4. **Meshes made when first needed:** the engine still builds one
+   `MultiMesh` for every model in `Model::all()` at startup (1,852 today:
+   108 each of `Office`, `Tower` and `Townhouse`, 222 `Driven`). They are
+   used only for buildings going up or burning. Combinatorial looks can't
+   all be listed up front, so that pass needs to build a model's mesh
+   the first time it's wanted. (Part 2 baked the settled buildings, but
+   the MultiMeshes are still made for every model.) Then variety costs no
+   startup time, as the baked squares already make it cost no draw
+   calls.
+5. **Far blocks that keep the silhouette:** a far building is one block
+   at its model's widest walls. A setback tower needs one block for each
+   stage, or it reads as a slab from across the city.
+
+Part B can start now, on today's footprints (one plot, two merged, deep
+plots) and kinds. Until part A adds `Building::floors`, take the floors
+from kind and level as today's models do. Part A then brings bigger
+footprints and the floors field without changing what part B reads.
+
+##### What part B builds against
+
+**Footprints.** The world crate (`crates/world/src/plots.rs`):
+
+- `Plot::foot` is the building's four corners: the two front corners on
+  the road's edge first, then the two back corners (`foot[2]` behind
+  `foot[1]`). `Plot::face` is the unit vector from the building toward
+  the road, and `Plot::yaw()` turns a model's +Z front that way.
+  `Plot::front` is the road edge, and `Plot::poly` the whole plot with
+  its yard (convex, 3 to 6 sides). `Plot::corner` says which side a cross
+  street runs along (0 none).
+- Today a building's footprint is a 1-unit square (16 m) at the front of
+  its plot. On
+  a road drawn with Deep plots the plot is 2 deep, the building at the
+  front and a yard behind; a roomy home builds half as deep again
+  (`ROOMY_DEPTH` 1.5). Two plots merged are 2 x 1 along the street
+  (`Building::wide` 2). On a bend the merged corners are a convex quad,
+  a little off square.
+- After part A: fronts of 1 to about 8 units, depths of 1 to about 6 (a
+  whole Chicago block is about 6 x 12 units). `foot` stays a convex
+  four-cornered shape with its front on the road.
+- Taking width and depth in quarter units into the model key keeps
+  meshes cacheable for the bake.
+
+**Heights and density by era.** A building's era style is the decade it
+went up in (`Building::style`, from `Game::style_now`): 0 before 1915, 1
+to 1945, 2 to 1960, 3 to 1980, 4 to 2000, 5 after. What goes up in each
+era today (`BKind`, with `era_rank` and room at level 1):
+
+| Era style | Homes | Shops and offices | Works |
+|---|---|---|---|
+| 0, to 1915 | cottage 6, rowhouse 16, tenement 32 | shop 10 | mill 40 |
+| 1, to 1945 | detached 6, townhouses 20, apartment block 28 | store 16 | factory 50 |
+| 2, to 1960 | garden apartments 44 | | |
+| 3 on, from 1970 | apartment tower 160 (merged plots) | office 120 (merged plots) | |
+
+Farms (8) stand in every era. A building's level (1 to 3) multiplies its
+room by 1, 1.3 or 1.6; part A's floors replace level for size.
+
+The tallest each era builds, by footprint: starting values, which part A
+tunes in balance. Part B should draw any floor count from 1 up to its
+era's top.
+
+| Era style | One plot | 2-3 plots | Half a block | Whole block |
+|---|---|---|---|---|
+| 0, to 1915 | 5 | 8 | 12 (from 1890) | 20 (from 1890) |
+| 1, to 1945 | 5 | 12 | 30 | 60, with setbacks |
+| 2, to 1960 | 4 | 12 | 25 | 40 |
+| 3, to 1980 | 5 | 15 | 40 | 70 |
+| 4, to 2000 | 5 | 15 | 40 | 70 |
+| 5, from 2000 | 6 | 20 | 50 | 100 |
+
+A whole block goes that high only on an avenue or boulevard with
+transit. The models draw a floor 0.15 units high (2.4 m, a little squat
+like the rest of the town), so 100 floors is 15 units. Today's towers
+and offices are 13 to 22 floors (10 + 3 x level), and on merged plots
+they are the same model stretched twice as long (`Model::Tower` and
+`Model::Office` levels 4-6).
+
+**How models get picked per plot.** In the art crate
+(`crates/art/src/freetown.rs` and `models.rs`):
+
+- `freetown::model(plot, year) -> Option<Model>` is the one place a
+  plot's building becomes a model, with `homes_model` for looks by
+  setting, corner and trade. It reads `Building`: `kind`, `style`,
+  `level`, `wide`, `variant` (0-250 at random for shops and works,
+  `home_variant` for homes), `setting` (waterside, hilltop, mill town),
+  `roomy`, `suburb`, `loft`, `rooming`, `ruin`, `abandoned`; and
+  `Plot::corner`.
+- `Model` is a `Copy + Hash` enum with small integer fields.
+  `Model::build()` makes its mesh with its front toward +Z, standing on
+  the origin: a one-plot model within about ±0.5 in x and z, a merged
+  one within ±1 in x. The one-plot models checked run 3,400 to 8,400
+  vertices (a rowhouse; a cottage with its garden), and a merged tower
+  26,000.
+- The same `Model` key feeds: the bake (`settled_plot_instances`), the
+  pass for buildings going up or burning (`dynamic_buildings`),
+  `model_box` (where the abandoned marker floats), `add_ons` (porches
+  and shopfronts when spruced up), `sign_at` (shop signs and emblems),
+  `chimney_smoke`, `garage_drive` (`Model::Driven`, a home with its drive
+  and garage) and the far blocks (`LodStyle`). A new generator has to
+  serve all of them.
+- Placement: at the plot's `centre`, turned by `Plot::yaw()`, at scale 1
+  (a roomy home stretched to 1.5 deep). `stand()` seats it on sloping
+  ground: its base height, and the stone skirt the shader draws below it
+  through `Instance::ground`. Going up, it rises from nothing over
+  `BUILD_SECONDS` (1.5 s) with dust. Abandoned, it sinks 8% and leans;
+  burning, it's tinted.
+
+**Drawing rules already in place.** Art `crates/art/src/chunks.rs`,
+engine `godot-ext/src/chunks.rs`:
+
+- Settled buildings, with their add-ons, parking lots and plot parks,
+  are baked on worker threads into one mesh for each 24-unit square
+  (`CHUNK_SIZE`), all on the shared `surface.gdshader` material.
+- **Full detail** for squares within 100 units of the camera itself
+  (`FULL_AT`, the camera's height counted, with `LOD_SLACK` of 8 before
+  dropping back): every building's whole `Model::build()` mesh, copied
+  into the square's mesh (cached per model during a bake), with shadows.
+- **Far blocks** beyond: one block for each building, worked out
+  automatically from its model (the tight wall box, wall and roof
+  colours, pitched or flat roof), 20-30 vertices, no shadows. New models
+  get far blocks without extra work, as single blocks (part B item 5).
+- Buildings going up or burning are drawn as instances, one `MultiMesh`
+  per model, until they settle. Each then hands over to its square's
+  next bake without a pop.
+- A square rebakes only when its hash (`chunk_hashes`) changes. The hash
+  covers each building's kind, level, wide, variant, style, roomy,
+  abandoned, ruin, loft, rooming, suburb, setting, wear look, historic
+  upkeep, garage and burn. Anything new that changes a look (floors,
+  footprint, a new seed) must go into that hash, or the square won't
+  redraw.
+- Vertex conventions: the material code rides in the colour's alpha
+  (`mesh::mat`; `GLASS` windows light at night; far walls never use
+  `GLASS`, `LAMP`, `NEON` or `FLOOD`). Baked squares carry
+  `uv = [seed, base_y]` and `uv2 = [wear look, flag]`. The shader does
+  the wear looks (0 as built, 1 shabby, 2 run down, 3 boarded up, 4
+  spruced up) and the hillside skirt, so a new model built from the
+  shared materials gets them for free.
+- Budget: Gemini's own measure (99373b8) was 46.65 M vertices (2.76 GB)
+  for 18,661 buildings all in full detail. With full detail out to 100
+  units (bbb4ed3), the 6,454-lot dense test city draws 31 of its 36
+  squares in full, about 850 MB of building geometry. A building's
+  full-detail vertices should stay about today's per unit of footprint,
+  so a skyscraper on a whole block costs about what the houses it
+  replaced did.
+
+**Checking the look:** `--gallery "Model;Model" --gallery-at
+x,z,step[,yaw[,per_row]]` stands models in rows for a shot (`--shot`,
+`--view`, `--load`). The art crate's tests, `--free-selftest --seed 1`
+(flaky on master too: compare before blaming a change) and Kyle's test
+maps 1 and 47.
 
 ### 4. Growth and the economy
 
@@ -361,8 +528,12 @@ Newcomers still need work and homes. Around that rule:
    building MultiMeshes) & camera-local traffic;** then the 512-unit
    region, its land past the edge, and land in rectangles.
 3. **Real speeds,** retuning service reaches.
-4. **Plots by road, filled blocks, demand-driven density/merges,
-   5x seed-driven building variety, and modular era skyscrapers.**
+4. **Plots and buildings,** in two parts that can run side by side:
+   - **A (Claude): plots by road, filled blocks, demand-driven
+     density, merges and floors.** Waits for Kyle's go.
+   - **B (Gemini): 5x seed-driven building variety, buildings fitted to
+     their footprints, and modular era skyscrapers.** Can start on
+     today's footprints.
 5. **Growth and the economy:** the growth rule, committed export jobs,
    scaled costs & regional services, balanced at city size with the new
    test player.
@@ -395,6 +566,11 @@ The four details the proposal left open, with his answers:
    **export jobs** across all eras plus larger regional services,
    specified **camera-local traffic**, and explicitly deferred any
    grid/block road tool or area zoning brush for now.
+6. **Who builds step 4 (15 Dec 2026):** Kyle: "Gemini will handle the
+   buildings." Step 4 splits in two. Part A, plot sizes by road and
+   density driven by demand, is Claude's, and waits for Kyle's go. Part
+   B, building design and variety with era skyscrapers, is Gemini's.
+   Part B's section lists what it builds against.
 
 Sources for the Cities: Skylines figures:
 [PC Gamer](https://pcgamer.com/cities-skylines-2-map-size),

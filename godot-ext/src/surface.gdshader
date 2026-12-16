@@ -746,7 +746,7 @@ void fragment() {
 		bump_str = 0.22;
 		// Nighttime skyscraper illumination: clustered office suites + apartment lights, dark mechanical bands.
 		bool mech_floor = (mod(fl, 16.0) == 15.0) && fl > 4.0;
-		if (lights > 0.0 && !is_spandrel && !mech_floor && look < 2.5) {
+		if (lights > 0.0 && !is_spandrel && !mech_floor && abs(look - 3.0) > 0.5) {
 			float suite_lit = mix(room_h, pair_h, 0.58) * (0.55 + 0.65 * floor_h);
 			float thresh = lights * 0.44;
 			if (suite_lit < thresh) {

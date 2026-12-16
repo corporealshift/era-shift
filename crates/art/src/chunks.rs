@@ -1097,4 +1097,85 @@ mod tests {
             "valued plot texel should carry heat colour"
         );
     }
+
+    #[test]
+    fn standing_buildings_never_change_height_with_land_value_and_respect_footprint_caps() {
+        let g = test_town();
+        let mut p = g.plots[0].clone();
+        // Make a 2x1 merged footprint explicitly.
+        p.foot = [
+            [p.centre[0] - 1.0, p.centre[1] + 0.5],
+            [p.centre[0] + 1.0, p.centre[1] + 0.5],
+            [p.centre[0] + 1.0, p.centre[1] - 0.5],
+            [p.centre[0] - 1.0, p.centre[1] - 0.5],
+        ];
+        p.face = [0.0, 1.0];
+
+        // 1. Standing towers & offices must be invariant to live land_value and respect 2-plot caps.
+        for (style, max_floors) in [(0u8, 8u8), (1, 12), (2, 12), (3, 15), (4, 15), (5, 20)] {
+            for kind in [BKind::Tower, BKind::Office] {
+                for level in 1..=3u8 {
+                    let mut b = Building::new(kind, 17);
+                    b.style = style;
+                    b.level = level;
+                    b.wide = 2;
+                    p.building = Some(b);
+                    p.st.land_value = 0.10;
+                    let m_lo = freetown::model(&p, 2010).unwrap();
+                    p.st.land_value = 0.98;
+                    let m_hi = freetown::model(&p, 2010).unwrap();
+                    assert_eq!(m_lo, m_hi, "standing {kind:?} changed model with land_value");
+                    match m_hi {
+                        Model::Skyscraper(spec) => {
+                            assert!(
+                                spec.floors <= max_floors,
+                                "2-plot style {style} {kind:?} drew {} floors > design cap {max_floors}",
+                                spec.floors
+                            );
+                        }
+                        other => panic!("expected Skyscraper for {kind:?}, got {other:?}"),
+                    }
+                }
+            }
+        }
+
+        // 2. Merged 1895/1930 shops must never jump into skyscrapers when land value crosses 0.72.
+        let mut shop = Building::new(BKind::Shop, 5);
+        shop.style = 0;
+        shop.level = 3;
+        shop.wide = 2;
+        p.building = Some(shop);
+        p.st.land_value = 0.40;
+        let m_lo = freetown::model(&p, 1930).unwrap();
+        p.st.land_value = 0.95;
+        let m_hi = freetown::model(&p, 1930).unwrap();
+        assert_eq!(m_lo, m_hi, "merged shop jumped model when land_value rose");
+        assert!(!matches!(m_hi, Model::Skyscraper(_)), "merged shop should not turn into a skyscraper: {m_hi:?}");
+
+        // 3. Hilltop mansions and waterside cabins must keep their setting models on roomy deep plots.
+        let mut deep_p = g.plots[1].clone();
+        let mut hill = Building::new(BKind::Detached, 11);
+        hill.style = 1;
+        hill.level = 2;
+        hill.roomy = true;
+        hill.setting = era_world::looks::HILLTOP;
+        deep_p.building = Some(hill);
+        assert!(
+            matches!(freetown::model(&deep_p, 1935), Some(Model::Mansion(..))),
+            "hilltop roomy home must stay Model::Mansion, got {:?}",
+            freetown::model(&deep_p, 1935)
+        );
+
+        let mut water = Building::new(BKind::Cottage, 7);
+        water.style = 0;
+        water.level = 2;
+        water.roomy = true;
+        water.setting = era_world::looks::WATERSIDE;
+        deep_p.building = Some(water);
+        assert!(
+            matches!(freetown::model(&deep_p, 1910), Some(Model::Cabin(..))),
+            "waterside roomy home must stay Model::Cabin, got {:?}",
+            freetown::model(&deep_p, 1910)
+        );
+    }
 }

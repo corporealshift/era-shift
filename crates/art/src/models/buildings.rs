@@ -318,31 +318,33 @@ fn build_home(m: &mut Mesh, hw: f32, hd: f32, style: u8, floors: u8, seed: u8, c
     // Lawn pad covering the lot + paved front walkway
     m.pad(-hw, -hd, hw, hd, 0.006, LAWN);
 
-    // If a rear garage needs a side driveway, shift the buildable envelope slightly left
+    // Match the classic handcrafted homes' residential scale on 1-wide lots
+    // (real side yards & lawns) while expanding gracefully on wide/deep estate lots.
+    let side_pad = if hw <= 0.55 { 0.17 } else { 0.09 };
     let (env_x0, env_x1) = if clear_drive && hw <= 0.65 {
-        (-hw + 0.05, (hw - 0.24).max(0.18))
+        (-hw + 0.08, (hw - 0.28).max(0.14))
     } else {
-        (-hw + 0.06, hw - 0.06)
+        (-hw + side_pad, hw - side_pad)
     };
-    let env_w = (env_x1 - env_x0).max(0.42);
+    let env_w = (env_x1 - env_x0).max(0.36);
     let cx = 0.5 * (env_x0 + env_x1);
 
-    let fh = if style >= 2 { 0.145 } else { 0.155 };
+    let fh = if style >= 2 { 0.135 } else { 0.145 };
     let story_n = floors.clamp(1, 3) as usize;
     let main_h = fh * story_n as f32;
     let pitch_h = if style >= 2 && roof_form == 3 {
-        0.05
+        0.045
     } else if style >= 2 {
-        (env_w * 0.19).clamp(0.08, 0.18)
+        (env_w * 0.19).clamp(0.07, 0.14)
     } else {
-        (env_w * 0.28).clamp(0.12, 0.26)
+        (env_w * 0.28).clamp(0.10, 0.20)
     };
 
-    // Fit house depth cleanly inside lot depth (leave front garden & back yard)
-    let front_setback = (hd * 0.24).clamp(0.10, 0.34);
-    let back_setback = (hd * 0.18).clamp(0.08, 0.30);
+    // Fit house depth cleanly inside lot depth (leave front lawn & back yard)
+    let front_setback = (hd * 0.38).clamp(0.17, 0.38);
+    let back_setback = (hd * 0.34).clamp(0.15, 0.36);
     let z1 = hd - front_setback;
-    let z0 = (-hd + back_setback).min(z1 - 0.34);
+    let z0 = (-hd + back_setback).min(z1 - 0.28);
     let body_d = z1 - z0;
 
     let win_cols = ((env_w / 0.22).round() as usize).clamp(2, 7);
@@ -457,14 +459,49 @@ fn build_home(m: &mut Mesh, hw: f32, hd: f32, style: u8, floors: u8, seed: u8, c
         }
     }
 
-    // Chimney (earlier/mid eras) + low front garden shrubs
+    // Chimney (earlier/mid eras) + lived-in residential yard life (shrubs,
+    // picket fence or front hedge, backyard shade tree, side driveway on postwar lots)
     if style <= 3 {
         add_chimney(m, cx - sgn * env_w * 0.26, z0 + body_d * 0.28, main_h * 0.65, main_h + pitch_h + 0.09, CHIMNEY_BRICK);
     }
     for sx in [-1.0f32, 1.0] {
-        let bx = cx + sx * (env_w * 0.38);
-        let bz = (z1 + 0.14).min(hd - 0.04);
-        m.block([bx - 0.045, 0.0, bz - 0.035], [bx + 0.045, 0.055, bz + 0.035], SHRUB_GREEN);
+        let bx = cx + sx * (env_w * 0.36);
+        let bz = (z1 + 0.13).min(hd - 0.05);
+        m.block([bx - 0.04, 0.0, bz - 0.03], [bx + 0.04, 0.05, bz + 0.03], SHRUB_GREEN);
+    }
+    // Front picket fence or clipped hedge (eras 0-2, varied by seed)
+    if style <= 2 && seed % 3 != 2 {
+        let fz = hd - 0.03;
+        let gap_x = cx;
+        let fence_col = if style == 0 && seed % 2 == 0 { TRIM_CREAM } else { SHRUB_GREEN };
+        let fh_f = if style == 0 && seed % 2 == 0 { 0.04 } else { 0.05 };
+        let half_t = if style == 0 && seed % 2 == 0 { 0.006 } else { 0.022 };
+        if gap_x - 0.09 > -hw + 0.03 {
+            m.block([-hw + 0.03, 0.0, fz - half_t], [gap_x - 0.09, fh_f, fz + half_t], fence_col);
+        }
+        if gap_x + 0.09 < hw - 0.03 {
+            m.block([gap_x + 0.09, 0.0, fz - half_t], [hw - 0.03, fh_f, fz + half_t], fence_col);
+        }
+    }
+    // Yard shade tree tucked into a clear rear corner
+    let tree_x = if clear_drive { -hw + 0.12 } else { sgn * (hw - 0.11) };
+    let tree_z = -hd + 0.12;
+    let bark = with([0.36, 0.26, 0.18, 1.0], mat::BARK);
+    let leaves = with(
+        if seed % 2 == 0 { [0.28, 0.48, 0.22, 1.0] } else { [0.24, 0.44, 0.20, 1.0] },
+        mat::LEAVES,
+    );
+    m.cylinder(tree_x, tree_z, 0.0, 0.11, 0.012, 6, bark, bark);
+    m.lump([tree_x, 0.16, tree_z], [0.085, 0.075, 0.085], 400 + seed as u32, leaves);
+    // Side driveway strip on postwar+ homes that don't already have a garage apron
+    if style >= 2 && !clear_drive && plan != 3 && hw - env_x1 >= 0.11 {
+        let dx0 = (env_x1 + 0.01).min(hw - 0.12);
+        let dx1 = (hw - 0.02).max(dx0 + 0.08);
+        m.pad(dx0, z0 + 0.08, dx1, hd, 0.008, WALK_CONC);
+    }
+    // Rear wooden patio/deck on deep roomy lots
+    if hd >= 0.65 && z0 - (-hd) >= 0.18 {
+        m.block([cx - env_w * 0.26, 0.0, z0 - 0.12], [cx + env_w * 0.26, 0.025, z0], WOOD_DOOR);
     }
 }
 

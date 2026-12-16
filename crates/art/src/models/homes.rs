@@ -539,22 +539,23 @@ pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
         0 => {
             let wall = PAINTED[(var as usize * 2 + 1) % 6];
             let trim = PAINT_TRIM[var as usize % 4];
+            let roof = if var % 2 == 0 { SLATE } else { HOUSE_ROOFS[var as usize % 4] };
             let floors = if lvl == 1 { 2.0 } else { 2.5 };
             let h = fh * floors;
             let (x0, z0, x1, z1) = (-0.26, -0.24, 0.16, 0.1);
             m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), wall, wall);
             m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 3, 2, WINDOW);
-            m.hip(x0 - 0.03, z0 - 0.03, x1 + 0.03, z1 + 0.03, h, 0.16, SLATE);
+            m.hip(x0 - 0.03, z0 - 0.03, x1 + 0.03, z1 + 0.03, h, 0.16, roof);
             // A front gable over a bay.
             m.cuboid(v(-0.2, 0.0, z1), v(-0.06, h, z1 + 0.06), wall, wall);
-            m.gable(-0.215, z1 - 0.04, -0.045, z1 + 0.075, h, 0.14, true, SLATE, wall);
+            m.gable(-0.215, z1 - 0.04, -0.045, z1 + 0.075, h, 0.14, true, roof, wall);
             for f in 0..2 {
                 pane(m, -0.17, -0.09, 0.04 + fh * f as f32, 0.11 + fh * f as f32, z1 + 0.06);
             }
             // The corner tower.
             let (tx, tz) = (x1, z1);
             m.cylinder(tx, tz, 0.0, h + 0.08, 0.07, 10, wall, wall);
-            m.cone(tx, tz, h + 0.08, h + 0.24, 0.085, 10, SLATE);
+            m.cone(tx, tz, h + 0.08, h + 0.24, 0.085, 10, roof);
             for f in 0..2 {
                 pane(m, tx - 0.025, tx + 0.025, 0.05 + fh * f as f32, 0.11 + fh * f as f32, tz + 0.068);
             }
@@ -599,9 +600,15 @@ pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
         }
         _ => {
             // Stone base set into the hill, a long glass box cantilevered
-            // over it, flat roofs.
+            // over it, flat roofs (varied stucco/cedar/stone accents).
+            let box_wall = [
+                with([0.95, 0.94, 0.90, 1.0], mat::STUCCO),
+                with([0.78, 0.74, 0.66, 1.0], mat::STUCCO),
+                with([0.62, 0.46, 0.32, 1.0], mat::PLANKS),
+                with([0.36, 0.38, 0.42, 1.0], mat::STUCCO),
+            ][var as usize % 4];
             m.cuboid(v(-0.3, 0.0, -0.3), v(0.1, 0.13, 0.0), FIELDSTONE, FIELDSTONE);
-            m.cuboid(v(-0.4, 0.13, -0.22), v(0.32, 0.26, 0.14), [0.95, 0.94, 0.9, 1.0], [0.95, 0.94, 0.9, 1.0]);
+            m.cuboid(v(-0.4, 0.13, -0.22), v(0.32, 0.26, 0.14), box_wall, box_wall);
             pane(m, -0.38, 0.3, 0.15, 0.245, 0.14);
             m.block(v(-0.42, 0.26, -0.24), v(0.34, 0.275, 0.16), TAR);
             m.cuboid(v(0.12, 0.0, -0.1), v(0.42, 0.13, 0.1), FIELDSTONE, FIELDSTONE);

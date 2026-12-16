@@ -253,10 +253,14 @@ fn plot_seed(p: &Plot, b: &era_world::plots::Building) -> u8 {
     }
 }
 
-/// True-scale floor count for a skyscraper/tower based on its footprint, era
-/// style, level, and seed (ready for Part A's upcoming `Building::floors` field
-/// while scaling cleanly across today's 1x1, 2x1, and future whole-block lots).
-fn skyscraper_floors(p: &Plot, b: &era_world::plots::Building, w_q: u8, d_q: u8, seed: u8) -> u8 {
+/// True-scale floor count for a skyscraper/tower based strictly on its
+/// footprint, era style, level, and seed — never on live `land_value`, so
+/// standing towers never grow or shrink as land values fluctuate.
+///
+/// Respects the `DESIGN-city-scale.md` height caps per footprint class
+/// (1-plot, 2-3 plots, half-block, whole-block); once Part A adds
+/// `Building::floors`, that field will plug in directly right here.
+fn skyscraper_floors(b: &era_world::plots::Building, w_q: u8, d_q: u8, seed: u8) -> u8 {
     let area = (w_q as f32 * 0.25) * (d_q as f32 * 0.25);
     let era_cap: u8 = match b.style {
         0 => 20,
@@ -267,30 +271,67 @@ fn skyscraper_floors(p: &Plot, b: &era_world::plots::Building, w_q: u8, d_q: u8,
         _ => 100,
     };
     let lvl = b.level.clamp(1, 3) as f32;
-    let lv = p.st.land_value.clamp(0.0, 1.0);
-    let jitter = (seed % 5) as f32;
+    let jitter = (seed % 3) as f32;
     let base = if area >= 10.0 {
-        // Whole-block supertall / landmark skyscraper
-        (era_cap as f32 * (0.62 + 0.12 * (lvl - 1.0) + 0.14 * lv)) + jitter
+        // Whole-block supertall / landmark skyscraper (up to era cap: 20/60/40/70/70/100)
+        (era_cap as f32 * (0.68 + 0.14 * (lvl - 1.0))) + jitter
     } else if area >= 3.5 {
-        // Half-block downtown tower
-        (era_cap as f32 * (0.42 + 0.10 * (lvl - 1.0) + 0.10 * lv)).min(52.0) + jitter
-    } else if area >= 1.75 || b.wide > 1 {
-        // Merged 2-plot avenue/boulevard tower (18-38 floors, real skyline presence!)
-        let max_2 = match b.style {
-            0 => 14.0,
-            1 => 26.0,
-            2 => 22.0,
-            3 | 4 => 32.0,
-            _ => 38.0,
+        // Half-block downtown tower (up to 12/30/25/40/40/50)
+        let half_cap: f32 = match b.style {
+            0 => 12.0,
+            1 => 30.0,
+            2 => 25.0,
+            3 | 4 => 40.0,
+            _ => 50.0,
         };
-        (14.0 + 5.5 * lvl + 4.5 * lv + jitter).min(max_2)
+        (half_cap * (0.68 + 0.14 * (lvl - 1.0))) + jitter
+    } else if area >= 1.75 || b.wide > 1 {
+        // Merged 2-3 plot tower (strictly within design table: 8/12/12/15/15/20)
+        let cap_2: f32 = match b.style {
+            0 => 8.0,
+            1 | 2 => 12.0,
+            3 | 4 => 15.0,
+            _ => 20.0,
+        };
+        let lo_2 = (cap_2 * 0.62).max(5.0);
+        lo_2 + (cap_2 - lo_2 - 2.0).max(0.0) * ((lvl - 1.0) * 0.5) + jitter
     } else {
-        // Single-plot tall tower / mid-highrise (10-22 floors)
-        let max_1 = if b.style == 0 { 10.0 } else { 22.0 };
-        (8.0 + 3.5 * lvl + 2.0 * lv + (jitter * 0.7)).min(max_1)
+        // Single-plot tower (compact: 5/5/4/10/10/12)
+        let cap_1: f32 = match b.style {
+            0 | 1 => 5.0,
+            2 => 4.0,
+            3 | 4 => 11.0,
+            _ => 13.0,
+        };
+        let lo_1 = (cap_1 * 0.68).max(4.0);
+        lo_1 + (cap_1 - lo_1 - 1.0).max(0.0) * ((lvl - 1.0) * 0.5) + (seed % 2) as f32
     };
-    (base.round() as u8).clamp(6, era_cap)
+    let max_for_area: u8 = if area >= 10.0 {
+        era_cap
+    } else if area >= 3.5 {
+        match b.style {
+            0 => 12,
+            1 => 30,
+            2 => 25,
+            3 | 4 => 40,
+            _ => 50,
+        }
+    } else if area >= 1.75 || b.wide > 1 {
+        match b.style {
+            0 => 8,
+            1 | 2 => 12,
+            3 | 4 => 15,
+            _ => 20,
+        }
+    } else {
+        match b.style {
+            0 | 1 => 5,
+            2 => 4,
+            3 | 4 => 11,
+            _ => 13,
+        }
+    };
+    (base.round() as u8).clamp(4, max_for_area)
 }
 
 /// Whether `m` needs legacy Z-stretching for a `roomy` home on a deep plot
@@ -323,7 +364,7 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
 
     // 1. Towers & Offices: always true-scale modular era skyscrapers fitted to footprint!
     if matches!(b.kind, BKind::Tower | BKind::Office) {
-        let floors = skyscraper_floors(p, &b, w_q, d_q, seed);
+        let floors = skyscraper_floors(&b, w_q, d_q, seed);
         return Some(Model::Skyscraper(SkySpec {
             style: b.style.min(5),
             w_q,
@@ -334,27 +375,10 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
         }));
     }
 
-    // 2. Early/mid-era prominent merged downtown lots (1895-1969): allow grand
-    //    Chicago / Art Deco / Postwar early skyscrapers on prime high-value land!
-    if long
-        && l >= 3
-        && year >= 1895
-        && p.st.land_value >= 0.72
-        && matches!(b.kind, BKind::Shop | BKind::Store | BKind::Apartment | BKind::Tenement)
-    {
-        let floors = skyscraper_floors(p, &b, w_q, d_q, seed).clamp(7, 22);
-        return Some(Model::Skyscraper(SkySpec {
-            style: b.style.min(5),
-            w_q,
-            d_q,
-            floors,
-            residential: matches!(b.kind, BKind::Apartment | BKind::Tenement),
-            seed,
-        }));
-    }
-
-    // 3. Preserve special setting/corner/trade handcrafted buildings on standard 1x1 lots.
-    if !long && !big_foot && let Some(m) = homes_model(p, &b, l) {
+    // 2. Preserve special setting/corner/trade handcrafted buildings (hilltop
+    //    mansions, waterside cabins, mill houses, corner stores, Victorians,
+    //    diners, drive-ins) on 1-wide lots, including deep roomy plots!
+    if !long && w_q < 6 && let Some(m) = homes_model(p, &b, l) {
         return Some(m);
     }
 
@@ -375,7 +399,13 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     if use_proc {
         let (class, floors) = match b.kind {
             BKind::Cottage | BKind::Detached => {
-                let fl = if b.style >= 2 && seed % 3 == 0 { 1 } else { (1 + (l + seed % 2) / 2).clamp(1, 3) };
+                // Match classic homes' storey progression: lvl 1 -> 1 storey,
+                // lvl 2 -> 1-2 storeys, lvl 3 -> 2 storeys.
+                let fl = match l {
+                    1 => 1,
+                    2 => 1 + (seed % 2),
+                    _ => 2,
+                };
                 (ProcClass::Home, fl)
             }
             BKind::Rowhouse | BKind::Townhouse => (ProcClass::Row, (1 + l + (seed % 2)).clamp(2, 4)),

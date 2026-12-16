@@ -693,6 +693,9 @@ impl Game {
         if res || b.kind == crate::plots::BKind::Farmstead {
             out.lines.push(format!("{} of {} people", b.occ, b.cap));
         }
+        if b.floors > 3 && !b.kind.wealthy() {
+            out.lines.push(format!("{} floors{}", b.floors, if b.wide > 1 { ", across two plots" } else { "" }));
+        }
         if b.loft {
             out.lines.push("Converted brick lofts: a historic mill given new life as housing".into());
         } else if b.rooming {
@@ -861,12 +864,8 @@ impl Game {
             if let Some(need) = self.plot_need(k)
                 && let Some(b) = p.building
             {
-                let height = match b.kind {
-                    BKind::Tower => 1.2 + b.level as f32 * 0.85,
-                    BKind::Apartment | BKind::Garden | BKind::Tenement => 0.7 + b.level as f32 * 0.55,
-                    BKind::Mill | BKind::Factory => 0.9 + b.level as f32 * 0.35,
-                    _ => 0.55 + b.level as f32 * 0.35,
-                };
+                let over = if matches!(b.kind, BKind::Mill | BKind::Factory) { 0.9 } else { 0.65 };
+                let height = over + b.floors as f32 * 0.16;
                 out.push(BuildingNeed { pos: p.centre, need, plot: Some(k), site: None, height });
             }
         }

@@ -126,7 +126,8 @@ pub(super) fn victorian(m: &mut Mesh, var: u8, lvl: u8) {
 /// the court side, a pool in the court (level 2 on), parking out front.
 pub(super) fn garden_apt(m: &mut Mesh, var: u8, lvl: u8) {
     let fh = 0.12;
-    let floors = if lvl == 3 { 3 } else { 2 };
+    // As many as the sim gives it: 3, 4 or 5.
+    let floors = lvl as usize + 2;
     let h = fh * floors as f32;
     let lower = BRICKS[(var as usize + 2) % 4];
     let upper = SEVENTIES[var as usize % 4];
@@ -140,6 +141,8 @@ pub(super) fn garden_apt(m: &mut Mesh, var: u8, lvl: u8) {
         m.block(v(x0 - 0.018, h - 0.045, z0 - 0.018), v(x1 + 0.018, h + 0.004, z1 + 0.018), SHINGLE_DARK);
         m.block(v(x0 - 0.01, h + 0.004, z0 - 0.01), v(x1 + 0.01, h + 0.01, z1 + 0.01), TAR);
         if i == 0 {
+            // Bedroom windows along the back.
+            m.windows(v(x0, 0.0, z0), v(x1, h, z0 + 0.001), floors, 6, 0, WINDOW);
             // Court side faces +Z: a walkway along each upper floor, doors
             // and windows in pairs, stairs at the ends.
             let units = 5;

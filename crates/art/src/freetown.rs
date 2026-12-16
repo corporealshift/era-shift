@@ -253,87 +253,6 @@ fn plot_seed(p: &Plot, b: &era_world::plots::Building) -> u8 {
     }
 }
 
-/// True-scale floor count for a skyscraper/tower based strictly on its
-/// footprint, era style, level, and seed — never on live `land_value`, so
-/// standing towers never grow or shrink as land values fluctuate.
-///
-/// Respects the `DESIGN-city-scale.md` height caps per footprint class
-/// (1-plot, 2-3 plots, half-block, whole-block); once Part A adds
-/// `Building::floors`, that field will plug in directly right here.
-fn skyscraper_floors(b: &era_world::plots::Building, w_q: u8, d_q: u8, seed: u8) -> u8 {
-    let area = (w_q as f32 * 0.25) * (d_q as f32 * 0.25);
-    let era_cap: u8 = match b.style {
-        0 => 20,
-        1 => 60,
-        2 => 40,
-        3 => 70,
-        4 => 70,
-        _ => 100,
-    };
-    let lvl = b.level.clamp(1, 3) as f32;
-    let jitter = (seed % 3) as f32;
-    let base = if area >= 10.0 {
-        // Whole-block supertall / landmark skyscraper (up to era cap: 20/60/40/70/70/100)
-        (era_cap as f32 * (0.68 + 0.14 * (lvl - 1.0))) + jitter
-    } else if area >= 3.5 {
-        // Half-block downtown tower (up to 12/30/25/40/40/50)
-        let half_cap: f32 = match b.style {
-            0 => 12.0,
-            1 => 30.0,
-            2 => 25.0,
-            3 | 4 => 40.0,
-            _ => 50.0,
-        };
-        (half_cap * (0.68 + 0.14 * (lvl - 1.0))) + jitter
-    } else if area >= 1.75 || b.wide > 1 {
-        // Merged 2-3 plot tower (strictly within design table: 8/12/12/15/15/20)
-        let cap_2: f32 = match b.style {
-            0 => 8.0,
-            1 | 2 => 12.0,
-            3 | 4 => 15.0,
-            _ => 20.0,
-        };
-        let lo_2 = (cap_2 * 0.62).max(5.0);
-        lo_2 + (cap_2 - lo_2 - 2.0).max(0.0) * ((lvl - 1.0) * 0.5) + jitter
-    } else {
-        // Single-plot tower (compact: 5/5/4/10/10/12)
-        let cap_1: f32 = match b.style {
-            0 | 1 => 5.0,
-            2 => 4.0,
-            3 | 4 => 11.0,
-            _ => 13.0,
-        };
-        let lo_1 = (cap_1 * 0.68).max(4.0);
-        lo_1 + (cap_1 - lo_1 - 1.0).max(0.0) * ((lvl - 1.0) * 0.5) + (seed % 2) as f32
-    };
-    let max_for_area: u8 = if area >= 10.0 {
-        era_cap
-    } else if area >= 3.5 {
-        match b.style {
-            0 => 12,
-            1 => 30,
-            2 => 25,
-            3 | 4 => 40,
-            _ => 50,
-        }
-    } else if area >= 1.75 || b.wide > 1 {
-        match b.style {
-            0 => 8,
-            1 | 2 => 12,
-            3 | 4 => 15,
-            _ => 20,
-        }
-    } else {
-        match b.style {
-            0 | 1 => 5,
-            2 => 4,
-            3 | 4 => 11,
-            _ => 13,
-        }
-    };
-    (base.round() as u8).clamp(4, max_for_area)
-}
-
 /// Whether `m` needs legacy Z-stretching for a `roomy` home on a deep plot
 /// (new footprint-fitted `Proc` / `Skyscraper` meshes already build to `d_q`).
 #[inline]
@@ -354,22 +273,26 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
         }));
     }
     let v = b.variant % BUILDING_VARIANTS;
-    let l = b.level.clamp(1, 3);
+    // The handcrafted models come in three sizes, a storey or so apart: a
+    // house's goes by its level, any other building's by its floors. One
+    // with more floors than they run to is drawn by the generators.
+    let houselike = b.kind.wealthy() || b.kind == BKind::Farmstead;
+    let size = if houselike { b.level } else { (b.floors + 1).saturating_sub(b.kind.storeys(1) + (b.wide > 1) as u8) };
+    let l = size.clamp(1, 3);
+    let tall = !houselike && size > 3;
     let k3 = b.variant % crate::models::LATER_VARIANTS;
     let long = b.wide > 1;
     let (w_q, d_q) = footprint_quarters(p, &b);
     let seed = plot_seed(p, &b);
-    let big_foot = w_q >= 6 || d_q >= 6;
     let corner = if p.corner > 0 { 1 } else if p.corner < 0 { 2 } else { 0 };
 
     // 1. Towers & Offices: always true-scale modular era skyscrapers fitted to footprint!
     if matches!(b.kind, BKind::Tower | BKind::Office) {
-        let floors = skyscraper_floors(&b, w_q, d_q, seed);
         return Some(Model::Skyscraper(SkySpec {
             style: b.style.min(5),
             w_q,
             d_q,
-            floors,
+            floors: b.floors,
             residential: b.kind == BKind::Tower,
             seed,
         }));
@@ -378,7 +301,7 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     // 2. Preserve special setting/corner/trade handcrafted buildings (hilltop
     //    mansions, waterside cabins, mill houses, corner stores, Victorians,
     //    diners, drive-ins) on 1-wide lots, including deep roomy plots!
-    if !long && w_q < 6 && let Some(m) = homes_model(p, &b, l) {
+    if !long && w_q < 6 && !tall && let Some(m) = homes_model(p, &b, l) {
         return Some(m);
     }
 
@@ -391,40 +314,27 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
     //    combinatorial footprint-fitted procedural generator (`Model::Proc`),
     //    blended with the classic handcrafted models on standard 1x1 / 2x1 lots
     //    for 5x+ silhouette & streetscape variety!
+    // (The postwar single-storey stores stand for no more than three.)
+    let strip_store = b.kind == BKind::Store && (2..=3).contains(&b.style);
     let use_proc = w_q > 8
+        || (strip_store && b.floors > 3)
         || d_q >= 6
+        || tall
         || (long && b.variant % 4 != 0)
         || (!long && (seed % 10) >= 3);
 
     if use_proc {
-        let (class, floors) = match b.kind {
-            BKind::Cottage | BKind::Detached => {
-                // Match classic homes' storey progression: lvl 1 -> 1 storey,
-                // lvl 2 -> 1-2 storeys, lvl 3 -> 2 storeys.
-                let fl = match l {
-                    1 => 1,
-                    2 => 1 + (seed % 2),
-                    _ => 2,
-                };
-                (ProcClass::Home, fl)
-            }
-            BKind::Rowhouse | BKind::Townhouse => (ProcClass::Row, (1 + l + (seed % 2)).clamp(2, 4)),
-            BKind::Tenement | BKind::Apartment | BKind::Garden => {
-                let base = if b.kind == BKind::Garden { 2 + l } else { 3 + l * 2 };
-                let bonus = if big_foot { 2 } else { 0 };
-                (ProcClass::Apt, (base + bonus + (seed % 2)).clamp(3, 12))
-            }
-            BKind::Shop | BKind::Store => {
-                let base = if b.style >= 2 && !long && l == 1 && seed % 3 == 0 { 1 } else { 1 + l };
-                let bonus = if big_foot { 2 } else { 0 };
-                (ProcClass::Shop, (base + bonus + (seed % 2)).clamp(1, 8))
-            }
-            BKind::Mill | BKind::Factory => {
-                let fl = (1 + l + if big_foot { 1 } else { 0 }).clamp(1, 5);
-                (ProcClass::Industrial, fl)
-            }
+        let class = match b.kind {
+            BKind::Cottage | BKind::Detached => ProcClass::Home,
+            BKind::Rowhouse | BKind::Townhouse => ProcClass::Row,
+            BKind::Tenement | BKind::Apartment | BKind::Garden => ProcClass::Apt,
+            BKind::Shop | BKind::Store => ProcClass::Shop,
+            BKind::Mill | BKind::Factory => ProcClass::Industrial,
             BKind::Tower | BKind::Office | BKind::Farmstead => unreachable!(),
         };
+        // Some small postwar shops are single-storey strips.
+        let strip = class == ProcClass::Shop && b.style >= 2 && !long && l == 1 && seed % 3 == 0;
+        let floors = if strip { 1 } else { b.floors };
         let clear_drive = class == ProcClass::Home && year >= era_world::era::SHIFT_YEAR && p.keeps_yard();
         return Some(Model::Proc(ProcSpec {
             class,
@@ -443,6 +353,8 @@ pub fn model(p: &Plot, year: i32) -> Option<Model> {
         let st = (b.style - 2).min(crate::models::LATER_STYLES - 1);
         return Some(match b.kind {
             BKind::Detached => Model::House(st, k3, l),
+            // (The seventies' slab runs to 5, 7 and 9 floors.)
+            BKind::Apartment if st == 1 => Model::Block(st, k3, match b.floors { 0..=5 => 1, 6 | 7 => 2, _ => 3 }),
             BKind::Apartment => Model::Block(st, k3, l),
             BKind::Store => Model::Retail(st, k3, l),
             _ => Model::Works(st, k3, l),
@@ -509,7 +421,7 @@ fn homes_model(p: &Plot, b: &era_world::plots::Building, l: u8) -> Option<Model>
         // 2000s: gabled townhomes over garages, beside the flat-roofed ones.
         BKind::Townhouse if b.style >= 5 && b.variant % 3 != 2 => Some(Model::Townhouse(5, b.variant % crate::models::LATER_VARIANTS, l)),
         // The postwar strip's diner and drive-in.
-        BKind::Store if b.style == 2 => match crate::shops::trade(plot_id(p), 2) {
+        BKind::Store if b.style == 2 && b.floors < 4 => match crate::shops::trade(plot_id(p), 2) {
             "Diner" => Some(Model::Diner(hv)),
             "Drive-in" => Some(Model::DriveIn(hv)),
             _ => None,
@@ -783,7 +695,7 @@ pub const DUST_SECONDS: f32 = BUILD_SECONDS + 1.3;
 
 /// What a plot's building is, as far as going up again goes: a new kind,
 /// level, width, look or style is a new building.
-type Ident = (BKind, u8, u8, u8, u8);
+type Ident = (BKind, u8, u8, u8, u8, u8);
 
 /// When each plot's building went up, so new ones rise out of the ground;
 /// and where buildings finished going up since the last frame (for the
@@ -907,7 +819,7 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
         let Some(m) = model(p, year) else { continue };
         let b = p.building.unwrap();
         let key = plot_key(p);
-        let id = (b.kind, b.level, b.wide, b.variant, b.style);
+        let id = (b.kind, b.level, b.wide, b.variant, b.style, b.floors);
         let born = match rise.seen.get(&key) {
             Some(&(id0, t0)) if id0 == id => t0,
             Some(_) if live && !b.ruin => time,
@@ -1165,7 +1077,7 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
         }
         // Going up: when this building appeared.
         let key = (p.centre[0].to_bits(), p.centre[1].to_bits());
-        let id = (b.kind, b.level, b.wide, b.variant, b.style);
+        let id = (b.kind, b.level, b.wide, b.variant, b.style, b.floors);
         let born = match rise.seen.get(&key) {
             Some(&(id0, t0)) if id0 == id => t0,
             Some(_) if live && !b.ruin => time,

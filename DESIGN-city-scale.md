@@ -325,6 +325,37 @@ brush stay skipped for now.
    kinds that come earlier than now, starting with downtown office
    buildings from 1890 (the early skyscrapers). Part A adds them to part
    B's tables as they land.
+
+   **Done** (15 Dec 2026):
+   - **Floors** (`Building::floors`) are decided once, as a building goes
+     up (`Game::floors_for`), so it never changes height as land values
+     move. With the usual call for room it gets its usual floors; from
+     there demand x desirability x land value (`Game::pressure`) takes it
+     up to its era's top for its ground (`plots::top_floors`, part B's
+     table). Neighbours get different heights, and a village under 2,500
+     people builds little above the usual.
+   - **Room** is floors x plots across x people or jobs a floor
+     (`BKind::per_floor`: 10 in a tenement, 9 in apartments and towers, 8
+     in offices). Low buildings hold about what they did. A tower across
+     two plots holds 162-270 in the seventies (160-256 before) and up to
+     360 from 2000. Houses keep a household's room, by level.
+   - **Levels** are upkeep now, not size. A low building gains a storey as
+     it rises a level where its era takes one; a tower doesn't.
+   - **Offices from 1890:** on transit, on dear land, in place of shops or
+     outright on an avenue, 5-8 floors. Until 1970 they fill a share of the
+     town (2% of its people in 1890, 5% in 1930, 10% by 1970:
+     `OFFICE_SHARE`), so in 1890 it takes a town of about 3,000 to get its
+     first; from 1970 they fill whatever jobs it lacks, as before. None is
+     built unless the town would fill three quarters of it. Office jobs no
+     longer count as shops, which had kept new shops from opening once
+     offices went up.
+   - **Merged homes before 1970** can be rebuilt as apartment houses of up
+     to 12 floors, where that adds a fifth to their room or more.
+   - Tops for half and whole blocks wait for item 4's merges.
+   - **Balance:** 24 paired plain test games match the old rules in size and
+     failures (2 each). Of 48 eager pairs, 17 failed against 10, mostly
+     1931-47: not enough to rule out luck (p 0.14), and no difference in
+     people, jobs or money beforehand. Watch it.
 6. **What a big building needs:** road and transit capacity, parking from
    the motor age, water pressure, fire ladders. Each is an era refit, so
    tall buildings feed the era-against-budget tension.
@@ -373,9 +404,9 @@ brush stay skipped for now.
    stage, or it reads as a slab from across the city.
 
 Part B can start now, on today's footprints (one plot, two merged, deep
-plots) and kinds. Until part A adds `Building::floors`, take the floors
-from kind and level as today's models do. Part A then brings bigger
-footprints and the floors field without changing what part B reads.
+plots) and kinds. `Building::floors` is in (part A, item 5):
+draw that many. Part A then brings bigger footprints without changing
+what part B reads.
 
 ##### What part B builds against
 
@@ -407,13 +438,14 @@ era today (`BKind`, with `era_rank` and room at level 1):
 
 | Era style | Homes | Shops and offices | Works |
 |---|---|---|---|
-| 0, to 1915 | cottage 6, rowhouse 16, tenement 32 | shop 10 | mill 40 |
-| 1, to 1945 | detached 6, townhouses 20, apartment block 28 | store 16 | factory 50 |
-| 2, to 1960 | garden apartments 44 | | |
-| 3 on, from 1970 | apartment tower 160 (merged plots) | office 120 (merged plots) | |
+| 0, to 1915 | cottage 6, rowhouse 16, tenement 30 | shop 10; office from 1890 (merged plots), 80-128 | mill 40 |
+| 1, to 1945 | detached 6, townhouses 21, apartment block 27 | store 16 | factory 50 |
+| 2, to 1960 | garden apartments 42 | | |
+| 3 on, from 1970 | apartment tower from 162 (merged plots) | office from 144 (merged plots) | |
 
-Farms (8) stand in every era. A building's level (1 to 3) multiplies its
-room by 1, 1.3 or 1.6; part A's floors replace level for size.
+Farms (8) stand in every era. `Building::floors` says how many floors to
+draw, and room follows from them (part A, item 5). A house's size still
+goes by its level (1 to 3).
 
 The tallest each era builds, by footprint: starting values, which part A
 tunes in balance. Part B should draw any floor count from 1 up to its
@@ -430,10 +462,10 @@ era's top.
 
 A whole block goes that high only on an avenue or boulevard with
 transit. The models draw a floor 0.15 units high (2.4 m, a little squat
-like the rest of the town), so 100 floors is 15 units. Today's towers
-and offices are 13 to 22 floors (10 + 3 x level), and on merged plots
-they are the same model stretched twice as long (`Model::Tower` and
-`Model::Office` levels 4-6).
+like the rest of the town), so 100 floors is 15 units. Towers and
+offices are drawn with `Building::floors` (`Model::Skyscraper`); on two
+plots that is three fifths of the table's figure with the usual call for
+room, and up to all of it with a lot.
 
 **How models get picked per plot.** In the art crate
 (`crates/art/src/freetown.rs` and `models.rs`):

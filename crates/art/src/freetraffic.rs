@@ -1325,7 +1325,7 @@ impl FreeTraffic {
                 BKind::Farmstead => 0.3,
                 _ => 1.0,
             };
-            Some((lerp(p.front[0], p.front[1], 0.5), w * (0.6 + 0.4 * b.level as f32)))
+            Some((lerp(p.front[0], p.front[1], 0.5), w * (0.6 + 0.4 * (b.cap as f32 / b.kind.capacity() as f32).min(8.0))))
         });
         let places = g.services.iter().filter_map(|site| {
             let w = draws_people(site.kind);

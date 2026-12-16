@@ -154,6 +154,25 @@ impl BKind {
     }
 }
 
+/// The most floors an era builds (by `Building::style`), by the plots the
+/// building covers: one, two or three, half a block, a whole block. The
+/// table in DESIGN-city-scale.md, part B.
+const TOP_FLOORS: [[u8; 4]; 6] = [[5, 8, 12, 20], [5, 12, 30, 60], [4, 12, 25, 40], [5, 15, 40, 70], [5, 15, 40, 70], [6, 20, 50, 100]];
+
+/// The most floors `style`'s era builds on `plots` plots' ground.
+pub fn top_floors(style: u8, plots: f32) -> u8 {
+    let size = if plots >= 10.0 {
+        3
+    } else if plots >= 3.5 {
+        2
+    } else if plots >= 1.5 {
+        1
+    } else {
+        0
+    };
+    TOP_FLOORS[(style as usize).min(TOP_FLOORS.len() - 1)][size]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Building {
     pub kind: BKind,
@@ -166,8 +185,11 @@ pub struct Building {
     pub variant: u8,
     /// How many plots it stands across (2 once merged).
     pub wide: u8,
-    /// Room (homes for people, or jobs) at its level, and how many are
-    /// taken.
+    /// How many floors it has: decided as it goes up (`Game::floors_for`),
+    /// and a low building adds one as it rises a level. Its room follows
+    /// from them (`level_cap`).
+    pub floors: u8,
+    /// Room (homes for people, or jobs), and how many are taken.
     #[serde(default)]
     pub cap: u16,
     #[serde(default)]
@@ -229,22 +251,65 @@ fn one() -> f32 {
 }
 
 impl BKind {
-    /// People (homes) or jobs at level 1, as in the tile game.
+    /// People (homes) or jobs in a usual new one: what the town reckons a
+    /// plot will hold before it's built. What stands holds
+    /// `Building::level_cap`.
     pub fn capacity(self) -> u16 {
         match self {
             BKind::Cottage | BKind::Detached => 6,
             BKind::Rowhouse => 16,
-            BKind::Tenement => 32,
+            BKind::Tenement => 30,
             BKind::Shop => 10,
             BKind::Store => 16,
             BKind::Mill => 40,
             BKind::Factory => 50,
             BKind::Farmstead => 8,
-            BKind::Apartment => 28,
-            BKind::Townhouse => 20,
-            BKind::Garden => 44,
+            BKind::Apartment => 27,
+            BKind::Townhouse => 21,
+            BKind::Garden => 42,
             BKind::Tower => 160,
             BKind::Office => 120,
+        }
+    }
+    /// People or jobs on each floor over one plot (a house holds a
+    /// household, whatever its floors, and a farm its hands).
+    pub fn per_floor(self) -> f32 {
+        match self {
+            BKind::Cottage | BKind::Detached | BKind::Farmstead => 6.0,
+            BKind::Rowhouse => 8.0,
+            BKind::Townhouse => 7.0,
+            BKind::Tenement => 10.0,
+            BKind::Apartment | BKind::Tower => 9.0,
+            BKind::Garden => 14.0,
+            BKind::Shop => 5.0,
+            BKind::Store | BKind::Office => 8.0,
+            BKind::Mill => 20.0,
+            BKind::Factory => 25.0,
+        }
+    }
+    /// The floors a low building usually has at `level`, on one plot.
+    pub fn storeys(self, level: u8) -> u8 {
+        let by = match self {
+            BKind::Cottage | BKind::Detached => [1, 1, 2],
+            BKind::Farmstead => [1, 1, 1],
+            BKind::Rowhouse | BKind::Shop | BKind::Store | BKind::Mill | BKind::Factory => [2, 3, 3],
+            BKind::Townhouse | BKind::Garden => [3, 4, 4],
+            BKind::Tenement | BKind::Apartment => [3, 4, 5],
+            BKind::Tower | BKind::Office => [5, 5, 5],
+        };
+        by[(level.clamp(1, 3) - 1) as usize]
+    }
+    /// The most floors the kind is ever built with, whatever its ground.
+    pub fn most_floors(self) -> u8 {
+        match self {
+            BKind::Farmstead => 1,
+            BKind::Cottage | BKind::Detached => 2,
+            BKind::Factory => 4,
+            BKind::Rowhouse | BKind::Townhouse | BKind::Shop | BKind::Mill => 5,
+            BKind::Store | BKind::Garden => 6,
+            BKind::Tenement => 8,
+            BKind::Apartment => 12,
+            BKind::Tower | BKind::Office => 100,
         }
     }
     pub fn name(self) -> &'static str {
@@ -301,31 +366,46 @@ impl Building {
     }
 
     pub fn new(kind: BKind, variant: u8) -> Building {
-        Building { kind, level: 1, age_weeks: 0, variant, wide: 1, cap: kind.capacity(), occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false, idle: 0 }
+        let mut b = Building { kind, level: 1, age_weeks: 0, variant, wide: 1, floors: 1, cap: 0, occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false, idle: 0 };
+        b.floors = b.usual_floors();
+        b.cap = b.level_cap();
+        b
+    }
+    /// The most floors it could have been built with: its era's top for
+    /// the ground it covers, and its kind's.
+    pub fn top_floors(&self) -> u8 {
+        top_floors(self.style, self.wide as f32).min(self.kind.most_floors())
+    }
+    /// The floors it has with no more than the usual call for it: a low
+    /// building's by its level, and one more across merged plots; a tower
+    /// or an office building's, three fifths of its era's top.
+    pub fn usual_floors(&self) -> u8 {
+        let top = self.top_floors();
+        if self.kind.big() {
+            return (top as f32 * 0.6).round() as u8;
+        }
+        // Half the bigger houses run to a second floor.
+        let second = (self.kind.wealthy() && self.level == 2) as u8 * (self.variant % 2);
+        (self.kind.storeys(self.level) + (self.wide > 1) as u8 + second).min(top)
     }
     /// Effective zone of the standing building (brick lofts act as housing).
     pub fn zone(&self) -> Zone {
         if self.loft { Zone::Res } else { self.kind.zone() }
     }
-    /// Room at its level (merged: a villa holds 1.3 houses, others two
-    /// plots' worth and a quarter more).
+    /// Its room: people or jobs for each floor over each plot it covers.
+    /// A house holds a household, more at each level (a villa 1.3 houses'
+    /// worth, a streetcar-suburb house `SUBURB_CAP`), and lofts their
+    /// own.
     pub fn level_cap(&self) -> u16 {
         let lvl = [1.0, 1.3, 1.6][(self.level.clamp(1, 3) - 1) as usize];
         let c = if self.loft {
             28.0 * lvl * if self.wide > 1 { 1.3 } else { 1.0 }
+        } else if self.suburb {
+            lvl * crate::sim::SUBURB_CAP as f32
+        } else if self.kind.wealthy() || self.kind == BKind::Farmstead {
+            self.kind.capacity() as f32 * lvl * if self.wide > 1 { 1.3 } else { 1.0 }
         } else {
-            let c = self.kind.capacity() as f32 * lvl;
-            if self.kind.big() {
-                c // the block's capacity is the tower's own
-            } else if self.suburb {
-                c * crate::sim::SUBURB_CAP as f32 / self.kind.capacity() as f32
-            } else if self.wide > 1 && self.kind.wealthy() {
-                c * 1.3
-            } else if self.wide > 1 {
-                c * 2.0 * 1.25
-            } else {
-                c
-            }
+            self.kind.per_floor() * self.floors as f32 * self.wide as f32
         };
         let c = if self.roomy_now() { c * ROOMY } else { c };
         let c = if self.rooming { c * 1.4 } else { c };
@@ -344,6 +424,8 @@ impl Building {
             if self.kind == BKind::Factory { "Factory Lofts" } else { "Brick Lofts" }
         } else if self.rooming {
             "Rooming house"
+        } else if self.kind == BKind::Office && self.floors < 10 {
+            self.kind.name()
         } else if self.wide > 1 {
             self.kind.wide_name()
         } else {

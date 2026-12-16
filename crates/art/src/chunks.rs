@@ -311,7 +311,8 @@ pub fn chunk_hashes(g: &Game, changing: &HashSet<(u32, u32)>, ground_key: u64) -
                 | (look << 34)
                 | (kept << 38)
                 | (gar << 39)
-                | ((p.st.burn as u64) << 40);
+                | ((p.st.burn as u64) << 40)
+                | ((b.floors as u64) << 48);
             h = fnv(h, bits);
         }
         *entry = h;
@@ -1119,6 +1120,7 @@ mod tests {
                     b.style = style;
                     b.level = level;
                     b.wide = 2;
+                    b.floors = b.usual_floors() + level - 1;
                     p.building = Some(b);
                     p.st.land_value = 0.10;
                     let m_lo = freetown::model(&p, 2010).unwrap();
@@ -1127,6 +1129,7 @@ mod tests {
                     assert_eq!(m_lo, m_hi, "standing {kind:?} changed model with land_value");
                     match m_hi {
                         Model::Skyscraper(spec) => {
+                            assert_eq!(spec.floors, b.floors, "drawn with the floors it has");
                             assert!(
                                 spec.floors <= max_floors,
                                 "2-plot style {style} {kind:?} drew {} floors > design cap {max_floors}",

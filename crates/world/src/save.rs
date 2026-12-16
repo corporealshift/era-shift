@@ -17,7 +17,8 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// load.
 /// 7: a region keeps the land beyond its edges (`mapgen::Beyond`).
 /// 8: the town's land is rectangles bought (`land::Land`), not squares.
-pub const VERSION: u32 = 8;
+/// 9: buildings have floors (`Building::floors`).
+pub const VERSION: u32 = 9;
 
 impl Game {
     /// The town as save-file bytes.

@@ -64,6 +64,8 @@ struct Player {
     widened: u32,
     /// The year the last power plant went up.
     plant_year: i32,
+    /// The share of the town with power when it was ordered.
+    plant_lit: f32,
     /// The roads in asked of the county: where each ends, where a street
     /// is to join it to the town's, and the tries left to once it opens.
     roads_in: Vec<(P, P, u32)>,
@@ -397,7 +399,7 @@ fn balance_1885_to_2020() {
         g.map.seed ^= k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
     let origin = *g.map.road.last().unwrap();
-    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, roads_in: Vec::new(), short: false, steps: [0; 4] };
+    let mut pl = Player { origin, joined: BTreeSet::from([(0, 0)]), tried: BTreeSet::new(), streets: 0, bought: 0, events: Vec::new(), last: None, lots: 0, widened: 0, plant_year: 0, plant_lit: 0.0, roads_in: Vec::new(), short: false, steps: [0; 4] };
     let eager = eager();
     let mut year_start = g.money;
     let mut years: Vec<Year> = Vec::new();
@@ -524,11 +526,15 @@ fn balance_1885_to_2020() {
                 let short = g.power.capacity > 0.0 && g.power.load > 0.9 * g.power.capacity;
                 let dark: Vec<P> = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.occ > 0) && p.st.power < 0.5).map(|p| p.centre).collect();
                 let lit = plants > 0 && g.power_share() >= 0.6;
+                // If the last one hardly lit anything more, another won't
+                // either: leave it some years. (It used to order one every
+                // year, and towns of 450 to 600 people went broke on them.)
+                let helped = plants == 0 || short || g.power_share() >= pl.plant_lit + 0.1 || year >= pl.plant_year + 8;
                 // Wait for the last plant to be working, one a year at most
                 // (the electric company's may never find hands: it doesn't
                 // hold the town back from building its own).
                 let working = g.services.iter().filter(|x| x.kind == Service::Power && !x.private).all(|x| 2 * x.staff >= x.staff_needed());
-                if (plants == 0 || short || !lit) && working && year > pl.plant_year {
+                if (plants == 0 || short || !lit) && helped && working && year > pl.plant_year {
                     // The biggest knot of dark buildings.
                     let at = if !short && !dark.is_empty() && plants > 0 {
                         *dark.iter().max_by_key(|&&p| dark.iter().filter(|&&q| d2(p, q) < 36.0).count()).unwrap()
@@ -536,8 +542,10 @@ fn balance_1885_to_2020() {
                         mid
                     };
                     let kind = g.plant_now();
+                    let lit_now = if plants == 0 { 0.0 } else { g.power_share() };
                     if let Some(c) = plant(&mut g, kind, at, 1000.0 + reserve()) {
                         pl.plant_year = year;
+                        pl.plant_lit = lit_now;
                         pl.events.push(format!("{} plant ${c:.0}", era_world::power::PLANTS[kind as usize].short));
                     }
                 }

@@ -694,7 +694,8 @@ impl Game {
             out.lines.push(format!("{} of {} people", b.occ, b.cap));
         }
         if b.floors > 3 && !b.kind.wealthy() {
-            out.lines.push(format!("{} floors{}", b.floors, if b.wide > 1 { ", across two plots" } else { "" }));
+            let on = if b.plots() > 1.0 { format!(", on {:.0} plots' ground", b.plots()) } else { String::new() };
+            out.lines.push(format!("{} floors{on}", b.floors));
         }
         if b.loft {
             out.lines.push("Converted brick lofts: a historic mill given new life as housing".into());

@@ -317,6 +317,33 @@ brush stay skipped for now.
 4. **Merging past two:** busy neighbours merge along a whole block face
    (4-8 plots) and back to back, up to a whole block, driven by demand,
    desirability and land value.
+
+   **Done** (15 Dec 2026), in `crates/world/src/lots.rs`:
+   - **The road sets how far a lot runs:** 2 plots across on a street or
+     lane, 4 across and 2 deep on an avenue, 8 across and 3 deep on a
+     boulevard (`Game::lot_limits`). At the greatest demand, with transit,
+     a lot on an avenue or boulevard takes the plots backing onto it too,
+     through to the next road.
+   - **Demand, desirability and land value** (`Game::push_for`) set how
+     much of that a builder may take.
+   - **Up before out:** a builder takes the smallest lot that holds what
+     the town wants there (`Game::develop`), no taller than it would fill.
+     No one office building holds more than 15-30% of the town's offices,
+     nor less than 10%, so a bigger city puts up bigger ones; homes go up
+     for at most half the people waiting.
+   - **What gets them:** offices in place of shops; apartment houses and
+     towers in place of lower homes on avenues and boulevards (their people
+     move in); either on empty plots; and busy rail-era rows, tenements and
+     shops merging along the block face.
+   - **The ground covered** is `Building::wide` x `Building::deep`, which
+     sets the era's top (`plots::top_floors`) and the room. A whole block
+     goes above half a block's height only on an avenue or boulevard with
+     transit.
+   - **When a lot's building goes,** its land is laid out as plots again,
+     zoned as it was (`Game::break_up`).
+   - **Balance:** 24 paired plain test games match item 5's in size and
+     failures. Of 48 eager ones 12 fail, against 10 under the rules before
+     floors and 17 with floors alone.
 5. **The sim decides the floors:** each building gets its floors from its
    footprint, era, demand, desirability and land value, up to the era's
    top in part B's table. Its room (homes or jobs) follows from its
@@ -351,7 +378,7 @@ brush stay skipped for now.
      offices went up.
    - **Merged homes before 1970** can be rebuilt as apartment houses of up
      to 12 floors, where that adds a fifth to their room or more.
-   - Tops for half and whole blocks wait for item 4's merges.
+   - Tops for half and whole blocks: see item 4.
    - **Balance:** 24 paired plain test games match the old rules in size and
      failures (2 each). Of 48 eager pairs, 17 failed against 10, mostly
      1931-47: not enough to rule out luck (p 0.14), and no difference in
@@ -405,8 +432,8 @@ brush stay skipped for now.
 
 Part B can start now, on today's footprints (one plot, two merged, deep
 plots) and kinds. `Building::floors` is in (part A, item 5):
-draw that many. Part A then brings bigger footprints without changing
-what part B reads.
+draw that many. Bigger footprints are in too (item 4): up to 8 plots by
+7, as `Plot::foot` gives them.
 
 ##### What part B builds against
 

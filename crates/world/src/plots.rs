@@ -185,6 +185,9 @@ pub struct Building {
     pub variant: u8,
     /// How many plots it stands across (2 once merged).
     pub wide: u8,
+    /// How many plots back from the road it runs, on a lot put together
+    /// for it (`lots::Lot`); 1 for the rest.
+    pub deep: u8,
     /// How many floors it has: decided as it goes up (`Game::floors_for`),
     /// and a low building adds one as it rises a level. Its room follows
     /// from them (`level_cap`).
@@ -366,7 +369,7 @@ impl Building {
     }
 
     pub fn new(kind: BKind, variant: u8) -> Building {
-        let mut b = Building { kind, level: 1, age_weeks: 0, variant, wide: 1, floors: 1, cap: 0, occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false, idle: 0 };
+        let mut b = Building { kind, level: 1, age_weeks: 0, variant, wide: 1, deep: 1, floors: 1, cap: 0, occ: 0, condition: 1.0, streak: 0, abandoned: false, fire: 0, ruin: false, crew: None, style: 0, suburb: false, setting: crate::looks::PLAIN, roomy: false, loft: false, rooming: false, idle: 0 };
         b.floors = b.usual_floors();
         b.cap = b.level_cap();
         b
@@ -374,7 +377,11 @@ impl Building {
     /// The most floors it could have been built with: its era's top for
     /// the ground it covers, and its kind's.
     pub fn top_floors(&self) -> u8 {
-        top_floors(self.style, self.wide as f32).min(self.kind.most_floors())
+        top_floors(self.style, self.plots()).min(self.kind.most_floors())
+    }
+    /// How many plots' ground it covers.
+    pub fn plots(&self) -> f32 {
+        self.wide as f32 * self.deep as f32
     }
     /// The floors it has with no more than the usual call for it: a low
     /// building's by its level, and one more across merged plots; a tower
@@ -405,7 +412,7 @@ impl Building {
         } else if self.kind.wealthy() || self.kind == BKind::Farmstead {
             self.kind.capacity() as f32 * lvl * if self.wide > 1 { 1.3 } else { 1.0 }
         } else {
-            self.kind.per_floor() * self.floors as f32 * self.wide as f32
+            self.kind.per_floor() * self.floors as f32 * self.plots()
         };
         let c = if self.roomy_now() { c * ROOMY } else { c };
         let c = if self.rooming { c * 1.4 } else { c };
@@ -514,6 +521,9 @@ pub struct Plot {
     /// In a historic district (painted on: `Game::paint_historic`).
     #[serde(default)]
     pub historic: bool,
+    /// How many plots it was put together from (`lots::Lot`): 1 as laid
+    /// out.
+    pub lots: u8,
     /// Which side a cross street runs along (`Game::corner_side`), worked
     /// out afresh when plots are laid out or loaded.
     #[serde(skip)]
@@ -1563,6 +1573,19 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
         for &q in &p.poly {
             taken.add(q, id);
         }
+        // (A plot looks for those it might overlap from its corners: a big
+        // lot goes in all over its land.)
+        if p.lots > 2 {
+            let (lo, hi) = box_of(&p.poly);
+            for y in 0..=(hi[1] - lo[1]) as i32 {
+                for x in 0..=(hi[0] - lo[0]) as i32 {
+                    let q = [lo[0] + x as f32, lo[1] + y as f32];
+                    if inside(&p.poly, q) {
+                        taken.add(q, id);
+                    }
+                }
+            }
+        }
     }
     let mut laid_now: Vec<(u64, Arc<Laid>)> = Vec::with_capacity(strs.len());
     let mut near = Vec::new();
@@ -1807,7 +1830,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
                     {
                         return Err(false);
                     }
-                    Ok(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, corner: 0 })
+                    Ok(Plot { poly, front: [e0, e1], centre, foot, face: mul(nm, -1.0), zone: None, building: None, street: street as u32, left: left_side, st: PlotState::default(), parking: false, green: false, historic: false, lots: 1, corner: 0 })
                 };
                 // Filling the block, then where the land behind won't do
                 // (water, a service's grounds, off the map) only as deep as

@@ -640,6 +640,42 @@ Newcomers still need work and homes. Around that rule:
 3. **A city-building test player** for balance: one that buys
    rectangles, lays grids and avenues, and runs transit.
 
+#### What stops a town today (measured 16 Dec 2026)
+
+A staged city (2,700 plots, services all over, up to date and free),
+played from 1885 to 2020 with one limit lifted at a time:
+
+| Rules | People |
+|---|---|
+| Today's | 5,500 until 1945, 10,200 in 1955, 8,100 in 2019 |
+| 8% a year more newcomers | no real change |
+| Freight without limit | 14,700 in 1895, then no more until the 1990s |
+| Newcomers and mills both at a yearly rate, freight without limit | 14,300 in 1895, 32,800 in 1955, then falling |
+
+1. **Jobs and newcomers wait for each other.** Employers build only for
+   people out of work, and newcomers come only for jobs already open.
+2. **Freight.** Until trucks come, mills stand only within a depot's
+   reach, and an 1885 depot carries a load of 120.
+3. **Room and services.** The last run filled its zoned land by 1935;
+   happiness fell from 0.8 to 0.3.
+
+#### Kyle's calls for step 5 (16 Dec 2026)
+
+1. **Size:** a plainly run town reaches about **50,000** by 2020 and a
+   very well run one about **500,000** (3.9% and 5.6% a year from 300).
+2. **Money:** "let's not optimize for money based on the auto players.
+   leave it as is until I play test". So no rising costs in this step
+   yet, and the test players' cash is no reason to change prices.
+3. **Big services:** new buildings, "three size tiers for each".
+   Expanding in place and a subway are issues for later.
+
+#### Order
+
+1. The growth rule, with export jobs for each era.
+2. Freight that scales with the city.
+3. Three sizes of each service.
+4. The city-building test player, and tuning to the two sizes above.
+
 ## Order
 
 1. **The sim at today's size, no gameplay change:** plots keep their

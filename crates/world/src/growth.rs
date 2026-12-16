@@ -23,23 +23,23 @@ use crate::sim::Stats;
 
 /// What services add to the yearly rate in ordinary times: this with
 /// every home covered, nothing at `COVER_LEVEL`, and a loss below it.
-const COVER_RATE: f32 = 0.031;
+const COVER_RATE: f32 = 0.011;
 const COVER_LEVEL: f32 = 0.6;
 /// The most that missing services cost, as a share of `COVER_RATE`.
 const COVER_LOSS: f32 = 0.75;
 /// What happiness adds: nothing at the first level, all of it at the
 /// second.
-const HAPPY_RATE: f32 = 0.02;
-const HAPPY_FROM: f32 = 0.45;
-const HAPPY_FULL: f32 = 0.85;
+const HAPPY_RATE: f32 = 0.009;
+const HAPPY_FROM: f32 = 0.5;
+const HAPPY_FULL: f32 = 0.95;
 /// What each kind of landmark adds at its full draw, and the most they
 /// add together.
-const LANDMARK_RATE: f32 = 0.0015;
-const LANDMARK_MOST: f32 = 0.008;
+const LANDMARK_RATE: f32 = 0.0022;
+const LANDMARK_MOST: f32 = 0.012;
 /// What colleges (two at most) and a working airport add, for the
 /// employers they bring.
-const COLLEGE_RATE: f32 = 0.002;
-const AIRPORT_RATE: f32 = 0.003;
+const COLLEGE_RATE: f32 = 0.003;
+const AIRPORT_RATE: f32 = 0.004;
 /// A hamlet gets by without services: they count for nothing up to the
 /// first size, and in full from the second.
 const HAMLET: f32 = 300.0;
@@ -228,14 +228,19 @@ mod tests {
         assert!(rate(1932.0, 1.0, 0.85, 0.0) < 0.3 * happy);
     }
 
-    /// From 300 people in 1885, the sizes Kyle picked for 2020: about
-    /// 50,000 for a plain town and 500,000 for a great one.
+    /// The sizes Kyle picked for 2020, about 50,000 for a plain town and
+    /// 500,000 for a great one, on paper: from what the city-building test
+    /// player (tests/city.rs) has in 1890, once the first mills are up, at
+    /// the cover, happiness and draws its cities have on average. Played
+    /// out, its cities came to 57,000 and 57,700, and to 441,000 and
+    /// 515,000: the great ones short of the paper, as work runs short.
     #[test]
     fn the_rate_adds_up_to_the_sizes_aimed_for() {
-        let grow = |covered: f32, happy: f32, draws: f32| (1885..2020).fold(300.0f32, |p, y| p * (1.0 + rate(y as f32 + 0.5, covered, happy, draws)));
-        let (plain, great) = (grow(0.95, 0.60, 0.001), grow(1.0, 0.78, 0.007));
+        const START: f32 = 4000.0;
+        let grow = |covered: f32, happy: f32, draws: f32| (1890..2020).fold(START, |p, y| p * (1.0 + rate(y as f32 + 0.5, covered, happy, draws)));
+        let (plain, great) = (grow(0.97, 0.88, 0.0), grow(0.99, 0.90, 0.020));
         println!("plain {plain:.0} great {great:.0}");
-        assert!((30_000.0..80_000.0).contains(&plain), "{plain}");
-        assert!((350_000.0..800_000.0).contains(&great), "{great}");
+        assert!((35_000.0..70_000.0).contains(&plain), "{plain}");
+        assert!((600_000.0..1_050_000.0).contains(&great), "{great}");
     }
 }

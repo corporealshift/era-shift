@@ -673,12 +673,13 @@ played from 1885 to 2020 with one limit lifted at a time:
 
 1. The growth rule, with export jobs for each era. **Done** (16 Dec
    2026, `growth.rs`):
-   - One yearly rate, worked out each week: services (+3.1% with every
+   - One yearly rate, worked out each week: services (+1.1% with every
      home covered, nothing at 60% covered, a loss below that), the
-     residents' happiness (up to +2%), landmarks (0.15% each at full
-     draw, 0.8% at most), colleges (0.2% each, two at most) and a working
-     airport (0.3%), times the era's pace (1.6 in the postwar boom, 0.2
-     in 1931).
+     residents' happiness (up to +0.9%), landmarks (0.22% each at full
+     draw, 1.2% at most), colleges (0.3% each, two at most) and a working
+     airport (0.4%), times the era's pace (1.6 in the postwar boom, 0.2
+     in 1931). (The rates as tuned in 4; they were first 3.1%, 2%, 0.15%
+     and 0.8%, 0.2% and 0.3%.)
    - A hamlet of 300 gets by without services; they count in full from
      1,500 people.
    - Newcomers come at that rate, and so do employers: jobs in mills and
@@ -718,11 +719,52 @@ played from 1885 to 2020 with one limit lifted at a time:
    - The staged city in 1890: 12,100 people with small services, 17,900
      with middle ones and 28,400 with large ones, its mills' goods
      getting away at 98%. After that its zoned land is full.
-   - **Seen on the way, not changed:** from 1915 to 1929 a mill ships by
-     the better of rail and road, never both, so every town's freight
-     sinks to about 65% around 1925. And the staged city's happiness
-     falls from 0.8 to 0.3 by 1935. Both are for stage 4.
+   - **Seen on the way:** from 1915 to 1929 a mill shipped by the better
+     of rail and road, never both, so every town's freight sank to about
+     65% around 1925 (changed in 4).
 4. The city-building test player, and tuning to the two sizes above.
+   **Done** (16 Dec 2026, `tests/city.rs`, `city_1885_to_2020`):
+   - It lays out a grid, zones what the demand bars ask for, adds
+     services, bridges, main streets, transit, depots and industrial
+     estates as it grows, and buys land. It has money without limit. The
+     plain one builds no landmarks, colleges or airport; the great one
+     builds all it finds room for, and runs transit on every main street.
+   - **Sizes in 2020** (maps 1 and 47): plain 56,992 and 57,705, great
+     440,897 and 515,280.
+   - **The yearly rate now holds past 1,500 people.** Open jobs used to
+     pull people in on their own, whatever the rate said, so it hardly
+     counted. Now they do that only for a hamlet.
+   - **The rates** moved from what every town has (services, happiness)
+     to what sets a great one apart (landmarks, colleges, the airport);
+     the figures are under 1.
+   - **Mills ship by rail and lorry together** (Kyle's call): lorries take
+     what a depot or port leaves, up to all of it. A mill with only one
+     of them still ends at 58% by rail or 85% by lorry, and its card says
+     what would take the rest.
+   - **Roads carry eight times as much** (`route::capacity`: a street 600
+     car trips a week, an avenue 1,680): they were set for towns of a few
+     thousand, and every street of a city stood jammed. The stadium's
+     crowd and its parking went up eight times with them.
+   - **Offices are what a plain city lacks after 1970:** most new
+     employers want them by then, and they go up only on shop plots along
+     an avenue, by transit, where land is dear. The mills bar's tooltip
+     says so while office employers wait.
+   - Laying or widening a street in a city of 92,000 takes about 0.1 to
+     0.15 s, a third of what it did.
+   - **Seen, not changed:** the great cities are broad, not tall: of
+     some 20,000 homes, shops and offices, about 100 have 13 floors or
+     more. About 15% of their people are out of work from 1970 on, with
+     18,000 office jobs waiting for sites.
+   - **The tick is too slow at the full size:** 0.2 s at 60,000 people,
+     1.9 s at 300,000, 5.4 to 6.7 s at 440,000 to 515,000, where a tick
+     has 4.5 s at 1x and 1.5 s at 3x; and the player's next change waits
+     for a tick under way. At 515,000 the commute takes 2.2 s of it
+     (1.0 s of that finding the way to services), adding density 1.6 s
+     and laying out lots 1.0 s.
+   - 48 paired test games of the ordinary player: 1 goes bust (3 before).
+     Where both games reach 2010, plain towns average 7,459 people (7,871
+     before) and eager ones 27,898 (10,348 before). Eager towns start
+     slower: 1,704 people in 1900, 2,223 before.
 
 ## Order
 
@@ -741,7 +783,8 @@ played from 1885 to 2020 with one limit lifted at a time:
      today's footprints.
 5. **Growth and the economy:** the growth rule, committed export jobs,
    scaled costs & regional services, balanced at city size with the new
-   test player.
+   test player. **Done** but for rising costs, which wait for Kyle's
+   play test.
 
 Each step leaves the game playable. The last comes last because it can't
 be balanced until the room and the buildings exist.

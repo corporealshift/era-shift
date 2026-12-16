@@ -564,8 +564,13 @@ impl Game {
                         format!("Its goods can't get away: no depot or port within {:.0}, and its street isn't joined to the way out for lorries", crate::rail::DEPOT_REACH)
                     });
                 } else if o.freight < 0.95 {
-                    let by = if o.port { "ships" } else if o.rail && o.road { "rail and lorries" } else if o.rail { "rail (lorries are taking the trade: its street needs joining to the way out)" } else { "lorries" };
-                    why.push(format!("Its goods get away by {by} at {:.0}%", o.freight * 100.0));
+                    let (by, hint) = match (o.rail || o.port, o.road) {
+                        (true, true) => (if o.rail { "rail and lorry" } else { "ship and lorry" }, ""),
+                        (true, false) if ts < 0.05 => (if o.rail { "rail" } else { "ship" }, ""),
+                        (true, false) => (if o.rail { "rail" } else { "ship" }, ". Lorries could take the rest: its street needs joining to the way out"),
+                        _ => ("lorry", ". A railway depot or port near it would take the rest"),
+                    };
+                    why.push(format!("Its goods get away by {by} at {:.0}%{hint}", o.freight * 100.0));
                 }
                 if b.condition < 0.9 {
                     why.push(format!("Run down (condition {:.0}%): it does less trade", b.condition * 100.0));

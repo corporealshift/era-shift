@@ -53,17 +53,18 @@ pub fn car_factor(w: Way) -> f32 {
     }
 }
 
-/// Car trips a week a segment carries before it slows. (Town roads
-/// were tripled in 2026-12: at a third of this every road in a well-run
-/// town jammed in the motor age and it went broke by about 1940; see
-/// DESIGN-free-world.md.)
+/// Car trips a week a segment carries before it slows. (Eight times what
+/// they were before 2026-12-16: the town's plots had come to hold a real
+/// town's people while its streets still carried a village's, so by 1925
+/// four in five were over what they carry at any size of town. A real
+/// street carries somewhat more again; see DESIGN-city-scale.md, step 5.)
 pub fn capacity(w: Way) -> f32 {
     match w {
-        Way::Lane => 45.0,
-        Way::Street => 75.0,
-        Way::Avenue => 210.0,
-        Way::Boulevard => 360.0,
-        Way::Expressway => 1200.0,
+        Way::Lane => 360.0,
+        Way::Street => 600.0,
+        Way::Avenue => 1680.0,
+        Way::Boulevard => 2880.0,
+        Way::Expressway => 9600.0,
         Way::Rail => 1.0,
     }
 }

@@ -101,9 +101,9 @@ pub const DRIVE_IN_CLOSES: i32 = 1988;
 /// far as the roads within `STADIUM_ROADS` of it, and its parking lots,
 /// have room.
 pub const STADIUM_YEAR: i32 = 1910;
-pub const STADIUM_CROWD: f32 = 900.0;
+pub const STADIUM_CROWD: f32 = 7_200.0;
 pub const STADIUM_ROADS: f32 = 3.0;
-pub const STADIUM_LOT: f32 = 40.0;
+pub const STADIUM_LOT: f32 = 320.0;
 /// A lighthouse draws visitors to the shore.
 pub const LIGHTHOUSE_APPEAL: f32 = 0.02;
 /// Historic districts come with the preservation law of 1966, painted

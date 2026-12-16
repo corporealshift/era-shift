@@ -786,7 +786,20 @@ impl Game {
 
     /// Whether a footprint polygon is clear of every service.
     pub fn clear_of_services(&self, poly: &[P]) -> bool {
-        self.services.iter().all(|s| shared(&s.corners, poly) <= 0.05) && self.sheds.iter().all(|s| shared(&s.outline(), poly) <= 0.05)
+        // (Only those whose box meets its box can share ground with it: a
+        // city has hundreds, and every plot is looked at whenever a street
+        // is laid.)
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for q in poly {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        let near = |c: &[P]| (0..2).all(|i| c.iter().any(|q| q[i] <= hi[i]) && c.iter().any(|q| q[i] >= lo[i]));
+        self.services.iter().all(|s| !near(&s.corners) || shared(&s.corners, poly) <= 0.05)
+            && self.sheds.iter().all(|s| {
+                let o = s.outline();
+                !near(&o) || shared(&o, poly) <= 0.05
+            })
     }
 }
 

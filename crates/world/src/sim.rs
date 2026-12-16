@@ -37,6 +37,14 @@ fn mill_smoke(p: &crate::plots::Plot) -> Option<(P, f32)> {
 
 /// The yearly growth rate at which a town draws in full.
 const FULL_DRAW: f32 = 0.02;
+/// The hands employers hope for past those out of work: in a hamlet, more
+/// than there are yet; a town's come for those out of work, and past that
+/// as it draws them (`growth`).
+fn hands_hoped(pop: f32) -> f32 {
+    (20.0 + pop * 0.05) * (1.0 - Game::grown(pop))
+}
+/// How fast open jobs draw people to a town, against its yearly rate.
+const OPEN_JOBS_DRAW: f32 = 0.5;
 /// Newcomers come for work: a town where many are already out of work
 /// draws fewer (Kyle: "people should'nt want to move in if there are
 /// already a bunch of unemployed people in the town"). With up to
@@ -941,11 +949,15 @@ impl Game {
             o.rail = rail_eff > 0.0;
             o.port = t.ports.iter().any(|&d| dist(d, p.centre) <= DEPOT_REACH);
             o.road = t.by_road[spot.seg];
-            // Shipping holds up better than rail freight once trucks come;
-            // overcrowded stations trim freight until expanded or relieved.
-            o.freight = (if o.rail { (1.0 - 0.5 * ts) * rail_eff } else { 0.0 })
-                .max(if o.port { 1.0 - 0.2 * ts } else { 0.0 })
-                .max(if o.road { ts } else { 0.0 });
+            // The railway carries less as trucks come, ships hold up better,
+            // and an overcrowded station trims freight until expanded or
+            // relieved. Lorries take what the better of the two leaves, as
+            // far as they can: with either near it and a road out, a mill
+            // ships everything all through the change (going by the best
+            // one alone, every mill in the country slumped to two thirds
+            // around 1926, whatever the player had built).
+            let line = (if o.rail { (1.0 - 0.5 * ts) * rail_eff } else { 0.0 }).max(if o.port { 1.0 - 0.2 * ts } else { 0.0 });
+            o.freight = (line + if o.road { ts } else { 0.0 }).min(1.0);
             o.jobs = b.cap as f32 * o.freight * (0.5 + 0.5 * b.condition) * econ;
         } else {
             o.shops = b.cap as f32;
@@ -1889,7 +1901,13 @@ impl Game {
         let employed = self.plots.iter().map(|p| p.st.employed as f32).sum::<f32>();
         let open = jobs - employed;
         let unemployed = pop - employed;
+        // Open jobs draw people to a hamlet as fast as they can come; to a
+        // town, no faster than `OPEN_JOBS_DRAW` times its yearly rate (or
+        // mills and newcomers, each following the other, would double it
+        // in a year or two).
+        let yearly = self.town.growth.newcomers(pop, (crate::calendar::WEEKS * STEPS_PER_WEEK) as f32);
         let pull = ((open - unemployed) * 0.15).max(0.0);
+        let pull = pull + (pull.min(OPEN_JOBS_DRAW * yearly) - pull) * Game::grown(pop);
         let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf) + 3.0 * self.colleges() as f32 + self.civic_arrivals()) * econ;
         // The frontier fills a hamlet whatever it offers; a town has to
         // draw its people (`growth`), and in good times makes up for those
@@ -1897,7 +1915,7 @@ impl Game {
         let grow = &self.town.growth;
         let drawn = (grow.rate / FULL_DRAW).clamp(0.0, 1.0);
         let base = base * (1.0 - Game::grown(pop) * (1.0 - drawn));
-        let scaled = (grow.newcomers(pop, (crate::calendar::WEEKS * STEPS_PER_WEEK) as f32) + st.departures as f32 * drawn / STEPS_PER_WEEK as f32) * self.civic_appeal();
+        let scaled = (yearly + st.departures as f32 * drawn / STEPS_PER_WEEK as f32) * self.civic_appeal();
         let res_felt = self.res_tax_felt();
         let draw = (1.0 - (res_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT - 0.015 * (res_felt - 12.0).max(0.0).powi(2)).clamp(0.25, 1.25);
         let work = jobless_draw(unemployed.max(0.0) / pop.max(JOBLESS_TOWN));
@@ -1957,7 +1975,7 @@ impl Game {
         let mut res_n = (self.town.housing_demand / 5.0).ceil() as i32;
         let bf = self.biz_tax_felt();
         let biz_mul = (1.0 - (bf - BASE_TAX_PCT) * 0.08 - (bf - 12.0).max(0.0).powi(2) * 0.06).clamp(0.2, 1.3);
-        let mut ind_n = (((pop - employed) + 20.0 + pop * 0.05 - open) / 40.0).ceil() as i32;
+        let mut ind_n = (((pop - employed) + hands_hoped(pop) - open) / 40.0).ceil() as i32;
         if ind_n > 0 {
             ind_n = (ind_n as f32 * biz_mul).round() as i32;
         }
@@ -2541,7 +2559,7 @@ impl Game {
             (need / coming.max(10.0)).clamp(-1.0, 1.0),
             ((pop * 0.12 + self.air_shops() - com_cap) / 30.0).clamp(-1.0, 1.0),
             // (Employers waiting for a site want one, whatever stands open.)
-            ((((pop - st.employed as f32) + 20.0 + pop * 0.05 - (st.jobs as f32 - st.employed as f32)).max(if mills_waiting > 20.0 { 0.0 } else { f32::MIN }) + mills_waiting) / 80.0).clamp(-1.0, 1.0),
+            ((((pop - st.employed as f32) + hands_hoped(pop) - (st.jobs as f32 - st.employed as f32)).max(if mills_waiting > 20.0 { 0.0 } else { f32::MIN }) + mills_waiting) / 80.0).clamp(-1.0, 1.0),
         ];
         // Mills wanted with no zoned plot that can take one.
         st.mills_blocked = st.demand[2] > 0.0 && {
@@ -2615,6 +2633,9 @@ impl Game {
         let waiting = self.employers_waiting();
         if waiting[0] + waiting[1] >= 20.0 {
             mills += &format!("\nEmployers are waiting for a site: {:.0} jobs in mills, {:.0} in offices.", waiting[0], waiting[1]);
+            if waiting[1] >= 20.0 {
+                mills += "\nOffices go up on shop plots along an avenue or boulevard, by a streetcar or bus line or a depot, where land is dear.";
+            }
         }
         let [on, all] = st.mill_jobs;
         if all > 0 && (on as f32) < 0.9 * all as f32 {
@@ -2631,7 +2652,7 @@ impl Game {
             let mut why = Vec::new();
             if freight < 0.9 {
                 why.push(if self.crowded_stations().is_empty() {
-                    format!("their goods get away at {:.0}% (mills by a depot, or with a road out for the lorries, do best)", pct(freight.min(1.0)))
+                    format!("their goods get away at {:.0}% (mills by a depot do best, and once lorries come, with a road out as well)", pct(freight.min(1.0)))
                 } else {
                     format!("their goods get away at {:.0}%: crowded depots hold them up, so expand one or build another", pct(freight.min(1.0)))
                 });
@@ -3391,6 +3412,29 @@ mod tests {
     }
 
     #[test]
+    fn a_mill_ships_by_rail_and_lorry_together() {
+        let (mut g, _) = town(9);
+        let k = 0;
+        g.plots[k].building = Some(Building::new(BKind::Mill, 0));
+        let spot = spots(&g).0[k].unwrap();
+        let near = [(g.plots[k].centre, 6.0, 1.0)];
+        let ships = |year: f32, rail: bool, road: bool| {
+            let by_road = vec![road; g.net.segs.len()];
+            let t = Trade { depots: if rail { &near } else { &[] }, ports: &[], by_road: &by_road, econ: 1.0, ts: era::truck_share(year) };
+            g.offer(k, spot, &t, &[]).freight
+        };
+        // With both, no slump as the lorries take over.
+        for year in 1900..1960 {
+            assert_eq!(ships(year as f32, true, true), 1.0, "{year}");
+        }
+        // By one alone: the railway fades, the lorries come to most of it.
+        assert_eq!(ships(1900.0, true, false), 1.0);
+        assert!((ships(1940.0, true, false) - 0.575).abs() < 1e-3);
+        assert_eq!(ships(1900.0, false, true), 0.0);
+        assert!((ships(1940.0, false, true) - 0.85).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_college_is_earned_by_a_large_orderly_town_and_lifts_the_streets_around_it() {
         use crate::services::{COLLEGE_WEEKS, COLLEGE_RADIUS};
         let (mut g, [x, y]) = town(9);
@@ -3719,7 +3763,7 @@ impl Game {
         let (pop, jobs, employed) = (s.pop as f32, s.jobs as f32, s.employed as f32);
         let short = (pop - employed) + pop * 0.05 - (jobs - employed);
         let need = if self.year() >= era::MODERN_YEAR {
-            short
+            short - pop * 0.05 * Game::grown(pop)
         } else {
             let share = OFFICE_SHARE.windows(2).find(|w| y < w[1].0).map_or(OFFICE_SHARE[2].1, |w| w[0].1 + (w[1].1 - w[0].1) * (y - w[0].0) / (w[1].0 - w[0].0));
             (share * pop - self.office_jobs()).min(short + pop * 0.05)

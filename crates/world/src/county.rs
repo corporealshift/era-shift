@@ -528,7 +528,7 @@ mod tests {
         let houses = g.plots.iter().filter(|p| p.building.is_some()).count();
         // Before the motor age the county leaves it be.
         g.year_set(1910);
-        g.net.segs[s].vol = 200.0;
+        g.net.segs[s].vol = 2.0 * crate::route::capacity(Way::Lane);
         g.county_week();
         assert_eq!((g.net.segs[s].way, g.net.segs[s].surface()), (Way::Lane, crate::modern::DIRT));
         g.year_set(1926);
@@ -539,13 +539,13 @@ mod tests {
         assert_eq!(fronting(&g, s).iter().filter(|&&k| g.plots[k].building.is_some()).count(), along.len(), "and front the wider road");
         assert!(g.log.last().unwrap().contains("widened the road in to a street"), "{:?}", g.log.last());
         // Still busy a year on: an avenue (from 1925).
-        g.net.segs[s].vol = 200.0;
+        g.net.segs[s].vol = 2.0 * crate::route::capacity(Way::Street);
         g.year_set(1927);
         g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Avenue);
         assert_eq!(fronting(&g, s).iter().filter(|&&k| g.plots[k].building.is_some()).count(), along.len());
         // Not a boulevard until 1950.
-        g.net.segs[s].vol = 400.0;
+        g.net.segs[s].vol = 2.0 * crate::route::capacity(Way::Avenue);
         g.year_set(1940);
         g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Avenue);

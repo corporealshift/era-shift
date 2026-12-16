@@ -671,7 +671,30 @@ played from 1885 to 2020 with one limit lifted at a time:
 
 #### Order
 
-1. The growth rule, with export jobs for each era.
+1. The growth rule, with export jobs for each era. **Done** (16 Dec
+   2026, `growth.rs`):
+   - One yearly rate, worked out each week: services (+3.1% with every
+     home covered, nothing at 60% covered, a loss below that), the
+     residents' happiness (up to +2%), landmarks (0.15% each at full
+     draw, 0.8% at most), colleges (0.2% each, two at most) and a working
+     airport (0.3%), times the era's pace (1.6 in the postwar boom, 0.2
+     in 1931).
+   - A hamlet of 300 gets by without services; they count in full from
+     1,500 people.
+   - Newcomers come at that rate, and so do employers: jobs in mills and
+     offices that wait for a site (`Growth::waiting`), more of them
+     offices as the years go by (5% in 1890, 85% from 2000). None come
+     while over 12% of the town's size in jobs stands unfilled.
+   - The mills bar counts the employers waiting, the shops bar no longer
+     counts offices as shops, and the homes bar's tooltip shows the rate,
+     its parts and the service that's shortest.
+   - 48 paired test games: plain towns average 4,660 people in 2010
+     (3,177 before), eager ones 3,402 (2,280 before); 9 of 48 go bust
+     under each rule, mostly different games.
+   - On paper, from 300 people in 1885, a plain town comes to about
+     51,000 by 2020 and a great one to about 710,000: high for the great
+     one, to be tuned with the city-building test player (4). In play,
+     freight and service sizes still hold towns far below that (next).
 2. Freight that scales with the city.
 3. Three sizes of each service.
 4. The city-building test player, and tuning to the two sizes above.

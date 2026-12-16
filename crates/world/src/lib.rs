@@ -7,6 +7,7 @@ pub mod earth;
 pub mod game;
 pub mod geom;
 pub mod ground;
+pub mod growth;
 pub mod hazards;
 pub mod inspect;
 pub mod kerb;

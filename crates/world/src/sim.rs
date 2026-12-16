@@ -35,7 +35,8 @@ fn mill_smoke(p: &crate::plots::Plot) -> Option<(P, f32)> {
     p.building.filter(|b| b.zone() == Zone::Ind && b.occ > 0).map(|b| (p.centre, b.occ as f32 / 40.0 * 0.35))
 }
 
-const APPEAL_NORM: f32 = 0.55;
+/// The yearly growth rate at which a town draws in full.
+const FULL_DRAW: f32 = 0.02;
 /// Newcomers come for work: a town where many are already out of work
 /// draws fewer (Kyle: "people should'nt want to move in if there are
 /// already a bunch of unemployed people in the town"). With up to
@@ -308,6 +309,9 @@ pub struct Town {
     /// filling its homes (for the homes demand bar).
     #[serde(default)]
     pub growth_avg: f32,
+    /// How fast it grows, and the employers waiting for a site.
+    #[serde(default)]
+    pub growth: crate::growth::Growth,
 }
 
 impl Default for Town {
@@ -330,6 +334,7 @@ impl Default for Town {
             biz_tax_pct: None,
             biz_tax_felt: None,
             growth_avg: 0.0,
+            growth: Default::default(),
         }
     }
 }
@@ -828,6 +833,7 @@ impl Game {
         crate::prof!("desirability", self.desirability(&spots, &idx));
         crate::prof!("land_value", self.land_value_from(&fronts, &idx));
         crate::prof!("tall_weeks", self.tall_weeks(&fronts));
+        crate::prof!("growth_week", self.growth_week(&st));
         crate::prof!("migration", self.migration(&mut st, &mut rng));
         crate::prof!("growth", self.growth(&mut st, &mut rng));
         crate::prof!("aging", self.aging());
@@ -1821,7 +1827,7 @@ impl Game {
             let unemployed = (b.occ - p.st.employed.min(b.occ)) as f32;
             let tax_leave = (self.res_tax_felt() - 13.0).max(0.0).powi(2) * 0.004;
             let leave = if p.st.desir < 0.3 { (0.3 - p.st.desir) * 0.5 } else { 0.0 } + tax_leave;
-            let x = unemployed * 0.06 + b.occ as f32 * leave;
+            let x = unemployed * 0.06 + b.occ as f32 * (leave + (-self.town.growth.rate).max(0.0) / crate::calendar::WEEKS as f32);
             let n = rng.round(x).min(b.occ as u32) as u16;
             self.plots[k].building.as_mut().unwrap().occ -= n;
             st.departures += n as u32;
@@ -1878,18 +1884,13 @@ impl Game {
         let unemployed = pop - employed;
         let pull = ((open - unemployed) * 0.15).max(0.0);
         let base = (if self.year() < 1895 { 8.0 } else { 3.0 } + era::baby_boom(yf) + 3.0 * self.colleges() as f32 + self.civic_arrivals()) * econ;
-        let (mut desir, mut homes) = (0.0f32, 0.0f32);
-        for p in &self.plots {
-            if let Some(b) = p.building
-                && b.zone() == Zone::Res
-                && b.occ > 0
-            {
-                desir += p.st.desir * b.occ as f32;
-                homes += b.occ as f32;
-            }
-        }
-        let appeal = if homes > 0.0 { (desir / homes / APPEAL_NORM).clamp(0.3, 1.5) } else { 1.0 } * self.civic_appeal();
-        let scaled = pop * era::town_growth_rate(yf) * appeal * econ / (12.0 * (STEPS_PER_WEEK - 1) as f32);
+        // The frontier fills a hamlet whatever it offers; a town has to
+        // draw its people (`growth`), and in good times makes up for those
+        // who leave.
+        let grow = &self.town.growth;
+        let drawn = (grow.rate / FULL_DRAW).clamp(0.0, 1.0);
+        let base = base * (1.0 - Game::grown(pop) * (1.0 - drawn));
+        let scaled = (grow.newcomers(pop, (crate::calendar::WEEKS * STEPS_PER_WEEK) as f32) + st.departures as f32 * drawn / STEPS_PER_WEEK as f32) * self.civic_appeal();
         let res_felt = self.res_tax_felt();
         let draw = (1.0 - (res_felt - BASE_TAX_PCT) * TAX_ARRIVALS_PER_PT - 0.015 * (res_felt - 12.0).max(0.0).powi(2)).clamp(0.25, 1.25);
         let work = jobless_draw(unemployed.max(0.0) / pop.max(JOBLESS_TOWN));
@@ -1956,6 +1957,8 @@ impl Game {
         if ind_jobs > pop * 1.3 + 40.0 {
             ind_n = 0;
         }
+        // And the employers the town draws, waiting for a site.
+        ind_n = ind_n.max(rng.round(self.employers_waiting()[0] / BKind::Mill.capacity() as f32) as i32);
         let mut com_n = ((pop * 0.12 + self.air_shops() - com_cap) / 10.0).ceil() as i32;
         if com_n > 0 {
             com_n = (com_n as f32 * biz_mul).round() as i32;
@@ -2524,11 +2527,14 @@ impl Game {
         self.town.growth_avg = if self.town.growth_avg == 0.0 { net } else { self.town.growth_avg * 0.85 + net * 0.15 };
         let coming = 8.0 * self.town.growth_avg.max(0.0);
         let need = coming + self.town.housing_demand - (good as f32 + plots * per_plot);
-        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com).map(|b| b.cap as f32).sum();
+        // (Offices don't serve shoppers.)
+        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com && b.kind != BKind::Office).map(|b| b.cap as f32).sum();
+        let mills_waiting = self.employers_waiting()[0];
         st.demand = [
             (need / coming.max(10.0)).clamp(-1.0, 1.0),
             ((pop * 0.12 + self.air_shops() - com_cap) / 30.0).clamp(-1.0, 1.0),
-            (((pop - st.employed as f32) + 20.0 + pop * 0.05 - (st.jobs as f32 - st.employed as f32)) / 80.0).clamp(-1.0, 1.0),
+            // (Employers waiting for a site want one, whatever stands open.)
+            ((((pop - st.employed as f32) + 20.0 + pop * 0.05 - (st.jobs as f32 - st.employed as f32)).max(if mills_waiting > 20.0 { 0.0 } else { f32::MIN }) + mills_waiting) / 80.0).clamp(-1.0, 1.0),
         ];
         // Mills wanted with no zoned plot that can take one.
         st.mills_blocked = st.demand[2] > 0.0 && {
@@ -2576,7 +2582,9 @@ impl Game {
         if self.town.housing_demand >= 1.0 {
             homes += &format!("; {:.0} waiting for a home", self.town.housing_demand);
         }
-        homes += ".\nGreen: zone more homes. Red: there's room enough for now.";
+        homes += ".\n";
+        homes += &self.growth_note();
+        homes += "\nGreen: zone more homes. Red: there's room enough for now.";
         let [rail, jobless, tax] = st.held_back;
         if rail > 0.02 {
             homes += &format!("\nCrowded stations turn away {:.0}% of newcomers: expand a depot or build another.", pct(rail));
@@ -2590,13 +2598,17 @@ impl Game {
         if room[1] >= 10 {
             homes += &format!("\n{} places stand empty in homes too undesirable to take.", room[1]);
         }
-        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com && !b.abandoned).map(|b| b.cap as f32).sum();
+        let com_cap: f32 = self.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Com && b.kind != BKind::Office && !b.abandoned).map(|b| b.cap as f32).sum();
         let shops = format!(
             "Shops: {com_cap:.0} places in shops for {} people (about {:.0} wanted).\nGreen: zone more shops. Red: enough are waiting.",
             st.pop,
             pop * 0.12 + self.air_shops()
         );
         let mut mills = format!("Mills: {:.0} out of work, {} jobs open.\nGreen: zone more mills. Red: enough are waiting.", (pop - st.employed as f32).max(0.0), st.open_jobs);
+        let waiting = self.employers_waiting();
+        if waiting[0] + waiting[1] >= 20.0 {
+            mills += &format!("\nEmployers are waiting for a site: {:.0} jobs in mills, {:.0} in offices.", waiting[0], waiting[1]);
+        }
         let [on, all] = st.mill_jobs;
         if all > 0 && (on as f32) < 0.9 * all as f32 {
             // What holds them back: the times, wear, and how their goods
@@ -3705,7 +3717,7 @@ impl Game {
             let share = OFFICE_SHARE.windows(2).find(|w| y < w[1].0).map_or(OFFICE_SHARE[2].1, |w| w[0].1 + (w[1].1 - w[0].1) * (y - w[0].0) / (w[1].0 - w[0].0));
             (share * pop - self.office_jobs()).min(short + pop * 0.05)
         };
-        need / BKind::Office.capacity() as f32
+        (need.max(0.0) + self.employers_waiting()[1]) / BKind::Office.capacity() as f32
     }
 
     /// The jobs its office buildings hold.

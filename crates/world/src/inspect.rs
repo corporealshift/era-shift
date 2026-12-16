@@ -1042,7 +1042,8 @@ mod tests {
                 g.zone_plot(k, Some(Zone::Res));
             }
         }
-        for _ in 0..24 {
+        // (There's no work here, so they're gone again within the year.)
+        for _ in 0..10 {
             g.week_tick();
         }
         let side = if g.service_at([x + 236.0, y + 1.5]).is_none() && g.plot_at([x + 236.0, y + 1.5]).is_some() { 1.5 } else { -1.5 };

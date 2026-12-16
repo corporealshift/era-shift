@@ -381,6 +381,8 @@ struct Year {
     /// carries before it slows.
     entry: f32,
     steps: [u32; 4],
+    growth: era_world::growth::Growth,
+    unfilled: u32,
     capex: f64,
     /// Weeks of the town's costs it has in hand.
     bank: f32,
@@ -942,6 +944,8 @@ fn balance_1885_to_2020() {
                 pnet: std::mem::take(&mut pnet),
                 entry: entry_load(&g),
                 steps: std::mem::take(&mut pl.steps),
+                growth: g.town.growth,
+                unfilled: st.open_jobs,
                 capex: {
                     let ops: f64 = nets.iter().rev().take(WEEKS as usize).sum();
                     let c = year_start + ops - g.money;
@@ -966,11 +970,11 @@ fn balance_1885_to_2020() {
             println!("  {} w{} pop {} bldgs {}->{} fires {} floods {} epi {} merged {} lvl {} | {}", g.year(), g.week % WEEKS, st.pop, nb, nb2, st.fires, st.floods, st.epidemics, st.merged, st.levelled, g.log[logn.min(g.log.len())..].join(" / "));
         }
     }
-    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}  steps:built/short/capped/ahead capex:spent bank:weeks", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/tk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
+    println!("{:>4} {:>5} {:>5} {:>5} {:>4} {:>4} {:>8} {:>6} {:>4} {:>15} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4} {:>4} {:>7} {:>4} {:>4} {:>4} {:>4} {:>3} {:>11} {:>4} {:>4} {:>4} {:>7} {:>4} {:>6} {:>5}  steps:built/short/capped/ahead capex:spent bank:weeks draws:a year served:share short:of sites wanted:mills+offices unfilled:jobs", "year", "pop", "homes", "jobs", "jbl%", "vac%", "money", "net/tk", "tax", "demand h/s/m", "bldgs", "strt", "land", "svc", "old", "unpv", "worn", "bonds", "crim", "comm", "car", "lots", "wid", "wait r/c/i", "open", "dsr", "low%", "in/out", "pwr", "pnet", "in×");
     for y in &years {
         println!(
-            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1} steps:{}/{}/{}/{} capex:{:.0} bank:{:.0}  {}",
-            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.steps[0], y.steps[1], y.steps[2], y.steps[3], y.capex, y.bank, y.events
+            "{:>4} {:>5} {:>5} {:>5} {:>4.0} {:>4.0} {:>8.0} {:>6.0} {:>4.0} {:>5.2}/{:>4.2}/{:>4.2} {:>5} {:>4} {:>4} {:>3} {:>3} {:>4.0} {:>4.0} {:>7.0} {:>4.1} {:>4.0} {:>4.0} {:>4} {:>3} {:>3}/{:>3}/{:>3} {:>4} {:>4.2} {:>4.0} {:>3}/{:>3} {:>4.0} {:>6.0} {:>5.1} steps:{}/{}/{}/{} capex:{:.0} bank:{:.0} draws:{:.1}% served:{:.2} short:{} sites wanted:{:.0}+{:.0} unfilled:{}  {}",
+            y.year, y.pop, y.housing, y.jobs, y.jobless * 100.0, y.vacant * 100.0, y.money, y.net, y.tax, y.demand[0], y.demand[1], y.demand[2], y.buildings, y.streets, y.land, y.services, y.behind, y.unpaved * 100.0, y.worn * 100.0, y.bonds, y.crime * 100.0, y.commute, y.car * 100.0, y.lots, y.widened, y.waiting[0], y.waiting[1], y.waiting[2], y.open, y.desir, y.low * 100.0, y.moves.0, y.moves.1, y.power * 100.0, y.pnet, y.entry, y.steps[0], y.steps[1], y.steps[2], y.steps[3], y.capex, y.bank, y.growth.rate * 100.0, y.growth.covered, y.growth.short.map_or("-", |k| era_world::growth::WANTED[k as usize]), y.growth.waiting[0], y.growth.waiting[1], y.unfilled, y.events
         );
     }
     println!("ended {} ({:?}) in {:.0} s; collapsed: {:?}", g.year(), g.week, t0.elapsed().as_secs_f32(), g.credit.collapsed);

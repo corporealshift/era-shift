@@ -54,24 +54,6 @@ pub fn economy(y: f32) -> f32 {
     }
 }
 
-pub fn town_growth_rate(y: f32) -> f32 {
-    if y < SHIFT_YEAR as f32 {
-        0.02
-    } else if y < CRASH_YEAR {
-        0.018
-    } else if y < POSTWAR_YEAR as f32 {
-        0.006
-    } else if y < 1965.0 {
-        0.035
-    } else if y < EDGE_YEAR as f32 {
-        0.018
-    } else if y < 2008.0 {
-        0.022
-    } else {
-        0.014
-    }
-}
-
 pub fn baby_boom(y: f32) -> f32 {
     let y = y - (POSTWAR_YEAR + 1) as f32;
     if y < 0.0 { 0.0 } else { 5.0 * (1.0 - y / 19.0).max(0.0) }

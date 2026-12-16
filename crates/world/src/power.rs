@@ -146,14 +146,14 @@ fn short_of_staff(s: &Site) -> String {
 impl Site {
     /// What it cost to build, in 1885 dollars (a power plant by its kind).
     pub fn cost(&self) -> f64 {
-        if self.kind == Service::Power { PLANTS[self.tech.min(WIND) as usize].cost } else { self.kind.cost() }
+        if self.kind == Service::Power { PLANTS[self.tech.min(WIND) as usize].cost } else { self.kind.cost() * self.room() as f64 }
     }
     /// Staff it needs (a power plant by its kind).
     pub fn staff_needed(&self) -> u16 {
         match self.kind {
             Service::Power => PLANTS[self.tech.min(WIND) as usize].staff,
             Service::College => crate::services::COLLEGE_STAFF[self.tech.min(crate::modern::TOP_TECH) as usize],
-            _ => self.kind.staff(),
+            _ => (self.kind.staff() as f32 * self.room()) as u16,
         }
     }
     /// Who works it: its staff from the town, and for the electric

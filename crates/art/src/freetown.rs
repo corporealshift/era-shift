@@ -1637,6 +1637,14 @@ fn service_frontage(m: &mut Mesh, g: &Game) {
             draped_quad(m, g, pt(base, x0, z0), pt(base, x1, z0), pt(base, x1, z1), pt(base, x0, z1), dy, col);
         };
 
+        if s.kind.sized() && s.size > 0 {
+            // The big ones have their grounds to the pavement: just the way in.
+            let half = 0.5 * s.kind.footprint(s.size).1;
+            if !era_world::services::by_rail(s.kind) {
+                quad_in(m, s.centre(), -0.3, half - 0.04, 0.3, half + 0.015, 0.0145, walk_col);
+            }
+            continue;
+        }
         match s.kind {
             Service::Fire => {
                 // Wide flared engine-bay apron straight to the street + tower entry walk.
@@ -2019,6 +2027,13 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::Garage => Model::ParkingGarage((g.year() >= era_world::era::POSTWAR_YEAR) as u8),
     };
     let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
+    // The middle and large sizes have buildings of their own, over the
+    // whole site.
+    let sized = s.kind.sized() && s.size > 0 && !s.sanatorium;
+    let m = match crate::models::bigserv::KINDS.iter().position(|&k| k == s.kind) {
+        Some(k) if sized => Model::Big(k as u8, s.size.min(2), crate::models::bigserv::look(s, g.year())),
+        _ => m,
+    };
     if matches!(s.kind, Service::Airport | Service::Airfield) {
         out.extend(airport(g, s));
         return out;
@@ -2026,9 +2041,9 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
     let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
     // A mall or town centre spreads over its whole site, its car park
     // (or square) on the ground under it.
-    if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power | Service::Garage) || s.kind.is_landmark() || s.sanatorium {
+    if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power | Service::Garage) || s.kind.is_landmark() || s.sanatorium || sized {
         let c = s.centre();
-        let (w, d) = (s.kind.width(), s.kind.depth());
+        let (w, d) = s.kind.footprint(s.size);
         let grounds = match m {
             Model::Mall(0) => Some(crate::models::GROUNDS_MALL_LOT),
             Model::Mall(_) => Some(crate::models::GROUNDS_DEAD_LOT),
@@ -2910,7 +2925,8 @@ pub fn offer_preview(g: &Game, offer: &era_world::events::Offer) -> OfferPreview
                 overlay_poly(&mut overlay, g, &pl.poly, [0.95, 0.20, 0.14, 0.28], [0.98, 0.22, 0.15, 0.95], 0.045);
             }
         }
-        let span = site.kind.width().max(site.kind.depth());
+        let (w, d) = site.kind.footprint(site.size);
+        let span = w.max(d);
         focus = Some((site.centre(), (span * 3.6).clamp(8.5, 16.0)));
         return OfferPreview { instances, overlay, focus };
     }

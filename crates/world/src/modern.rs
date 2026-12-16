@@ -173,7 +173,7 @@ impl Game {
             return 0.0;
         }
         let c = if s.kind == Service::Waterworks || modernises(s.kind) {
-            refit_price(s.kind.cost(), now - tech)
+            refit_price(s.cost(), now - tech)
         } else {
             0.0
         };

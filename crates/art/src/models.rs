@@ -7,6 +7,7 @@ mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
 mod air;
 pub(crate) mod amenity;
+pub mod bigserv;
 mod campus;
 pub(crate) mod civic;
 mod homes;
@@ -132,6 +133,9 @@ pub enum Model {
     Lighthouse,
     /// A parking garage: brick, or open concrete decks (1).
     ParkingGarage(u8),
+    /// The middle and large sizes of the services that have them
+    /// (`bigserv::KINDS`): kind, size (1 or 2), look (`bigserv::look`).
+    Big(u8, u8, u8),
     /// A historic district's marker: a brick corner with a cast-iron
     /// sign, gas lamps and a fountain.
     HistoricMarker,
@@ -287,6 +291,7 @@ impl Model {
                 | Model::Fairground
                 | Model::Asylum
                 | Model::Waterworks(_)
+                | Model::Big(..)
                 | Model::SewageWorks
                 | Model::GrainElevator(_)
                 | Model::Farmstead(..)
@@ -373,6 +378,11 @@ impl Model {
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
         parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::ParkingGarage(0), Model::ParkingGarage(1), Model::HistoricMarker]);
+        for k in 0..bigserv::KINDS.len() as u8 {
+            for l in 0..3 {
+                parks.extend([Model::Big(k, 1, l), Model::Big(k, 2, l)]);
+            }
+        }
         parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1), Model::BackGarage(0), Model::BackGarage(1), Model::Drive(0), Model::Drive(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
@@ -631,6 +641,7 @@ impl Model {
             Model::Stadium => amenity::stadium(&mut m),
             Model::Lighthouse => amenity::lighthouse(&mut m),
             Model::ParkingGarage(k) => amenity::parking_garage(&mut m, k > 0),
+            Model::Big(k, s, l) => bigserv::big(&mut m, k, s, l),
             Model::HistoricMarker => amenity::historic_marker(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),

@@ -81,7 +81,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Garage => "click beside a road (2 by 2): from 1918 a tall building's people need somewhere to park, and builders stop at 6 floors without it. It holds 400 cars for the buildings within 6 units, and full, its fees pay most of its upkeep",
                 _ => "click beside a road",
             };
-            (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}. On one of its own kind, bring it up to date", s.name()))
+            (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}.{} On one of its own kind, bring it up to date", s.name(), if s.sized() { " Pick it again for a bigger size." } else { "" }))
         })
         .collect();
     let one = |label: &str, act: FreeAct, tip: &str| (label.to_string(), act, tip.to_string());
@@ -593,6 +593,7 @@ impl EraCity {
             self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
             self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };
             self.free_plant = None;
+            self.free_size = 0;
             if let FreeAct::Way(w) = act {
                 self.free_way = w;
             }
@@ -602,6 +603,12 @@ impl EraCity {
                 self.free_shed = false;
             }
             self.free_pts.clear();
+        } else if pressed.is_none()
+            && let Some(FreeAct::Service(s)) = self.free_button_last.map(|k| self.free_buttons[k].1)
+            && s.sized()
+        {
+            // The same button clicked again: the next size.
+            self.step_size(s);
         }
         let now = self.free_act_now();
         let shown = match now {
@@ -871,6 +878,25 @@ impl EraCity {
     }
 
     /// Take a landmark's tool in hand.
+    /// A service's key or button: pick it, and again for its next size, and
+    /// after the largest (or if it comes in one) put it down.
+    pub(crate) fn step_size(&mut self, s: Service) {
+        let held = self.free_service == Some(s);
+        let next = if held { self.free_size + 1 } else { 0 };
+        if (held && !s.sized()) || next >= era_world::sizes::SIZES {
+            self.free_service = None;
+            self.free_size = 0;
+            return;
+        }
+        self.free_service = Some(s);
+        self.free_size = next;
+        if s.sized() {
+            let (w, d) = s.footprint(next);
+            let more = if next + 1 < era_world::sizes::SIZES { "again for a bigger one" } else { "again to put it down" };
+            self.show_toast(&format!("{}, {w:.0} by {d:.0} ({more})", s.name_of(next)));
+        }
+    }
+
     pub(crate) fn pick_landmark_kind(&mut self, s: Service) {
         self.free_landmark = s;
         self.free_service = Some(s);

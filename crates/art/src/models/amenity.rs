@@ -252,7 +252,7 @@ pub(super) fn sanatorium(m: &mut Mesh, hospital: bool) {
 }
 
 /// One small parked car at true size, facing +Z.
-fn small_car(paint: Rgba) -> Mesh {
+pub(super) fn small_car(paint: Rgba) -> Mesh {
     let mut c = Mesh::new();
     c.cuboid(v(-0.022, 0.006, -0.045), v(0.022, 0.026, 0.045), paint, paint);
     c.cuboid(v(-0.018, 0.026, -0.022), v(0.018, 0.042, 0.018), with([0.12, 0.14, 0.18, 1.0], mat::PAINT), paint);

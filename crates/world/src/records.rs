@@ -404,7 +404,7 @@ impl Game {
             .filter(|(_, g)| g.way.is_road() && !g.county)
             .map(|(s, g)| g.wear as f64 * crate::wear::ROAD_REPAIR_COST[g.surface() as usize] * length(&self.net.bez(s)) as f64)
             .sum();
-        let sites: f64 = self.services.iter().map(|s| s.wear as f64 * s.kind.cost() * crate::wear::SERVICE_REPAIR_SHARE).sum();
+        let sites: f64 = self.services.iter().map(|s| s.wear as f64 * s.cost() * crate::wear::SERVICE_REPAIR_SHARE).sum();
         (streets + sites) * pi
     }
 
@@ -522,7 +522,7 @@ impl Game {
             .map(|k| {
                 let s = &self.services[k];
                 ServiceRow {
-                    name: format!("{} {}", s.kind.name(), self.place_name(s.centre())),
+                    name: format!("{} {}", s.name(), self.place_name(s.centre())),
                     tech: crate::modern::tech_name(s.kind, s.tech.max(crate::modern::tech_floor(s.kind))),
                     behind: self.behind(k),
                     wear: s.wear,

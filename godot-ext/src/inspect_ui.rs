@@ -308,7 +308,7 @@ impl EraCity {
     #[func]
     pub fn upgrade_service(&mut self, k: i32) {
         let Some(g) = free_mut!(self) else { return };
-        let Some(name) = g.services.get(k as usize).map(|s| s.kind.name()) else { return };
+        let Some(name) = g.services.get(k as usize).map(|s| s.name()) else { return };
         self.undo_mark = Some((g.undo_mark(), "upgrade".into()));
         match g.modernise(k as usize) {
             Ok((cost, what)) => {

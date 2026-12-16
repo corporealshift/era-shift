@@ -217,10 +217,11 @@ impl EraCity {
             godot_print!("[free] started bus lines on {laid} stretches");
         }
         // --services "school:x,z;park:x,z": build services beside the
-        // road nearest each point.
+        // road nearest each point (police@2: in the large size).
         if let Some(spec) = arg("--services") {
             for part in spec.split(';') {
                 let Some((k, rest)) = part.split_once(':') else { continue };
+                let (k, size) = k.split_once('@').map_or((k, 0), |(k, s)| (k, s.parse().unwrap_or(0)));
                 let Some(kind) = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k.to_lowercase() || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if n.len() == 2 {
@@ -239,7 +240,7 @@ impl EraCity {
                         godot_print!("[free] historic district at {at:?}: {n} plots");
                         continue;
                     }
-                    let mut r = map.build_service(kind, at);
+                    let mut r = map.build_sized(kind, size, at);
                     // A landmark of other years: built in one of its own.
                     for yr in [1920, 1950, 1960] {
                         if r.is_err() && kind.is_landmark() && map.landmark_locked(kind).is_some() {

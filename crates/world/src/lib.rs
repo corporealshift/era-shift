@@ -43,6 +43,7 @@ pub mod undo;
 pub mod widen;
 pub mod services;
 pub mod sim;
+pub mod sizes;
 pub mod water;
 
 use geom::P;

@@ -254,6 +254,9 @@ pub struct Site {
     /// flood.
     #[serde(default)]
     pub tech: u8,
+    /// Small, middle or large (`sizes`).
+    #[serde(default)]
+    pub size: u8,
     #[serde(default)]
     pub fouled: u8,
     /// Wear, 0 (sound) to 1.
@@ -365,7 +368,7 @@ impl Site {
     /// grounds' square beside it.
     pub fn squares(&self) -> Vec<P> {
         let [f0, f1, b1, b0] = self.corners;
-        let n = self.kind.width().round().max(1.0) as usize;
+        let n = self.kind.footprint(self.size).0.round().max(1.0) as usize;
         (0..n)
             .map(|k| {
                 let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
@@ -396,8 +399,14 @@ pub fn site_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
 
 /// `site_at`, finding the road by the index when given.
 pub fn site_at_in(net: &Net, kind: Service, p: P, ways: Option<&crate::near::Ways>) -> Result<(Site, P), String> {
+    site_sized(net, kind, 0, p, ways)
+}
+
+/// `site_at_in`, in `size`.
+pub fn site_sized(net: &Net, kind: Service, size: u8, p: P, ways: Option<&crate::near::Ways>) -> Result<(Site, P), String> {
+    let (wide, deep) = kind.footprint(size);
     if by_rail(kind) {
-        return station_at(net, kind, p);
+        return station_at(net, kind, size, p);
     }
     let road = |sg: &crate::net::Seg| sg.way.is_road();
     let near = match ways {
@@ -418,22 +427,22 @@ pub fn site_at_in(net: &Net, kind: Service, p: P, ways: Option<&crate::near::Way
     if dot(sub(p, q), n) < 0.0 {
         n = mul(n, -1.0);
     }
-    let w = kind.width();
+    let w = wide;
     let front = add(q, mul(n, half));
     let f0 = add(front, mul(dir, -0.5 * w));
     let f1 = add(front, mul(dir, 0.5 * w));
-    let dp = kind.depth();
+    let dp = deep;
     let mut corners = [f0, f1, add(f1, mul(n, dp)), add(f0, mul(n, dp))];
     if crate::plots::area(&corners) < 0.0 {
         corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
     }
-    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
+    Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, size, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
 }
 
 /// A station's footprint beside the railway nearest p, on p's side of it:
 /// its back (the platform) along the track, its front (the street side)
 /// away from it.
-fn station_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
+fn station_at(net: &Net, kind: Service, size: u8, p: P) -> Result<(Site, P), String> {
     let rail = |sg: &crate::net::Seg| sg.way == crate::net::Way::Rail;
     let Some((s, t, q, d)) = net.nearest_on(p, crate::rail::DEPOT_TRACK, rail) else { return Err("Put it beside the railway".into()) };
     if net.raised(s) {
@@ -447,7 +456,7 @@ fn station_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
     if dot(sub(p, q), n) < 0.0 {
         n = mul(n, -1.0);
     }
-    let (w, dp) = (kind.width(), kind.depth());
+    let (w, dp) = kind.footprint(size);
     let back = add(q, mul(n, STATION_OFF));
     let (b0, b1) = (add(back, mul(dir, -0.5 * w)), add(back, mul(dir, 0.5 * w)));
     let mut corners = [add(b0, mul(n, dp)), add(b1, mul(n, dp)), b1, b0];
@@ -455,14 +464,15 @@ fn station_at(net: &Net, kind: Service, p: P) -> Result<(Site, P), String> {
         corners = [add(b1, mul(n, dp)), add(b0, mul(n, dp)), b0, b1];
     }
     // Its platform runs along the track: a straight enough stretch.
-    for k in 0..=4 {
-        let x = lerp(b0, b1, k as f32 / 4.0);
+    let steps = (4.0 * w.max(1.0)) as usize;
+    for k in 0..=steps {
+        let x = lerp(b0, b1, k as f32 / steps as f32);
         let off = net.nearest_on(x, 1.0, rail).map_or(f32::MAX, |r| r.3);
         if !(STATION_OFF - 0.05..=STATION_OFF + 0.25).contains(&off) {
             return Err("Beside a straight stretch of the railway".into());
         }
     }
-    Ok((Site { kind, corners, face: n, staff: 0, tech: 0, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
+    Ok((Site { kind, corners, face: n, staff: 0, tech: 0, size, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
 }
 
 /// Where a service would stand, fronting the road nearest p: (site,
@@ -508,6 +518,11 @@ pub(crate) fn built_over(g: &Game, corners: &[P; 4], idx: Option<&crate::near::T
 /// `place_as`, finding ways and buildings by `idx` when given (searches
 /// that try many sites build one index for all of them): the same answer.
 pub fn place_in(g: &Game, kind: Service, tech: u8, p: P, idx: Option<&crate::near::Tick>) -> Result<(Site, f64), String> {
+    place_sized(g, kind, tech, 0, p, idx)
+}
+
+/// `place_in`, in `size`.
+pub fn place_sized(g: &Game, kind: Service, tech: u8, size: u8, p: P, idx: Option<&crate::near::Tick>) -> Result<(Site, f64), String> {
     if let Some(why) = g.service_locked(kind) {
         return Err(why);
     }
@@ -516,16 +531,17 @@ pub fn place_in(g: &Game, kind: Service, tech: u8, p: P, idx: Option<&crate::nea
         return Err(format!("{} can be built from {}", k.name, k.year));
     }
     let hydro = kind == Service::Power && tech == crate::power::HYDRO;
-    let (mut site, _) = site_at_in(&g.net, kind, p, idx.map(|i| &i.ways))?;
+    let (mut site, _) = site_sized(&g.net, kind, if kind.sized() { size.min(crate::sizes::SIZES - 1) } else { 0 }, p, idx.map(|i| &i.ways))?;
     site.tech = tech;
-    let (corners, w) = (site.corners, kind.width());
+    let (corners, (w, d)) = (site.corners, kind.footprint(site.size));
+    let rows = (4.0 * d.max(1.0)) as usize;
     let c = site.centre();
     // Points over the footprint, a little in from its edges; the half
     // toward the road.
     let (mut pts, mut street_half) = (Vec::new(), Vec::new());
-    for i in 0..=4 {
+    for i in 0..=rows {
         for j in 0..=(4.0 * w) as usize {
-            let (u, v) = (0.06 + 0.88 * j as f32 / (4.0 * w), 0.06 + 0.88 * i as f32 / 4.0);
+            let (u, v) = (0.06 + 0.88 * j as f32 / (4.0 * w), 0.06 + 0.88 * i as f32 / rows as f32);
             let x = lerp(lerp(corners[0], corners[1], u), lerp(corners[3], corners[2], u), v);
             pts.push(x);
             if v <= 0.5 {
@@ -643,10 +659,15 @@ impl Game {
     /// Build a service fronting the road nearest p; empty plots under it
     /// give way.
     pub fn build_service(&mut self, kind: Service, p: P) -> Result<f64, String> {
+        self.build_sized(kind, 0, p)
+    }
+
+    /// `build_service`, in `size`.
+    pub fn build_sized(&mut self, kind: Service, size: u8, p: P) -> Result<f64, String> {
         if kind == Service::HistoricDistrict {
             return Err("Historic districts are painted over plots".into());
         }
-        let (site, cost) = place(self, kind, p)?;
+        let (site, cost) = place_sized(self, kind, self.tech_for(kind), size, p, None)?;
         self.money -= cost;
         self.put_site(site);
         Ok(cost)

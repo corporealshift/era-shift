@@ -195,7 +195,7 @@ fn alerts_of(g: &Game, abandoned: usize) -> Vec<Alert> {
     let crowded = g.crowded_stations();
     for &k in crowded.iter().take(2) {
         let at = g.place_name(g.services[k].centre());
-        let name = g.services[k].kind.name();
+        let name = g.services[k].name();
         let (text, tip) = if g.modernise_cost(k) > 0.0 {
             (format!("{name} crowded at {at}: expand it"), "Turns away newcomers and holds the mills' goods back. Look at it: its card's Upgrade button expands it")
         } else {

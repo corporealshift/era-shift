@@ -301,7 +301,7 @@ impl Game {
         if s.tech >= t {
             return Err(format!("Already {}", WATER_TECH_NAMES[s.tech.min(WATER_TOP) as usize].to_lowercase()));
         }
-        let cost = (crate::modern::refit_price(Service::Waterworks.cost(), t - s.tech) * price_index(self.year())).round();
+        let cost = (crate::modern::refit_price(s.cost(), t - s.tech) * price_index(self.year())).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }
@@ -346,7 +346,7 @@ impl Game {
         }
         for k in 0..groups {
             let segs: Vec<usize> = (0..n).filter(|&s| group[s] == k).collect();
-            let works = (0..self.services.len()).find(|&j| self.services[j].kind == Service::SewageWorks && self.services[j].staff > 0 && site_spots[j].is_some_and(|sp| group[sp.seg] == k));
+            let works: Vec<usize> = (0..self.services.len()).filter(|&j| self.services[j].kind == Service::SewageWorks && self.services[j].staff > 0 && site_spots[j].is_some_and(|sp| group[sp.seg] == k)).collect();
             // Else it runs out at its lowest point by the water.
             let outfall = segs
                 .iter()
@@ -354,7 +354,7 @@ impl Game {
                 .map(|nd| self.net.nodes[nd].p)
                 .filter_map(|p| body_near(self, p, 1.5).map(|b| (p, b)))
                 .min_by(|a, b| self.map.height(a.0).total_cmp(&self.map.height(b.0)));
-            if works.is_none() && outfall.is_none() {
+            if works.is_empty() && outfall.is_none() {
                 continue;
             }
             let mut people = 0.0;
@@ -366,18 +366,18 @@ impl Game {
                     people += if b.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 };
                 }
             }
-            match works {
-                Some(j) => {
-                    let staffing = (self.services[j].staff as f32 / Service::SewageWorks.staff() as f32).min(1.0);
-                    let cap = SEWAGE_CAPACITY * staffing;
-                    let left = people.min(cap) * TREATED_LEFT + (people - cap).max(0.0);
-                    if let Some((body, at)) = body_near(self, self.services[j].centre(), 3.0) {
-                        self.utilities.discharges.push(Discharge { at, body, people: left, treated: true });
-                    }
-                }
-                None => {
-                    let (_, (body, at)) = outfall.unwrap();
-                    self.utilities.discharges.push(Discharge { at, body, people, treated: false });
+            if works.is_empty() {
+                let (_, (body, at)) = outfall.unwrap();
+                self.utilities.discharges.push(Discharge { at, body, people, treated: false });
+            }
+            // Works on one system share what it brings by their room.
+            let caps: Vec<f32> = works.iter().map(|&j| SEWAGE_CAPACITY * self.services[j].room() * self.services[j].staffing()).collect();
+            let all: f32 = caps.iter().sum();
+            for (&j, &cap) in works.iter().zip(&caps) {
+                let share = people * cap / all.max(1.0);
+                let left = share.min(cap) * TREATED_LEFT + (share - cap).max(0.0);
+                if let Some((body, at)) = body_near(self, self.services[j].centre(), 3.0) {
+                    self.utilities.discharges.push(Discharge { at, body, people: left, treated: true });
                 }
             }
         }
@@ -403,7 +403,7 @@ impl Game {
                 continue;
             }
             let Some(sp) = site_spots[w] else { continue };
-            let staffing = (site.staff as f32 / Service::Waterworks.staff() as f32).min(1.0);
+            let staffing = (site.staff as f32 / site.staff_needed() as f32).min(1.0);
             if staffing <= 0.0 {
                 continue;
             }
@@ -411,11 +411,11 @@ impl Game {
             let top = self.map.height(site.centre()) + WATER_HEAD[tech];
             let quality = if site.fouled > 0 { [0.1, 0.5, 0.85, 0.9][tech] } else { WATER_QUALITY[tech] };
             let quality = quality * (1.0 - 0.9 * self.intake_sewage(w) * INTAKE_PASS[tech]);
-            let capacity = WATER_CAPACITY[tech] * if self.intake(w) == Intake::DeepWells { WELLS_CAPACITY } else { 1.0 };
+            let capacity = WATER_CAPACITY[tech] * if self.intake(w) == Intake::DeepWells { WELLS_CAPACITY } else { 1.0 } * site.room();
             // Length of main along the roads (walking cost is by length).
             let mut seeds = Vec::new();
             crate::route::seeds_from(&g, sp, &[crate::route::WALK], &mut seeds);
-            let reach = WATER_REACH[tech] * crate::route::WALK_MIN;
+            let reach = WATER_REACH[tech] * site.further() * crate::route::WALK_MIN;
             let s = crate::route::Search::run(&g, &seeds, reach);
             let mut lots = Vec::new();
             for (k, p) in self.plots.iter().enumerate() {

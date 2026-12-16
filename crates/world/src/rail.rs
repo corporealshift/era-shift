@@ -23,7 +23,7 @@ pub const DEPOT_TRACK: f32 = 2.5;
 /// how much rail traffic a town can handle without bottlenecks.
 pub fn station_capacity(s: &Site) -> f32 {
     match s.kind {
-        Service::Depot => [120.0, 220.0, 300.0, 380.0, 460.0, 540.0, 620.0][s.tech.min(6) as usize],
+        Service::Depot => [120.0, 220.0, 300.0, 380.0, 460.0, 540.0, 620.0][s.tech.min(6) as usize] * s.room(),
         Service::RailYard => 480.0,
         Service::GrandStation => 720.0,
         _ => 0.0,
@@ -34,7 +34,7 @@ pub fn station_capacity(s: &Site) -> f32 {
 /// and grand stations draw goods from a wider district.
 pub fn station_reach(s: &Site) -> f32 {
     match s.kind {
-        Service::Depot => [6.0, 6.8, 7.2, 7.6, 8.0, 8.3, 8.6][s.tech.min(6) as usize],
+        Service::Depot => [6.0, 6.8, 7.2, 7.6, 8.0, 8.3, 8.6][s.tech.min(6) as usize] * s.further(),
         Service::RailYard => 7.5,
         Service::GrandStation => 8.0,
         _ => DEPOT_REACH,

@@ -401,7 +401,8 @@ impl Game {
             )
         } else {
             use crate::modern::*;
-            let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
+            let mut t = format!("{}: {}/{} staff", s.name(), s.staff, s.staff_needed());
+            t += &s.serves_note();
             if modernises(s.kind) || s.kind == Service::Waterworks {
                 t += &format!("; runs {}", tech_name(s.kind, s.tech.max(tech_floor(s.kind))));
                 let behind = self.behind(k);
@@ -419,7 +420,7 @@ impl Game {
         let s = &self.services[k];
         let f = if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) };
         let keep = if s.kind == Service::Garage { crate::needs::garage_keep(&self.parks(), k) } else { 1.0 };
-        crate::calendar::weekly(s.kind.upkeep() * f * keep * self.town.service_budget as f64)
+        crate::calendar::weekly(s.upkeep() * f * keep * self.town.service_budget as f64)
     }
 
     /// Who lives within a commute of a workplace whose front is at
@@ -601,7 +602,7 @@ impl Game {
         out.title = match s.kind {
             Service::Power => crate::power::PLANTS[s.tech.min(crate::power::WIND) as usize].name.to_string(),
             Service::WaterTower => format!("{} water tower", self.town_name()),
-            _ => s.kind.name().to_string(),
+            _ => s.name().to_string(),
         };
         // The summary, less its name (the title).
         let summary = self.site_summary(k);

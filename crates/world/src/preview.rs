@@ -129,8 +129,8 @@ impl Game {
         let on_way = self.net.nearest_on(p, 1.2, |_| true).is_some_and(|(s, _, _, d)| d <= self.net.segs[s].way.half() + 0.1);
         if !on_way {
             if let Some(k) = self.service_at(p) {
-                let kind = self.services[k].kind;
-                return Some((format!("the {}", kind.name().to_lowercase()), 0.25 * kind.cost(), Loss::default()));
+                let s = &self.services[k];
+                return Some((format!("the {}", s.name().to_lowercase()), 0.25 * s.cost(), Loss::default()));
             }
             if let Some(k) = self.plot_at(p) {
                 let pl = &self.plots[k];

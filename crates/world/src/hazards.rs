@@ -227,7 +227,7 @@ impl Game {
             };
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, &[CAR], &mut seeds);
-            let srch = Search::run(&g, &seeds, reach);
+            let srch = Search::run(&g, &seeds, site.reach());
             let mut t = srch.to_spot(&g, to, CAR).0;
             if to.seg == sp.seg {
                 t = t.min((to.f - sp.f).abs() * g.cost[sp.seg][CAR]);

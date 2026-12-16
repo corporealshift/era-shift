@@ -167,9 +167,6 @@ fn jobless_draw(jobless: f32) -> f32 {
 const STEPS_PER_WEEK: u32 = 3;
 pub(crate) const LEVEL_WEEKS: [u32; 2] = [8, 14];
 use crate::hazards::SCHOOL_YEAR;
-const POLICE_CAPACITY: f32 = 1000.0;
-const SCHOOL_CAPACITY: f32 = 300.0;
-const HOSPITAL_CAPACITY: f32 = 1500.0;
 const VIEW_HILL: f32 = 0.08;
 const VIEW_WATER: f32 = 0.05;
 const LV_ROWHOUSE: f32 = 0.35;
@@ -1330,7 +1327,7 @@ impl Game {
 
     /// `cover`, with where each linked plot meets the roads (`None` for the
     /// rest).
-    fn cover_from(&mut self, site_spots: &[Option<Spot>], plot_spots: &[Option<Spot>]) {
+    pub(crate) fn cover_from(&mut self, site_spots: &[Option<Spot>], plot_spots: &[Option<Spot>]) {
         for p in self.plots.iter_mut() {
             let s = &mut p.st;
             (s.police, s.fire, s.school, s.health, s.park, s.college) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -1349,6 +1346,7 @@ impl Game {
             }
         }
         let mut cand = Vec::new();
+        let mut at_work: Vec<(Service, f32, f32, crate::sizes::AtWork)> = Vec::new();
         for (k, site) in self.services.iter().enumerate() {
             let Some(sp) = site_spots[k] else { continue };
             if site.kind.staff() == 0 {
@@ -1388,7 +1386,7 @@ impl Game {
             if site.kind.reach() <= 0.0 {
                 continue;
             }
-            let limit = site.kind.reach();
+            let limit = site.reach();
             let ladders = crate::needs::behind_height(self.behind(k));
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, &[CAR], &mut seeds);
@@ -1414,36 +1412,45 @@ impl Game {
                     reached.push((j, t));
                 }
             }
-            let load: f32 = reached
+            let reached = reached.into_iter().map(|(j, t)| (j, 1.0 - 0.5 * t / limit)).collect();
+            // (A sanatorium's beds don't run short.)
+            let people = if site.kind == Service::Sanatorium { None } else { site.people() };
+            at_work.push((site.kind, staffing, ladders, crate::sizes::AtWork { people, reached }));
+        }
+        // Those of a kind share the people they reach between them.
+        for kind in [Service::Police, Service::Fire, Service::School, Service::Hospital, Service::Sanatorium] {
+            let load: Vec<f32> = self
+                .plots
                 .iter()
-                .filter_map(|&(j, _)| self.plots[j].building)
-                .map(|b| match (site.kind, b.zone()) {
-                    (Service::School, Zone::Res) => b.occ as f32 * 0.2,
-                    (Service::School | Service::Hospital | Service::Sanatorium, _) => 0.0,
-                    _ => b.occ as f32,
+                .map(|p| {
+                    p.building.map_or(0.0, |b| match (kind, b.zone()) {
+                        (Service::School, Zone::Res) => b.occ as f32 * crate::sizes::PUPILS,
+                        (Service::School, _) => 0.0,
+                        // The sick are looked after from home.
+                        (Service::Hospital, z) if z != Zone::Res => 0.0,
+                        _ => b.occ as f32,
+                    })
                 })
-                .sum();
-            let eff = staffing
-                * match site.kind {
-                    Service::Police => (POLICE_CAPACITY / load.max(1.0)).min(1.0),
-                    Service::School => (SCHOOL_CAPACITY / load.max(1.0)).min(1.0),
-                    Service::Hospital => (HOSPITAL_CAPACITY / load.max(1.0)).min(1.0),
-                    Service::Sanatorium => crate::civic::SANATORIUM_CARE,
-                    _ => 1.0,
-                };
-            for (j, t) in reached {
-                let v = eff * (1.0 - 0.5 * t / limit);
-                let st = &mut self.plots[j].st;
-                if site.kind == Service::Fire {
-                    st.served.ladders = st.served.ladders.max(ladders);
+                .collect();
+            let (mine, rest): (Vec<_>, Vec<_>) = at_work.into_iter().partition(|w| w.0 == kind);
+            at_work = rest;
+            let (info, sites): (Vec<_>, Vec<_>) = mine.into_iter().map(|(_, s, l, w)| ((s, l), w)).unzip();
+            let eff = crate::sizes::share_out(&sites, &load);
+            for (((staffing, ladders), w), e) in info.into_iter().zip(sites).zip(eff) {
+                let e = staffing * e * if kind == Service::Sanatorium { crate::civic::SANATORIUM_CARE } else { 1.0 };
+                for (j, near) in w.reached {
+                    let st = &mut self.plots[j].st;
+                    let slot = match kind {
+                        Service::Police => &mut st.police,
+                        Service::Fire => {
+                            st.served.ladders = st.served.ladders.max(ladders);
+                            &mut st.fire
+                        }
+                        Service::School => &mut st.school,
+                        _ => &mut st.health,
+                    };
+                    *slot = slot.max(e * near);
                 }
-                let slot = match site.kind {
-                    Service::Police => &mut st.police,
-                    Service::Fire => &mut st.fire,
-                    Service::Hospital | Service::Sanatorium => &mut st.health,
-                    _ => &mut st.school,
-                };
-                *slot = slot.max(v);
             }
         }
         // Parks on plots: neighbouring ones are one park, reaching the
@@ -2468,7 +2475,7 @@ impl Game {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                s.kind.upkeep()
+                s.upkeep()
                     * crate::needs::garage_keep(&parks, i)
                     * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) }
                     * self.dept_budget(crate::finance::service_dept(s.kind)) as f64

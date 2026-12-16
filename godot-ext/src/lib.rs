@@ -871,6 +871,8 @@ pub struct EraCity {
     /// With `--threaded-ticks`, the selftest's second part: (ways, tick)
     /// as it goes.
     free_seen_ticks: Vec<(usize, u32)>,
+    /// The self-test: the service in hand and its size, as Z is pressed.
+    free_seen_sizes: Vec<(Option<era_world::services::Service>, u8)>,
     /// The zoning tool: Some(zone) zones, Some(None) unzones; painting
     /// while the button is held.
     free_zone: Option<Option<era_world::plots::Zone>>,
@@ -894,6 +896,8 @@ pub struct EraCity {
     /// The kind of power plant the Power tool builds (None: the era's
     /// usual, `Game::plant_now`); E again goes to the next.
     free_plant: Option<u8>,
+    /// The size of service being placed (`era_world::sizes`).
+    free_size: u8,
     free_bar: Option<Gd<PanelContainer>>,
     free_buttons: Vec<(Gd<Button>, free_ui::FreeAct)>,
     /// The landmarks' menu, and the landmark last chosen from it.
@@ -1110,6 +1114,7 @@ impl INode3D for EraCity {
             free_selftest: None,
             free_seen: Vec::new(),
             free_seen_ticks: Vec::new(),
+            free_seen_sizes: Vec::new(),
             free_zone: None,
             free_painting: false,
             free_hist_on: true,
@@ -1121,6 +1126,7 @@ impl INode3D for EraCity {
             inspect_upgrade: None,
             free_service: None,
             free_plant: None,
+            free_size: 0,
             free_bar: None,
             free_buttons: Vec::new(),
             landmark_menu: None,
@@ -1331,6 +1337,17 @@ impl INode3D for EraCity {
                 (self.yaw, self.pitch, self.dist) = (p[0], p[1], p[2]);
                 // --view yaw,pitch,dist,x,z: x and z in valley coordinates.
                 self.target = Vector3::new(p[3] + ox, 0.0, p[4] + oy);
+            }
+        }
+        // --pick police@2 (with --view): that service in hand, in that size,
+        // over the middle of the view.
+        if let Some(spec) = arg("--pick") {
+            let (name, size) = spec.split_once('@').unwrap_or((&spec, "0"));
+            if let Some(s) = era_world::services::Service::ALL.into_iter().find(|s| s.name().to_lowercase().starts_with(&name.to_lowercase())) {
+                for _ in 0..=size.parse::<u8>().unwrap_or(0) {
+                    self.step_size(s);
+                }
+                self.hover_force = Some([self.target.x, self.target.z]);
             }
         }
         if let Some(spec) = arg("--orbit") {
@@ -2306,7 +2323,12 @@ impl EraCity {
             (self.yaw, self.pitch, self.dist) = (0.3, 1.2, 140.0);
         }
         match f {
-            10 => self.free_seen.push(seen),
+            3 | 5 | 7 | 9 => self.push_key(Key::Z),
+            4 | 6 | 8 => self.free_seen_sizes.push((self.free_service, self.free_size)),
+            10 => {
+                self.free_seen_sizes.push((self.free_service, self.free_size));
+                self.free_seen.push(seen);
+            }
             12 => self.push_key(Key::KEY_2),
             14 => self.free_click(pt(0.0, 0.0), false),
             16 => self.free_click(pt(10.0, 0.0), false),
@@ -2348,6 +2370,10 @@ impl EraCity {
                     ("bulldozed the first, and its zoned plots went", s[6].0 == s[5].0 - 1 && s[6].1 > s[5].1 && s[6].2 < s[5].2),
                     ("Ctrl+Z took the bulldozing back (the street, its zoning, the salvage)", s[7].0 == s[5].0 && s[7].2 == s[5].2 && (s[7].1 - s[5].1).abs() < 0.5),
                     ("Ctrl+Z again took the police station back, refunded", s[8].3 == 0 && (s[8].1 - s[4].1).abs() < 0.5),
+                    ("Z stepped through the police station's sizes and put it down", {
+                        let z = Some(era_world::services::Service::Police);
+                        self.free_seen_sizes == [(z, 0), (z, 1), (z, 2), (None, 0)]
+                    }),
                     ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
                     ("dragging out land (K) bought it", land == (1, 2)),
                 ];
@@ -4305,10 +4331,10 @@ impl EraCity {
             }
         } else if let (Some(kind), Some(p)) = (self.free_service, self.free_hover) {
             let y = |v: [f32; 2]| era_art::freeworld::surface_y(map, v[0], v[1]) + 0.05;
-            let (site, col) = match era_world::services::place_as(game, kind, if kind == era_world::services::Service::Power { self.plant_kind() } else { game.tech_for(kind) }, p) {
+            let (site, col) = match era_world::services::place_sized(game, kind, if kind == era_world::services::Service::Power { self.plant_kind() } else { game.tech_for(kind) }, self.free_size, p, None) {
                 Ok((site, _)) => (Some(site), [0.3, 0.9, 0.4, 0.45]),
                 // Show where it would go anyway, in red.
-                Err(_) => (era_world::services::site_at(&game.net, kind, p).ok().map(|x| x.0), [0.95, 0.3, 0.2, 0.45]),
+                Err(_) => (era_world::services::site_sized(&game.net, kind, if kind.sized() { self.free_size } else { 0 }, p, None).ok().map(|x| x.0), [0.95, 0.3, 0.2, 0.45]),
             };
             if let Some(site) = site {
                 let c = site.corners;
@@ -4593,7 +4619,7 @@ impl EraCity {
                         }
                     }
                     self.free_plant = None;
-                    self.free_service = if self.free_service == Some(s) { None } else { Some(s) };
+                    self.step_size(s);
                     self.free_zone = None;
                     self.free_dozer = false;
                     self.free_tram = false;
@@ -4617,6 +4643,7 @@ impl EraCity {
                     let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
                     let next = (0..all.len()).map(|k| all[(from + k) % all.len()]).find(|&s| open(s)).unwrap_or(all[0]);
                     self.free_service = Some(next);
+                    self.free_size = 0;
                     self.free_plant = None;
                     self.free_zone = None;
                     self.free_dozer = false;
@@ -4837,12 +4864,13 @@ impl EraCity {
                 return true;
             }
             if let Some(kind) = self.free_service {
+                let size = if kind.sized() { self.free_size } else { 0 };
                 let g = free_mut!(self).unwrap();
                 // A service's tool on one of its own refits it.
                 let on = g.service_at(p).filter(|&k| g.services[k].kind == kind);
                 let r = match on {
                     Some(k) => g.modernise(k),
-                    None => g.build_service(kind, p).map(|c| (c, kind.name())),
+                    None => g.build_sized(kind, size, p).map(|c| (c, kind.name_of(size))),
                 };
                 match r {
                     Ok((cost, what)) => {
@@ -5161,7 +5189,7 @@ impl EraCity {
                         None => "Bulldoze (X)".to_string(),
                     }
                 } else if self.free_line == Some(free_ui::FreeAct::Info) {
-                    let what = g.service_at(p).map(|k| g.services[k].kind.name()).or_else(|| g.plot_at(p).map(|k| g.plots[k].building.map_or("a plot", |b| b.name())));
+                    let what = g.service_at(p).map(|k| g.services[k].name()).or_else(|| g.plot_at(p).map(|k| g.plots[k].building.map_or("a plot", |b| b.name())));
                     match (what, g.road_at(p)) {
                         (Some(what), _) => format!("Info (-): {what}, click for how it's doing"),
                         (None, Some(s)) => format!("Info (-): {}, click for its traffic and what's queuing on it", g.net.segs[s].way.name().to_lowercase()),
@@ -5360,11 +5388,12 @@ impl EraCity {
                     let more = if g.plant_kinds().len() > 1 { "; E again for another kind" } else { "" };
                     format!("{} (E{more}): {what}", pk.name)
                 } else if let Some(kind) = self.free_service {
-                    let what = match era_world::services::place(g, kind, p) {
-                        Ok((_, cost)) => format!("${cost:.0}, ${:.0} a month", kind.upkeep()),
+                    let what = match era_world::services::place_sized(g, kind, g.tech_for(kind), self.free_size, p, None) {
+                        Ok((site, cost)) => format!("${cost:.0}, ${:.0} a month{}", site.upkeep(), site.serves_note()),
                         Err(why) => why,
                     };
-                    format!("{} (B for the next): {what}", kind.name())
+                    let more = if kind.sized() { "its key again for another size" } else { "B for the next" };
+                    format!("{} ({more}): {what}", kind.name_of(self.free_size))
                 } else if let Some(z) = self.free_zone {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
                     format!("{what}: click a plot, drag to paint, shift-click a whole side")

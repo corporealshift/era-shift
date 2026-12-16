@@ -695,8 +695,33 @@ played from 1885 to 2020 with one limit lifted at a time:
      51,000 by 2020 and a great one to about 710,000: high for the great
      one, to be tuned with the city-building test player (4). In play,
      freight and service sizes still hold towns far below that (next).
-2. Freight that scales with the city.
-3. Three sizes of each service.
+2. Freight that scales with the city. **Done** with 3: a goods station
+   does the work of 5 depots and a freight terminal of 20.
+3. Three sizes of each service. **Done** (16 Dec 2026, `sizes.rs`,
+   `models/bigserv.rs`):
+   - Police, fire, school, hospital, waterworks, sewage works and depot
+     come small, middle and large: 1, 4 and 12 times the room (depots 1,
+     5 and 20) and 1, 1.4 and 2 times the reach. Cost, upkeep and staff
+     go up with the room, so a person served costs the same.
+   - **Neighbours share the load.** Each station, school and hospital
+     used to count everyone in reach as its own, so a second one nearby
+     did nothing (one, two or four police stations all gave 17% cover);
+     now the people are split between those that reach them. Sewage works
+     on one system share too.
+   - New limits for a small one, staffed in full: a hospital 5,000
+     people, a fire station 4,000. They had none that worked.
+   - Each bigger size has three looks (before 1930, to 1970, after),
+     which follow its refits.
+   - 48 paired test games (the test player builds only small ones): 3 go
+     bust, 9 before; where both games reach 2010, plain towns average
+     7,871 people (4,649 before) and eager ones 9,597 (3,218 before).
+   - The staged city in 1890: 12,100 people with small services, 17,900
+     with middle ones and 28,400 with large ones, its mills' goods
+     getting away at 98%. After that its zoned land is full.
+   - **Seen on the way, not changed:** from 1915 to 1929 a mill ships by
+     the better of rail and road, never both, so every town's freight
+     sinks to about 65% around 1925. And the staged city's happiness
+     falls from 0.8 to 0.3 by 1935. Both are for stage 4.
 4. The city-building test player, and tuning to the two sizes above.
 
 ## Order

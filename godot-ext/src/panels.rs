@@ -14,7 +14,7 @@ pub(crate) const OVERLAY_GROUPS: [(&str, &[&str]); 5] = [
     ("Town", &["Access", "Condition", "Desirability", "Occupancy", "Land value"]),
     ("Traffic", &["Traffic", "Wear"]),
     ("Trouble", &["Crime", "Pollution", "Fire danger"]),
-    ("Services", &["Police", "Fire cover", "Schools", "Hospitals", "Parks", "All services", "Needs"]),
+    ("Services", &["Police", "Fire cover", "Schools", "Hospitals", "Parks", "All services", "Needs", "Tall buildings"]),
     ("Utilities", &["Water", "Sewers", "Power"]),
 ];
 

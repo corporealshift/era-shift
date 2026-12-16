@@ -386,6 +386,39 @@ brush stay skipped for now.
 6. **What a big building needs:** road and transit capacity, parking from
    the motor age, water pressure, fire ladders. Each is an era refit, so
    tall buildings feed the era-against-budget tension.
+   **Done** (`needs.rs`). Kyle, 16 Dec: "Limit only" (it stops builders
+   going higher; what stands never suffers), met by "Refits plus garages".
+   Up to 6 floors a building needs none of it. Past that a builder stops
+   at the lowest of four limits (`Game::height_limits`):
+   - **Water pressure:** the share of what the plot wants that the works
+     supply, times how up to date their pumps are: an era behind serves
+     half the height past 6 floors, two a fifth, three none
+     (`BEHIND_HEIGHT`). The waterworks gain a fourth refit (1950, booster
+     pumps and high-pressure mains: 12,000 people). Works side by side now
+     share a downtown's load, the cleanest first; before, each was counted
+     alone, and no number of them kept up with a dense core.
+   - **Fire ladders:** the same shares, by the most up-to-date station
+     that reaches the plot.
+   - **Roads and lines:** what the roads, streetcar and bus lines and
+     depots within 8 units can bring in, less those on them now
+     (`Game::access_left`). A line has room for 6,000 people a week, a
+     depot too; a boulevard carries 360 cars. Before 1915 only lines and
+     depots count. Full lines turn no one away.
+   - **Parking, from 1918:** garages (`Service::Garage`, 2 by 2, 400 cars,
+     for tall buildings within 6 units) and lots (30 cars a plot). Floors
+     past 6 bring cars by the era's car share, half as many with transit
+     at the door. A garage does for about three 30-floor offices; full,
+     its fees pay nine tenths of its upkeep.
+   Towers and offices that went up under their usual height for want of
+   any of it (`Building::held_low`) are rebuilt once they can be served;
+   otherwise towers and offices are never replaced, and one missing garage
+   would have kept a downtown low for good.
+   **Balance:** 72 paired test games: the same ones fail as under item 4,
+   and the towns come out the same size within the noise (plain ones
+   117 people fewer in 1970, standard error 95; 44 fewer in 2010, 90).
+   A plot's card says how high builders would go there, where they stop
+   and what to do; the Tall buildings overlay shows it over the town, and
+   January's news names the worst of it every other year.
 
 #### Part B: building design and variety, with era skyscrapers (Gemini)
 

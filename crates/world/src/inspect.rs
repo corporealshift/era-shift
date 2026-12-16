@@ -302,11 +302,11 @@ impl Game {
             out.lines.push(format!("Speed: {speed:.0}% of its full speed, for {}", join_and(&why)));
         }
         if g.tram && g.bus {
-            out.lines.push(format!("A streetcar and bus line: {:.0} rides along it a month{}", a_month(g.riders), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A streetcar and bus line: {:.0} rides along it a month, of the {:.0} it has room for{}", a_month(g.riders), a_month(crate::needs::LINE_ROOM), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         } else if g.tram {
-            out.lines.push(format!("A streetcar line: {:.0} rides along it a month{}", a_month(g.riders), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A streetcar line: {:.0} rides along it a month, of the {:.0} it has room for{}", a_month(g.riders), a_month(crate::needs::LINE_ROOM), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         } else if g.bus {
-            out.lines.push(format!("A bus line: {:.0} rides along it a month{}", a_month(g.riders), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
+            out.lines.push(format!("A bus line: {:.0} rides along it a month, of the {:.0} it has room for{}", a_month(g.riders), a_month(crate::needs::LINE_ROOM), if jam >= 1.5 { ", slowed by the jam too" } else { "" }));
         }
         let k = g.kerb;
         if k.on() {
@@ -389,6 +389,16 @@ impl Game {
                 }
             }
             t
+        } else if s.kind == Service::Garage {
+            let parks = self.parks();
+            let taken = parks.iter().find(|p| p.site == Some(k)).map_or(0.0, |p| p.taken);
+            format!(
+                "{}: {taken:.0} of {:.0} spaces taken by the tall buildings within {:.0} units; full, its fees pay {:.0}% of its upkeep",
+                s.kind.name(),
+                crate::needs::GARAGE_CARS,
+                crate::needs::GARAGE_REACH,
+                crate::needs::GARAGE_FEES * 100.0
+            )
         } else {
             use crate::modern::*;
             let mut t = format!("{}: {}/{} staff", s.kind.name(), s.staff, s.staff_needed());
@@ -408,7 +418,8 @@ impl Game {
     pub fn site_upkeep(&self, k: usize) -> f64 {
         let s = &self.services[k];
         let f = if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) };
-        crate::calendar::weekly(s.kind.upkeep() * f * self.town.service_budget as f64)
+        let keep = if s.kind == Service::Garage { crate::needs::garage_keep(&self.parks(), k) } else { 1.0 };
+        crate::calendar::weekly(s.kind.upkeep() * f * keep * self.town.service_budget as f64)
     }
 
     /// Who lives within a commute of a workplace whose front is at
@@ -673,6 +684,7 @@ impl Game {
             if p.zone.is_some() {
                 out.lines.push(format!("Desirability {:.2}, land value {:.2}", s.desir, s.land_value));
                 out.lines.extend(self.held_down(k));
+                out.lines.extend(self.tall_lines(k));
             }
             return out;
         };
@@ -744,6 +756,7 @@ impl Game {
         }
         out.lines.push(format!("Desirability {:.2}, land value {:.2}, access {:.2}", s.desir, s.land_value, s.access));
         out.lines.extend(self.held_down(k));
+        out.lines.extend(self.tall_lines(k));
         out.lines.push(format!("Near: police {:.1}, fire {:.1}, school {:.1}, health {:.1}, park {:.1}", s.police, s.fire, s.school, s.health, s.park));
         let mut ills = Vec::new();
         if s.crime > 0.02 {

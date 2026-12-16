@@ -195,8 +195,9 @@ pub const LOOP: usize = 52;
 pub const SHED: usize = 53;
 pub const BUS: usize = 54;
 pub const KERB: usize = 55;
+pub const GARAGE: usize = 56;
 #[cfg(test)]
-pub const COUNT: usize = 56;
+pub const COUNT: usize = 57;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -762,6 +763,19 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
                 c.line((0.7, y - 0.03), (0.87, y - 0.03), 0.025, soft);
             }
             c.line((0.5, 0.0), (0.5, 1.0), 0.03, soft);
+        }
+        GARAGE => {
+            // Open decks on their columns, a car on two of them.
+            for y in [0.12, 0.4, 0.68] {
+                c.rect(0.08, y + 0.18, 0.92, y + 0.26, ink);
+            }
+            for x in [0.08, 0.86] {
+                c.rect(x, 0.12, x + 0.06, 0.94, ink);
+            }
+            for (x, y) in [(0.22, 0.16), (0.5, 0.44), (0.22, 0.72)] {
+                c.rect(x, y + 0.04, x + 0.28, y + 0.12, accent);
+                c.rect(x + 0.06, y - 0.02, x + 0.21, y + 0.05, accent);
+            }
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),
     }

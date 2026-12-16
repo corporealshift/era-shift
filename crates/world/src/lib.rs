@@ -28,6 +28,7 @@ pub mod civic;
 pub mod county;
 pub mod looks;
 pub mod lots;
+pub mod needs;
 pub mod modern;
 pub mod malls;
 pub mod wear;

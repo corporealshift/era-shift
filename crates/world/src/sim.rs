@@ -177,6 +177,8 @@ const LV_TOWNHOUSE: f32 = 0.6;
 const LV_GARDEN: f32 = 0.65;
 const LV_TOWER: f32 = 0.8;
 const LV_OFFICE: f32 = 0.7;
+/// Nothing past six floors goes up on land worth less.
+pub(crate) const LV_TALL: f32 = LV_APARTMENT;
 /// The most stores bought out for offices, homes rebuilt denser and plots
 /// merged in a week in a town of up to 2,500 with its demand about met
 /// (`Game::density_cap`: more as the town grows and as demand goes
@@ -825,6 +827,7 @@ impl Game {
         crate::prof!("kerb_week", self.kerb_week(&spots));
         crate::prof!("desirability", self.desirability(&spots, &idx));
         crate::prof!("land_value", self.land_value_from(&fronts, &idx));
+        crate::prof!("tall_weeks", self.tall_weeks(&fronts));
         crate::prof!("migration", self.migration(&mut st, &mut rng));
         crate::prof!("growth", self.growth(&mut st, &mut rng));
         crate::prof!("aging", self.aging());
@@ -846,6 +849,7 @@ impl Game {
         crate::prof!("power_week", self.power_week());
         crate::prof!("air_week", self.air_week());
         crate::prof!("modern_week", self.modern_week());
+        crate::prof!("tall_news", self.tall_news());
         crate::prof!("county_week", self.county_week());
         crate::prof!("roads_in_week", self.roads_in_week());
         crate::prof!("civic_week", self.civic_week());
@@ -1324,6 +1328,7 @@ impl Game {
         for p in self.plots.iter_mut() {
             let s = &mut p.st;
             (s.police, s.fire, s.school, s.health, s.park, s.college) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            s.served.ladders = 0.0;
         }
         let car_min = if self.year() < era::SHIFT_YEAR { route::HORSE_MIN } else { route::CAR_MIN };
         let g = Graph::new_with_transit(&self.net, car_min, false, self.dept_budget(crate::finance::Dept::Transit));
@@ -1378,6 +1383,7 @@ impl Game {
                 continue;
             }
             let limit = site.kind.reach();
+            let ladders = crate::needs::behind_height(self.behind(k));
             let mut seeds = Vec::new();
             route::seeds_from(&g, sp, &[CAR], &mut seeds);
             let s = Search::run(&g, &seeds, limit);
@@ -1422,6 +1428,9 @@ impl Game {
             for (j, t) in reached {
                 let v = eff * (1.0 - 0.5 * t / limit);
                 let st = &mut self.plots[j].st;
+                if site.kind == Service::Fire {
+                    st.served.ladders = st.served.ladders.max(ladders);
+                }
                 let slot = match site.kind {
                     Service::Police => &mut st.police,
                     Service::Fire => &mut st.fire,
@@ -2450,11 +2459,14 @@ impl Game {
         let bus_cost = self.net.segs.iter().enumerate().filter(|(_, g)| g.bus).map(|(s, _)| length(&self.net.bez(s)) as f64 * BUS_UPKEEP).sum::<f64>();
         let transit_scale = (if self.offers.transit_revival_until.is_some_and(|m| self.week < m) { 0.5 } else { 1.0 }) * self.dept_budget(crate::finance::Dept::Transit) as f64;
         l.tramways = (tram_cost + bus_cost) * transit_scale;
+        let parks = self.parks();
         l.services += self
             .services
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 s.kind.upkeep()
+                    * crate::needs::garage_keep(&parks, i)
                     * if crate::modern::modernises(s.kind) { crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] } else { self.civic_upkeep(s.kind) }
                     * self.dept_budget(crate::finance::service_dept(s.kind)) as f64
             })
@@ -3446,7 +3458,7 @@ mod tests {
 
 /// What the town is short of, for density pressure (`Game::pressure`):
 /// each 0 to 2, 1 about the usual shortfall.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wants {
     /// Homes: unmet housing demand against a hundredth of the town, and
     /// up to 1 more as the empty homes fall from 5% to none.
@@ -3467,6 +3479,8 @@ pub struct Wants {
     /// How much of a town it is: 1 from `CAP_POP` people, less in a
     /// smaller one. Demand builds no higher than usual in a village.
     pub town: f32,
+    /// What the tall buildings can count on around them.
+    pub around: crate::needs::Around,
 }
 
 impl Game {
@@ -3556,25 +3570,58 @@ impl Game {
         let res = res.min(2.0);
         let town = (pop / CAP_POP).min(1.0);
         let lift = DEMAND_LIFT * (res - 1.0).clamp(0.0, 1.0) * town;
-        Wants { res, com: com.clamp(0.0, 2.0), office: office.clamp(0.0, 2.0), vacancy, lift, town }
+        Wants { res, com: com.clamp(0.0, 2.0), office: office.clamp(0.0, 2.0), vacancy, lift, town, around: self.around() }
     }
 
-    /// How many floors `b` goes up with on plot k: its usual ones, and the
-    /// more the town wants such room there (`Game::pressure`) the more,
-    /// up to the most its era builds on its ground. A village builds only
-    /// the usual (`Wants::town`), and neighbours go up to different
-    /// heights. Decided once, so a standing building never changes height
-    /// as land values move.
+    /// How many floors `b` goes up with on plot k: as many as the town
+    /// wants there (`floors_wanted`), or as the water, the ladders, the
+    /// roads and lines and the parking around can serve (`needs`). Decided
+    /// once, so a standing building never changes height as land values
+    /// move or the town's services fall behind.
     pub fn floors_for(&self, k: usize, b: &Building, want: &Wants) -> u8 {
-        let (mut usual, mut top) = (b.usual_floors(), b.top_floors());
+        let floors = self.floors_wanted(k, b, want);
+        if floors <= crate::needs::EXEMPT_FLOORS { floors } else { floors.min(self.height_limit(k, b, &want.around).0) }
+    }
+
+    /// The usual floors and the most for `b` on plot k.
+    pub(crate) fn most_here(&self, k: usize, b: &Building) -> (u8, u8) {
         // A whole block goes up that high only on a big road with transit.
         if b.plots() >= crate::lots::WHOLE_BLOCK && !(matches!(self.front_way(k), Some(Way::Avenue | Way::Boulevard)) && self.on_transit(k, &self.depot_spots())) {
             let mut half = *b;
             (half.wide, half.deep) = (2, 2);
-            (usual, top) = (half.usual_floors(), half.top_floors());
+            return (half.usual_floors(), half.top_floors());
         }
+        (b.usual_floors(), b.top_floors())
+    }
+
+    /// How many floors the town wants `b` to have on plot k: its usual
+    /// ones, and the more the town wants such room there
+    /// (`Game::pressure`) the more, up to the most its era builds on its
+    /// ground. A village builds only the usual (`Wants::town`), and
+    /// neighbours go up to different heights.
+    pub fn floors_wanted(&self, k: usize, b: &Building, want: &Wants) -> u8 {
+        let (usual, top) = self.most_here(k, b);
         let own = 0.7 + 0.1 * (b.variant % 4) as f32;
         usual + (top.saturating_sub(usual) as f32 * self.push_for(k, b, want) * own).round() as u8
+    }
+
+    /// The big building plot k suits, on two plots: offices where shops
+    /// are, if the town wants them, or the homes its land takes.
+    pub(crate) fn tall_kind(&self, k: usize, want: &Wants) -> Option<Building> {
+        let p = &self.plots[k];
+        let zone = p.zone.or(p.building.map(|b| b.zone()))?;
+        let kind = match zone {
+            Zone::Com if want.office > 0.0 && p.st.land_value >= LV_OFFICE => BKind::Office,
+            Zone::Res => self.home_kind(k, self.year() >= era::SHIFT_YEAR, true, self.demand_lift(k, want)),
+            _ => return None,
+        };
+        let mut b = Building::new(kind, p.building.map_or(0, |b| b.variant));
+        b.style = self.style_now();
+        b.wide = 2.max(p.lots);
+        if kind == BKind::Office && self.lot_limits(k).1 > 1 {
+            b.deep = 2;
+        }
+        Some(b)
     }
 
     /// How hard the town pushes to build `b` big on plot k, 0 to 1: from
@@ -3690,7 +3737,7 @@ impl Game {
     fn store_for_sale(&self, k: usize, want: f32, depots: &[P]) -> bool {
         let p = &self.plots[k];
         p.building.is_some_and(|b| {
-            matches!(b.kind, BKind::Shop | BKind::Store)
+            (matches!(b.kind, BKind::Shop | BKind::Store) || (b.kind == BKind::Office && b.held_low() && b.age_weeks >= INFILL_AGE))
                 && b.fire == 0
                 && !b.ruin
                 && p.st.land_value >= LV_OFFICE
@@ -3710,7 +3757,7 @@ impl Game {
             && !p.parking
             && !p.green
             && !self.kept_as_built(j)
-            && p.building.is_none_or(|b| b.fire == 0 && !b.ruin && !b.suburb && !b.loft && !b.kind.big() && b.kind != BKind::Farmstead && b.age_weeks >= INFILL_AGE && self.pressure(j, want.res) >= PRESSURE_REF)
+            && p.building.is_none_or(|b| b.fire == 0 && !b.ruin && !b.suburb && !b.loft && (!b.kind.big() || b.held_low()) && b.kind != BKind::Farmstead && b.age_weeks >= INFILL_AGE && self.pressure(j, want.res) >= PRESSURE_REF)
     }
 
     /// Infill: full, well-kept homes on land grown valuable are replaced by
@@ -3744,13 +3791,15 @@ impl Game {
             }
             let room = self.office_room(need, stand, b.variant);
             let Some((lot, nb)) = self.develop(k, BKind::Office, b.variant, room, &want, |j| !gone[j] && self.store_for_sale(j, want.office, &depots)) else { continue };
-            // Only where the town would fill most of it.
-            if nb.cap as f32 > room {
+            // Only where the town would fill most of it, and for a good
+            // deal more than any offices that stand there.
+            let stood: f32 = lot.takes.iter().chain([&k]).filter_map(|&j| self.plots[j].building).filter(|b| b.kind == BKind::Office).map(|b| b.cap as f32).sum();
+            if nb.cap as f32 > room || (nb.cap as f32) < stood * INFILL_GAIN {
                 continue;
             }
             self.build_lot(k, lot, nb, &mut gone);
-            need -= nb.cap as f32 / BKind::Office.capacity() as f32;
-            stand += nb.cap as f32;
+            need -= (nb.cap as f32 - stood) / BKind::Office.capacity() as f32;
+            stand += nb.cap as f32 - stood;
             offices += 1;
             tallest = tallest.max(nb.floors);
         }
@@ -3770,7 +3819,7 @@ impl Game {
             }
             let p = &self.plots[k];
             let Some(b) = p.building else { continue };
-            if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || b.kind.big() {
+            if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || (b.kind.big() && !b.held_low()) {
                 continue;
             }
             if b.age_weeks < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {

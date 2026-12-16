@@ -65,6 +65,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Power => "Power",
                 Service::Airport => "Airport",
                 Service::Airfield => "Airfield",
+                Service::Garage => "Garage",
                 s => s.name().trim_end_matches(" station"),
             };
             let key = service_key(s).map(|k| k.1).unwrap_or("");
@@ -77,6 +78,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
                 Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",
                 Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
+                Service::Garage => "click beside a road (2 by 2): from 1918 a tall building's people need somewhere to park, and builders stop at 6 floors without it. It holds 400 cars for the buildings within 6 units, and full, its fees pay most of its upkeep",
                 _ => "click beside a road",
             };
             (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}. On one of its own kind, bring it up to date", s.name()))
@@ -213,6 +215,7 @@ fn icon_of(act: FreeAct) -> usize {
             Service::Stadium => STADIUM,
             Service::Lighthouse => LIGHTHOUSE,
             Service::HistoricDistrict => HISTORIC,
+            Service::Garage => GARAGE,
             // Landmarks that come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },

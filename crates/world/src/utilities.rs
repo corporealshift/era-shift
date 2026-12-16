@@ -21,17 +21,19 @@ use crate::plots::{BKind, Zone};
 use crate::route::Spot;
 use crate::services::Service;
 
-pub const WATER_TECH_YEARS: [i32; 3] = [1885, 1900, 1915];
-pub const WATER_TECH_NAMES: [&str; 3] = ["Pumping station and reservoir", "Sand filters and water tower", "Filtration and chlorination plant"];
+pub const WATER_TECH_YEARS: [i32; 4] = [1885, 1900, 1915, 1950];
+/// The best of them.
+pub const WATER_TOP: u8 = 3;
+pub const WATER_TECH_NAMES: [&str; 4] = ["Pumping station and reservoir", "Sand filters and water tower", "Filtration and chlorination plant", "Electric booster pumps and high-pressure mains"];
 /// Share of the waterborne risk the supply removes, by technology.
-pub const WATER_QUALITY: [f32; 3] = [0.5, 0.8, 0.95];
+pub const WATER_QUALITY: [f32; 4] = [0.5, 0.8, 0.95, 0.97];
 /// How high above the works' ground it can push water.
-pub const WATER_HEAD: [f32; 3] = [0.7, 1.3, 1.7];
+pub const WATER_HEAD: [f32; 4] = [0.7, 1.3, 1.7, 2.4];
 /// Length of main (units along the roads) from the works.
-pub const WATER_REACH: [f32; 3] = [10.0, 14.0, 18.0];
+pub const WATER_REACH: [f32; 4] = [10.0, 14.0, 18.0, 22.0];
 /// People one fully staffed works can supply.
-pub const WATER_CAPACITY: [f32; 3] = [2000.0, 3500.0, 6000.0];
-pub const WATER_UPKEEP_EXTRA: [f64; 3] = [0.0, 8.0, 16.0];
+pub const WATER_CAPACITY: [f32; 4] = [2000.0, 3500.0, 6000.0, 12000.0];
+pub const WATER_UPKEEP_EXTRA: [f64; 4] = [0.0, 8.0, 16.0, 26.0];
 /// Months wells (and an open reservoir) stay foul after a flood.
 pub const FOUL_WEEKS: u8 = crate::calendar::weeks_in(6) as u8;
 /// Floodwater lies through April and May, gone when June comes.
@@ -53,7 +55,7 @@ pub const RIVER_HALF: f32 = 24.0;
 /// Deep wells supply less than a river or lake.
 pub const WELLS_CAPACITY: f32 = 0.65;
 /// Share of the intake's sewage that gets through, by technology.
-pub const INTAKE_PASS: [f32; 3] = [1.0, 0.5, 0.12];
+pub const INTAKE_PASS: [f32; 4] = [1.0, 0.5, 0.12, 0.08];
 /// Sewers take the privies from beside the well, and ease crowding.
 pub const SEWERED_WELL: f32 = 0.55;
 pub const SEWERED_CROWD: f32 = 0.4;
@@ -297,7 +299,7 @@ impl Game {
         }
         let t = self.water_tech();
         if s.tech >= t {
-            return Err(format!("Already {}", WATER_TECH_NAMES[s.tech.min(2) as usize].to_lowercase()));
+            return Err(format!("Already {}", WATER_TECH_NAMES[s.tech.min(WATER_TOP) as usize].to_lowercase()));
         }
         let cost = (crate::modern::refit_price(Service::Waterworks.cost(), t - s.tech) * price_index(self.year())).round();
         if cost > self.money {
@@ -388,8 +390,13 @@ impl Game {
         for p in self.plots.iter_mut() {
             p.st.water = 0.0;
             p.st.water_q = 0.0;
+            (p.st.served.known, p.st.served.pressure) = (true, 0.0);
         }
         let g = crate::route::Graph::new(&self.net, 1.0, false);
+        // What each works can give the plots on its mains: how much of
+        // what they want, how clean, and how much of a tall building's
+        // height its pumps reach.
+        let mut works: Vec<(f32, f32, f32, Vec<usize>)> = Vec::new();
         for w in 0..self.services.len() {
             let site = &self.services[w];
             if site.kind != Service::Waterworks {
@@ -400,9 +407,9 @@ impl Game {
             if staffing <= 0.0 {
                 continue;
             }
-            let tech = site.tech.min(2) as usize;
+            let tech = site.tech.min(WATER_TOP) as usize;
             let top = self.map.height(site.centre()) + WATER_HEAD[tech];
-            let quality = if site.fouled > 0 { [0.1, 0.5, 0.85][tech] } else { WATER_QUALITY[tech] };
+            let quality = if site.fouled > 0 { [0.1, 0.5, 0.85, 0.9][tech] } else { WATER_QUALITY[tech] };
             let quality = quality * (1.0 - 0.9 * self.intake_sewage(w) * INTAKE_PASS[tech]);
             let capacity = WATER_CAPACITY[tech] * if self.intake(w) == Intake::DeepWells { WELLS_CAPACITY } else { 1.0 };
             // Length of main along the roads (walking cost is by length).
@@ -426,11 +433,19 @@ impl Game {
             }
             let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| if b.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 }).sum();
             let eff = staffing * (capacity / load.max(1.0)).min(1.0);
-            for &k in &lots {
+            works.push((eff, quality, crate::needs::behind_height(self.behind(w)), lots));
+        }
+        // A plot draws on the cleanest first, and on the next for what it
+        // still lacks: works side by side share a crowded downtown.
+        works.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (eff, quality, height, lots) in works {
+            for k in lots {
                 let st = &mut self.plots[k].st;
-                if eff > st.water || (eff >= st.water * 0.95 && quality > st.water_q) {
-                    st.water = eff;
-                    st.water_q = quality;
+                let more = eff.min(1.0 - st.water);
+                if more > 0.0 {
+                    st.water_q = (st.water_q * st.water + quality * more) / (st.water + more);
+                    st.water += more;
+                    st.served.pressure += height * more;
                 }
             }
         }
@@ -712,7 +727,11 @@ impl Game {
         let tech = self.water_tech();
         if self.new_year() && tech > 0 && self.year() == WATER_TECH_YEARS[tech as usize] {
             let behind = self.services.iter().any(|s| s.kind == Service::Waterworks && s.tech < tech);
-            let what = if tech == 1 { "Slow sand filters and iron water towers: cleaner water, pushed higher up the hills." } else { "Chlorination: filtered, treated water all but ends typhoid." };
+            let what = match tech {
+                1 => "Slow sand filters and iron water towers: cleaner water, pushed higher up the hills.",
+                2 => "Chlorination: filtered, treated water all but ends typhoid.",
+                _ => "Electric booster pumps and high-pressure mains: one works supplies twice the people, and reaches the top of the tallest towers.",
+            };
             let hint = if behind { " Click your waterworks with the Waterworks tool to upgrade it." } else { "" };
             self.say(&format!("{}: {what}{hint}", WATER_TECH_YEARS[tech as usize]));
         }
@@ -734,7 +753,7 @@ impl Game {
     pub fn utilities_upkeep(&self) -> f64 {
         let sewers: f64 = self.net.segs.iter().enumerate().filter(|(_, s)| s.sewer).map(|(s, _)| length(&self.net.bez(s)) as f64 * SEWER_UPKEEP).sum();
         let levees: f64 = self.utilities.levees.iter().map(|l| dist(l[0], l[1]) as f64 * LEVEE_UPKEEP).sum();
-        let works: f64 = self.services.iter().filter(|s| s.kind == Service::Waterworks).map(|s| WATER_UPKEEP_EXTRA[s.tech.min(2) as usize]).sum();
+        let works: f64 = self.services.iter().filter(|s| s.kind == Service::Waterworks).map(|s| WATER_UPKEEP_EXTRA[s.tech.min(WATER_TOP) as usize]).sum();
         sewers + levees + works
     }
 

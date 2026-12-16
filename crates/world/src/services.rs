@@ -60,10 +60,12 @@ pub enum Service {
     Stadium,
     Lighthouse,
     HistoricDistrict,
+    /// A parking garage (1918), for the tall buildings near it (`needs`).
+    Garage,
 }
 
 impl Service {
-    pub const ALL: [Service; 15] = [
+    pub const ALL: [Service; 16] = [
         Service::Police,
         Service::Fire,
         Service::School,
@@ -79,6 +81,7 @@ impl Service {
         Service::Power,
         Service::GrainElevator,
         Service::Mall,
+        Service::Garage,
     ];
     /// The town's public services and utilities: they hire before
     /// anyone else each week (Kyle: "Services hire first"), so one out
@@ -136,6 +139,7 @@ impl Service {
             Service::Stadium => "Stadium",
             Service::Lighthouse => "Lighthouse",
             Service::HistoricDistrict => "Historic district",
+            Service::Garage => "Parking garage",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -169,6 +173,7 @@ impl Service {
             Service::Stadium => 9000.0,
             Service::Lighthouse => 800.0,
             Service::HistoricDistrict => crate::civic::HISTORIC_COST,
+            Service::Garage => 2500.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -204,6 +209,8 @@ impl Service {
             Service::Stadium => 40.0,
             Service::Lighthouse => 4.0,
             Service::HistoricDistrict => 0.0,
+            // Less what its fees pay (`Game::garage_keep`).
+            Service::Garage => 15.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -213,7 +220,7 @@ impl Service {
             Service::School | Service::Hospital | Service::College | Service::Port | Service::Power | Service::Courthouse | Service::OperaHouse | Service::Museum => 2.0,
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation => 3.0,
             Service::CountyFair | Service::DriveIn | Service::Stadium => 3.0,
-            Service::Sanatorium => 2.0,
+            Service::Sanatorium | Service::Garage => 2.0,
             Service::Asylum => 2.0,
             Service::Airport => 8.0,
             Service::Airfield => 4.0,
@@ -226,7 +233,7 @@ impl Service {
             // A port reaches back from its street over the bank.
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power | Service::Airport => 2.0,
             Service::GrandStation | Service::OperaHouse | Service::MoviePalace => 2.0,
-            Service::CountyFair | Service::DriveIn | Service::Stadium => 2.0,
+            Service::CountyFair | Service::DriveIn | Service::Stadium | Service::Garage => 2.0,
             _ => 1.0,
         }
     }
@@ -304,7 +311,7 @@ impl Service {
             Service::DriveIn => 6,
             Service::Stadium => 30,
             Service::Lighthouse => 2,
-            Service::HistoricDistrict => 0,
+            Service::HistoricDistrict | Service::Garage => 0,
         }
     }
     /// How far its crews or pupils go by car, in units (about 16 m; 0: it

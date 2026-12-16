@@ -130,6 +130,8 @@ pub enum Model {
     DriveInTheater(u8),
     Stadium,
     Lighthouse,
+    /// A parking garage: brick, or open concrete decks (1).
+    ParkingGarage(u8),
     /// A historic district's marker: a brick corner with a cast-iron
     /// sign, gas lamps and a fountain.
     HistoricMarker,
@@ -370,7 +372,7 @@ impl Model {
         }
         parks.extend((0..4).flat_map(|k| [Model::Diner(k), Model::DriveIn(k), Model::Awning(k)]));
         parks.extend([Model::GrandStation, Model::Courthouse, Model::WaterTower, Model::OperaHouse, Model::Museum(0), Model::Museum(1), Model::MoviePalace(0), Model::MoviePalace(1)]);
-        parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::HistoricMarker]);
+        parks.extend([Model::CountyFair, Model::Sanatorium(0), Model::Sanatorium(1), Model::DriveInTheater(0), Model::DriveInTheater(1), Model::Stadium, Model::Lighthouse, Model::ParkingGarage(0), Model::ParkingGarage(1), Model::HistoricMarker]);
         parks.extend([Model::Boathouse(0), Model::Boathouse(1), Model::Porch(0), Model::Porch(1), Model::BackGarage(0), Model::BackGarage(1), Model::Drive(0), Model::Drive(1)]);
         for e in 0..PLANE_ERAS {
             for part in 0..air::PLANE_PARTS {
@@ -628,6 +630,7 @@ impl Model {
             Model::DriveInTheater(k) => amenity::drive_in(&mut m, k == 0),
             Model::Stadium => amenity::stadium(&mut m),
             Model::Lighthouse => amenity::lighthouse(&mut m),
+            Model::ParkingGarage(k) => amenity::parking_garage(&mut m, k > 0),
             Model::HistoricMarker => amenity::historic_marker(&mut m),
             Model::Hospital => hospital(&mut m),
             Model::SteelWorks => steel_works(&mut m),

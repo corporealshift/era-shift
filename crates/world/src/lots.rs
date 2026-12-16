@@ -218,7 +218,6 @@ impl Game {
         }
         let mut p = plot.clone();
         p.poly = poly;
-        p.lots = (1 + takes.len()).min(255) as u8;
         let (d, p) = (2..=THROUGH_DEPTH).rev().find_map(|d| deepened(&p, d).map(|p| (d, p)))?;
         self.lot_clear(&p).then_some(Lot { takes, plot: p, wide: plot.lots, deep: d })
     }
@@ -351,7 +350,7 @@ mod tests {
         }
     }
 
-    const ALL: Wants = Wants { res: 2.0, com: 2.0, office: 2.0, vacancy: 0.0, lift: 0.0, town: 1.0 };
+    const ALL: Wants = Wants { res: 2.0, com: 2.0, office: 2.0, vacancy: 0.0, lift: 0.0, town: 1.0, around: crate::needs::Around { parks: Vec::new(), depots: Vec::new() } };
 
     #[test]
     fn the_road_and_the_push_set_how_far_a_lot_runs() {
@@ -419,6 +418,7 @@ mod tests {
         let (lot, b) = g.develop(k, BKind::Office, 3, 30_000.0, &ALL, |_| true).unwrap();
         assert!(lot.takes.len() >= 12, "{}", lot.takes.len());
         let mut gone = vec![false; g.plots.len()];
+        let wide = lot.wide;
         g.build_lot(k, lot, b, &mut gone);
         g.drop_gone(&gone);
         sound(&g);
@@ -430,6 +430,11 @@ mod tests {
         let p = g.plots.iter().find(|p| p.building.is_some()).unwrap();
         assert_eq!((p.foot, &p.poly), (foot, &poly));
         sound(&g);
+        // Built over again, it's no wider than it stands along the road
+        // (it was as many plots wide as it had taken: 20 and more).
+        let at = g.plots.iter().position(|p| p.building.is_some()).unwrap();
+        let again = g.lots_at(at, 1.0, |_| false);
+        assert!(!again.is_empty() && again.iter().all(|l| l.wide == wide), "{wide}: {:?}", again.iter().map(|l| (l.wide, l.deep)).collect::<Vec<_>>());
         // Knocked down, its land is plots again, zoned as it was.
         let n = g.plots.len();
         let at = g.plots.iter().position(|p| p.building.is_some()).unwrap();
@@ -439,6 +444,7 @@ mod tests {
         assert!(g.plots.iter().all(|p| p.lots == 1));
         assert!(g.plots.len() >= n + 11, "{} plots, {n} with the block, {before} before it", g.plots.len());
         let back: Vec<_> = g.plots.iter().filter(|p| inside(&poly, p.centre)).collect();
+
         assert!(back.len() >= 12 && back.iter().all(|p| p.zone == Some(Zone::Com) && p.st.linked), "{}", back.len());
     }
 

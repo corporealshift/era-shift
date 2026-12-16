@@ -395,6 +395,12 @@ impl Building {
         let second = (self.kind.wealthy() && self.level == 2) as u8 * (self.variant % 2);
         (self.kind.storeys(self.level) + (self.wide > 1) as u8 + second).min(top)
     }
+    /// Whether it's a tower or an office building that went up lower than
+    /// usual, for want of water pressure, ladders, parking and the like
+    /// (`needs`): builders take it down for a full one once they can.
+    pub fn held_low(&self) -> bool {
+        self.kind.big() && self.floors < self.usual_floors()
+    }
     /// Effective zone of the standing building (brick lofts act as housing).
     pub fn zone(&self) -> Zone {
         if self.loft { Zone::Res } else { self.kind.zone() }
@@ -487,6 +493,9 @@ pub struct PlotState {
     pub crop_lost: bool,
     /// A shop's or mill's jobs this week, as the commute offered them.
     pub jobs: u16,
+    /// What a tall building here can count on (`needs`).
+    #[serde(skip)]
+    pub served: crate::needs::Served,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -521,8 +530,8 @@ pub struct Plot {
     /// In a historic district (painted on: `Game::paint_historic`).
     #[serde(default)]
     pub historic: bool,
-    /// How many plots it was put together from (`lots::Lot`): 1 as laid
-    /// out.
+    /// How many plots across it was put together from (`lots::Lot`): 1 as
+    /// laid out.
     pub lots: u8,
     /// Which side a cross street runs along (`Game::corner_side`), worked
     /// out afresh when plots are laid out or loaded.
@@ -1575,7 +1584,7 @@ pub fn lay_out_kept(g: &Game, keep: &[Plot], kept: &LaidKept) -> (Vec<Plot>, Lai
         }
         // (A plot looks for those it might overlap from its corners: a big
         // lot goes in all over its land.)
-        if p.lots > 2 {
+        if p.lots > 2 || p.building.is_some_and(|b| b.deep > 1) {
             let (lo, hi) = box_of(&p.poly);
             for y in 0..=(hi[1] - lo[1]) as i32 {
                 for x in 0..=(hi[0] - lo[0]) as i32 {
@@ -2176,15 +2185,16 @@ impl Game {
     }
 
     /// Whether a place works in the motor age: it fronts a wide road
-    /// (avenue or wider) or has a parking lot within reach.
+    /// (avenue or wider) or has a parking lot or garage within reach.
     pub fn car_ready_at(&self, at: P, front: Option<usize>) -> bool {
         front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2)
+            || self.garage_near(at)
             || self.plots.iter().any(|q| q.parking && dist(q.centre, at) <= PARKING_REACH)
     }
 
     /// `car_ready_at`, finding the parking lots by the tick's index.
     pub(crate) fn car_ready_in(&self, at: P, front: Option<usize>, idx: &crate::near::Tick) -> bool {
-        front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2) || {
+        front.is_some_and(|s| self.net.segs[s].way.lanes() >= 2) || self.garage_near(at) || {
             let mut near = Vec::new();
             idx.parking.around(at, PARKING_REACH, &mut near);
             near.iter().any(|&j| self.plots[j].parking && dist(self.plots[j].centre, at) <= PARKING_REACH)

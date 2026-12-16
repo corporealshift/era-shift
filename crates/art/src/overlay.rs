@@ -32,12 +32,15 @@ pub enum Overlay {
     Power,
     /// Buildings missing a needed service (power, water, road, workers).
     Needs,
+    /// How much of the height builders want the water, ladders, roads,
+    /// lines and parking around can serve.
+    Height,
 }
 
 impl Overlay {
     /// (overlay, key letter, label) in toolbar order.
     /// A blank key means the overlay has a button but no key.
-    pub const LIST: [(Overlay, char, &'static str); 20] = [
+    pub const LIST: [(Overlay, char, &'static str); 21] = [
         (Overlay::Access, 'Q', "Access"),
         (Overlay::Condition, 'W', "Condition"),
         (Overlay::Desirability, 'E', "Desirability"),
@@ -58,6 +61,7 @@ impl Overlay {
         (Overlay::Sewage, ' ', "Sewers"),
         (Overlay::Power, ' ', "Power"),
         (Overlay::Needs, ' ', "Needs"),
+        (Overlay::Height, ' ', "Tall buildings"),
     ];
 
     pub fn from_index(i: i32) -> Overlay {
@@ -85,6 +89,7 @@ impl Overlay {
             Overlay::Water => "green = safe piped water, red = wells (worst if fouled)",
             Overlay::Power => "green = powered, yellow = brownouts, red = no power",
             Overlay::Needs => "red = missing a needed service (power, water, road, workers), green = needs met",
+            Overlay::Height => "where builders want to go past 6 floors: green = as high as they like, red = held to 6 by water pressure, fire ladders, roads and lines, or parking (Info on a plot says which)",
             _ => "red = low, green = high",
         }
     }

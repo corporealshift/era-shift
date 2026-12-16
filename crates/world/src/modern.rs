@@ -78,7 +78,7 @@ pub fn tech_name(s: Service, tech: u8) -> &'static str {
         Service::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes", "intermodal rail terminal", "automated container terminal"][t],
         Service::Airport => ["grass field", "grass field", "grass field and hangars", "paved runways and a terminal", "jet runway and terminal", "regional airport and parking garage", "regional airport with jet bridges"][t],
         Service::Depot => ["wayside depot", "expanded depot and goods shed", "brick junction station", "suburban commuter depot", "regional passenger and freight hub", "commuter rail station", "modern intermodal station"][t],
-        Service::Waterworks => crate::utilities::WATER_TECH_NAMES[t.min(2)],
+        Service::Waterworks => crate::utilities::WATER_TECH_NAMES[t.min(crate::utilities::WATER_TOP as usize)],
         Service::Power => crate::power::PLANTS[(tech as usize).min(crate::power::PLANTS.len() - 1)].name,
         _ => "",
     }

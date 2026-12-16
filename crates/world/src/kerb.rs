@@ -434,18 +434,15 @@ impl Game {
     }
 
     /// The cars building k wants to leave on the street out front a week.
-    fn kerb_need(&self, k: usize, lots: &[P], cs: f32) -> f32 {
+    fn kerb_need(&self, k: usize, lots: &[(P, f32)], cs: f32) -> f32 {
         let p = &self.plots[k];
         let Some(b) = p.building.filter(|b| !b.abandoned && b.occ > 0) else { return 0.0 };
         let per = match b.zone() {
             // Houses with a yard, and homes with room behind, keep their cars off the street.
             Zone::Res if b.kind.wealthy() || self.home_garage(k) => 0.0,
-            Zone::Res => 0.12,
-            Zone::Com => 0.25,
-            Zone::Ind => 0.08,
-            Zone::Farm => 0.0,
+            z => crate::needs::car_rate(z),
         };
-        let lot = lots.iter().any(|&c| dist(c, p.centre) <= crate::plots::PARKING_REACH);
+        let lot = lots.iter().any(|&(c, r)| dist(c, p.centre) <= r);
         b.occ as f32 * cs * per * if lot { 0.4 } else { 1.0 }
     }
 
@@ -457,7 +454,8 @@ impl Game {
             return;
         }
         let cs = crate::era::car_share(self.year_f());
-        let lots: Vec<P> = self.plots.iter().filter(|p| p.parking).map(|p| p.centre).collect();
+        let mut lots: Vec<(P, f32)> = self.plots.iter().filter(|p| p.parking).map(|p| (p.centre, crate::plots::PARKING_REACH)).collect();
+        lots.extend(self.services.iter().filter(|s| s.kind == crate::services::Service::Garage).map(|s| (s.centre(), crate::needs::GARAGE_REACH)));
         let mut want = vec![0.0f32; self.net.segs.len()];
         for k in 0..self.plots.len() {
             if let Some(sp) = spots.get(k).copied().flatten() {

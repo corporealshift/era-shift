@@ -1694,6 +1694,10 @@ fn service_frontage(m: &mut Mesh, g: &Game) {
                 let d_half = 0.5 * s.kind.depth();
                 quad_in(m, s.centre(), -0.35, d_half - 0.22, 0.35, d_half + 0.015, 0.0125, PAVE_GRAVEL);
             }
+            Service::Garage => {
+                let d_half = 0.5 * s.kind.depth();
+                quad_in(m, s.centre(), -0.42, d_half - 0.1, 0.42, d_half + 0.015, 0.0125, apron_col);
+            }
             _ => {}
         }
     }
@@ -2012,6 +2016,7 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::Stadium => Model::Stadium,
         Service::Lighthouse => Model::Lighthouse,
         Service::HistoricDistrict => Model::HistoricMarker,
+        Service::Garage => Model::ParkingGarage((g.year() >= era_world::era::POSTWAR_YEAR) as u8),
     };
     let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
     if matches!(s.kind, Service::Airport | Service::Airfield) {
@@ -2021,7 +2026,7 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
     let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
     // A mall or town centre spreads over its whole site, its car park
     // (or square) on the ground under it.
-    if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power) || s.kind.is_landmark() || s.sanatorium {
+    if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power | Service::Garage) || s.kind.is_landmark() || s.sanatorium {
         let c = s.centre();
         let (w, d) = (s.kind.width(), s.kind.depth());
         let grounds = match m {

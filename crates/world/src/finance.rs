@@ -91,7 +91,8 @@ pub fn service_dept(s: crate::services::Service) -> Dept {
         | Service::Airfield
         | Service::GrandStation
         | Service::WaterTower
-        | Service::Lighthouse => Dept::Works,
+        | Service::Lighthouse
+        | Service::Garage => Dept::Works,
     }
 }
 

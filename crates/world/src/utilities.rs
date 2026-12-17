@@ -323,6 +323,7 @@ impl Game {
             p.st.sewered = false;
         }
         let net = &self.net;
+        let ways = net.ways();
         let n = net.segs.len();
         let mut group = vec![usize::MAX; n];
         let mut groups = 0;
@@ -334,8 +335,8 @@ impl Game {
             group[s0] = groups;
             while let Some(s) = stack.pop() {
                 for node in [net.segs[s].a, net.segs[s].b] {
-                    for (t, sg) in net.segs.iter().enumerate() {
-                        if group[t] == usize::MAX && sg.sewer && (sg.a == node || sg.b == node) {
+                    for t in ways.ends[node].iter().map(|e| e.seg) {
+                        if group[t] == usize::MAX && net.segs[t].sewer {
                             group[t] = groups;
                             stack.push(t);
                         }
@@ -396,16 +397,14 @@ impl Game {
         // What each works can give the plots on its mains: how much of
         // what they want, how clean, and how much of a tall building's
         // height its pumps reach.
-        let mut works: Vec<(f32, f32, f32, Vec<usize>)> = Vec::new();
-        for w in 0..self.services.len() {
+        let each: Vec<usize> = (0..self.services.len()).filter(|&w| self.services[w].kind == Service::Waterworks).collect();
+        let works = crate::par::map(each.len(), 2, |i| {
+            let w = each[i];
             let site = &self.services[w];
-            if site.kind != Service::Waterworks {
-                continue;
-            }
-            let Some(sp) = site_spots[w] else { continue };
+            let sp = site_spots[w]?;
             let staffing = (site.staff as f32 / site.staff_needed() as f32).min(1.0);
             if staffing <= 0.0 {
-                continue;
+                return None;
             }
             let tech = site.tech.min(WATER_TOP) as usize;
             let top = self.map.height(site.centre()) + WATER_HEAD[tech];
@@ -433,8 +432,9 @@ impl Game {
             }
             let load: f32 = lots.iter().filter_map(|&k| self.plots[k].building).map(|b| if b.zone() == Zone::Res { b.occ as f32 } else { b.occ as f32 * 0.4 }).sum();
             let eff = staffing * (capacity / load.max(1.0)).min(1.0);
-            works.push((eff, quality, crate::needs::behind_height(self.behind(w)), lots));
-        }
+            Some((eff, quality, crate::needs::behind_height(self.behind(w)), lots))
+        });
+        let mut works: Vec<(f32, f32, f32, Vec<usize>)> = works.into_iter().flatten().collect();
         // A plot draws on the cleanest first, and on the next for what it
         // still lacks: works side by side share a crowded downtown.
         works.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -499,17 +499,25 @@ impl Game {
         for p in self.plots.iter_mut() {
             p.st.sick = p.st.sick.saturating_sub(1);
         }
-        let near2 = crate::hazards::neighbours(self, 2.0);
-        let near3 = crate::hazards::neighbours(self, 3.0);
+        let near2 = crate::hazards::Near::new(self, 2.0);
+        let near3 = crate::hazards::Near::new(self, 3.0);
+        // (An outbreak empties homes, so the chances round it are worked
+        // out again.)
+        let chance = crate::par::map(self.plots.len(), 512, |k| self.epidemic_risk(k, &near2.of(self, k)));
+        let mut stale = vec![false; self.plots.len()];
         let mut n = 0;
         for k in 0..self.plots.len() {
-            let p = self.epidemic_risk(k, &near2[k]);
+            let p = if stale[k] { self.epidemic_risk(k, &near2.of(self, k)) } else { chance[k] };
             if p <= 0.0 || rand() >= p {
                 continue;
             }
             n += 1;
             let mut lost = 0u32;
-            for &(j, d) in near3[k].iter().chain(std::iter::once(&(k, 0.0))) {
+            for (j, d) in near3.of(self, k).into_iter().chain(std::iter::once((k, 0.0))) {
+                stale[j] = true;
+                for (i, _) in near2.of(self, j) {
+                    stale[i] = true;
+                }
                 let health = self.plots[j].st.health;
                 let pl = &mut self.plots[j];
                 pl.st.sick = 12;
@@ -523,7 +531,7 @@ impl Game {
                 }
             }
             self.utilities.epidemics_total += 1;
-            let wr = self.water_risk(k, &near2[k]);
+            let wr = self.water_risk(k, &near2.of(self, k));
             let waterborne = wr * (1.0 - NOT_WATERBORNE) > NOT_WATERBORNE * 0.9;
             let name = if waterborne {
                 ["Typhoid", "Cholera"][k % 2]

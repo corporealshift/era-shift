@@ -755,12 +755,31 @@ played from 1885 to 2020 with one limit lifted at a time:
      some 20,000 homes, shops and offices, about 100 have 13 floors or
      more. About 15% of their people are out of work from 1970 on, with
      18,000 office jobs waiting for sites.
-   - **The tick is too slow at the full size:** 0.2 s at 60,000 people,
-     1.9 s at 300,000, 5.4 to 6.7 s at 440,000 to 515,000, where a tick
-     has 4.5 s at 1x and 1.5 s at 3x; and the player's next change waits
-     for a tick under way. At 515,000 the commute takes 2.2 s of it
-     (1.0 s of that finding the way to services), adding density 1.6 s
-     and laying out lots 1.0 s.
+   - **The tick at the full size** (done after step 5, every result the
+     same as before: four saved cities and twelve whole games):
+
+     | People | Before | Now |
+     |---|---|---|
+     | 57,000 | 0.23 s | 0.08 s |
+     | 309,000 | 1.9 s | 0.34 s |
+     | 441,000 | 5.5 s | 0.8 s |
+     | 516,000 | 6.8 s | 0.9 s |
+
+     A tick has 4.5 s at 1x and 1.5 s at 3x, and the player's next change
+     waits for a tick under way. Most of it went on looking through the
+     whole city for what was next door: the nearest road, the lot
+     alongside, the buildings around. Now the road network keeps an index
+     until its shape changes (`Net::index`), and lots and buildings are
+     found by where they lie (`lots::Joins`, `hazards::Near`). The steps
+     that work out something for each building or service on its own share
+     the cores (`par::map`), in an order that gives the same answer on any
+     machine. Services look for staff among their nearest homes first. And
+     when a lot goes empty, only the stretches of road that tried lots on
+     that land are laid out again (about 35 of 8,400, where it was
+     hundreds), those clear of each other at once (`plots::Laid::tried`).
+     The first layout after loading still goes over them all (1.6 s).
+   - Building a road at 516,000 takes 0.14 s (0.7 s before), and the lots
+     shown while drawing one 0.11 s (0.69 s).
    - 48 paired test games of the ordinary player: 1 goes bust (3 before).
      Where both games reach 2010, plain towns average 7,459 people (7,871
      before) and eager ones 27,898 (10,348 before). Eager towns start

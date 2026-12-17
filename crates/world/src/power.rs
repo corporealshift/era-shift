@@ -287,25 +287,37 @@ impl Game {
             p[i] = r;
             r
         }
-        let mut made = vec![0.0f32; plants.len()];
-        for (i, &w) in plants.iter().enumerate() {
+        let made: Vec<f32> = plants
+            .iter()
+            .map(|&w| {
+                let site = &self.services[w];
+                PLANTS[site.tech.min(WIND) as usize].capacity * site.staffing() * (1.0 - crate::wear::WORN_SERVICE * site.wear)
+            })
+            .collect();
+        let reached = crate::par::map(plants.len(), 2, |i| {
+            let w = plants[i];
             let site = &self.services[w];
-            made[i] = PLANTS[site.tech.min(WIND) as usize].capacity * site.staffing() * (1.0 - crate::wear::WORN_SERVICE * site.wear);
-            let Some(sp) = site_spots[w] else { continue };
+            let mut lots = Vec::new();
+            let Some(sp) = site_spots[w] else { return lots };
             let reach = power_reach(yf) * if site.tech == HYDRO { 2.0 } else { 1.0 } * WALK_MIN;
             let mut seeds = Vec::new();
             crate::route::seeds_from(&g, sp, &[WALK], &mut seeds);
             let s = Search::run(&g, &seeds, reach);
             // Empty plots too: what goes up there will have power waiting.
-            for k in 0..self.plots.len() {
-                let Some(ps) = spots[k] else { continue };
+            for (k, ps) in spots.iter().enumerate() {
+                let Some(ps) = *ps else { continue };
                 let mut d = s.to_spot(&g, ps, WALK).0;
                 if ps.seg == sp.seg {
                     d = d.min((ps.f - sp.f).abs() * g.cost[sp.seg][WALK]);
                 }
-                if d > reach {
-                    continue;
+                if d <= reach {
+                    lots.push(k);
                 }
+            }
+            lots
+        });
+        for (i, lots) in reached.into_iter().enumerate() {
+            for k in lots {
                 if first[k] == usize::MAX {
                     first[k] = i;
                 } else {

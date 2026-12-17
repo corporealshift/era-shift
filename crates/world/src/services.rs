@@ -531,7 +531,7 @@ pub fn place_sized(g: &Game, kind: Service, tech: u8, size: u8, p: P, idx: Optio
         return Err(format!("{} can be built from {}", k.name, k.year));
     }
     let hydro = kind == Service::Power && tech == crate::power::HYDRO;
-    let (mut site, _) = site_sized(&g.net, kind, if kind.sized() { size.min(crate::sizes::SIZES - 1) } else { 0 }, p, idx.map(|i| &i.ways))?;
+    let (mut site, _) = site_sized(&g.net, kind, if kind.sized() { size.min(crate::sizes::SIZES - 1) } else { 0 }, p, idx.map(|i| &i.ways.ways))?;
     site.tech = tech;
     let (corners, (w, d)) = (site.corners, kind.footprint(site.size));
     let rows = (4.0 * d.max(1.0)) as usize;

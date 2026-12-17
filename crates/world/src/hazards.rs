@@ -17,33 +17,85 @@ pub const SCHOOL_YEAR: f32 = 1900.0;
 /// Plots near each other: for every plot with a building, the others
 /// with buildings within `r` of its centre, and how far.
 pub fn neighbours(g: &Game, r: f32) -> Vec<Vec<(usize, f32)>> {
-    let n = g.plots.len();
-    let cell = r.max(0.5);
-    let key = |p: P| ((p[0] / cell).floor() as i32, (p[1] / cell).floor() as i32);
-    let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
-    for (k, p) in g.plots.iter().enumerate() {
-        if p.building.is_some() {
-            grid.entry(key(p.centre)).or_default().push(k);
+    let near = Near::new(g, r);
+    crate::par::map(g.plots.len(), 512, |k| near.of(g, k))
+}
+
+/// The fire stations' ways to everywhere they reach: by horse, and (from
+/// 1915) by motor; each staffed station, where it sets out, and whether
+/// it has motors.
+struct Crews {
+    horse: Graph,
+    motor: Option<Graph>,
+    ways: Vec<(usize, route::Spot, bool, Search)>,
+}
+
+/// The plots with buildings by where they stand, to find each one's
+/// neighbours as they're wanted (`neighbours`, a plot at a time). It holds
+/// while the same plots have buildings.
+pub struct Near {
+    r: f32,
+    cell: f32,
+    lo: (i32, i32),
+    size: (usize, usize),
+    /// Where each cell's plots start in `plots` (and the last ones end).
+    from: Vec<u32>,
+    plots: Vec<u32>,
+}
+
+impl Near {
+    pub fn new(g: &Game, r: f32) -> Near {
+        let cell = r.max(0.5);
+        let key = |p: P| ((p[0] / cell).floor() as i32, (p[1] / cell).floor() as i32);
+        let built: Vec<(u32, (i32, i32))> = g.plots.iter().enumerate().filter(|(_, p)| p.building.is_some()).map(|(k, p)| (k as u32, key(p.centre))).collect();
+        let lo = built.iter().fold((i32::MAX, i32::MAX), |l, b| (l.0.min(b.1 .0), l.1.min(b.1 .1)));
+        let hi = built.iter().fold((i32::MIN, i32::MIN), |h, b| (h.0.max(b.1 .0), h.1.max(b.1 .1)));
+        let size = if built.is_empty() { (0, 0) } else { ((hi.0 - lo.0) as usize + 1, (hi.1 - lo.1) as usize + 1) };
+        // Counted, then each put in its place (in order within a cell).
+        let at = |c: (i32, i32)| (c.0 - lo.0) as usize * size.1 + (c.1 - lo.1) as usize;
+        let mut from = vec![0u32; size.0 * size.1 + 1];
+        for &(_, c) in &built {
+            from[at(c) + 1] += 1;
         }
+        for i in 1..from.len() {
+            from[i] += from[i - 1];
+        }
+        let mut next = from.clone();
+        let mut plots = vec![0u32; built.len()];
+        for &(k, c) in &built {
+            let n = &mut next[at(c)];
+            plots[*n as usize] = k;
+            *n += 1;
+        }
+        Near { r, cell, lo, size, from, plots }
     }
-    let mut out = vec![Vec::new(); n];
-    for (k, p) in g.plots.iter().enumerate() {
+
+    /// Plot k's neighbours with buildings, and how far (none if it has no
+    /// building).
+    pub fn of(&self, g: &Game, k: usize) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        let p = &g.plots[k];
         if p.building.is_none() {
-            continue;
+            return out;
         }
-        let (cx, cy) = key(p.centre);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for &j in grid.get(&(cx + dx, cy + dy)).map(|v| v.as_slice()).unwrap_or(&[]) {
+        let (cx, cy) = ((p.centre[0] / self.cell).floor() as i32 - self.lo.0, (p.centre[1] / self.cell).floor() as i32 - self.lo.1);
+        for x in cx - 1..=cx + 1 {
+            for y in cy - 1..=cy + 1 {
+                if x < 0 || y < 0 || x as usize >= self.size.0 || y as usize >= self.size.1 {
+                    continue;
+                }
+                let c = x as usize * self.size.1 + y as usize;
+                for &j in &self.plots[self.from[c] as usize..self.from[c + 1] as usize] {
+                    let j = j as usize;
                     let d = dist(p.centre, g.plots[j].centre);
-                    if j != k && d <= r {
-                        out[k].push((j, d));
+                    if j != k && d <= self.r {
+                        out.push((j, d));
                     }
                 }
             }
         }
+        out
     }
-    out
 }
 
 fn ignition_base(k: BKind) -> f32 {
@@ -132,15 +184,12 @@ impl Game {
     pub(crate) fn update_crime(&mut self) {
         let school_matters = ((self.year_f() - SCHOOL_YEAR) / 15.0).clamp(0.0, 1.0);
         let prev: Vec<f32> = self.plots.iter().map(|p| p.st.crime_level).collect();
-        let near2 = neighbours(self, 2.0);
-        for k in 0..self.plots.len() {
+        let near2 = Near::new(self, 2.0);
+        let levels = crate::par::map(self.plots.len(), 512, |k| {
             let p = &self.plots[k];
-            let Some(b) = p.building else {
-                self.plots[k].st.crime_level = prev[k] * 0.8;
-                continue;
-            };
+            let Some(b) = p.building else { return prev[k] * 0.8 };
             let (mut w, mut c) = (0.0f32, 0.0f32);
-            for &(j, d) in &near2[k] {
+            for (j, d) in near2.of(self, k) {
                 let wt = 1.0 / d.max(1.0);
                 w += wt;
                 c += wt * prev[j];
@@ -164,20 +213,26 @@ impl Game {
                 - 0.12 * p.st.school * school_matters
                 - 0.06 * p.st.park;
             let target = (pressure * (1.0 - 0.6 * p.st.police)).clamp(0.0, 1.0);
-            self.plots[k].st.crime_level = prev[k] + 0.12 * (target - prev[k]);
+            prev[k] + 0.12 * (target - prev[k])
+        });
+        for (p, level) in self.plots.iter_mut().zip(levels) {
+            p.st.crime_level = level;
         }
         // As felt: the neighbourhood's average within 3 (weighted to the
         // nearest), this plot's own included.
-        let near3 = neighbours(self, 3.0);
-        for k in 0..self.plots.len() {
+        let near3 = Near::new(self, 3.0);
+        let felt = crate::par::map(self.plots.len(), 512, |k| {
             let own = self.plots[k].building.is_some().then_some(self.plots[k].st.crime_level);
             let (mut w, mut c) = (own.map_or(0.0, |_| 1.0), own.unwrap_or(0.0));
-            for &(j, d) in &near3[k] {
+            for (j, d) in near3.of(self, k) {
                 let wt = 1.0 / (1.0 + d.max(1.0));
                 w += wt;
                 c += wt * self.plots[j].st.crime_level;
             }
-            self.plots[k].st.crime = if w > 0.0 { c / w } else { 0.0 };
+            if w > 0.0 { c / w } else { 0.0 }
+        });
+        for (p, crime) in self.plots.iter_mut().zip(felt) {
+            p.st.crime = crime;
         }
     }
 
@@ -200,35 +255,44 @@ impl Game {
 
     /// Annual chance (0..1) of a fire on plot k.
     pub fn fire_risk(&self, k: usize) -> f32 {
-        let near = neighbours(self, 4.0);
-        let monthly = self.ignition(k, &near[k]);
+        let monthly = self.ignition(k, &Near::new(self, 4.0).of(self, k));
         1.0 - (1.0 - monthly).powi(12)
     }
 
     /// The staffed fire station that reaches plot k soonest by road, and
     /// how many months its crew takes to get there (1 to 4).
     pub fn dispatch(&self, k: usize) -> Option<(u32, u8)> {
-        let reach = Service::Fire.reach();
-        let p = &self.plots[k];
-        let to = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
+        self.dispatch_by(k, &self.crews())
+    }
+
+    /// Every staffed fire station's way to everywhere it reaches.
+    fn crews(&self) -> Crews {
         // Horse-drawn pumpers until a station is refitted with motors
         // (1915 on).
         let horse = Graph::new(&self.net, route::HORSE_MIN, false);
         let motor = (self.year() >= era::SHIFT_YEAR).then(|| Graph::new(&self.net, route::CAR_MIN, false));
-        let mut best: Option<(u32, f32)> = None;
-        for (s, site) in self.services.iter().enumerate() {
-            if site.kind != Service::Fire || site.staff == 0 {
-                continue;
-            }
-            let Some(sp) = route::spot_near(&self.net, lerp(site.corners[0], site.corners[1], 0.5), 1.6) else { continue };
-            let g = match &motor {
-                Some(m) if self.motorised(s) => m,
-                _ => &horse,
-            };
+        let stations: Vec<usize> = (0..self.services.len()).filter(|&s| self.services[s].kind == Service::Fire && self.services[s].staff > 0).collect();
+        let ways = crate::par::map(stations.len(), 2, |i| {
+            let (s, site) = (stations[i], &self.services[stations[i]]);
+            let sp = route::spot_near(&self.net, lerp(site.corners[0], site.corners[1], 0.5), 1.6)?;
+            let by_motor = motor.is_some() && self.motorised(s);
+            let g = motor.as_ref().filter(|_| by_motor).unwrap_or(&horse);
             let mut seeds = Vec::new();
-            route::seeds_from(&g, sp, &[CAR], &mut seeds);
-            let srch = Search::run(&g, &seeds, site.reach());
-            let mut t = srch.to_spot(&g, to, CAR).0;
+            route::seeds_from(g, sp, &[CAR], &mut seeds);
+            Some((s, sp, by_motor, Search::run(g, &seeds, site.reach())))
+        });
+        Crews { horse, motor, ways: ways.into_iter().flatten().collect() }
+    }
+
+    /// `dispatch`, by the crews' ways.
+    fn dispatch_by(&self, k: usize, crews: &Crews) -> Option<(u32, u8)> {
+        let reach = Service::Fire.reach();
+        let p = &self.plots[k];
+        let to = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
+        let mut best: Option<(u32, f32)> = None;
+        for &(s, sp, by_motor, ref srch) in &crews.ways {
+            let g = crews.motor.as_ref().filter(|_| by_motor).unwrap_or(&crews.horse);
+            let mut t = srch.to_spot(g, to, CAR).0;
             if to.seg == sp.seg {
                 t = t.min((to.f - sp.f).abs() * g.cost[sp.seg][CAR]);
             }
@@ -246,11 +310,18 @@ impl Game {
 
     /// Set the building on plot k alight (also for shots and tests).
     pub fn start_fire(&mut self, k: usize) {
+        self.start_fire_by(k, &mut None);
+    }
+
+    /// `start_fire`, with the crews' ways if they've been worked out (and
+    /// if not, they are now: the roads and stations stay as they are while
+    /// a week's fires start).
+    fn start_fire_by(&mut self, k: usize, crews: &mut Option<Crews>) {
         let ok = self.plots[k].building.is_some_and(|b| b.fire == 0 && !b.ruin);
         if !ok {
             return;
         }
-        let crew = self.dispatch(k);
+        let crew = self.dispatch_by(k, crews.get_or_insert_with(|| self.crews()));
         let b = self.plots[k].building.as_mut().unwrap();
         b.fire = 1;
         b.crew = crew;
@@ -273,13 +344,13 @@ impl Game {
 
     /// One month of every fire in town: the people inside flee, the fire
     /// does its damage and may spread, the crews may put it out.
-    fn fire_week(&mut self, rng: &mut impl FnMut() -> f32) -> FireReport {
+    fn fire_week(&mut self, rng: &mut impl FnMut() -> f32, crews: &mut Option<Crews>) -> FireReport {
         let mut r = FireReport::default();
         let burning: Vec<usize> = self.burning().collect();
         if burning.is_empty() {
             return r;
         }
-        let near = neighbours(self, 2.6);
+        let near = Near::new(self, 2.6);
         let mut catch = Vec::new();
         for c in burning {
             let here = self.plots[c].st.fire;
@@ -306,7 +377,7 @@ impl Game {
                 r.ruined += 1;
                 r.ended.push((c, false));
             }
-            for &(j, d) in &near[c] {
+            for (j, d) in near.of(self, c) {
                 let Some(bj) = self.plots[j].building else { continue };
                 if bj.fire > 0 || bj.ruin {
                     continue;
@@ -330,7 +401,7 @@ impl Game {
             }
         }
         for j in catch {
-            self.start_fire(j);
+            self.start_fire_by(j, crews);
         }
         r
     }
@@ -349,7 +420,8 @@ impl Game {
             }
             p.st.burn = p.st.burn.saturating_sub(1);
         }
-        let report = self.fire_week(rng);
+        let mut crews = None;
+        let report = self.fire_week(rng, &mut crews);
         st.burned += report.ruined;
         self.town.burned_total += report.ruined;
         for (k, saved) in report.ended {
@@ -362,9 +434,10 @@ impl Game {
             self.say("After the blaze the council can fund fire stations.");
         }
         let season = winter_fire_factor(self.month_of_year());
-        let near4 = neighbours(self, 4.0);
-        for k in 0..self.plots.len() {
-            let p = self.ignition(k, &near4[k]) * season;
+        // (A fire breaking out changes nothing the others' chances go by.)
+        let near4 = Near::new(self, 4.0);
+        let chance = crate::par::map(self.plots.len(), 512, |k| self.ignition(k, &near4.of(self, k)) * season);
+        for (k, p) in chance.into_iter().enumerate() {
             if p <= 0.0 || rng() >= p {
                 continue;
             }
@@ -382,7 +455,7 @@ impl Game {
             }
             let name = self.plots[k].building.map(|b| b.name()).unwrap_or("building");
             self.say(&format!("FIRE! A {} at {at} is burning.", name.to_lowercase()));
-            self.start_fire(k);
+            self.start_fire_by(k, &mut crews);
         }
     }
 
@@ -400,7 +473,7 @@ impl Game {
             if self.burning().next().is_none() {
                 break;
             }
-            let r = self.fire_week(&mut rng);
+            let r = self.fire_week(&mut rng, &mut None);
             lost += r.ruined;
             displaced += r.displaced;
         }

@@ -236,6 +236,11 @@ pub struct Seg {
 pub struct Net {
     pub nodes: Vec<Node>,
     pub segs: Vec<Seg>,
+    /// Its index, if it has been made since its shape last changed (not
+    /// saved; see `Net::index`). Whatever changes the shape clears it:
+    /// `split_seg`, `push_seg`, `remove_seg`, `compact`, `merge_through`.
+    #[serde(skip)]
+    held: crate::near::Held,
 }
 
 /// One end of a segment, at a node.
@@ -339,7 +344,28 @@ impl Net {
         [self.nodes[g.a].p, g.c[0], g.c[1], self.nodes[g.b].p]
     }
 
+    /// Index its ways by where they lie (`near::Ways`), for `nearest_on`,
+    /// `over_way` and `ends` to look things up in until its shape changes.
+    /// In a city they'd otherwise go through every way each time.
+    pub fn index(&mut self) {
+        if self.held.0.is_none() {
+            self.held.0 = Some(std::sync::Arc::new(crate::near::NetIndex::new(self)));
+        }
+    }
+
+    /// Its ways by where they lie: its own index if it has one.
+    pub fn ways(&self) -> std::sync::Arc<crate::near::NetIndex> {
+        self.held.0.clone().unwrap_or_else(|| std::sync::Arc::new(crate::near::NetIndex::new(self)))
+    }
+
     pub fn ends(&self, n: usize) -> Vec<End> {
+        if let Some(i) = &self.held.0 {
+            return i.ends.get(n).cloned().unwrap_or_default();
+        }
+        self.ends_afresh(n)
+    }
+
+    pub(crate) fn ends_afresh(&self, n: usize) -> Vec<End> {
         let mut v = Vec::new();
         for (s, g) in self.segs.iter().enumerate() {
             if g.a == n {
@@ -394,6 +420,9 @@ impl Net {
     /// The nearest point on any way `ok` accepts, within r: (segment,
     /// parameter, point, distance).
     pub fn nearest_on(&self, p: P, r: f32, ok: impl Fn(&Seg) -> bool) -> Option<(usize, f32, P, f32)> {
+        if let Some(i) = &self.held.0 {
+            return i.ways.nearest_on(self, p, r, ok);
+        }
         self.nearest_among(0..self.segs.len(), p, r, ok)
     }
 
@@ -438,6 +467,9 @@ impl Net {
     /// Whether p lies on a way: within its width (less `inset`) of its
     /// centre line. Exact, unlike a mask sampled on a grid.
     pub fn over_way(&self, p: P, inset: f32) -> bool {
+        if let Some(i) = &self.held.0 {
+            return i.ways.over_way(self, p, inset);
+        }
         (0..self.segs.len()).any(|s| {
             let h = self.segs[s].way.half() - inset;
             let b = self.bez(s);
@@ -453,6 +485,7 @@ impl Net {
     /// Split a segment at t; returns the new node between the halves (at
     /// the height between its ends').
     pub fn split_seg(&mut self, s: usize, t: f32) -> usize {
+        self.held.0 = None;
         let b = self.bez(s);
         let (l, r) = split(&b, t);
         let g = self.segs[s];
@@ -510,6 +543,7 @@ impl Net {
         }) {
             return None;
         }
+        self.held.0 = None;
         self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default() });
         Some(self.segs.len() - 1)
     }
@@ -584,6 +618,7 @@ impl Net {
 
     /// Take a segment away, and any node left with no way.
     pub fn remove_seg(&mut self, s: usize) {
+        self.held.0 = None;
         self.segs.remove(s);
         self.compact();
         self.merge_through();
@@ -591,6 +626,7 @@ impl Net {
 
     /// Drop nodes no segment uses, renumbering the rest.
     pub fn compact(&mut self) {
+        self.held.0 = None;
         let mut used = vec![false; self.nodes.len()];
         for g in &self.segs {
             used[g.a] = true;
@@ -704,6 +740,7 @@ impl Net {
     /// lane, deep plots): joined, one side's would have been lost or given
     /// to the other.
     pub fn merge_through(&mut self) {
+        self.held.0 = None;
         loop {
             let mut merged = false;
             for n in 0..self.nodes.len() {

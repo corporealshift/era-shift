@@ -83,7 +83,7 @@ impl Game {
     /// corner: 1 its building's right hand (looking out at its street), -1
     /// its left, 0 neither.
     pub fn corner_side(&self, k: usize) -> i8 {
-        self.corner_side_by(k, &crate::near::Ways::new(&self.net))
+        self.corner_side_by(k, &self.net.ways())
     }
 
     /// `corner_side` with the ways indexed (`near::Ways` of `self.net`).
@@ -106,8 +106,8 @@ impl Game {
 
     /// Mark the plots on corners (after the plots are laid out or loaded).
     pub fn mark_corners(&mut self) {
-        let ways = crate::near::Ways::new(&self.net);
-        let sides: Vec<i8> = (0..self.plots.len()).map(|k| self.corner_side_by(k, &ways)).collect();
+        let ways = self.net.ways();
+        let sides: Vec<i8> = crate::par::map(self.plots.len(), 512, |k| self.corner_side_by(k, &ways));
         for (p, s) in self.plots.iter_mut().zip(sides) {
             p.corner = s;
         }

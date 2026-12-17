@@ -522,6 +522,41 @@ fn nearest_first<T>(cand: &[T], need: usize, key: impl Fn(&T) -> [f32; 2]) -> Ve
     order
 }
 
+/// The things with these keys (0 or more) one at a time, the least first,
+/// ties in the order they came: as a stable sort would put them, but only
+/// as many as are asked for are put in order.
+fn least_first(keys: impl Iterator<Item = f32>) -> impl Iterator<Item = usize> {
+    // (The bits of numbers of 0 and more come in the numbers' order.)
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<u64>> =
+        keys.enumerate().map(|(i, k)| std::cmp::Reverse((((k + 0.0).to_bits() as u64) << 32) | i as u64)).collect::<Vec<_>>().into();
+    std::iter::from_fn(move || heap.pop().map(|std::cmp::Reverse(x)| x as u32 as usize))
+}
+
+/// The homes nearest a workplace.
+struct Nearest {
+    /// Their places among the homes asked about, ascending.
+    homes: Vec<u32>,
+    /// Every other home is at least this many minutes off (infinite if
+    /// there's no other within a commute).
+    below: f32,
+}
+
+impl Nearest {
+    /// `n` of the homes these minutes off (without a car, and by car), if
+    /// so many are within a commute.
+    fn new(times: &[(f32, f32)], n: usize) -> Nearest {
+        let mut by: Vec<(f32, u32)> = times.iter().enumerate().map(|(i, t)| (t.0.min(t.1), i as u32)).filter(|x| x.0 <= COMMUTE_BUDGET).collect();
+        let mut below = f32::INFINITY;
+        if n < by.len() {
+            below = by.select_nth_unstable_by(n, |a, b| a.0.total_cmp(&b.0)).1.0;
+            by.truncate(n);
+        }
+        let mut homes: Vec<u32> = by.into_iter().map(|x| x.1).collect();
+        homes.sort_unstable();
+        Nearest { homes, below }
+    }
+}
+
 /// A trip between where a search set out (`from`) and a spot (`to`):
 /// minutes without a car and how it comes in, and by car.
 #[derive(Clone, Copy)]
@@ -562,36 +597,36 @@ impl Way2 {
 
     /// k cars along it load the roads (volume is the average along a
     /// segment: a trip loads the share of it that it drives).
-    fn load_car(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, vol: &mut [f32]) {
+    fn load_car(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, mut load: impl FnMut(usize, f32)) {
         let direct = (to.seg == from.seg).then(|| (to.f - from.f).abs());
         if let Some(d) = direct.filter(|&d| d * g.cost[from.seg][CAR] + self.pen <= self.tc + 1e-4) {
-            vol[from.seg] += k as f32 * d;
+            load(from.seg, k as f32 * d);
         } else {
             let (a, b) = g.ends[to.seg];
-            vol[to.seg] += k as f32 * if self.c_at { to.f } else { 1.0 - to.f };
-            let (n, _) = s.trace(g, if self.c_at { a } else { b }, CAR, |x, _| vol[x] += k as f32);
-            vol[from.seg] += k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f };
+            load(to.seg, k as f32 * if self.c_at { to.f } else { 1.0 - to.f });
+            let (n, _) = s.trace(g, if self.c_at { a } else { b }, CAR, |x, _| load(x, k as f32));
+            load(from.seg, k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f });
         }
     }
 
     /// k people along it without a car: riders load the lines they ride.
     /// Whether they rode.
-    fn load_transit(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, riders: &mut [f32]) -> bool {
+    fn load_transit(&self, g: &Graph, s: &Search, from: Spot, to: Spot, k: u32, mut load: impl FnMut(usize, f32)) -> bool {
         let mut rode = false;
         if !self.direct {
             let (a, b) = g.ends[to.seg];
             if self.tmode == RIDE {
-                riders[to.seg] += k as f32 * if self.t_at { to.f } else { 1.0 - to.f };
+                load(to.seg, k as f32 * if self.t_at { to.f } else { 1.0 - to.f });
                 rode = true;
             }
             let (n, m0) = s.trace(g, if self.t_at { a } else { b }, self.tmode, |x, m| {
                 if m == RIDE {
-                    riders[x] += k as f32;
+                    load(x, k as f32);
                     rode = true;
                 }
             });
             if m0 == RIDE {
-                riders[from.seg] += k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f };
+                load(from.seg, k as f32 * if n == g.ends[from.seg].0 { from.f } else { 1.0 - from.f });
                 rode = true;
             }
         }
@@ -802,7 +837,7 @@ impl Game {
             return self.town.stats.clone();
         }
         self.week += 1;
-        self.break_up();
+        crate::prof!("break_up", self.break_up());
         if self.new_year() {
             self.history.capex_last_year = self.history.capex_year;
             self.history.capex_year = 0.0;
@@ -813,6 +848,9 @@ impl Game {
         let mut rng = Rng(self.map.seed ^ (self.week as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut st = Stats::default();
         let reach = crate::prof!("reachable", self.reachable());
+        // (Cleared when a flood takes a bridge or a road is laid: made again
+        // after those.)
+        self.net.index();
         // What's near what, until the town grows this tick (see near::Tick).
         let idx = crate::prof!("index", crate::near::Tick::new(self));
         // Where everything meets the roads.
@@ -855,6 +893,7 @@ impl Game {
         let floods = self.utilities.floods_total;
         crate::prof!("floods", self.floods(&mut || rng.next()));
         st.floods = self.utilities.floods_total - floods;
+        self.net.index();
         crate::prof!("bridges_age", self.bridges_age(&mut || rng.next()));
         crate::prof!("water_week", self.water_week());
         crate::prof!("power_week", self.power_week());
@@ -863,7 +902,9 @@ impl Game {
         crate::prof!("tall_news", self.tall_news());
         crate::prof!("county_week", self.county_week());
         crate::prof!("roads_in_week", self.roads_in_week());
+        self.net.index();
         crate::prof!("civic_week", self.civic_week());
+        self.net.index();
         self.town.repairs = crate::prof!("wear_week", self.wear_week());
         for _ in 1..STEPS_PER_WEEK {
             crate::prof!("arrivals", self.arrivals(&mut st, &mut rng));
@@ -900,20 +941,24 @@ impl Game {
             .collect();
         let ports = self.ports();
         let by_road = self.reach_from(false);
-        let near8 = crate::hazards::neighbours(self, 8.0);
-        let mut works = Vec::new();
-        for k in 0..self.plots.len() {
-            let p = &self.plots[k];
-            let Some(b) = p.building else { continue };
+        let near8 = crate::hazards::Near::new(self, 8.0);
+        let trade = Trade { depots: &depots, ports: &ports, by_road: &by_road, econ, ts };
+        let offers = crate::par::map(self.plots.len(), 256, |k| {
+            let b = self.plots[k].building?;
             if matches!(b.zone(), Zone::Res | Zone::Farm) || b.abandoned {
-                self.plots[k].st.freight = 0.0;
-                continue;
+                return None;
             }
-            let Some(spot) = spots[k] else {
+            // (Only shops look at who's near.)
+            let near = if b.zone() == Zone::Ind { Vec::new() } else { near8.of(self, k) };
+            Some(self.offer(k, spots[k]?, &trade, &near))
+        });
+        let mut works = Vec::new();
+        for (k, o) in offers.into_iter().enumerate() {
+            let Some(b) = self.plots[k].building else { continue };
+            let (Some(o), Some(spot)) = (o, spots[k]) else {
                 self.plots[k].st.freight = 0.0;
                 continue;
             };
-            let o = self.offer(k, spot, &Trade { depots: &depots, ports: &ports, by_road: &by_road, econ, ts }, &near8[k]);
             self.plots[k].st.freight = o.freight;
             let jobs = (o.jobs.round() as u16).min(b.cap);
             let parking = self.car_ready_in(self.plots[k].centre, Some(spot.seg), idx);
@@ -1059,67 +1104,126 @@ impl Game {
         let mut found = vec![(0u32, 0u32, 0.0f32); self.plots.len()];
         // The town's services hire first, each from the nearest homes
         // within a commute of it (the oldest first).
-        for wk in works.iter_mut() {
-            let Some(k) = wk.site else { continue };
-            if !self.services[k].kind.hires_first() || wk.open == 0 {
-                continue;
-            }
-            let ws = wk.spot;
-            let mut seeds = Vec::new();
-            route::seeds_from(&g, ws, if cs > 0.0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
-            let s = crate::prof!("commute: service search", Search::run(&g, &seeds, COMMUTE_BUDGET));
-            let pen = if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
-            // (minutes, home, with a car, the way there)
-            let mut cand: Vec<(f32, usize, bool, Way2)> = Vec::new();
-            for &h in &homes {
-                let (own, rest) = pool[h];
-                if own + rest == 0 {
-                    continue;
-                }
-                let hs = spots[h].unwrap();
-                let wy = Way2::find(&g, &s, ws, hs, own > 0, pen);
-                // Those without a car go first if they can get there (the
-                // others have more choice of work).
-                let walk = rest > 0 && wy.tt <= COMMUTE_BUDGET;
-                if walk {
-                    cand.push((wy.tt, h, false, wy));
-                }
-                if own > 0 && wy.tt.min(wy.tc) <= COMMUTE_BUDGET {
-                    cand.push((if walk { wy.tt + 1e-3 } else { wy.tt.min(wy.tc) }, h, true, wy));
-                }
-            }
-            // Each takes at least one worker: only the nearest as many as
-            // there are places open can be taken.
-            for i in nearest_first(&cand, wk.open as usize, |c| [c.0, 0.0]) {
-                let (_, h, car, wy) = cand[i];
-                if wk.open == 0 {
-                    break;
-                }
-                let have = if car { pool[h].0 } else { pool[h].1 };
-                let k = have.min(wk.open as u32);
-                if k == 0 {
-                    continue;
-                }
-                if car {
-                    pool[h].0 -= k;
-                } else {
-                    pool[h].1 -= k;
-                }
-                wk.open -= k as u16;
-                let f = &mut found[h];
-                f.0 += k;
-                if car && wy.tc < wy.tt {
-                    f.1 += k;
-                    f.2 += wy.tc * k as f32;
-                    wy.load_car(&g, &s, ws, spots[h].unwrap(), k, &mut new_vol);
-                } else {
-                    f.2 += wy.tt * k as f32;
-                    if wy.load_transit(&g, &s, ws, spots[h].unwrap(), k, &mut riders) {
-                        st.transit_trips += k;
+        let hiring: Vec<usize> = (0..works.len()).filter(|&w| works[w].open > 0 && works[w].site.is_some_and(|k| self.services[k].kind.hires_first())).collect();
+        for chunk in hiring.chunks(4 * crate::par::threads()) {
+            // Each one's way to every home with anyone still looking, a
+            // batch of them at a time across the cores: minutes on foot or
+            // by streetcar, and by car. (Who is left to take is settled in
+            // turn, below.)
+            let seeking: Vec<(usize, Spot, bool)> = homes.iter().filter(|&&h| pool[h].0 + pool[h].1 > 0).map(|&h| (h, spots[h].unwrap(), pool[h].0 > 0)).collect();
+            let penalty = |wk: &Work| if era2 && !wk.parking { PARKING_PENALTY } else { 0.0 };
+            let ways = crate::prof!(
+                "commute: service ways",
+                crate::par::map(chunk.len(), 1, |i| {
+                    let wk = &works[chunk[i]];
+                    let (ws, pen) = (wk.spot, penalty(wk));
+                    let mut seeds = Vec::new();
+                    route::seeds_from(&g, ws, if cs > 0.0 { &[WALK, CAR, RIDE] } else { &[WALK, RIDE] }, &mut seeds);
+                    let s = Search::run(&g, &seeds, COMMUTE_BUDGET);
+                    let times: Vec<(f32, f32)> = seeking
+                        .iter()
+                        .map(|&(_, hs, own)| {
+                            let wy = Way2::find(&g, &s, ws, hs, own, pen);
+                            (wy.tt, wy.tc)
+                        })
+                        .collect();
+                    let near = Nearest::new(&times, 2 * wk.open as usize + 64);
+                    (s, times, near)
+                })
+            );
+            // (Who is left in each of those homes, side by side.)
+            let mut left: Vec<(u32, u32)> = seeking.iter().map(|&(h, _, _)| pool[h]).collect();
+            // Who each takes on: the home, how many, with cars or without.
+            let mut taken: Vec<Vec<(u32, u32, bool)>> = Vec::with_capacity(chunk.len());
+            for (&w, (_, times, near)) in chunk.iter().zip(&ways) {
+                let wk = &mut works[w];
+                let mut takes = Vec::new();
+                // Among its nearest homes first; if they haven't enough,
+                // among them all (by how they stood before).
+                let stood: Vec<(u32, (u32, u32))> = near.homes.iter().map(|&i| (i, left[i as usize])).collect();
+                for all in [false, true] {
+                    let below = if all { f32::INFINITY } else { near.below };
+                    // (minutes, place in `seeking`, with a car)
+                    let mut cand: Vec<(f32, u32, bool)> = Vec::new();
+                    let mut put = |i: u32, (own, rest): (u32, u32)| {
+                        let (tt, tc) = times[i as usize];
+                        // Those without a car go first if they can get there
+                        // (the others have more choice of work).
+                        let walk = rest > 0 && tt <= COMMUTE_BUDGET;
+                        if walk {
+                            cand.push((tt, i, false));
+                        }
+                        if own > 0 && tt.min(tc) <= COMMUTE_BUDGET {
+                            cand.push((if walk { tt + 1e-3 } else { tt.min(tc) }, i, true));
+                        }
+                    };
+                    if all {
+                        let mut first = stood.iter().peekable();
+                        for (i, &l) in left.iter().enumerate() {
+                            let l = first.next_if(|f| f.0 == i as u32).map_or(l, |f| f.1);
+                            put(i as u32, l);
+                        }
                     } else {
-                        st.walk_trips += k;
+                        stood.iter().for_each(|&(i, l)| put(i, l));
+                    }
+                    for i in least_first(cand.iter().map(|c| c.0)) {
+                        let (at, i, car) = cand[i];
+                        if wk.open == 0 || at >= below {
+                            break;
+                        }
+                        let left = &mut left[i as usize];
+                        let have = if car { &mut left.0 } else { &mut left.1 };
+                        let k = (*have).min(wk.open as u32);
+                        if k == 0 {
+                            continue;
+                        }
+                        *have -= k;
+                        wk.open -= k as u16;
+                        let (tt, tc) = times[i as usize];
+                        let f = &mut found[seeking[i as usize].0];
+                        f.0 += k;
+                        if car && tc < tt {
+                            f.1 += k;
+                            f.2 += tc * k as f32;
+                        } else {
+                            f.2 += tt * k as f32;
+                        }
+                        takes.push((i, k, car));
+                    }
+                    if wk.open == 0 || near.below == f32::INFINITY {
+                        break;
                     }
                 }
+                taken.push(takes);
+            }
+            // Their ways there load the roads and lines: worked out across
+            // the cores, then put on in turn.
+            let loads = crate::par::map(chunk.len(), 1, |i| {
+                let wk = &works[chunk[i]];
+                let (s, ws, pen) = (&ways[i].0, wk.spot, penalty(wk));
+                let (mut cars, mut riding) = (Vec::new(), Vec::new());
+                let (mut rode, mut walked) = (0, 0);
+                for &(i, k, car) in &taken[i] {
+                    let hs = seeking[i as usize].1;
+                    let wy = Way2::find(&g, s, ws, hs, car, pen);
+                    if car && wy.tc < wy.tt {
+                        wy.load_car(&g, s, ws, hs, k, |x, n| cars.push((x as u32, n)));
+                    } else if wy.load_transit(&g, s, ws, hs, k, |x, n| riding.push((x as u32, n))) {
+                        rode += k;
+                    } else {
+                        walked += k;
+                    }
+                }
+                (cars, riding, rode, walked)
+            });
+            for (cars, riding, rode, walked) in loads {
+                cars.into_iter().for_each(|(x, n)| new_vol[x as usize] += n);
+                riding.into_iter().for_each(|(x, n)| riders[x as usize] += n);
+                st.transit_trips += rode;
+                st.walk_trips += walked;
+            }
+            for (&(h, _, _), l) in seeking.iter().zip(left) {
+                pool[h] = l;
             }
         }
         // Jobs still open (once there are none, the rest find nothing).
@@ -1211,8 +1315,8 @@ impl Game {
                             }
                         });
                         if car {
-                            c.load_car(&g, &s, sp, works[*w].spot, k, &mut new_vol);
-                        } else if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                            c.load_car(&g, &s, sp, works[*w].spot, k, |x, n| new_vol[x] += n);
+                        } else if c.load_transit(&g, &s, sp, works[*w].spot, k, |x, n| riders[x] += n) {
                             st.transit_trips += k;
                         } else {
                             st.walk_trips += k;
@@ -1242,7 +1346,7 @@ impl Game {
                             f.0 += n;
                             f.2 += (c.tt + far(h).0) * n as f32;
                         });
-                        if c.load_transit(&g, &s, sp, works[*w].spot, k, &mut riders) {
+                        if c.load_transit(&g, &s, sp, works[*w].spot, k, |x, n| riders[x] += n) {
                             st.transit_trips += k;
                         } else {
                             st.walk_trips += k;
@@ -1358,7 +1462,9 @@ impl Game {
             }
         }
         let mut cand = Vec::new();
-        let mut at_work: Vec<(Service, f32, f32, crate::sizes::AtWork)> = Vec::new();
+        // The services that go out by road, where they set out and how well
+        // they're kept up.
+        let mut out: Vec<(usize, Spot, f32)> = Vec::new();
         for (k, site) in self.services.iter().enumerate() {
             let Some(sp) = site_spots[k] else { continue };
             if site.kind.staff() == 0 {
@@ -1398,6 +1504,12 @@ impl Game {
             if site.kind.reach() <= 0.0 {
                 continue;
             }
+            out.push((k, sp, staffing));
+        }
+        let mut at_work: Vec<(Service, f32, f32, crate::sizes::AtWork)> = crate::par::map(out.len(), 4, |i| {
+            let (k, sp, staffing) = out[i];
+            let site = &self.services[k];
+            let mut cand = Vec::new();
             let limit = site.reach();
             let ladders = crate::needs::behind_height(self.behind(k));
             let mut seeds = Vec::new();
@@ -1405,7 +1517,6 @@ impl Game {
             let s = Search::run(&g, &seeds, limit);
             // Plots on a way with an end the crews reach, or on theirs
             // (the rest are out of reach).
-            cand.clear();
             for (w, on) in by_seg.iter().enumerate() {
                 let (a, b) = g.ends[w];
                 if w == sp.seg || s.at(a, CAR) <= limit || s.at(b, CAR) <= limit {
@@ -1427,8 +1538,8 @@ impl Game {
             let reached = reached.into_iter().map(|(j, t)| (j, 1.0 - 0.5 * t / limit)).collect();
             // (A sanatorium's beds don't run short.)
             let people = if site.kind == Service::Sanatorium { None } else { site.people() };
-            at_work.push((site.kind, staffing, ladders, crate::sizes::AtWork { people, reached }));
-        }
+            (site.kind, staffing, ladders, crate::sizes::AtWork { people, reached })
+        });
         // Those of a kind share the people they reach between them.
         for kind in [Service::Police, Service::Fire, Service::School, Service::Hospital, Service::Sanatorium] {
             let load: Vec<f32> = self
@@ -1542,10 +1653,10 @@ impl Game {
         let biz_tax_pen = tax_drag(self.biz_tax_felt());
         let backward = self.backwardness();
         self.update_crime();
-        let mut near = Vec::new();
-        for k in 0..self.plots.len() {
+        let fresh = crate::par::map(self.plots.len(), 128, |k| {
+            let mut near = Vec::new();
             let p = &self.plots[k];
-            let Some(zone) = p.zone.or(p.building.map(|b| b.zone())) else { continue };
+            let zone = p.zone.or(p.building.map(|b| b.zone()))?;
             // The mills within 5 (by the index: the same ones, in the same
             // order, as going through them all).
             idx.built.around(p.centre, 5.0, &mut near);
@@ -1721,12 +1832,12 @@ impl Game {
                 d -= crate::utilities::FLOODPLAIN_PENALTY;
                 why[Drag::Floodplain as usize] += crate::utilities::FLOODPLAIN_PENALTY;
             }
-            let st = &mut self.plots[k].st;
-            st.access = access;
-            st.pollution = pollution;
-            st.congestion = congestion;
-            st.desir = d.clamp(0.0, 1.0);
-            st.drags = Drag::biggest(&why);
+            Some((access, pollution, congestion, d.clamp(0.0, 1.0), Drag::biggest(&why)))
+        });
+        for (p, f) in self.plots.iter_mut().zip(fresh) {
+            if let Some(f) = f {
+                (p.st.access, p.st.pollution, p.st.congestion, p.st.desir, p.st.drags) = f;
+            }
         }
     }
 
@@ -1747,11 +1858,11 @@ impl Game {
         let pressure = 0.25 * (self.town.housing_demand / (0.1 * pop).max(20.0)).clamp(0.0, 1.0);
         let rail = Rail::new(self);
         let depots: Vec<P> = rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect();
-        let mut near = Vec::new();
-        for k in 0..self.plots.len() {
+        let values = crate::par::map(self.plots.len(), 256, |k| {
+            let mut near = Vec::new();
             let p = &self.plots[k];
             if p.zone.is_none() && p.building.is_none() {
-                continue;
+                return None;
             }
             let mut v = town + pressure + 0.2 * (p.st.desir - 0.5);
             // By the depot, and on (or near) a streetcar line.
@@ -1798,7 +1909,12 @@ impl Game {
             if self.kept_as_built(k) {
                 v += crate::civic::HISTORIC_VALUE;
             }
-            self.plots[k].st.land_value = v.max(0.0);
+            Some(v.max(0.0))
+        });
+        for (p, v) in self.plots.iter_mut().zip(values) {
+            if let Some(v) = v {
+                p.st.land_value = v;
+            }
         }
     }
 
@@ -1996,14 +2112,14 @@ impl Game {
         let mut office_n = self.office_need();
         let project = self.office_project().max(1.0);
         let depots = if office_n >= project { self.depot_spots() } else { Vec::new() };
-        let mut gone = vec![false; self.plots.len()];
+        let mut joins = crate::lots::Joins::new(&self.plots);
         for k in lots {
-            if rng.next() > 0.35 || gone[k] {
+            if rng.next() > 0.35 || joins.gone[k] {
                 continue;
             }
             let zone = self.plots[k].zone.unwrap();
             let motor = rng.next() < motor_p;
-            let big = if (motor && modern) || (zone == Zone::Com && office_n >= project) { self.direct_big(k, zone, &want, office_n, &depots, &gone) } else { None };
+            let big = if (motor && modern) || (zone == Zone::Com && office_n >= project) { self.direct_big(k, zone, &want, office_n, &depots, &joins) } else { None };
             let kind = match zone {
                 Zone::Res if res_n > 0 => {
                     res_n -= 1;
@@ -2045,7 +2161,7 @@ impl Game {
             b.floors = self.floors_for(k, &b, &want);
             b.cap = b.level_cap();
             if let Some((lot, nb)) = big {
-                self.build_lot(k, lot, nb, &mut gone);
+                self.build_lot(k, lot, nb, &mut joins);
                 b = nb;
             }
             if kind == BKind::Office {
@@ -2071,7 +2187,7 @@ impl Game {
             self.plots[k].building = Some(b);
             st.built += 1;
         }
-        self.drop_gone(&gone);
+        self.drop_gone(&joins.gone);
     }
 
     /// What plot k (empty, zoned `zone`) builds outright with the empty
@@ -2080,7 +2196,7 @@ impl Game {
     /// suits the land and at least half of one is looking for homes, or
     /// offices (`office_n` of them wanted) on transit: the building and
     /// its lot (`Game::develop`).
-    fn direct_big(&self, k: usize, zone: Zone, want: &Wants, office_n: f32, depots: &[P], gone: &[bool]) -> Option<(crate::lots::Lot, Building)> {
+    fn direct_big(&self, k: usize, zone: Zone, want: &Wants, office_n: f32, depots: &[P], joins: &crate::lots::Joins) -> Option<(crate::lots::Lot, Building)> {
         let kind = match zone {
             Zone::Res if self.year() >= era::MODERN_YEAR && self.pressure(k, want.res) >= DIRECT_PRESSURE && self.town.housing_demand >= 0.5 * BKind::Tower.capacity() as f32 => BKind::Tower,
             Zone::Com if office_n >= 1.0_f32.max(self.office_project()) && self.plots[k].st.land_value >= LV_OFFICE && self.pressure(k, want.office) >= DIRECT_PRESSURE => BKind::Office,
@@ -2098,11 +2214,11 @@ impl Game {
         }
         let empty = |j: usize| {
             let p = &self.plots[j];
-            !gone[j] && p.zone == Some(zone) && p.building.is_none() && p.st.linked && !p.parking && !p.green && !p.historic
+            !joins.gone[j] && p.zone == Some(zone) && p.building.is_none() && p.st.linked && !p.parking && !p.green && !p.historic
         };
         let variant = (self.plots[k].centre[0].to_bits() ^ self.plots[k].centre[1].to_bits().rotate_left(7)).wrapping_mul(0x9E37_79B9).to_be_bytes()[0];
         let room = if kind == BKind::Tower { HOMES_MOST * self.town.housing_demand } else { self.office_room(office_n, self.office_jobs(), variant) };
-        self.develop(k, kind, variant, room, want, empty)
+        self.develop(k, kind, variant, room, want, joins, empty)
     }
 
     /// Age wears buildings, rents keep them up, empty ones rot: reckoned
@@ -2379,14 +2495,14 @@ impl Game {
     /// `merge_plots` in a town wanting this.
     pub(crate) fn merge_plots_wanting(&mut self, rng: &mut Rng, want: &Wants) -> u32 {
         let n = self.plots.len();
-        let mut gone = vec![false; n];
+        let mut joins = crate::lots::Joins::new(&self.plots);
         let mut done = 0;
         let cap = self.density_cap(MERGE_MAX, want.res.max(want.com));
         for a in 0..n {
             if done >= cap {
                 break;
             }
-            if gone[a] {
+            if joins.gone[a] {
                 continue;
             }
             let Some(kind) = self.ready_to_merge(a) else { continue };
@@ -2398,7 +2514,7 @@ impl Game {
                 _ => 2,
             };
             let lots = self.plots[a].lots;
-            let Some(b) = self.beside(a, |b| !gone[b] && lots + self.plots[b].lots <= most && self.ready_to_merge(b) == Some(kind)) else { continue };
+            let Some(b) = self.beside(a, &joins, |b| !joins.gone[b] && lots + self.plots[b].lots <= most && self.ready_to_merge(b) == Some(kind)) else { continue };
             // Homes and shops merge as the town wants more of them on
             // desirable, dear land; wealthy homes and works as they did.
             let pace = match kind.zone() {
@@ -2424,12 +2540,13 @@ impl Game {
                 self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32 + all.saturating_sub(nb.occ) as f32).max(0.0);
             }
             self.plots[a] = joined;
+            joins.put(a, &self.plots[a]);
             self.plots[a].building = Some(nb);
-            gone[b] = true;
+            joins.gone[b] = true;
             done += 1;
         }
-        self.drop_gone(&gone);
-        done as u32
+        self.drop_gone(&joins.gone);
+        done
     }
 
     /// What wages run at this year, 1 in good times (less in a slump):
@@ -3519,6 +3636,14 @@ mod tests {
     }
 }
 
+/// What could take a home's place (`Game::infill`).
+enum Infill {
+    /// Something bigger of this kind, with its neighbours.
+    Gathers(BKind),
+    /// This, on the same ground.
+    Alone(Building),
+}
+
 /// What the town is short of, for density pressure (`Game::pressure`):
 /// each 0 to 2, 1 about the usual shortfall.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -3823,6 +3948,44 @@ impl Game {
             && p.building.is_none_or(|b| b.fire == 0 && !b.ruin && !b.suburb && !b.loft && (!b.kind.big() || b.held_low()) && b.kind != BKind::Farmstead && b.age_weeks >= INFILL_AGE && self.pressure(j, want.res) >= PRESSURE_REF)
     }
 
+    /// What could take the place of the home on plot k, if it's one to
+    /// rebuild: full, well kept and no longer new.
+    fn infill(&self, k: usize, motor: bool, want: &Wants) -> Option<Infill> {
+        let p = &self.plots[k];
+        let b = p.building?;
+        if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || (b.kind.big() && !b.held_low()) {
+            return None;
+        }
+        if b.age_weeks < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
+            return None;
+        }
+        // Homes merged already, and with the pressure up any on a big
+        // road, go for something bigger with their neighbours.
+        let gathers = b.wide > 1 || (motor && self.pressure(k, want.res) >= DIRECT_PRESSURE && self.lot_limits(k) != crate::lots::LOT_STREET);
+        let kind = self.home_kind(k, motor, gathers, self.demand_lift(k, want));
+        if gathers && matches!(kind, BKind::Apartment | BKind::Garden | BKind::Tower) && kind.era_rank() >= b.kind.era_rank() {
+            return Some(Infill::Gathers(kind));
+        }
+        self.infill_alone(k, kind, want)
+    }
+
+    /// A home of this kind in place of the one on plot k, on the same
+    /// ground, if it's no older a kind and has a good deal more room.
+    fn infill_alone(&self, k: usize, kind: BKind, want: &Wants) -> Option<Infill> {
+        let b = self.plots[k].building?;
+        if kind.era_rank() < b.kind.era_rank() || kind.wealthy() || kind.big() {
+            return None;
+        }
+        let mut nb = Building::new(kind, b.variant);
+        nb.wide = b.wide;
+        nb.style = self.style_now();
+        nb.setting = b.setting;
+        nb.roomy = b.roomy;
+        nb.floors = self.floors_for(k, &nb, want);
+        nb.cap = nb.level_cap();
+        (nb.cap as f32 >= b.cap as f32 * INFILL_GAIN).then_some(Infill::Alone(nb))
+    }
+
     /// Infill: full, well-kept homes on land grown valuable are replaced by
     /// denser ones while people are looking for homes, faster and denser
     /// the more the town wants homes and the more desirable and dear the
@@ -3839,13 +4002,13 @@ impl Game {
         let (mut offices, mut tallest) = (0, 0);
         let office_cap = self.density_cap(OFFICE_INFILL_MAX, want.office);
         let depots = if need >= 0.5 { self.depot_spots() } else { Vec::new() };
-        let mut gone = vec![false; self.plots.len()];
+        let mut joins = crate::lots::Joins::new(&self.plots);
         for k in 0..self.plots.len() {
             if need < 0.5_f32.max(project) || offices >= office_cap {
                 break;
             }
             let Some(b) = self.plots[k].building else { continue };
-            if gone[k] || !self.store_for_sale(k, want.office, &depots) {
+            if joins.gone[k] || !self.store_for_sale(k, want.office, &depots) {
                 continue;
             }
             let thriving = b.thriving();
@@ -3853,20 +4016,20 @@ impl Game {
                 continue;
             }
             let room = self.office_room(need, stand, b.variant);
-            let Some((lot, nb)) = self.develop(k, BKind::Office, b.variant, room, &want, |j| !gone[j] && self.store_for_sale(j, want.office, &depots)) else { continue };
+            let Some((lot, nb)) = self.develop(k, BKind::Office, b.variant, room, &want, &joins, |j| !joins.gone[j] && self.store_for_sale(j, want.office, &depots)) else { continue };
             // Only where the town would fill most of it, and for a good
             // deal more than any offices that stand there.
             let stood: f32 = lot.takes.iter().chain([&k]).filter_map(|&j| self.plots[j].building).filter(|b| b.kind == BKind::Office).map(|b| b.cap as f32).sum();
             if nb.cap as f32 > room || (nb.cap as f32) < stood * INFILL_GAIN {
                 continue;
             }
-            self.build_lot(k, lot, nb, &mut gone);
+            self.build_lot(k, lot, nb, &mut joins);
             need -= (nb.cap as f32 - stood) / BKind::Office.capacity() as f32;
             stand += nb.cap as f32 - stood;
             offices += 1;
             tallest = tallest.max(nb.floors);
         }
-        self.drop_gone(&gone);
+        self.drop_gone(&joins.gone);
         if offices > 0 {
             self.say(&format!("Offices are going up: {offices} store block(s) bought out and rebuilt as office buildings, up to {tallest} floors."));
         }
@@ -3875,32 +4038,21 @@ impl Game {
         }
         let motor = self.year() >= era::SHIFT_YEAR;
         let infill_cap = self.density_cap(INFILL_MAX, want.res);
-        let mut gone = vec![false; self.plots.len()];
-        for k in 0..self.plots.len() {
+        let mut joins = crate::lots::Joins::new(&self.plots);
+        // What could take each home's place (none of it changes as others
+        // are rebuilt, so every home is looked at across the cores).
+        let looked = crate::par::map(self.plots.len(), 128, |k| self.infill(k, motor, &want));
+        for (k, infill) in looked.into_iter().enumerate() {
             if done.len() as u32 >= infill_cap {
                 break;
             }
-            let p = &self.plots[k];
-            let Some(b) = p.building else { continue };
-            if b.zone() != Zone::Res || b.abandoned || b.fire > 0 || b.ruin || b.suburb || b.loft || (b.kind.big() && !b.held_low()) {
-                continue;
-            }
-            if b.age_weeks < INFILL_AGE || b.occupancy() < 0.9 || b.condition < 0.5 || p.st.desir < 0.4 || self.kept_as_built(k) {
-                continue;
-            }
-            if gone[k] {
-                continue;
-            }
-            let lift = self.demand_lift(k, &want);
-            // Homes merged already, and with the pressure up any on a big
-            // road, go for something bigger with their neighbours.
-            let gathers = b.wide > 1 || (motor && self.lot_limits(k) != crate::lots::LOT_STREET && self.pressure(k, want.res) >= DIRECT_PRESSURE);
-            let mut kind = self.home_kind(k, motor, gathers, lift);
-            if gathers && matches!(kind, BKind::Apartment | BKind::Garden | BKind::Tower) && kind.era_rank() >= b.kind.era_rank() {
+            let Some(mut infill) = infill.filter(|_| !joins.gone[k]) else { continue };
+            let b = self.plots[k].building.unwrap();
+            if let Infill::Gathers(kind) = infill {
                 if rand() > INFILL_P * self.pace(k, want.res) {
                     continue;
                 }
-                if let Some((lot, mut nb)) = self.develop(k, kind, b.variant, HOMES_MOST * self.town.housing_demand, &want, |j| !gone[j] && self.home_for_sale(j, &want)) {
+                if let Some((lot, mut nb)) = self.develop(k, kind, b.variant, HOMES_MOST * self.town.housing_demand, &want, &joins, |j| !joins.gone[j] && self.home_for_sale(j, &want)) {
                     if lot.takes.is_empty() && lot.deep == 1 {
                         nb.roomy = b.roomy;
                         nb.cap = nb.level_cap();
@@ -3909,35 +4061,23 @@ impl Game {
                     if nb.cap as f32 >= stood * INFILL_GAIN {
                         self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
                         done.push((b.name(), kind));
-                        self.build_lot(k, lot, nb, &mut gone);
+                        self.build_lot(k, lot, nb, &mut joins);
                     }
                     continue;
                 }
-                kind = self.home_kind(k, motor, false, lift);
+                let Some(i) = self.infill_alone(k, self.home_kind(k, motor, false, self.demand_lift(k, &want)), &want) else { continue };
+                infill = i;
             }
-            if kind.era_rank() < b.kind.era_rank() || kind.wealthy() || kind.big() {
-                continue;
-            }
-            let mut nb = Building::new(kind, b.variant);
-            nb.wide = b.wide;
-            nb.style = self.style_now();
-            nb.setting = b.setting;
-            nb.roomy = b.roomy;
-            nb.floors = self.floors_for(k, &nb, &want);
-            nb.cap = nb.level_cap();
-            // Only for a good deal more room than what stands.
-            if (nb.cap as f32) < b.cap as f32 * INFILL_GAIN {
-                continue;
-            }
+            let Infill::Alone(mut nb) = infill else { continue };
             if rand() > INFILL_P * self.pace(k, want.res) {
                 continue;
             }
             nb.occ = b.occ.min(nb.cap);
             self.town.housing_demand = (self.town.housing_demand - (nb.cap - nb.occ) as f32).max(0.0);
             self.plots[k].building = Some(nb);
-            done.push((b.name(), kind));
+            done.push((b.name(), nb.kind));
         }
-        self.drop_gone(&gone);
+        self.drop_gone(&joins.gone);
         if !done.is_empty() {
             let mut groups: Vec<((&str, BKind), usize)> = Vec::new();
             for d in done {

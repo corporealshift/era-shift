@@ -80,7 +80,7 @@ impl crate::game::Game {
         {
             return f.to_vec();
         }
-        let f: Vec<Option<crate::route::Spot>> = self.plots.iter().map(|p| idx.ways.spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)).collect();
+        let f: Vec<Option<crate::route::Spot>> = crate::par::map(self.plots.len(), 512, |k| idx.ways.spot_near(&self.net, lerp(self.plots[k].front[0], self.plots[k].front[1], 0.5), 1.6));
         self.fronts_kept = Kept(Some((key, std::sync::Arc::new(f.clone()))));
         f
     }
@@ -290,7 +290,6 @@ impl Ways {
         best
     }
 
-    /// `route::spot_near` by this index: the same answer.
     /// As `Net::over_way`: whether p lies on a way, within its width
     /// (less `inset`) of its centre line.
     pub fn over_way(&self, net: &Net, p: P, inset: f32) -> bool {
@@ -312,9 +311,52 @@ impl Ways {
         })
     }
 
+    /// `route::spot_near` by this index: the same answer.
     pub fn spot_near(&self, net: &Net, p: P, r: f32) -> Option<crate::route::Spot> {
         let (s, t, _, _) = self.nearest_on(net, p, r, |g| g.way.is_road() && g.way != crate::net::Way::Expressway)?;
         crate::route::spot_at(net, s, t)
+    }
+}
+
+/// A road network's index (`Net::index`): its ways by where they lie, and
+/// the ends of them at each node.
+pub struct NetIndex {
+    pub ways: Ways,
+    pub(crate) ends: Vec<Vec<crate::net::End>>,
+}
+
+impl NetIndex {
+    pub fn new(net: &Net) -> NetIndex {
+        let mut ends = vec![Vec::new(); net.nodes.len()];
+        for (s, g) in net.segs.iter().enumerate() {
+            ends[g.a].push(crate::net::End { seg: s, at_a: true });
+            ends[g.b].push(crate::net::End { seg: s, at_a: false });
+        }
+        NetIndex { ways: Ways::new(net), ends }
+    }
+}
+
+impl std::ops::Deref for NetIndex {
+    type Target = Ways;
+    fn deref(&self) -> &Ways {
+        &self.ways
+    }
+}
+
+/// A network's index, if it has one now (`Net::index`).
+#[derive(Clone, Default)]
+pub(crate) struct Held(pub(crate) Option<std::sync::Arc<NetIndex>>);
+
+/// Not part of what makes two networks the same.
+impl PartialEq for Held {
+    fn eq(&self, _: &Held) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Held")
     }
 }
 
@@ -322,7 +364,7 @@ impl Ways {
 /// the plots and the ways stand as they did: up to the tick's migration,
 /// growth and merging, which add, merge and pull down buildings.
 pub struct Tick {
-    pub ways: Ways,
+    pub ways: std::sync::Arc<NetIndex>,
     /// Plots with a parking lot.
     pub parking: Points,
     /// Plots with a building standing (abandoned or not).
@@ -337,7 +379,7 @@ impl Tick {
         let parking: Vec<Option<P>> = g.plots.iter().map(|p| p.parking.then_some(p.centre)).collect();
         let built: Vec<Option<P>> = g.plots.iter().map(|p| p.building.is_some().then_some(p.centre)).collect();
         let plot_reach = g.plots.iter().flat_map(|p| p.poly.iter().map(|&q| dist(q, p.centre))).fold(0.0f32, f32::max);
-        Tick { ways: Ways::new(&g.net), parking: Points::new(&parking, crate::plots::PARKING_REACH), built: Points::new(&built, 4.0), plot_reach }
+        Tick { ways: g.net.ways(), parking: Points::new(&parking, crate::plots::PARKING_REACH), built: Points::new(&built, 4.0), plot_reach }
     }
 }
 

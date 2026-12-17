@@ -185,7 +185,10 @@ impl Game {
     pub fn access_left(&self, c: P, depots: &[P]) -> f32 {
         let cs = crate::era::car_share(self.year_f());
         let mut left = 0.0;
-        for (s, g) in self.net.segs.iter().enumerate() {
+        let mut near = Vec::new();
+        self.net.ways().around(c, ACCESS_REACH, &mut near);
+        for s in near {
+            let g = &self.net.segs[s];
             if g.way == Way::Rail {
                 continue;
             }
@@ -303,9 +306,7 @@ impl Game {
             return;
         }
         let want = self.wants();
-        let shares: Vec<Option<f32>> = (0..self.plots.len())
-            .map(|k| self.tall_on(k, &want, || fronts[k].map(|s| self.net.segs[s.seg].way)).map(|w| self.tall_share(k, w, &want)))
-            .collect();
+        let shares = crate::par::map(self.plots.len(), 256, |k| self.tall_on(k, &want, || fronts[k].map(|s| self.net.segs[s.seg].way)).map(|w| self.tall_share(k, w, &want)));
         for (p, s) in self.plots.iter_mut().zip(shares) {
             p.st.served.height = s;
         }
@@ -460,7 +461,7 @@ mod tests {
         let (mut g, k) = town(1975);
         let at = g.plots[k].centre;
         garage(&mut g, [at[0] + 4.0, at[1] - 1.0]);
-        let k = (0..g.plots.len()).filter(|&k| g.beside(k, |_| true).is_some()).min_by(|&a, &b| dist(g.plots[a].centre, at).total_cmp(&dist(g.plots[b].centre, at))).unwrap();
+        let k = (0..g.plots.len()).filter(|&k| g.beside(k, &crate::lots::Joins::new(&g.plots), |_| true).is_some()).min_by(|&a, &b| dist(g.plots[a].centre, at).total_cmp(&dist(g.plots[b].centre, at))).unwrap();
         let mut low = office(&g, 2, 1);
         low.floors = EXEMPT_FLOORS;
         low.cap = low.level_cap();
@@ -470,7 +471,7 @@ mod tests {
         for p in g.plots.iter_mut() {
             p.st.served.ladders = 0.0;
         }
-        let (a, b) = (k, g.beside(k, |_| true).unwrap());
+        let (a, b) = (k, g.beside(k, &crate::lots::Joins::new(&g.plots), |_| true).unwrap());
         g.plots[a] = crate::lots::joined(&g.plots[a], &g.plots[b]).unwrap();
         g.plots[a].building = Some(low);
         g.plots.remove(b);

@@ -75,6 +75,49 @@ fn side_by_side(pa: &Plot, pb: &Plot) -> bool {
     pb.street == pa.street && pb.left == pa.left && dist(pa.front[1], pb.front[0]).min(dist(pa.front[0], pb.front[1])) < BESIDE
 }
 
+/// A round of joining plots: which have gone into others' lots, and all by
+/// the ends of their fronts, to find the ones side by side.
+pub(crate) struct Joins {
+    pub(crate) gone: Vec<bool>,
+    by_front: crate::near::Cells,
+}
+
+/// Cells of the plots by their fronts.
+const FRONT_CELL: f32 = 2.0;
+/// No plot's middle is farther than this from the ends of its front.
+const FRONT_REACH: f32 = 12.0;
+
+impl Joins {
+    pub(crate) fn new(plots: &[Plot]) -> Joins {
+        let ends = || plots.iter().flat_map(|p| p.front);
+        let lo = ends().fold([f32::MAX; 2], |l, q| [l[0].min(q[0]), l[1].min(q[1])]);
+        let hi = ends().fold([f32::MIN; 2], |h, q| [h[0].max(q[0]), h[1].max(q[1])]);
+        let (lo, hi) = if plots.is_empty() { ([0.0; 2], [0.0; 2]) } else { (lo, hi) };
+        let mut j = Joins { gone: vec![false; plots.len()], by_front: crate::near::Cells::new(lo, hi, FRONT_CELL) };
+        plots.iter().enumerate().for_each(|(k, p)| j.put(k, p));
+        j
+    }
+
+    /// Plot k's front is now this (where it was is looked at too, and
+    /// passed over).
+    pub(crate) fn put(&mut self, k: usize, p: &Plot) {
+        p.front.iter().for_each(|&q| self.by_front.insert(q, q, k));
+    }
+
+    /// Every plot with a front ending within `r` of one of these, and some
+    /// others, ascending.
+    fn near(&self, at: &[P], r: f32) -> Vec<usize> {
+        let (mut out, mut some) = (Vec::new(), Vec::new());
+        for &q in at {
+            self.by_front.touching([q[0] - r, q[1] - r], [q[0] + r, q[1] + r], &mut some);
+            out.append(&mut some);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// The plot with its building running `d` plots back from the road, if
 /// its land does.
 fn deepened(p: &Plot, d: u8) -> Option<Plot> {
@@ -104,9 +147,9 @@ impl Game {
 
     /// The plot beside plot k on its street and side, either way, for
     /// which `ok` holds.
-    pub(crate) fn beside(&self, k: usize, ok: impl Fn(usize) -> bool) -> Option<usize> {
+    pub(crate) fn beside(&self, k: usize, joins: &Joins, ok: impl Fn(usize) -> bool) -> Option<usize> {
         let pa = &self.plots[k];
-        (0..self.plots.len()).find(|&b| b != k && side_by_side(pa, &self.plots[b]) && ok(b))
+        joins.near(&pa.front, BESIDE).into_iter().find(|&b| b != k && side_by_side(pa, &self.plots[b]) && ok(b))
     }
 
     /// Whether a building on this plot would stand clear of every way (a
@@ -128,7 +171,7 @@ impl Game {
     /// The lots plot k could be the start of, taking in plots `ok` allows,
     /// with the town pushing this hard (0 to 1), least ground first. Its
     /// own ground first if it's a lot already.
-    pub(crate) fn lots_at(&self, k: usize, push: f32, ok: impl Fn(usize) -> bool) -> Vec<Lot> {
+    pub(crate) fn lots_at(&self, k: usize, push: f32, joins: &Joins, ok: impl Fn(usize) -> bool) -> Vec<Lot> {
         let across = self.lot_across(k, push).max(self.plots[k].lots);
         let deep = 1 + ((self.lot_limits(k).1 - 1) as f32 * (2.0 * push).min(1.0)).round() as u8;
         // Along the road, a neighbour at a time, from whichever end goes on.
@@ -138,7 +181,7 @@ impl Game {
             runs.push((Vec::new(), plot.clone()));
         }
         while plot.lots < across {
-            let next = (0..self.plots.len()).find_map(|j| {
+            let next = joins.near(&plot.front, BESIDE).into_iter().find_map(|j| {
                 let pj = &self.plots[j];
                 if j == k || takes.contains(&j) || plot.lots + pj.lots > across || !side_by_side(&plot, pj) || !ok(j) {
                     return None;
@@ -165,7 +208,7 @@ impl Game {
             && self.lot_limits(k) != LOT_STREET
             && let Some((takes, plot)) = runs.last()
             && self.on_transit(k, &self.depot_spots())
-            && let Some(l) = self.through(k, takes, plot, &ok)
+            && let Some(l) = self.through(k, takes, plot, joins, &ok)
             && out.last().is_none_or(|o| l.ground() > o.ground())
         {
             out.push(l);
@@ -176,7 +219,7 @@ impl Game {
     /// A run of plots with those backing onto it, through to the next
     /// road: all `ok`, and together one tidy lot that leaves no piece of a
     /// neighbour's.
-    fn through(&self, k: usize, run: &[usize], plot: &Plot, ok: &impl Fn(usize) -> bool) -> Option<Lot> {
+    fn through(&self, k: usize, run: &[usize], plot: &Plot, joins: &Joins, ok: &impl Fn(usize) -> bool) -> Option<Lot> {
         let right = norm(sub(plot.front[1], plot.front[0]));
         let half = 0.5 * dist(plot.front[0], plot.front[1]);
         let fm = lerp(plot.front[0], plot.front[1], 0.5);
@@ -190,9 +233,12 @@ impl Game {
             let d = sub(centroid(&p.poly), fm);
             dot(p.face, plot.face) < -0.95 && dot(d, right).abs() < half - 0.3 && (0.0..reach).contains(&-dot(d, plot.face))
         };
+        let about = joins.near(&[fm], half + 2.0 * reach + FRONT_REACH);
         let mut first = true;
         loop {
-            let more: Vec<usize> = (0..self.plots.len())
+            let more: Vec<usize> = about
+                .iter()
+                .copied()
                 .filter(|&j| j != k && !takes.contains(&j) && if first { behind(j) } else { dist(self.plots[j].centre, fm) < 2.0 * reach && shared(&poly, &self.plots[j].poly) > 0.05 })
                 .collect();
             if more.is_empty() {
@@ -229,7 +275,8 @@ impl Game {
     /// there is gets at least a usual building; more ground is only taken
     /// for one at least that high, and not much lower than on less
     /// (`STAY_TALL`). None without a lot of two plots or more.
-    pub(crate) fn develop(&self, k: usize, kind: BKind, variant: u8, room: f32, want: &Wants, ok: impl Fn(usize) -> bool) -> Option<(Lot, Building)> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn develop(&self, k: usize, kind: BKind, variant: u8, room: f32, want: &Wants, joins: &Joins, ok: impl Fn(usize) -> bool) -> Option<(Lot, Building)> {
         let mut b = Building::new(kind, variant);
         b.style = self.style_now();
         b.setting = self.plots[k].building.map_or(b.setting, |b| b.setting);
@@ -237,7 +284,7 @@ impl Game {
         let usual = b.usual_floors();
         let homes = kind.zone() == crate::plots::Zone::Res;
         let mut best: Option<(Lot, Building)> = None;
-        for lot in self.lots_at(k, self.push_for(k, &b, want), ok) {
+        for lot in self.lots_at(k, self.push_for(k, &b, want), joins, ok) {
             (b.wide, b.deep) = (lot.wide, lot.deep);
             // Those living there now move in.
             let there: f32 = if homes { lot.takes.iter().chain([&k]).filter_map(|&j| self.plots[j].building).map(|b| b.occ as f32).sum() } else { 0.0 };
@@ -262,11 +309,12 @@ impl Game {
 
     /// Put a lot's building up: plot k becomes the lot, and those it takes
     /// are marked `gone`, for `drop_gone` once the week's are all up.
-    pub(crate) fn build_lot(&mut self, k: usize, lot: Lot, b: Building, gone: &mut [bool]) {
+    pub(crate) fn build_lot(&mut self, k: usize, lot: Lot, b: Building, joins: &mut Joins) {
         for &j in &lot.takes {
-            gone[j] = true;
+            joins.gone[j] = true;
         }
         self.plots[k] = lot.plot;
+        joins.put(k, &self.plots[k]);
         self.plots[k].building = Some(b);
     }
 
@@ -356,7 +404,7 @@ mod tests {
     fn the_road_and_the_push_set_how_far_a_lot_runs() {
         let g = blocks(1975, Zone::Com);
         let most = |way: Way, push: f32| {
-            let lots = g.lots_at(on(&g, way), push, |_| true);
+            let lots = g.lots_at(on(&g, way), push, &Joins::new(&g.plots), |_| true);
             for w in lots.windows(2) {
                 assert!(w[0].ground() < w[1].ground(), "least first");
             }
@@ -375,17 +423,17 @@ mod tests {
         for s in g2.net.segs.iter_mut() {
             s.tram = false;
         }
-        let l = g2.lots_at(on(&g2, Way::Boulevard), 1.0, |_| true);
+        let l = g2.lots_at(on(&g2, Way::Boulevard), 1.0, &Joins::new(&g2.plots), |_| true);
         assert_eq!(l.last().map(|l| (l.wide, l.deep)), Some((8, 3)), "only the road's own side without transit");
         // Only with the plots it's allowed.
-        assert!(g.lots_at(on(&g, Way::Boulevard), 1.0, |_| false).is_empty());
+        assert!(g.lots_at(on(&g, Way::Boulevard), 1.0, &Joins::new(&g.plots), |_| false).is_empty());
     }
 
     #[test]
     fn a_builder_takes_the_least_ground_that_holds_whats_wanted() {
         let g = blocks(1975, Zone::Com);
         let k = on(&g, Way::Boulevard);
-        let build = |room: f32| g.develop(k, BKind::Office, 3, room, &ALL, |_| true).unwrap().1;
+        let build = |room: f32| g.develop(k, BKind::Office, 3, room, &ALL, &Joins::new(&g.plots), |_| true).unwrap().1;
         let small = build(150.0);
         assert_eq!((small.wide, small.deep), (2, 1));
         assert!(small.cap <= 150, "no taller than it fills: {small:?}");
@@ -406,7 +454,7 @@ mod tests {
         for s in g2.net.segs.iter_mut() {
             s.tram = false;
         }
-        let b = g2.develop(k, BKind::Office, 3, 20_000.0, &ALL, |_| true).unwrap().1;
+        let b = g2.develop(k, BKind::Office, 3, 20_000.0, &ALL, &Joins::new(&g2.plots), |_| true).unwrap().1;
         assert!(b.plots() >= WHOLE_BLOCK && b.floors <= 40, "{b:?}");
     }
 
@@ -415,12 +463,12 @@ mod tests {
         let mut g = blocks(1975, Zone::Com);
         let k = on(&g, Way::Boulevard);
         let before = g.plots.len();
-        let (lot, b) = g.develop(k, BKind::Office, 3, 30_000.0, &ALL, |_| true).unwrap();
+        let (lot, b) = g.develop(k, BKind::Office, 3, 30_000.0, &ALL, &Joins::new(&g.plots), |_| true).unwrap();
         assert!(lot.takes.len() >= 12, "{}", lot.takes.len());
-        let mut gone = vec![false; g.plots.len()];
+        let mut joins = Joins::new(&g.plots);
         let wide = lot.wide;
-        g.build_lot(k, lot, b, &mut gone);
-        g.drop_gone(&gone);
+        g.build_lot(k, lot, b, &mut joins);
+        g.drop_gone(&joins.gone);
         sound(&g);
         let at = g.plots.iter().position(|p| p.building.is_some()).unwrap();
         let (foot, poly) = (g.plots[at].foot, g.plots[at].poly.clone());
@@ -433,7 +481,7 @@ mod tests {
         // Built over again, it's no wider than it stands along the road
         // (it was as many plots wide as it had taken: 20 and more).
         let at = g.plots.iter().position(|p| p.building.is_some()).unwrap();
-        let again = g.lots_at(at, 1.0, |_| false);
+        let again = g.lots_at(at, 1.0, &Joins::new(&g.plots), |_| false);
         assert!(!again.is_empty() && again.iter().all(|l| l.wide == wide), "{wide}: {:?}", again.iter().map(|l| (l.wide, l.deep)).collect::<Vec<_>>());
         // Knocked down, its land is plots again, zoned as it was.
         let n = g.plots.len();

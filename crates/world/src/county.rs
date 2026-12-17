@@ -330,7 +330,7 @@ impl Game {
             return None;
         }
         let bz = net.bez(s);
-        let ways = crate::near::Ways::new(&self.net);
+        let ways = self.net.ways();
         let stood: Vec<bool> = self.plots.iter().map(|p| !p.bare() && self.stays_by(p, &ways)).collect();
         // Straight back from the road, by the extra width.
         let dh = to.half() - from.half() + 0.01;
@@ -381,7 +381,7 @@ impl Game {
         self.settle(&[s]);
         // The plots the wider road runs over, moved back.
         let mut moved: Vec<(usize, Plot)> = Vec::new();
-        let ways = crate::near::Ways::new(&self.net);
+        let ways = self.net.ways();
         for (k, p) in self.plots.iter().enumerate() {
             if !stood[k] || self.stays_by(p, &ways) {
                 continue;

@@ -18,16 +18,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 
 use era_art::chunks::{
-    BakedMesh, ChunkId, ChunkLod, OverlayGrid, bake_chunk_at, chunk_hashes, chunk_lod_for, chunk_of, overlay_grid,
+    Baking, ChunkId, ChunkLod, OverlayGrid, bake_chunk_at, chunk_hashes, chunk_lod_for, chunk_of, overlay_grid, CHUNK_SIZE,
 };
 use era_art::freetown::{DynamicSplit, Rise, dynamic_buildings};
 use era_art::overlay::Overlay;
 use era_world::game::Game;
-use godot::builtin::{Color, PackedByteArray, PackedColorArray, PackedInt32Array, PackedVector2Array, PackedVector3Array, VarArray, Vector2, Vector3};
+use godot::builtin::{PackedByteArray, Vector2};
 use godot::classes::geometry_instance_3d::ShadowCastingSetting;
-use godot::classes::mesh::{ArrayType, PrimitiveType};
-use godot::classes::{ArrayMesh, Image, ImageTexture, MeshInstance3D, Node3D, ShaderMaterial};
+use godot::classes::{Image, ImageTexture, MeshInstance3D, Node3D, ShaderMaterial};
 use godot::prelude::*;
+
+use crate::ready::ReadyMesh;
 
 type ChunkWant = (u64, ChunkLod);
 
@@ -36,6 +37,7 @@ struct BakeReq {
     chunk: ChunkId,
     want: ChunkWant,
     game: Arc<Game>,
+    baking: Arc<Baking>,
     changing: Arc<HashSet<(u32, u32)>>,
 }
 
@@ -43,7 +45,7 @@ struct BakeDone {
     gen_id: u64,
     chunk: ChunkId,
     want: ChunkWant,
-    mesh: BakedMesh,
+    mesh: ReadyMesh,
 }
 
 struct ChunkEntry {
@@ -69,7 +71,14 @@ pub struct ChunkRenderer {
     rx: mpsc::Receiver<BakeDone>,
     /// Cached key for the world-space overlay texture.
     overlay_key: Option<(Overlay, u32, usize)>,
+    /// The blocks' hashes, and what they were worked out for: the town
+    /// (`ver`), its ground, and the buildings left out of them.
+    wanted: Option<(u64, u64, HashSet<(u32, u32)>)>,
+    hashes: HashMap<ChunkId, u64>,
 }
+
+/// How long a frame may spend taking finished blocks from the worker.
+const TAKE_MS: f32 = 6.0;
 
 impl ChunkRenderer {
     pub fn new() -> Self {
@@ -86,20 +95,12 @@ impl ChunkRenderer {
                         pending.push(next);
                     }
                 }
-                for job in pending {
-                    let mesh = bake_chunk_at(&job.game, job.chunk, job.want.1, &job.changing);
-                    if done_tx
-                        .send(BakeDone {
-                            gen_id: job.gen_id,
-                            chunk: job.chunk,
-                            want: job.want,
-                            mesh,
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
+                // Across the cores, each handed over as it's done.
+                era_world::par::quietly(|| era_world::par::map(pending.len(), 1, |i| {
+                    let job = &pending[i];
+                    let mesh = ReadyMesh::baked(&bake_chunk_at(&job.game, &job.baking, job.chunk, job.want.1, &job.changing));
+                    let _ = done_tx.send(BakeDone { gen_id: job.gen_id, chunk: job.chunk, want: job.want, mesh });
+                }));
             }
         });
         ChunkRenderer {
@@ -111,6 +112,8 @@ impl ChunkRenderer {
             tx: req_tx,
             rx: done_rx,
             overlay_key: None,
+            wanted: None,
+            hashes: HashMap::new(),
         }
     }
 
@@ -135,6 +138,7 @@ impl ChunkRenderer {
         self.handoff.clear();
         self.handoff_by_chunk.clear();
         self.overlay_key = None;
+        self.wanted = None;
     }
 
     /// Return `(full_chunks, far_chunks, total_vertices)` currently uploaded.
@@ -153,18 +157,21 @@ impl ChunkRenderer {
         (full, far, verts)
     }
 
-    fn apply_mesh(entry: &mut ChunkEntry, want: ChunkWant, mesh: &BakedMesh) {
-        entry.node.set_mesh(&baked_to_array_mesh(mesh));
+    fn apply_mesh(entry: &mut ChunkEntry, want: ChunkWant, mesh: &ReadyMesh) {
+        entry.node.set_mesh(&mesh.give());
         entry.node.set_cast_shadows_setting(match want.1 {
             ChunkLod::Full => ShadowCastingSetting::ON,
             ChunkLod::Far => ShadowCastingSetting::OFF,
         });
         entry.shown = Some(want);
-        entry.verts = mesh.positions.len();
+        entry.verts = mesh.verts();
     }
 
     /// Update dynamic buildings, poll finished worker bakes, queue dirty or
     /// LOD-changed chunks, and sync the world-space overlay texture.
+    ///
+    /// `ver` changes whenever the town does, and `baking` with it; `town` is a copy of it for the
+    /// worker.
     ///
     /// When `sync_bake` is true (e.g. scripted `--shot` or initial town load),
     /// dirty chunks bake immediately across worker threads so frame 1 is never
@@ -180,9 +187,16 @@ impl ChunkRenderer {
         eye: ([f32; 2], f32),
         mat: &mut Gd<ShaderMaterial>,
         sync_bake: bool,
+        ver: u64,
+        baking: &Arc<Baking>,
+        town: &mut dyn FnMut() -> Arc<Game>,
     ) -> DynamicSplit {
         // 1. Drain completed background chunk bakes and complete atomic handoffs.
-        while let Ok(done) = self.rx.try_recv() {
+        // (Not more than a frame has time for.)
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs_f32() * 1e3 < TAKE_MS
+            && let Ok(done) = self.rx.try_recv()
+        {
             if done.gen_id != self.gen_id {
                 continue;
             }
@@ -206,7 +220,7 @@ impl ChunkRenderer {
 
         // 2. Partition dynamic (rising/burning/handoff) buildings and collect
         //    any plots that just settled this frame.
-        let split = dynamic_buildings(game, time, overlay, rise, &self.handoff);
+        let split = dynamic_buildings(game, time, overlay, rise, &self.handoff, ver);
         for &(plot_key, centre) in &split.newly_settled {
             if self.handoff.insert(plot_key) {
                 let cid = chunk_of(centre[0], centre[1]);
@@ -215,7 +229,11 @@ impl ChunkRenderer {
         }
 
         // 3. Compute desired per-chunk hashes for settled buildings.
-        let wanted = chunk_hashes(game, &split.changing, ground_key);
+        if self.wanted.as_ref().is_none_or(|w| w.0 != ver || w.1 != ground_key || w.2 != split.changing) {
+            self.hashes = chunk_hashes(game, baking, &split.changing, ground_key);
+            self.wanted = Some((ver, ground_key, split.changing.clone()));
+        }
+        let wanted = &self.hashes;
 
         // Remove chunks that no longer have any settled buildings.
         let stale: Vec<ChunkId> = self.chunks.keys().copied().filter(|c| !wanted.contains_key(c)).collect();
@@ -237,9 +255,10 @@ impl ChunkRenderer {
         let first_load = self.chunks.is_empty() && !wanted.is_empty();
         let immediate = sync_bake || first_load;
         let mut sync_jobs: Vec<(ChunkId, ChunkWant)> = Vec::new();
+        let mut asks: Vec<(f32, ChunkId, ChunkWant)> = Vec::new();
         let mut shared_snap: Option<(Arc<Game>, Arc<HashSet<(u32, u32)>>)> = None;
 
-        for (cid, key) in wanted {
+        for (&cid, &key) in wanted {
             let entry = self.chunks.entry(cid).or_insert_with(|| {
                 let mut node = MeshInstance3D::new_alloc();
                 node.set_name(&format!("Chunk_{}_{}", cid.0, cid.1));
@@ -262,43 +281,23 @@ impl ChunkRenderer {
             if immediate {
                 sync_jobs.push((cid, want));
             } else {
-                let (game_arc, changing_arc) = shared_snap
-                    .get_or_insert_with(|| (Arc::new(game.clone()), Arc::new(split.changing.clone())));
                 entry.in_flight = Some(want);
-                let _ = self.tx.send(BakeReq {
-                    gen_id: self.gen_id,
-                    chunk: cid,
-                    want,
-                    game: Arc::clone(game_arc),
-                    changing: Arc::clone(changing_arc),
-                });
+                asks.push((crate::ground::square_dist(cid, CHUNK_SIZE, eye.0), cid, want));
             }
+        }
+        // (Those nearest the camera first.)
+        asks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, chunk, want) in asks {
+            let (game, changing) = shared_snap.get_or_insert_with(|| (town(), Arc::new(split.changing.clone())));
+            let _ = self.tx.send(BakeReq { gen_id: self.gen_id, chunk, want, game: Arc::clone(game), baking: Arc::clone(baking), changing: Arc::clone(changing) });
         }
 
         if !sync_jobs.is_empty() {
             let changing = &split.changing;
-            let baked: Vec<(ChunkId, ChunkWant, BakedMesh)> = if sync_jobs.len() <= 2 {
-                sync_jobs
-                    .into_iter()
-                    .map(|(cid, want)| (cid, want, bake_chunk_at(game, cid, want.1, changing)))
-                    .collect()
-            } else {
-                std::thread::scope(|sc| {
-                    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-                    let per = sync_jobs.len().div_ceil(threads).max(1);
-                    let handles: Vec<_> = sync_jobs
-                        .chunks(per)
-                        .map(|part| {
-                            sc.spawn(move || {
-                                part.iter()
-                                    .map(|&(cid, want)| (cid, want, bake_chunk_at(game, cid, want.1, changing)))
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-                })
-            };
+            let baked = era_world::par::map(sync_jobs.len(), 1, |i| {
+                let (cid, want) = sync_jobs[i];
+                (cid, want, ReadyMesh::baked(&bake_chunk_at(game, baking, cid, want.1, changing)))
+            });
             for (cid, want, mesh) in baked {
                 if let Some(entry) = self.chunks.get_mut(&cid) {
                     Self::apply_mesh(entry, want, &mesh);
@@ -346,33 +345,4 @@ impl ChunkRenderer {
             self.overlay_key = Some(ok);
         }
     }
-}
-
-/// Convert a world-space `BakedMesh` into a Godot `ArrayMesh` carrying
-/// `TEX_UV = [seed, base_y]` and `TEX_UV2 = [look, baked_flag]`.
-pub fn baked_to_array_mesh(m: &BakedMesh) -> Gd<ArrayMesh> {
-    let mut mesh = ArrayMesh::new_gd();
-    if m.indices.is_empty() {
-        return mesh;
-    }
-    let verts: PackedVector3Array = m.positions.iter().map(|p| Vector3::new(p[0], p[1], p[2])).collect();
-    let normals: PackedVector3Array = m.normals.iter().map(|n| Vector3::new(n[0], n[1], n[2])).collect();
-    let colors: PackedColorArray = m.colors.iter().map(|c| Color::from_rgba(c[0], c[1], c[2], c[3])).collect();
-    let uvs: PackedVector2Array = m.uv.iter().map(|u| Vector2::new(u[0], u[1])).collect();
-    let uv2s: PackedVector2Array = m.uv2.iter().map(|u| Vector2::new(u[0], u[1])).collect();
-    let mut idx: Vec<i32> = Vec::with_capacity(m.indices.len());
-    for t in m.indices.chunks(3) {
-        idx.extend_from_slice(&[t[0] as i32, t[2] as i32, t[1] as i32]);
-    }
-    let indices = PackedInt32Array::from(idx.as_slice());
-    let mut arrays = VarArray::new();
-    arrays.resize(ArrayType::MAX.ord() as usize, &Variant::nil());
-    arrays.set(ArrayType::VERTEX.ord() as usize, &verts.to_variant());
-    arrays.set(ArrayType::NORMAL.ord() as usize, &normals.to_variant());
-    arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
-    arrays.set(ArrayType::TEX_UV.ord() as usize, &uvs.to_variant());
-    arrays.set(ArrayType::TEX_UV2.ord() as usize, &uv2s.to_variant());
-    arrays.set(ArrayType::INDEX.ord() as usize, &indices.to_variant());
-    mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays.upcast_any_array());
-    mesh
 }

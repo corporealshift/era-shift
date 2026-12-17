@@ -2,12 +2,27 @@
 //! as doing it one after another, so a town plays out the same on any
 //! machine.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// How many threads to share work between (one core is left for drawing).
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many threads to share work between: all the cores but one (half of
+/// them `quietly`).
 pub fn threads() -> usize {
-    static N: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)));
-    *N
+    static N: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    if QUIET.get() { (*N / 2).max(1) } else { N.saturating_sub(1).max(1) }
+}
+
+/// Do `f`, its `map`s sharing half the cores: for work the player isn't
+/// waiting for, done while the game is drawn.
+pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    let was = QUIET.replace(true);
+    let r = f();
+    QUIET.set(was);
+    r
 }
 
 /// `f(0)..f(n - 1)`, in order, `grain` at a time across the cores (on this

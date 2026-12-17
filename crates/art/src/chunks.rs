@@ -32,7 +32,12 @@ use crate::scene::Instance;
 /// At 24 units, a 128-unit map is ~6x6 chunks and a 512-unit city is ~22x22,
 /// keeping the near-camera full-detail ring tight, GPU memory bounded at city
 /// scale, and single-chunk rebakes fast.
-pub const CHUNK_SIZE: f32 = 24.0;
+pub const CHUNK_SIZE: f32 = 12.0;
+
+/// The blocks the ground's layers (lots and ways) and the things that stand
+/// still are drawn in, this far across: they change less, and weigh less,
+/// than buildings.
+pub const LAND_SIZE: f32 = 24.0;
 
 /// Detail level for a baked building chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,13 +71,14 @@ pub fn camera_eye(target: [f32; 2], yaw: f32, pitch: f32, dist: f32) -> ([f32; 2
 
 /// Pick `ChunkLod::Full` or `ChunkLod::Far` for `chunk` given where the
 /// camera is (`camera_eye`: over `eye`, `height` above the ground) and the
-/// chunk's currently displayed LOD (for hysteresis).
+/// chunk's currently displayed LOD (for hysteresis). (All of a block of
+/// land, `LAND_SIZE`, changes together.)
 #[inline]
 pub fn chunk_lod_for(chunk: ChunkId, eye: [f32; 2], height: f32, shown: Option<ChunkLod>) -> ChunkLod {
-    let lo_x = chunk.0 as f32 * CHUNK_SIZE;
-    let lo_z = chunk.1 as f32 * CHUNK_SIZE;
-    let dx = (lo_x - eye[0]).max(eye[0] - lo_x - CHUNK_SIZE).max(0.0);
-    let dz = (lo_z - eye[1]).max(eye[1] - lo_z - CHUNK_SIZE).max(0.0);
+    let land = land_of((chunk.0 as f32 + 0.5) * CHUNK_SIZE, (chunk.1 as f32 + 0.5) * CHUNK_SIZE);
+    let (lo_x, lo_z) = (land.0 as f32 * LAND_SIZE, land.1 as f32 * LAND_SIZE);
+    let dx = (lo_x - eye[0]).max(eye[0] - lo_x - LAND_SIZE).max(0.0);
+    let dz = (lo_z - eye[1]).max(eye[1] - lo_z - LAND_SIZE).max(0.0);
     let d = (dx * dx + dz * dz + height.max(0.0) * height.max(0.0)).sqrt();
     if d < FULL_AT {
         ChunkLod::Full
@@ -90,6 +96,11 @@ pub type ChunkId = (i32, i32);
 #[inline]
 pub fn chunk_of(x: f32, z: f32) -> ChunkId {
     ((x / CHUNK_SIZE).floor() as i32, (z / CHUNK_SIZE).floor() as i32)
+}
+
+/// The block of land (`LAND_SIZE`) a point lies in.
+pub fn land_of(x: f32, z: f32) -> ChunkId {
+    ((x / LAND_SIZE).floor() as i32, (z / LAND_SIZE).floor() as i32)
 }
 
 /// World-space baked mesh ready to upload to a Godot `ArrayMesh` (with `UV` and `UV2`).
@@ -250,95 +261,123 @@ fn fnv(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x100_0000_01b3)
 }
 
+/// What every block's hash and bake ask of the whole town, worked out once
+/// for as long as it stays as it is.
+pub struct Baking {
+    /// The plots laid out as parks, and their looks.
+    parks: HashMap<usize, (u8, u8)>,
+    /// Each block's plots with anything on them, in order.
+    plots: HashMap<ChunkId, Vec<usize>>,
+}
+
+impl Baking {
+    pub fn new(g: &Game) -> Baking {
+        let parks = freetown::park_layouts(g);
+        let mut plots: HashMap<ChunkId, Vec<usize>> = HashMap::new();
+        for (k, p) in g.plots.iter().enumerate() {
+            if p.parking || p.building.is_some() || parks.contains_key(&k) {
+                plots.entry(chunk_of(p.centre[0], p.centre[1])).or_default().push(k);
+            }
+        }
+        Baking { parks, plots }
+    }
+
+    fn plots(&self, chunk: ChunkId) -> &[usize] {
+        self.plots.get(&chunk).map_or(&[], |v| v)
+    }
+}
+
 /// Hash the static settled buildings in every chunk that has at least one
 /// settled plot, excluding plots currently in `changing` (rising or burning).
 /// A chunk's hash changes only when its settled buildings, park tech, or
 /// underlying terrain (`ground_key`) change.
-pub fn chunk_hashes(g: &Game, changing: &HashSet<(u32, u32)>, ground_key: u64) -> HashMap<ChunkId, u64> {
-    let mut out: HashMap<ChunkId, u64> = HashMap::new();
+pub fn chunk_hashes(g: &Game, baking: &Baking, changing: &HashSet<(u32, u32)>, ground_key: u64) -> HashMap<ChunkId, u64> {
     let year = g.year();
     let park_tech = g.tech_for(era_world::services::Service::Park) as u64;
-    let parks = freetown::park_layouts(g);
+    let parks = &baking.parks;
     let base_seed = fnv(fnv(0xcbf2_9ce4_8422_2325, ground_key), (year >= era_world::era::SHIFT_YEAR) as u64 | (park_tech << 2));
 
-    for (k, p) in g.plots.iter().enumerate() {
-        let has_settled = if p.parking || parks.contains_key(&k) {
-            true
-        } else if let Some(b) = p.building {
-            if b.kind == era_world::plots::BKind::Farmstead && !b.ruin && g.crop(k) != era_world::farms::Crop::Farmstead {
-                false
+    let by: Vec<(ChunkId, &[usize])> = baking.plots.iter().map(|(c, v)| (*c, v.as_slice())).collect();
+    // (A block's plots in order, so its hash is the same each time.)
+    let hash = |ks: &[usize]| {
+        let mut out: Option<u64> = None;
+        for &k in ks {
+            let p = &g.plots[k];
+            let has_settled = if p.parking || parks.contains_key(&k) {
+                true
+            } else if let Some(b) = p.building {
+                if b.kind == era_world::plots::BKind::Farmstead && !b.ruin && g.crop(k) != era_world::farms::Crop::Farmstead {
+                    false
+                } else {
+                    !changing.contains(&freetown::plot_key(p))
+                }
             } else {
-                !changing.contains(&freetown::plot_key(p))
+                false
+            };
+            if !has_settled {
+                continue;
             }
-        } else {
-            false
-        };
-        if !has_settled {
-            continue;
+            let mut h = out.unwrap_or(base_seed);
+            h = fnv(h, p.centre[0].to_bits() as u64);
+            h = fnv(h, p.centre[1].to_bits() as u64);
+            h = fnv(h, p.face[0].to_bits() as u64);
+            h = fnv(h, p.face[1].to_bits() as u64);
+            h = fnv(h, (p.parking as u64) | (((p.corner as i64 as u64) & 0xff) << 2));
+            for &fc in &p.foot {
+                h = fnv(h, ((fc[0].to_bits() as u64) << 32) | (fc[1].to_bits() as u64));
+            }
+            if let Some(&(pl, pv)) = parks.get(&k) {
+                h = fnv(h, ((pl as u64) << 8) | pv as u64);
+            }
+            if let Some(b) = p.building {
+                let look = freetown::wear_look(p) as u64;
+                let kept = era_world::civic::kept(p) as u64;
+                let gar = freetown::model(p, year)
+                    .and_then(|m| freetown::garage_drive(g, k, &b, m))
+                    .is_some() as u64;
+                let bits = (b.kind as u64)
+                    | ((b.level as u64) << 5)
+                    | ((b.wide as u64) << 9)
+                    | ((b.variant as u64) << 13)
+                    | ((b.style as u64) << 21)
+                    | ((b.roomy_now() as u64) << 25)
+                    | ((b.abandoned as u64) << 26)
+                    | ((b.ruin as u64) << 27)
+                    | ((b.loft as u64) << 28)
+                    | ((b.rooming as u64) << 29)
+                    | ((b.suburb as u64) << 30)
+                    | ((b.setting as u64) << 31)
+                    | (look << 34)
+                    | (kept << 38)
+                    | (gar << 39)
+                    | ((p.st.burn as u64) << 40)
+                    | ((b.floors as u64) << 48);
+                h = fnv(h, bits);
+            }
+            out = Some(h);
         }
-        let cid = chunk_of(p.centre[0], p.centre[1]);
-        let entry = out.entry(cid).or_insert(base_seed);
-        let mut h = *entry;
-        h = fnv(h, p.centre[0].to_bits() as u64);
-        h = fnv(h, p.centre[1].to_bits() as u64);
-        h = fnv(h, p.face[0].to_bits() as u64);
-        h = fnv(h, p.face[1].to_bits() as u64);
-        h = fnv(h, (p.parking as u64) | (((p.corner as i64 as u64) & 0xff) << 2));
-        for &fc in &p.foot {
-            h = fnv(h, ((fc[0].to_bits() as u64) << 32) | (fc[1].to_bits() as u64));
-        }
-        if let Some(&(pl, pv)) = parks.get(&k) {
-            h = fnv(h, ((pl as u64) << 8) | pv as u64);
-        }
-        if let Some(b) = p.building {
-            let look = freetown::wear_look(p) as u64;
-            let kept = era_world::civic::kept(p) as u64;
-            let gar = freetown::model(p, year)
-                .and_then(|m| freetown::garage_drive(g, k, &b, m))
-                .is_some() as u64;
-            let bits = (b.kind as u64)
-                | ((b.level as u64) << 5)
-                | ((b.wide as u64) << 9)
-                | ((b.variant as u64) << 13)
-                | ((b.style as u64) << 21)
-                | ((b.roomy_now() as u64) << 25)
-                | ((b.abandoned as u64) << 26)
-                | ((b.ruin as u64) << 27)
-                | ((b.loft as u64) << 28)
-                | ((b.rooming as u64) << 29)
-                | ((b.suburb as u64) << 30)
-                | ((b.setting as u64) << 31)
-                | (look << 34)
-                | (kept << 38)
-                | (gar << 39)
-                | ((p.st.burn as u64) << 40)
-                | ((b.floors as u64) << 48);
-            h = fnv(h, bits);
-        }
-        *entry = h;
-    }
-    out
+        out
+    };
+    era_world::par::map(by.len(), 4, |i| hash(by[i].1).map(|h| (by[i].0, h))).into_iter().flatten().collect()
 }
 
 /// Bake all settled plot buildings (plus their add-ons, parking lots and plot
 /// parks) inside `chunk` into a single world-space `BakedMesh`.
 /// Plots whose centre-bit key is in `changing` are skipped because they are
 /// drawn dynamically while rising or burning.
-pub fn bake_chunk(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> BakedMesh {
+pub fn bake_chunk(g: &Game, baking: &Baking, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> BakedMesh {
     let mut baked = BakedMesh::default();
-    let parks = freetown::park_layouts(g);
+    let parks = &baking.parks;
     let mut cache: HashMap<Model, Mesh> = HashMap::new();
     let mut insts: Vec<Instance> = Vec::with_capacity(8);
 
-    for (k, p) in g.plots.iter().enumerate() {
-        if chunk_of(p.centre[0], p.centre[1]) != chunk {
-            continue;
-        }
+    for &k in baking.plots(chunk) {
+        let p = &g.plots[k];
         if !p.parking && !parks.contains_key(&k) && changing.contains(&freetown::plot_key(p)) {
             continue;
         }
         insts.clear();
-        freetown::settled_plot_instances(g, k, p, &parks, &mut insts);
+        freetown::settled_plot_instances(g, k, p, parks, &mut insts);
         for inst in &insts {
             let mesh = build_plot_mesh(g, k, inst, &mut cache);
             baked.append_instance(&g.map, mesh, inst);
@@ -348,10 +387,10 @@ pub fn bake_chunk(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> B
 }
 
 /// Bake a chunk at the requested `ChunkLod` detail level.
-pub fn bake_chunk_at(g: &Game, chunk: ChunkId, lod: ChunkLod, changing: &HashSet<(u32, u32)>) -> BakedMesh {
+pub fn bake_chunk_at(g: &Game, baking: &Baking, chunk: ChunkId, lod: ChunkLod, changing: &HashSet<(u32, u32)>) -> BakedMesh {
     match lod {
-        ChunkLod::Full => bake_chunk(g, chunk, changing),
-        ChunkLod::Far => bake_chunk_lod(g, chunk, changing),
+        ChunkLod::Full => bake_chunk(g, baking, chunk, changing),
+        ChunkLod::Far => bake_chunk_lod(g, baking, chunk, changing),
     }
 }
 
@@ -637,16 +676,14 @@ fn build_lod_pad(mesh: &mut Mesh, half: f32, col: Rgba) {
 /// colour- and roof-matched block per settled building (20-30 verts, 10-14 tris)
 /// plus 2-triangle draped pads for parking lots and plot parks, cutting vertex
 /// memory ~40-80x for distant city skylines on 512x512 maps.
-pub fn bake_chunk_lod(g: &Game, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> BakedMesh {
+pub fn bake_chunk_lod(g: &Game, baking: &Baking, chunk: ChunkId, changing: &HashSet<(u32, u32)>) -> BakedMesh {
     let mut baked = BakedMesh::default();
     let year = g.year();
-    let parks = freetown::park_layouts(g);
+    let parks = &baking.parks;
     let mut scratch = Mesh::new();
 
-    for (k, p) in g.plots.iter().enumerate() {
-        if chunk_of(p.centre[0], p.centre[1]) != chunk {
-            continue;
-        }
+    for &k in baking.plots(chunk) {
+        let p = &g.plots[k];
         if p.parking {
             scratch.positions.clear();
             scratch.normals.clear();
@@ -872,19 +909,19 @@ mod tests {
         g.plots[0].building.as_mut().unwrap().fire = 2;
 
         let mut rise = freetown::Rise::default();
-        let split = freetown::dynamic_buildings(&g, 1.0, Overlay::None, &mut rise, &HashSet::new());
+        let split = freetown::dynamic_buildings(&g, 1.0, Overlay::None, &mut rise, &HashSet::new(), 0);
         assert!(split.changing.contains(&burning_key), "burning plot must be marked changing");
         assert!(
             split.instances.iter().any(|i| i.model == Model::Flame),
             "burning plot should emit dynamic flames"
         );
 
-        let hashes = chunk_hashes(&g, &split.changing, 42);
+        let hashes = chunk_hashes(&g, &Baking::new(&g), &split.changing, 42);
         assert!(!hashes.is_empty(), "settled buildings must produce chunk hashes");
 
         let cid = plot_chunk(&g.plots[1]);
-        let baked_with_excl = bake_chunk(&g, cid, &split.changing);
-        let baked_all = bake_chunk(&g, cid, &HashSet::new());
+        let baked_with_excl = bake_chunk(&g, &Baking::new(&g), cid, &split.changing);
+        let baked_all = bake_chunk(&g, &Baking::new(&g), cid, &HashSet::new());
         assert!(!baked_with_excl.is_empty());
         assert!(
             baked_with_excl.triangle_count() < baked_all.triangle_count(),
@@ -901,13 +938,13 @@ mod tests {
     fn dirty_chunk_hash_tracks_building_and_terrain_changes() {
         let mut g = test_town();
         let empty = HashSet::new();
-        let h1 = chunk_hashes(&g, &empty, 100);
-        let h_ground = chunk_hashes(&g, &empty, 101);
+        let h1 = chunk_hashes(&g, &Baking::new(&g), &empty, 100);
+        let h_ground = chunk_hashes(&g, &Baking::new(&g), &empty, 101);
         let cid = plot_chunk(&g.plots[1]);
         assert_ne!(h1[&cid], h_ground[&cid], "terrain change must dirty the chunk hash");
 
         g.plots[1].building.as_mut().unwrap().level = 3;
-        let h_lvl = chunk_hashes(&g, &empty, 100);
+        let h_lvl = chunk_hashes(&g, &Baking::new(&g), &empty, 100);
         assert_ne!(h1[&cid], h_lvl[&cid], "building level-up must dirty the chunk hash");
     }
 
@@ -919,8 +956,8 @@ mod tests {
             g.plots[6].parking = true;
         }
         let cid = plot_chunk(&g.plots[1]);
-        let full = bake_chunk(&g, cid, &HashSet::new());
-        let lod = bake_chunk_lod(&g, cid, &HashSet::new());
+        let full = bake_chunk(&g, &Baking::new(&g), cid, &HashSet::new());
+        let lod = bake_chunk_lod(&g, &Baking::new(&g), cid, &HashSet::new());
         assert!(!lod.is_empty());
         assert!(
             lod.positions.len() * 15 < full.positions.len(),
@@ -940,8 +977,8 @@ mod tests {
     fn bake_chunk_at_dispatches_full_and_far() {
         let g = test_town();
         let cid = plot_chunk(&g.plots[1]);
-        let full = bake_chunk_at(&g, cid, ChunkLod::Full, &HashSet::new());
-        let far = bake_chunk_at(&g, cid, ChunkLod::Far, &HashSet::new());
+        let full = bake_chunk_at(&g, &Baking::new(&g), cid, ChunkLod::Full, &HashSet::new());
+        let far = bake_chunk_at(&g, &Baking::new(&g), cid, ChunkLod::Far, &HashSet::new());
         assert!(far.positions.len() < full.positions.len());
     }
 
@@ -950,7 +987,7 @@ mod tests {
         let cid = (2, 2); // world [48..72, 48..72]
         let cx = (cid.0 as f32 + 0.5) * CHUNK_SIZE;
         let cz = (cid.1 as f32 + 0.5) * CHUNK_SIZE;
-        let hi_x = (cid.0 + 1) as f32 * CHUNK_SIZE;
+        let hi_x = (land_of(cx, cz).0 + 1) as f32 * LAND_SIZE;
         // Close to chunk at normal zoom -> Full.
         assert_eq!(chunk_lod_for(cid, [cx, cz], 24.0, None), ChunkLod::Full);
         // Far away from chunk -> Far.
@@ -1002,7 +1039,7 @@ mod tests {
             p.building = Some(b);
         }
         let empty = HashSet::new();
-        let hashes = chunk_hashes(&g, &empty, 0);
+        let hashes = chunk_hashes(&g, &Baking::new(&g), &empty, 0);
         let cids: Vec<ChunkId> = hashes.keys().copied().collect();
 
         // Approximate Godot ArrayMesh buffer bytes per vertex:
@@ -1014,7 +1051,7 @@ mod tests {
         let mut full_bytes = 0usize;
         let mut per_chunk_full: HashMap<ChunkId, (usize, usize)> = HashMap::new();
         for &cid in &cids {
-            let m = bake_chunk(&g, cid, &empty);
+            let m = bake_chunk(&g, &Baking::new(&g), cid, &empty);
             let v = m.positions.len();
             let b = bytes_of(&m);
             full_verts += v;
@@ -1028,7 +1065,7 @@ mod tests {
         let mut far_bytes = 0usize;
         let mut per_chunk_far: HashMap<ChunkId, (usize, usize)> = HashMap::new();
         for &cid in &cids {
-            let m = bake_chunk_lod(&g, cid, &empty);
+            let m = bake_chunk_lod(&g, &Baking::new(&g), cid, &empty);
             let v = m.positions.len();
             let b = bytes_of(&m);
             far_verts += v;

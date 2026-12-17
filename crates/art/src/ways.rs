@@ -4,6 +4,10 @@
 //! track on ballast, and bridges and decks on piers. Worn streets show it
 //! (`wear`, a layer of its own): faded, rutted, potholed and patched.
 
+use std::collections::{BTreeMap, HashMap};
+
+use crate::chunks::{land_of, ChunkId};
+use crate::freetown::Eat;
 use crate::freeworld::draw_y;
 use crate::mesh::{darken, mat, mix, with, Mesh, Rgba, V3};
 use crate::terrain::{hash01, ASPHALT, BALLAST, BOARDWALK, COBBLE, DIRT, MACADAM, RUT, SETTS, SIDEWALK, STEEL, TIE};
@@ -11,6 +15,7 @@ use era_world::game::Game;
 use era_world::geom::*;
 use era_world::kerb::{KerbNode, Style};
 use era_world::net::{closest_on, Bed, Junction, Net, Sample, Way};
+use era_world::par;
 
 const ROAD_Y: f32 = 0.006;
 /// How far ways' edges and kerbs reach down into the ground (which is
@@ -105,8 +110,8 @@ const TAPER: f32 = 0.8;
 /// The ends of streets that meet a road without sidewalks end to end (a
 /// street running on into a country lane): (segment, at its a end) to the
 /// other road's half-width, which the street narrows to there.
-fn taper_ends(net: &Net, js: &[Junction]) -> std::collections::HashMap<(usize, bool), f32> {
-    let mut out = std::collections::HashMap::new();
+fn taper_ends(net: &Net, js: &[Junction]) -> HashMap<(usize, bool), f32> {
+    let mut out = HashMap::new();
     for j in js.iter().filter(|j| j.mouths.len() == 2) {
         let (p, q) = (&j.mouths[0], &j.mouths[1]);
         if p.way == Way::Rail || q.way == Way::Rail {
@@ -182,48 +187,145 @@ fn prof_at(pr: &[Sample], t: f32) -> (f32, f32, Bed) {
 /// Every way in the game.
 pub fn ways(g: &Game) -> Mesh {
     let mut m = Mesh::new();
-    let net = &g.net;
-    if net.segs.is_empty() {
-        return m;
-    }
-    let (js, spans) = drawn_spans(net);
-    let profiles: Vec<Vec<Sample>> = (0..net.segs.len()).map(|s| net.profile(&g.map, s)).collect();
-    let tapers = taper_ends(net, &js);
-    let kerb_nodes = net.segs.iter().any(|x| x.kerb.on()).then(|| net.kerb_nodes());
-    for s in 0..net.segs.len() {
-        let way = net.segs[s].way;
-        if way == Way::Rail {
-            rail(&mut m, g, s, &profiles[s]);
-        } else {
-            road(&mut m, net, s, spans[s], &profiles[s], (tapers.get(&(s, true)).copied(), tapers.get(&(s, false)).copied()));
-            if let Some(kn) = kerb_nodes.as_ref().filter(|_| net.segs[s].kerb.on()) {
-                kerb_bays(&mut m, net, s, &profiles[s], kn);
-            }
-        }
-        structures(&mut m, net, s, &profiles[s]);
-    }
-    for l in &g.utilities.levees {
-        levee(&mut m, g, l[0], l[1]);
-    }
-    for k in 0..g.services.len() {
-        if let Some(pf) = g.pad_front(k) {
-            retaining_wall(&mut m, &pf);
-        }
-    }
-    for n in 0..net.nodes.len() {
-        if let Some(x) = Crossing::at(net, n) {
-            level_crossing(&mut m, net, &profiles, n, &x);
-        }
-    }
-    for j in &js {
-        let y = draw_y(net.node_y(&g.map, j.node));
-        match j.mouths.len() {
-            0 => {}
-            1 => dead_end(&mut m, net, j, y),
-            _ => junction(&mut m, net, j, y),
-        }
+    let w = WayBlocks::new(g);
+    for b in &w.blocks {
+        m.append(&w.mesh(g, b), 0.0, [0.0; 3]);
     }
     m
+}
+
+/// The ways (and the crossings where they meet) whose middles lie in a
+/// block of the map (`crate::chunks::land_of`), drawn as one mesh; or
+/// (`at` None) the levees and retaining walls.
+pub struct WayBlock {
+    pub at: Option<ChunkId>,
+    /// Changes when what's drawn does.
+    pub key: u64,
+    /// Whether anything in it stands up enough to cast a shadow: bridges,
+    /// decks, meters, walls.
+    pub casts: bool,
+    segs: Vec<usize>,
+    nodes: Vec<usize>,
+    /// The meeting places at `nodes` with mouths to draw (`WayBlocks::js`).
+    js: Vec<usize>,
+}
+
+/// The ways by blocks, and what's worked out of the whole net to draw any
+/// of them (good for as long as `key` is the same).
+pub struct WayBlocks {
+    pub blocks: Vec<WayBlock>,
+    js: Vec<Junction>,
+    spans: Vec<(f32, f32)>,
+    profiles: Vec<Vec<Sample>>,
+    tapers: HashMap<(usize, bool), f32>,
+    kerb_nodes: Option<Vec<KerbNode>>,
+}
+
+impl WayBlocks {
+    pub fn new(g: &Game) -> WayBlocks {
+        use std::hash::{Hash, Hasher};
+        let net = &g.net;
+        let (js, spans) = if net.segs.is_empty() { Default::default() } else { drawn_spans(net) };
+        let profiles: Vec<Vec<Sample>> = par::map(net.segs.len(), 32, |s| net.profile(&g.map, s));
+        let tapers = taper_ends(net, &js);
+        let kerb_nodes = net.segs.iter().any(|x| x.kerb.on()).then(|| net.kerb_nodes());
+        // Each way as it lies, and each node with the ways that meet there.
+        // A way's drawn by those at its two ends. (Which number it has
+        // matters to dirt alone: no two dirt roads are quite one colour.)
+        let dirt = |s: usize| seg_surface(&net.segs[s]) == Surface::Dirt;
+        let one: Vec<u64> = par::map(net.segs.len(), 64, |s| {
+            let x = &net.segs[s];
+            let mut h = Eat::new(if dirt(s) { 1 + s as u64 } else { 0 });
+            (x.way as u8, x.built, x.tram, x.bus, x.sewer, x.paved).hash(&mut h);
+            (x.kerb.style as u8, x.kerb.left, x.kerb.right, x.kerb.meters).hash(&mut h);
+            net.bez(s).iter().for_each(|&q| h.at(q));
+            h.at([spans[s].0, spans[s].1]);
+            for at_a in [true, false] {
+                tapers.get(&(s, at_a)).map(|t| t.to_bits()).hash(&mut h);
+            }
+            for q in &profiles[s] {
+                (q.t.to_bits(), q.y.to_bits(), q.ground.to_bits(), q.bed as u8).hash(&mut h);
+            }
+            h.finish()
+        });
+        let mut meet: Vec<Vec<usize>> = vec![Vec::new(); net.nodes.len()];
+        for (s, x) in net.segs.iter().enumerate() {
+            meet[x.a].push(s);
+            meet[x.b].push(s);
+        }
+        let met: Vec<u64> = par::map(net.nodes.len(), 64, |n| {
+            let mut h = Eat::new(if meet[n].iter().any(|&s| dirt(s)) { 1 + n as u64 } else { 0 });
+            h.at(net.nodes[n].p);
+            (net.nodes[n].elev.to_bits(), net.node_y(&g.map, n).to_bits()).hash(&mut h);
+            meet[n].iter().for_each(|&s| h.write_u64(one[s]));
+            h.finish()
+        });
+        let mut at: BTreeMap<ChunkId, WayBlock> = BTreeMap::new();
+        fn block<'a>(at: &'a mut BTreeMap<ChunkId, WayBlock>, p: P, key: &[u64]) -> &'a mut WayBlock {
+            let id = land_of(p[0], p[1]);
+            let b = at.entry(id).or_insert_with(|| WayBlock { at: Some(id), key: 1, casts: false, segs: Vec::new(), nodes: Vec::new(), js: Vec::new() });
+            let mut h = Eat::new(b.key);
+            key.iter().for_each(|&k| h.write_u64(k));
+            b.key = h.finish();
+            b
+        }
+        for (s, x) in net.segs.iter().enumerate() {
+            let b = block(&mut at, eval(&net.bez(s), 0.5), &[one[s], met[x.a], met[x.b]]);
+            b.segs.push(s);
+            b.casts |= net.raised(s) || x.kerb.meters || profiles[s].iter().any(|q| q.bed != Bed::Ground);
+        }
+        for n in (0..net.nodes.len()).filter(|&n| !meet[n].is_empty()) {
+            block(&mut at, net.nodes[n].p, &[met[n]]).nodes.push(n);
+        }
+        for (k, j) in js.iter().enumerate() {
+            block(&mut at, net.nodes[j.node].p, &[]).js.push(k);
+        }
+        let mut blocks: Vec<WayBlock> = at.into_values().collect();
+        blocks.push(WayBlock { at: None, key: key(g), casts: true, segs: Vec::new(), nodes: Vec::new(), js: Vec::new() });
+        WayBlocks { blocks, js, spans, profiles, tapers, kerb_nodes }
+    }
+
+    /// Draw one of the blocks.
+    pub fn mesh(&self, g: &Game, b: &WayBlock) -> Mesh {
+        let mut m = Mesh::new();
+        let net = &g.net;
+        for &s in &b.segs {
+            let pr = &self.profiles[s];
+            if net.segs[s].way == Way::Rail {
+                rail(&mut m, g, s, pr);
+            } else {
+                road(&mut m, net, s, self.spans[s], pr, (self.tapers.get(&(s, true)).copied(), self.tapers.get(&(s, false)).copied()));
+                if let Some(kn) = self.kerb_nodes.as_ref().filter(|_| net.segs[s].kerb.on()) {
+                    kerb_bays(&mut m, net, s, pr, kn);
+                }
+            }
+            structures(&mut m, net, s, pr);
+        }
+        if b.at.is_none() {
+            for l in &g.utilities.levees {
+                levee(&mut m, g, l[0], l[1]);
+            }
+            for k in 0..g.services.len() {
+                if let Some(pf) = g.pad_front(k) {
+                    retaining_wall(&mut m, &pf);
+                }
+            }
+        }
+        for &n in &b.nodes {
+            if let Some(x) = Crossing::at(net, n) {
+                level_crossing(&mut m, net, &self.profiles, n, &x);
+            }
+        }
+        for j in b.js.iter().map(|&k| &self.js[k]) {
+            let y = draw_y(net.node_y(&g.map, j.node));
+            match j.mouths.len() {
+                0 => {}
+                1 => dead_end(&mut m, net, j, y),
+                _ => junction(&mut m, net, j, y),
+            }
+        }
+        m
+    }
 }
 
 /// An earthen levee: a grassed bank, flat on top, from a to b.

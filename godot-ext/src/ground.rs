@@ -325,10 +325,21 @@ impl Beyond {
 
 /// How far a chunk's box lies from p.
 fn box_dist(c: ChunkId, p: [f32; 2]) -> f32 {
-    let lo = [c.0 as f32 * CHUNK, c.1 as f32 * CHUNK];
-    let dx = (lo[0] - p[0]).max(p[0] - lo[0] - CHUNK).max(0.0);
-    let dz = (lo[1] - p[1]).max(p[1] - lo[1] - CHUNK).max(0.0);
+    square_dist(c, CHUNK, p)
+}
+
+/// How far the square at `c`, of squares `size` across, lies from p.
+pub fn square_dist(c: (i32, i32), size: f32, p: [f32; 2]) -> f32 {
+    let lo = [c.0 as f32 * size, c.1 as f32 * size];
+    let dx = (lo[0] - p[0]).max(p[0] - lo[0] - size).max(0.0);
+    let dz = (lo[1] - p[1]).max(p[1] - lo[1] - size).max(0.0);
     dx.hypot(dz)
+}
+
+/// How far from the camera's target trees are drawn in full detail, the
+/// camera this far from it.
+pub fn tree_detail(cam_dist: f32) -> f32 {
+    (TREE_DETAIL - 0.5 * cam_dist).max(0.0)
 }
 
 impl Trees {
@@ -467,7 +478,7 @@ impl Trees {
     /// Is a chunk this far from the target near enough to be sent each
     /// frame (some of its trees in full detail)?
     fn is_near(d: f32, cam_dist: f32) -> bool {
-        d < (TREE_DETAIL - 0.5 * cam_dist).max(0.0) + 2.0
+        d < tree_detail(cam_dist) + 2.0
     }
 
     /// Show the fixed trees of the chunks within reach but not near and
@@ -533,7 +544,7 @@ impl Trees {
     /// frame: in full detail close to it, the farther ones as their far-off
     /// models.
     pub fn near<'a>(&'a self, target: [f32; 2], cam_dist: f32, view: &'a View) -> impl Iterator<Item = era_art::Instance> + 'a {
-        let detail = (TREE_DETAIL - 0.5 * cam_dist).max(0.0);
+        let detail = tree_detail(cam_dist);
         self.by_chunk
             .iter()
             .filter(move |(c, _)| Self::is_near(box_dist(**c, target), cam_dist) && view.sees_chunk(**c, self.heights_of(**c), SHOW_MARGIN))

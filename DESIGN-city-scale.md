@@ -561,8 +561,9 @@ room, and up to all of it with a lot.
 engine `godot-ext/src/chunks.rs`:
 
 - Settled buildings, with their add-ons, parking lots and plot parks,
-  are baked on worker threads into one mesh for each 24-unit square
-  (`CHUNK_SIZE`), all on the shared `surface.gdshader` material.
+  are baked on worker threads into one mesh for each 12-unit square
+  (`CHUNK_SIZE`; 24 until the drawing was made faster), all on the
+  shared `surface.gdshader` material.
 - **Full detail** for squares within 100 units of the camera itself
   (`FULL_AT`, the camera's height counted, with `LOD_SLACK` of 8 before
   dropping back): every building's whole `Model::build()` mesh, copied
@@ -780,6 +781,41 @@ played from 1885 to 2020 with one limit lifted at a time:
      The first layout after loading still goes over them all (1.6 s).
    - Building a road at 516,000 takes 0.14 s (0.7 s before), and the lots
      shown while drawing one 0.11 s (0.69 s).
+   - **Drawing at the full size** (done after the tick; the same picture as
+     before but for what moves). Frames a second at 1600 x 960 from the
+     usual height (60 units) on the laptop, and the longest wait between
+     two frames at 3x:
+
+     | City | Paused | At 3x | Longest wait at 3x |
+     |---|---|---|---|
+     | 516,000 (2020) | 3 → 41 | 1-3 → 29 | 3.2 s → 0.2 s |
+     | 57,000 (2020) | 26 → 42 | 20 → 40 | 0.49 s → 0.07 s |
+     | 1920 town | 33 → 41 | 25 → 37 | 0.29 s → 0.06 s |
+
+     Every frame went over the whole city for its services, warning icons
+     and sounds, and drew every street tree, lamp, hydrant and wisp of
+     smoke in it; the roads were one mesh of 8 million triangles; and each
+     tick made the lots, street furniture and night light again from
+     nothing. Now:
+     - What drawing and the panels ask of the whole town is worked out once
+       for as long as it stays as it is (`EraCity::town_ver`,
+       `godot-ext/src/fresh.rs`): a tick's on the tick's own thread, before
+       it lands. Anything new that goes over every plot or service belongs
+       there, not in the frame.
+     - Lots and roads are drawn in 24-unit blocks (`LAND_SIZE`), each with
+       a key of all it shows, and only those whose key changed are made
+       again. Anything new drawn on a lot or a road must go into that key.
+     - Things that stand still (services, shop signs, street furniture) are
+       kept by block too (`lots::Layer`), and only those on screen and at
+       least 2.5 pixels across are drawn. Far off, street trees are the
+       woods' far-off ones.
+     - Meshes are put together as Godot takes them off the main thread
+       (`ReadyMesh`), and it takes in a few milliseconds' worth a frame.
+     - The tick and the bakers share half the cores (`par::quietly`), so
+       drawing has the rest.
+
+     What's left of the waits at 516,000 is the few frames after a tick
+     lands, as changed blocks go to the graphics card.
    - 48 paired test games of the ordinary player: 1 goes bust (3 before).
      Where both games reach 2010, plain towns average 7,459 people (7,871
      before) and eager ones 27,898 (10,348 before). Eager towns start

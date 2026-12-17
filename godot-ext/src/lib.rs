@@ -13,10 +13,12 @@ use era_art::{Model, Overlay, terrain};
 use era_world::game::Game;
 /// The town, to change: any tick under way on its own thread lands first
 /// (`EraCity::land_tick`), so the change is made to the town it leaves and
-/// nothing done meanwhile is lost.
+/// nothing done meanwhile is lost. What's kept of it for drawing is worked
+/// out again (`EraCity::town_ver`).
 macro_rules! free_mut {
     ($s:expr) => {{
         $s.land_tick();
+        $s.town_ver += 1;
         $s.free.as_mut()
     }};
 }
@@ -24,12 +26,15 @@ macro_rules! free_mut {
 mod chunks;
 mod dsp;
 mod free_ui;
+mod fresh;
 mod ground;
 mod icons;
 mod inspect_ui;
+mod lots;
 mod menu;
 mod music;
 mod panels;
+mod ready;
 mod reports;
 mod saves_ui;
 mod settings;
@@ -41,7 +46,6 @@ use godot::classes::base_material_3d::{CullMode, Flags, Transparency};
 use godot::classes::control::{GrowDirection, LayoutPreset, MouseFilter};
 use godot::classes::environment::{AmbientSource, BgMode, ToneMapper};
 use godot::classes::light_3d::Param;
-use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     ArrayMesh, AudioStreamGenerator, AudioStreamGeneratorPlayback, AudioStreamPlayer, Button, ButtonGroup, Camera3D, CanvasLayer, Control, DirectionalLight3D, Environment, GridContainer,
@@ -293,43 +297,12 @@ fn ground_key(map: &era_world::Map) -> u64 {
 }
 
 fn to_array_mesh(m: &ArtMesh) -> Gd<ArrayMesh> {
-    let verts: PackedVector3Array = m.positions.iter().map(|p| v3(*p)).collect();
-    let normals: PackedVector3Array = m.normals.iter().map(|n| v3(*n)).collect();
-    let colors: PackedColorArray = m.colors.iter().map(|c| Color::from_rgba(c[0], c[1], c[2], c[3])).collect();
-    // Each run of glass vertices (a window pane) gets its own random seed in
-    // UV.x, so the shader can light windows one by one at night.
-    let mut run = 0u32;
-    let mut prev_glass = false;
-    let uvs: PackedVector2Array = m
-        .colors
-        .iter()
-        .map(|c| {
-            let glass = era_art::mesh::code_of(*c) == era_art::mesh::mat::GLASS;
-            if glass && !prev_glass {
-                run += 1;
-            }
-            prev_glass = glass;
-            let seed = if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 };
-            Vector2::new(seed, 0.0)
-        })
-        .collect();
-    let mut idx: Vec<i32> = Vec::with_capacity(m.indices.len());
-    for t in m.indices.chunks(3) {
-        idx.extend_from_slice(&[t[0] as i32, t[2] as i32, t[1] as i32]);
-    }
-    let indices = PackedInt32Array::from(idx.as_slice());
-    let mut arrays = VarArray::new();
-    arrays.resize(ArrayType::MAX.ord() as usize, &Variant::nil());
-    arrays.set(ArrayType::VERTEX.ord() as usize, &verts.to_variant());
-    arrays.set(ArrayType::NORMAL.ord() as usize, &normals.to_variant());
-    arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
-    arrays.set(ArrayType::TEX_UV.ord() as usize, &uvs.to_variant());
-    arrays.set(ArrayType::INDEX.ord() as usize, &indices.to_variant());
-    let mut mesh = ArrayMesh::new_gd();
-    if !m.indices.is_empty() {
-        mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays.upcast_any_array());
-    }
-    mesh
+    ready::ReadyMesh::of(m).give()
+}
+
+/// The minimap's pixels: the town from above.
+pub(crate) fn minimap_pixels(g: &Game) -> Vec<u8> {
+    g.map_pixels(MINIMAP_PX).chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect()
 }
 
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
@@ -614,7 +587,7 @@ static SLOW_TICKS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::
 /// A tick running on its own thread, and what the town was before it
 /// (for the era card and milestones when it lands).
 struct Ticking {
-    job: std::thread::JoinHandle<(Game, era_world::sim::Stats)>,
+    job: std::thread::JoinHandle<(Game, era_world::sim::Stats, fresh::Fresh)>,
     era_before: usize,
     milestones_before: usize,
 }
@@ -814,7 +787,8 @@ pub struct EraCity {
     free_trees: ground::Trees,
     /// The trees by chunk as last made, to make again only where they've
     /// changed.
-    trees_kept: era_art::freeworld::TreesKept,
+    /// (A tick's are brought up to date on its own thread.)
+    trees_kept: std::sync::Arc<std::sync::Mutex<era_art::freeworld::TreesKept>>,
     free_drawn: Option<u64>,
     /// The ground drawn: its heights' and woods' key.
     free_ground: Option<u64>,
@@ -841,7 +815,7 @@ pub struct EraCity {
     free_overlay: Overlay,
     /// --gallery: models stood in a row for screenshots (model, where, yaw).
     gallery: Vec<(Model, [f32; 2], f32)>,
-    free_overlay_key: Option<(Overlay, u32, u64)>,
+    free_overlay_key: Option<(Overlay, u64, u64)>,
     /// The sewer, levee, land or paving tool.
     free_line: Option<free_ui::FreeAct>,
     /// The parking tool: click a plot to make it a lot.
@@ -934,19 +908,27 @@ pub struct EraCity {
     /// of the town taken when the tick fell due; the town drawn meanwhile
     /// is as it was then. Done, its town takes over (`land_tick`).
     ticking: Option<Ticking>,
-    free_plots_key: Option<u64>,
+    /// Goes up whenever the town changes (a tick, an edit, a load): what's
+    /// worked out from it alone is kept until then.
+    town_ver: u64,
+    snapshot: lots::Snapshot,
+    /// What's asked of the whole town to draw it, as of `town_ver`.
+    fresh: Option<fresh::Fresh>,
+    /// What the lots are drawn for: the town, bare lots or not, the ground.
+    lots_for: Option<(u64, bool, u64)>,
+    /// A map of night light made again, until the lamps are lit.
+    glow_due: Option<lots::Glow>,
+    lots: lots::Blocks<era_art::freetown::LotBlock>,
+    /// The roads and railways, and what draws a block of them.
+    ways: lots::Blocks<era_art::ways::WayBlock>,
+    ways_drawn: Option<era_art::ways::WayBlocks>,
+    street: lots::Street,
+    still: lots::Still,
     /// The wear drawn on the streets, as of this key.
     free_wear_key: Option<u64>,
     /// The floodwater drawn, as of this key (and the ground's).
     free_flood_key: Option<(u64, Option<u64>)>,
     free_trees_zoned: usize,
-    /// The power poles and wires, and what they were drawn for (the
-    /// town's key, the year, the ways).
-    free_poles: Vec<era_art::Instance>,
-    free_poles_key: Option<(u64, u32, usize)>,
-    /// What the map of night light was last drawn for (the poles' key and
-    /// the half-year).
-    free_glow_key: Option<((u64, u32, usize), u32)>,
 }
 
 #[godot_api]
@@ -1152,13 +1134,19 @@ impl INode3D for EraCity {
             free_speed_last: None,
             free_last_month: None,
             ticking: None,
-            free_plots_key: None,
+            town_ver: 1,
+            snapshot: Default::default(),
+            fresh: None,
+            lots_for: None,
+            glow_due: None,
+            lots: Default::default(),
+            ways: Default::default(),
+            ways_drawn: None,
+            street: Default::default(),
+            still: Default::default(),
             free_wear_key: None,
             free_flood_key: None,
             free_trees_zoned: 0,
-            free_poles: Vec::new(),
-            free_poles_key: None,
-            free_glow_key: None,
         }
     }
 
@@ -2039,7 +2027,16 @@ impl EraCity {
         self.ui_era = ui_era(g.year());
         // A tick of the town before is let go (its thread ends on its own).
         self.ticking = None;
+        // (Its roads indexed before anything asks after them.)
+        g.net.index();
         self.free = Some(g);
+        self.town_ver += 1;
+        self.lots.clear();
+        self.ways.clear();
+        self.ways_drawn = None;
+        self.street = Default::default();
+        self.still = Default::default();
+        self.fresh = None;
         self.fit_sea();
         // Over the valley, at once.
         self.target = self.home_target();
@@ -2049,7 +2046,7 @@ impl EraCity {
         self.free_beyond = None;
         self.free_wear_key = None;
         self.free_flood_key = None;
-        self.free_plots_key = None;
+        self.lots_for = None;
         self.free_overlay_key = None;
         self.free_pts.clear();
         self.free_last_month = None;
@@ -2154,7 +2151,7 @@ impl EraCity {
         let cars = if motor { era_world::era::car_share(g.year_f()).min(1.0) } else { 0.0 };
         let depot = g.services.iter().any(|s| s.kind == era_world::services::Service::Depot);
         let trains = if depot { if motor { 0.4 } else { 1.0 } } else { 0.0 };
-        let fires = g.plots.iter().filter(|p| p.building.is_some_and(|b| b.fire > 0)).count() as f32;
+        let fires = self.fresh.as_ref().map_or(0, |f| f.fires) as f32;
         let cam_xz = [self.target.x, self.target.z];
         let water_dist = g.map.water.edge_distance(cam_xz);
         let water = (1.0 - (water_dist - 1.5) / 7.5).clamp(0.0, 1.0);
@@ -2162,15 +2159,16 @@ impl EraCity {
         if let Some(tp) = self.free_traffic.train_at() {
             let train_xz = [tp[0], tp[2]];
             for (ni, node) in g.net.nodes.iter().enumerate() {
+                let td = era_world::geom::dist(node.p, train_xz);
+                let cd = era_world::geom::dist(node.p, cam_xz);
+                if td >= 3.0 || cd >= 14.0 {
+                    continue;
+                }
                 let ends = g.net.ends(ni);
                 let has_road = ends.iter().any(|e| g.net.segs[e.seg].way.is_road());
                 let has_rail = ends.iter().any(|e| g.net.segs[e.seg].way == era_world::net::Way::Rail);
                 if has_road && has_rail {
-                    let td = era_world::geom::dist(node.p, train_xz);
-                    let cd = era_world::geom::dist(node.p, cam_xz);
-                    if td < 3.0 && cd < 14.0 {
-                        crossing = crossing.max((1.0 - td / 3.0) * (1.0 - cd / 14.0));
-                    }
+                    crossing = crossing.max((1.0 - td / 3.0) * (1.0 - cd / 14.0));
                 }
             }
         }
@@ -2628,6 +2626,10 @@ impl EraCity {
         self.terrain_node = Some(terrain);
         let ground_root = self.ground_chunks.make_root();
         self.base_mut().add_child(&ground_root);
+        let lots_root = self.lots.make_root("FreePlots");
+        self.base_mut().add_child(&lots_root);
+        let ways_root = self.ways.make_root("FreeWays");
+        self.base_mut().add_child(&ways_root);
         let tree_root = self.free_trees.make_root();
         self.base_mut().add_child(&tree_root);
         // Animated sea: one plane just above the baked water. Land sits higher
@@ -3014,7 +3016,8 @@ impl EraCity {
         let key = (g.week, g.plots.len() + 1000 * g.net.segs.len() + 100_000 * g.land.bought as usize + 7 * g.services.len());
         if self.minimap_key != Some(key) || self.minimap_base.is_empty() {
             self.minimap_key = Some(key);
-            self.minimap_base = g.map_pixels(MINIMAP_PX).chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+            let ver = self.town_ver;
+            self.minimap_base = self.fresh.as_mut().filter(|f| f.ver == ver).and_then(|f| f.minimap.take()).unwrap_or_else(|| minimap_pixels(g));
         }
         let mut px = self.minimap_base.clone();
         let s = MINIMAP_PX as f32 / self.map_size()[0];
@@ -3368,14 +3371,32 @@ impl EraCity {
             return;
         }
         let mut g = g.clone();
+        let (all, ground, shown) = (self.bare_lots(), self.free_ground.unwrap_or(0), self.lots.keys());
+        let (trees, cleared) = (std::sync::Arc::clone(&self.trees_kept), self.free_trees_zoned);
         let job = std::thread::spawn(move || {
-            let stats = g.week_tick();
+            // (Leaving cores free to draw with; and what's drawn from the
+            // town it leaves is worked out here too.)
+            let (stats, fresh) = era_world::par::quietly(|| {
+                let stats = g.week_tick();
+                g.net.index();
+                let mut fresh = fresh::Fresh::ahead(&g, all, ground, &shown);
+                if fresh.cleared != cleared {
+                    fresh.trees = Some(fresh::trees(&trees, &g));
+                }
+                (stats, fresh)
+            });
             if *SLOW_TICKS {
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
-            (g, stats)
+            (g, stats, fresh)
         });
         self.ticking = Some(Ticking { job, era_before, milestones_before });
+    }
+
+    /// Whether bare lots are outlined: while zoning, or painting a
+    /// historic district.
+    fn bare_lots(&self) -> bool {
+        self.free_zone.is_some() || self.free_service == Some(era_world::services::Service::HistoricDistrict)
     }
 
     /// The tick under way, if there is one, done (waiting for it if it
@@ -3383,12 +3404,15 @@ impl EraCity {
     /// (`free_mut!` lands it first), so none of the player's work is lost.
     pub(crate) fn land_tick(&mut self) {
         let Some(t) = self.ticking.take() else { return };
-        let (g, stats) = match t.job.join() {
+        let (g, stats, fresh) = match t.job.join() {
             Ok(r) => r,
             Err(e) => std::panic::resume_unwind(e),
         };
         let drag = self.drag_break();
-        self.free = Some(g);
+        self.town_ver += 1;
+        let was = (self.free.replace(g), self.fresh.replace(fresh::Fresh { ver: self.town_ver, ..fresh }));
+        // (A big city takes a while to let go of.)
+        std::thread::spawn(move || drop(was));
         self.drag_resume(drag);
         self.after_tick(stats, t.era_before, t.milestones_before);
     }
@@ -3711,9 +3735,11 @@ impl EraCity {
         let reach = (self.dist * 2.3).max(24.0);
         let reach2 = reach * reach;
         let (tx, tz) = (self.target.x, self.target.z);
-        let mut items: Vec<(f32, era_world::inspect::BuildingNeed)> = game
-            .building_needs()
-            .into_iter()
+        let mut items: Vec<(f32, era_world::inspect::BuildingNeed)> = self
+            .fresh
+            .iter()
+            .flat_map(|f| &f.needs)
+            .copied()
             .filter_map(|bn| {
                 let d2 = (bn.pos[0] - tx).powi(2) + (bn.pos[1] - tz).powi(2);
                 (d2 <= reach2).then_some((d2, bn))
@@ -3860,8 +3886,10 @@ impl EraCity {
             // only when the region's heights along its edges change.
             let bk = era_art::beyond::key(&game.map);
             let far = (bk != self.free_beyond).then(|| era_art::beyond::beyond(&game.map).map(|(land, rivers)| (to_array_mesh(&land), to_array_mesh(&rivers))));
-            let ways = to_array_mesh(&era_art::ways::ways(game));
-            let trees = self.trees_kept.update(game);
+            let mut ways = era_art::ways::WayBlocks::new(game);
+            self.ways.changed(std::mem::take(&mut ways.blocks), HashMap::new(), [self.target.x, self.target.z]);
+            self.ways_drawn = Some(ways);
+            let trees = fresh::trees(&self.trees_kept, game);
             let what = if fresh.is_some() { "ground and ways" } else { "ways" };
 
             if let Some(around) = fresh {
@@ -3882,17 +3910,6 @@ impl EraCity {
                     }
                 }
                 self.free_ground = Some(gk);
-            }
-            if self.base().try_get_node_as::<MeshInstance3D>("FreeWays").is_none() {
-                let mut n = MeshInstance3D::new_alloc();
-                n.set_name("FreeWays");
-                if let Some(m) = self.terrain_node.as_ref().and_then(|t| t.get_material_override()) {
-                    n.set_material_override(&m);
-                }
-                self.base_mut().add_child(&n);
-            }
-            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreeWays") {
-                n.set_mesh(&ways);
             }
             self.free_trees.set(trees);
             if let Some(far) = far {
@@ -3975,37 +3992,36 @@ impl EraCity {
             }
             self.free_flood_key = Some(fk);
         }
-        let all = self.free_zone.is_some() || self.free_service == Some(era_world::services::Service::HistoricDistrict);
-        let (pk, zoned) = {
-            let game = self.free.as_ref().unwrap();
-            let raw = era_art::freetown::key(game, all);
-            (raw ^ self.free_ground.unwrap_or(0).rotate_left(17), game.plots.iter().filter(|p| p.cleared()).count() + 1000 * game.services.len())
-        };
-        if self.free_plots_key != Some(pk) {
-            let game = self.free.as_ref().unwrap();
-            let mesh = to_array_mesh(&era_art::freetown::plots(game, all));
+        let (all, ground, ver) = (self.bare_lots(), self.free_ground.unwrap_or(0), self.town_ver);
+        if self.fresh.as_ref().is_none_or(|f| f.ver != ver) {
+            // (An edit to the roads lets go of their index.)
+            self.free.as_mut().unwrap().net.index();
+            self.fresh = Some(fresh::Fresh::new(self.free.as_ref().unwrap(), ver, all, ground));
+        }
+        if self.lots_for != Some((ver, all, ground))
+            && let (Some(game), Some(fresh)) = (self.free.as_ref(), self.fresh.as_mut())
+        {
+            self.snapshot.drop_old(ver);
             // Woods give way to zoned and built plots.
-            let trees = (self.free_plots_key.is_none() || zoned != self.free_trees_zoned).then(|| self.trees_kept.update(game));
+            if self.lots_for.is_none() || fresh.cleared != self.free_trees_zoned {
+                self.free_trees.set(fresh.trees.take().unwrap_or_else(|| fresh::trees(&self.trees_kept, game)));
+                self.free_trees_zoned = fresh.cleared;
+            }
+            let lots = fresh.lots.take().filter(|l| l.all == all && l.ground == ground).unwrap_or_else(|| fresh::FreshLots::new(game, all, ground));
+            self.lots.changed(lots.blocks, lots.made, [self.target.x, self.target.z]);
+            self.lots_for = Some((ver, all, ground));
+        }
+        let sync_bake = self.shot.is_some() || self.free_selftest.is_some();
+        {
             let mat = self.terrain_node.as_ref().and_then(|t| t.get_material_override());
-            if self.base().try_get_node_as::<MeshInstance3D>("FreePlots").is_none() {
-                let mut n = MeshInstance3D::new_alloc();
-                n.set_name("FreePlots");
-                if let Some(m) = &mat {
-                    n.set_material_override(m);
-                }
-                self.base_mut().add_child(&n);
+            let game = self.free.as_ref().unwrap();
+            self.lots.update(|b| b.mesh(game, all), mat.as_ref(), sync_bake);
+            if let Some(w) = self.ways_drawn.as_ref() {
+                self.ways.update(|b| w.mesh(game, b), mat.as_ref(), sync_bake);
             }
-            if let Some(mut n) = self.base().try_get_node_as::<MeshInstance3D>("FreePlots") {
-                n.set_mesh(&mesh);
-            }
-            if let Some(t) = trees {
-                self.free_trees.set(t);
-                self.free_trees_zoned = zoned;
-            }
-            self.free_plots_key = Some(pk);
         }
         // The overlay's layer, redrawn monthly and when it changes.
-        let ok = (self.free_overlay, self.free.as_ref().unwrap().week, pk);
+        let ok = if self.free_overlay == era_art::overlay::Overlay::None { (self.free_overlay, 0, 0) } else { (self.free_overlay, ver, ground) };
         if self.free_overlay_key != Some(ok) {
             self.free_overlay_key = Some(ok);
             let mesh = to_array_mesh(&era_art::freeoverlay::mesh(self.free.as_ref().unwrap(), self.free_overlay));
@@ -4024,20 +4040,17 @@ impl EraCity {
         }
         self.shop_lettering();
         self.update_need_icons();
-        let gk = self.free_ground.unwrap_or(0);
-        let sync_bake = self.shot.is_some() || self.free_selftest.is_some();
         // Where the camera is (as `place_camera` puts it), for the
         // buildings' detail.
         let eye = era_art::chunks::camera_eye([self.target.x, self.target.z], self.yaw, self.pitch, self.dist);
-        let mut town = if let (Some(game), Some(mat)) = (self.free.as_ref(), self.material.as_mut()) {
+        let mut town = if let (Some(game), Some(mat), Some(fresh)) = (self.free.as_ref(), self.material.as_mut(), self.fresh.as_ref()) {
             self.building_chunks
-                .update(game, self.clock, self.free_overlay, &mut self.free_rise, gk, eye, mat, sync_bake)
+                .update(game, self.clock, self.free_overlay, &mut self.free_rise, ground, eye, mat, sync_bake, ver, &fresh.baking, &mut || self.snapshot.get(ver, game))
                 .instances
         } else {
             return;
         };
         let Some(game) = self.free.as_ref() else { return };
-        let mut by_model: HashMap<Model, Vec<f32>> = HashMap::new();
         let moving = self.free_traffic.instances();
         // Markers over abandoned buildings stay big enough to see as the
         // view draws back.
@@ -4055,7 +4068,6 @@ impl EraCity {
                 self.last_chime = self.clock;
             }
         }
-        town.extend(era_art::freetown::services(game));
         // --gallery-lamps N: the gallery's vehicles with those lamps on
         // (`Instance::lamps`), each blinking at its own time.
         static LAMPS: std::sync::LazyLock<Option<u8>> = std::sync::LazyLock::new(|| {
@@ -4086,48 +4098,51 @@ impl EraCity {
             }
             town.push(inst);
         }
-        town.extend(era_art::freetown::plant_motion(game, self.clock));
+        // What the camera sees, as placed this frame.
+        let view = ground::View {
+            planes: self.camera.as_ref().map_or(Vec::new(), |c| c.get_frustum().iter_shared().map(|p| ([p.normal.x, p.normal.y, p.normal.z], p.d)).collect()),
+        };
+        town.extend(era_art::freetown::plant_motion(game, self.clock, |p| view.sees([p[0], 0.0, p[1]], [p[0], 12.0, p[1]], 8.0)));
         town.extend(era_art::freetown::air_motion(game, self.clock));
-        let pk = (era_art::freetown::key(game, false), game.year() as u32, game.net.segs.len());
-        if self.free_poles_key != Some(pk) {
-            self.free_poles = era_art::freetown::poles(game);
-            self.free_poles.extend(era_art::lamplight::street_lamps(game));
-            self.free_poles.extend(era_art::freetown::street_props(game));
-            self.free_poles_key = Some(pk);
+        // The street furniture, and the map of night light.
+        let Some(fresh) = self.fresh.as_ref() else { return };
+        let key = (fresh.key, game.year() as u32, game.net.segs.len());
+        if let Some(glow) = self.street.update(key, game.week / 6, sync_bake, || self.snapshot.get(ver, game)) {
+            self.glow_due = Some(glow);
         }
-        // The map of night light: when the lamps change, and every six
-        // months as buildings fill, empty and get power.
-        if self.free_glow_key != Some((pk, game.week / 6)) {
-            let (nx, ny, data) = era_art::lamplight::glow(game, &self.free_poles);
+        if (sync_bake || self.lamps_on > 0.0)
+            && let Some((nx, ny, data)) = self.glow_due.take()
+        {
             if let (Some(m), Some(img)) = (self.material.as_mut(), godot::classes::Image::create_from_data(nx as i32, ny as i32, false, godot::classes::image::Format::RG8, &PackedByteArray::from(data.as_slice())))
                 && let Some(t) = godot::classes::ImageTexture::create_from_image(&img)
             {
                 m.set_shader_parameter("glow", &t.to_variant());
                 m.set_shader_parameter("glow_step", &era_art::lamplight::GLOW_STEP.to_variant());
             }
-            self.free_glow_key = Some((pk, game.week / 6));
         }
-        town.extend(self.free_poles.iter().copied());
-        // Headlamps and lit buildings' lamps light pools of ground at night.
-        let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).copied().collect();
-        // Trees only on screen: what the camera sees, as placed this frame.
-        let view = ground::View {
-            planes: self.camera.as_ref().map_or(Vec::new(), |c| c.get_frustum().iter_shared().map(|p| ([p.normal.x, p.normal.y, p.normal.z], p.d)).collect()),
-        };
+        // What stands still: services, shop signs and street furniture.
+        self.still.set(&fresh.services, &self.street.layer, self.free_rise.signs(), ver, sync_bake);
+        // Headlamps light pools of ground at night.
+        let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).filter(|i| lots::has_headlamps(i.model)).chain(self.still.lit()).copied().collect();
+        // Trees only on screen.
         if let Some(mat) = self.multi_nodes.get(&Model::TreeFar(0)).and_then(|n| n.get_material_override()) {
             let now = self.shot.is_some() || self.free_selftest.is_some();
             self.free_trees.update([self.target.x, self.target.z], self.dist, &view, &self.multis, &mat, now);
         }
-        for inst in self.free_trees.near([self.target.x, self.target.z], self.dist, &view).chain(moving.iter().copied()).chain(town.iter().copied()) {
-            by_model.entry(inst.model).or_default().extend_from_slice(&instance_floats(&inst));
-        }
-        let missing: Vec<Model> = by_model.keys().copied().filter(|m| !self.multis.contains_key(m)).collect();
+        // Likewise everything else.
+        let (at, fov) = self.camera.as_ref().map_or((Vector3::ZERO, 43.0), |c| (c.get_global_position(), c.get_fov()));
+        let height = self.base().get_viewport().map_or(1080.0, |v| v.get_visible_rect().size.y);
+        let eye = lots::Eye { at: [at.x, at.y, at.z], view, px: height / (2.0 * (0.5 * fov).to_radians().tan()) };
+        let target = [self.target.x, self.target.z];
+        let woods = self.free_trees.near(target, self.dist, &eye.view);
+        self.still.choose(&eye, target, ground::tree_detail(self.dist), woods.chain(moving.iter().copied()).chain(town.iter().copied()));
+        let missing: Vec<Model> = self.still.models().filter(|m| !self.multis.contains_key(m)).collect();
         for m in missing {
             self.ensure_multi(m);
         }
         for (model, mm) in self.multis.iter_mut() {
-            let buf = by_model.remove(model).unwrap_or_default();
-            let n = (buf.len() / 20) as i32;
+            let Some(h) = self.still.holds(*model) else { continue };
+            let n = (h.floats.len() / 20) as i32;
             if mm.get_instance_count() != n {
                 mm.set_instance_count(n);
                 if let Some(node) = self.multi_nodes.get_mut(model) {
@@ -4135,7 +4150,10 @@ impl EraCity {
                 }
             }
             if n > 0 {
-                mm.set_buffer(&PackedFloat32Array::from(buf.as_slice()));
+                mm.set_buffer(&PackedFloat32Array::from(h.floats.as_slice()));
+                // (Only the shadows that fall in view are worked out.)
+                let (lo, hi) = (v3(h.around.0), v3(h.around.1));
+                mm.set_custom_aabb(godot::builtin::Aabb::new(lo, hi - lo));
             }
         }
         // The way being drawn: its centre line (red where it can't be

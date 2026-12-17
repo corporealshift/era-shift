@@ -329,8 +329,11 @@ brush stay skipped for now.
    - **Up before out:** a builder takes the smallest lot that holds what
      the town wants there (`Game::develop`), no taller than it would fill.
      No one office building holds more than 15-30% of the town's offices,
-     nor less than 10%, so a bigger city puts up bigger ones; homes go up
-     for at most half the people waiting.
+     nor less than 10% (or 2,000 jobs, since step 5), so a bigger city puts
+     up bigger ones; homes go up for at most half the people waiting.
+   - **The best office site goes first** (since step 5): of the sites on
+     offer each tick, builders take the one that holds most, not the
+     first they come to (`Game::offices_week`).
    - **What gets them:** offices in place of shops; apartment houses and
      towers in place of lower homes on avenues and boulevards (their people
      move in); either on empty plots; and busy rail-era rows, tenements and
@@ -676,11 +679,11 @@ played from 1885 to 2020 with one limit lifted at a time:
    2026, `growth.rs`):
    - One yearly rate, worked out each week: services (+1.1% with every
      home covered, nothing at 60% covered, a loss below that), the
-     residents' happiness (up to +0.9%), landmarks (0.22% each at full
-     draw, 1.2% at most), colleges (0.3% each, two at most) and a working
-     airport (0.4%), times the era's pace (1.6 in the postwar boom, 0.2
-     in 1931). (The rates as tuned in 4; they were first 3.1%, 2%, 0.15%
-     and 0.8%, 0.2% and 0.3%.)
+     residents' happiness (up to +0.9%), landmarks (0.105% each at full
+     draw, 0.6% at most), colleges (0.15% each, two at most) and a working
+     airport (0.19%), times the era's pace (1.6 in the postwar boom, 0.2
+     in 1931). (The rates as tuned in 4 and again with the offices after
+     it; they were first 3.1%, 2%, 0.15% and 0.8%, 0.2% and 0.3%.)
    - A hamlet of 300 gets by without services; they count in full from
      1,500 people.
    - Newcomers come at that rate, and so do employers: jobs in mills and
@@ -752,10 +755,10 @@ played from 1885 to 2020 with one limit lifted at a time:
      says so while office employers wait.
    - Laying or widening a street in a city of 92,000 takes about 0.1 to
      0.15 s, a third of what it did.
-   - **Seen, not changed:** the great cities are broad, not tall: of
-     some 20,000 homes, shops and offices, about 100 have 13 floors or
-     more. About 15% of their people are out of work from 1970 on, with
-     18,000 office jobs waiting for sites.
+   - **Seen then:** the great cities were broad, not tall: of some 20,000
+     homes, shops and offices, about 100 had 13 floors or more, and about
+     15% of their people were out of work from 1970 on. (Fixed after the
+     tick and drawing work: below.)
    - **The tick at the full size** (done after step 5, every result the
      same as before: four saved cities and twelve whole games):
 
@@ -781,6 +784,44 @@ played from 1885 to 2020 with one limit lifted at a time:
      The first layout after loading still goes over them all (1.6 s).
    - Building a road at 516,000 takes 0.14 s (0.7 s before), and the lots
      shown while drawing one 0.11 s (0.69 s).
+   - **Offices fill, and downtowns go up** (17 Dec 2026, after the tick):
+     - **Why people were out of work:** each office took on staff as a
+       shop does, by the shoppers living within 8 units, so a tower of
+       3,900 desks among a few hundred homes took on about 100. A 2020
+       city of 515,000 had room for 203,000 in offices and 29,000 at work
+       in them, with 77,000 people out of work. Now an office takes on as
+       many as its address draws (`Game::offer`: 40% of its room plus its
+       desirability, times the times), and no longer counts against the
+       shops beside it. Its card says when a poor street leaves floors
+       empty.
+     - **Big cities stopped building offices:** a new one had to hold a
+       tenth of those standing, 20,000 jobs in a city of 200,000 office
+       jobs, more than any one building holds. Now a tenth or 2,000 jobs,
+       whichever is less (`OFFICE_PROJECT_MOST`).
+     - **The best site goes first:** builders took the first store for
+       sale they came to, and 574 of 731 offices stood at 6 floors, held
+       down for want of parking. Now they look over all the sites on offer
+       each tick, empty avenue plots on transit too, and build the one
+       that holds most first (`Game::offices_week`).
+     - **Sizes** (the landmarks, colleges and airport add less: above):
+
+       | 2020 | Before | Now |
+       |---|---|---|
+       | Plain, maps 1 and 47 | 56,992 and 57,705 | 63,889 and 56,816 |
+       | Great, maps 1 and 47 | 440,897 and 515,280 | 477,042 and 462,902 |
+       | Out of work in the great ones, 1970-2020 | 12-15% | 0-8% (0% in 2020) |
+
+     - **Height** (great city, map 47, 2020): office buildings of 10
+       floors or more 135 → 220, of 20 or more 72 → 107, of 40 or more
+       34 → 53; 280 office buildings hold 232,000 jobs (731 held 203,000).
+     - **48 paired test games:** no more go bust (1 of 48 each way). In
+       2010 plain towns are as big as before (6,977 against 7,013), eager
+       ones 12% smaller (24,863 against 28,222), as their landmarks add
+       less.
+     - **Seen, not changed:** towers of homes are still few (40 to 67 in a
+       great city), as homes go up fast enough by spreading out. In a
+       plain city office employers still wait, as its main streets have
+       no transit.
    - **Drawing at the full size** (done after the tick; the same picture as
      before but for what moves). Frames a second at 1600 x 960 from the
      usual height (60 units) on the laptop, and the longest wait between

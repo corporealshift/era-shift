@@ -522,7 +522,7 @@ impl Game {
         format!("The {:.0} people who live within a commute of it all {taken}: {how}.", r.workers)
     }
 
-    /// What a shop or mill (plot k) has to offer this week, as the
+    /// What a shop, office or mill (plot k) has to offer this week, as the
     /// month's commute counts it.
     pub(crate) fn offer_of(&self, k: usize) -> Option<crate::sim::Offer> {
         let p = &self.plots[k];
@@ -543,7 +543,7 @@ impl Game {
         Some(self.offer(k, spot, &t, &near))
     }
 
-    /// A shop's or mill's jobs: how many there are this week, what holds
+    /// A shop's, office's or mill's jobs: how many there are this week, what holds
     /// them back, and why they aren't filled.
     fn work_card(&self, k: usize, out: &mut Inspect) {
         let p = &self.plots[k];
@@ -574,6 +574,10 @@ impl Game {
                 }
                 if b.condition < 0.9 {
                     why.push(format!("Run down (condition {:.0}%): it does less trade", b.condition * 100.0));
+                }
+            } else if b.kind == BKind::Office {
+                if o.appeal < 0.95 {
+                    why.push(format!("Employers take {:.0}% of its floors: a better street would fill the rest (desirability {:.2})", o.appeal * 100.0, p.st.desir));
                 }
             } else {
                 let room = o.people / (o.shops * 5.0).max(1.0);

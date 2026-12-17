@@ -34,12 +34,12 @@ const HAPPY_FROM: f32 = 0.5;
 const HAPPY_FULL: f32 = 0.95;
 /// What each kind of landmark adds at its full draw, and the most they
 /// add together.
-const LANDMARK_RATE: f32 = 0.0022;
-const LANDMARK_MOST: f32 = 0.012;
+const LANDMARK_RATE: f32 = 0.00105;
+const LANDMARK_MOST: f32 = 0.006;
 /// What colleges (two at most) and a working airport add, for the
 /// employers they bring.
-const COLLEGE_RATE: f32 = 0.003;
-const AIRPORT_RATE: f32 = 0.004;
+const COLLEGE_RATE: f32 = 0.0015;
+const AIRPORT_RATE: f32 = 0.0019;
 /// A hamlet gets by without services: they count for nothing up to the
 /// first size, and in full from the second.
 const HAMLET: f32 = 300.0;
@@ -229,18 +229,21 @@ mod tests {
     }
 
     /// The sizes Kyle picked for 2020, about 50,000 for a plain town and
-    /// 500,000 for a great one, on paper: from what the city-building test
-    /// player (tests/city.rs) has in 1890, once the first mills are up, at
-    /// the cover, happiness and draws its cities have on average. Played
-    /// out, its cities came to 57,000 and 57,700, and to 441,000 and
-    /// 515,000: the great ones short of the paper, as work runs short.
+    /// 500,000 for a great one, against what the rate alone gives from what
+    /// the city-building test player (tests/city.rs) has in 1890, at the
+    /// cover, happiness and draws its cities have on average: about 47,000
+    /// and 200,000. Played out, its cities come to 57,000 and 64,000, and
+    /// to 463,000 and 477,000. A great one outgrows the paper before 1930,
+    /// when its open jobs draw people on top of the rate and newcomers
+    /// still come in to a small town whatever it draws; after 1970 it grows
+    /// about as fast as homes go up, under its rate.
     #[test]
     fn the_rate_adds_up_to_the_sizes_aimed_for() {
         const START: f32 = 4000.0;
         let grow = |covered: f32, happy: f32, draws: f32| (1890..2020).fold(START, |p, y| p * (1.0 + rate(y as f32 + 0.5, covered, happy, draws)));
-        let (plain, great) = (grow(0.97, 0.88, 0.0), grow(0.99, 0.90, 0.020));
+        let (plain, great) = (grow(0.97, 0.88, 0.0), grow(0.99, 0.90, 0.0097));
         println!("plain {plain:.0} great {great:.0}");
         assert!((35_000.0..70_000.0).contains(&plain), "{plain}");
-        assert!((600_000.0..1_050_000.0).contains(&great), "{great}");
+        assert!((150_000.0..260_000.0).contains(&great), "{great}");
     }
 }

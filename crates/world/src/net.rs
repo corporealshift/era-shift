@@ -1049,8 +1049,9 @@ impl Net {
     }
 
     /// The ways on from arriving along `from` at its node: other ways of
-    /// the same mode, or back where there are none. Trains don't turn
-    /// sharply.
+    /// the same mode, or back where there are none. Trains don't turn:
+    /// at a switch they go on along the line either way, over a crossing
+    /// straight (`track`).
     pub fn links_from(&self, from: End) -> Vec<Link> {
         let n = self.node_of(from);
         let rail = self.segs[from.seg].way == Way::Rail;
@@ -1063,7 +1064,8 @@ impl Net {
             }
             let out = self.dir_from(to);
             let d = dot(heading, out);
-            if rail && d < 0.7 {
+            // (At a switch or a crossing only straight on: see `track`.)
+            if rail && d < if ends.len() > 2 { crate::track::SWITCH_DOT } else { crate::track::KINK_DOT } {
                 continue;
             }
             let turn = if d > 0.5f32.sqrt() {

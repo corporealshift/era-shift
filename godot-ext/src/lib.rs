@@ -4416,9 +4416,18 @@ impl EraCity {
         self.free_curve_to(self.free_hover?)
     }
 
-    /// The way being drawn, ending at p (snapped).
+    /// The way being drawn, ending at p (snapped). A railway leaves the
+    /// line it starts on along it, and joins one along it (`track`).
     fn free_curve_to(&self, p: [f32; 2]) -> Option<era_world::geom::Bez> {
         let end = self.free_snap(p);
+        if self.free_way == era_world::net::Way::Rail
+            && !self.free_pts.is_empty()
+            && let Some(g) = &self.free
+        {
+            let mut pts = self.free_pts.clone();
+            pts.push(end);
+            return Some(era_world::track::lay_curve(&g.net, &pts));
+        }
         match self.free_pts.as_slice() {
             [a] => Some(era_world::geom::straight(*a, end)),
             [a, via] => Some(era_world::geom::bent(*a, *via, end)),

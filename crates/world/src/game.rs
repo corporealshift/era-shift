@@ -259,9 +259,30 @@ impl Game {
         if (elev.0 == 0.0 && wet(&self.map.ground, b[0])) || (elev.1 == 0.0 && wet(&self.map.ground, b[3])) {
             return (fail(plan, "A way can't end in the water".into()), net, vec![]);
         }
+        // A railway meets another only along it: it leaves it or joins it
+        // at a switch, or runs on from the end of a line (`track`).
+        if way == Way::Rail && elev == (0.0, 0.0) {
+            for (p, d) in [(b[0], norm(tangent(b, 0.0))), (b[3], norm(tangent(b, 1.0)))] {
+                if !crate::rail::on_edge(self.map.size(), p) && !crate::track::joins_along(&self.net, p, d) {
+                    return (fail(plan, "A railway joins another only along it, at a switch".into()), net, vec![]);
+                }
+                if let Some(n) = self.net.nearest_node(p, EPS, |s| s.way == Way::Rail)
+                    && self.net.ends(n).iter().any(|e| self.net.segs[e.seg].way != Way::Rail)
+                {
+                    return (fail(plan, "A switch can't stand on a level crossing".into()), net, vec![]);
+                }
+            }
+        }
+        // Where a railway leaves a line at a switch, the two run side by
+        // side a while as they part: not along it.
+        let (from_a, from_b) = if way == Way::Rail { crate::track::switch_reach(&self.net, b, 0.35) } else { (0.0, 0.0) };
+        let total = length(b);
         // Along an existing way (rather than across it) is refused.
         let along = (1..20).any(|i| {
             let t = i as f32 / 20.0;
+            if t * total < from_a || (1.0 - t) * total < from_b {
+                return false;
+            }
             let q = eval(b, t);
             let d = norm(tangent(b, t));
             self.net.nearest_on(q, 0.3, |_| true).is_some_and(|(s, ts, _, _)| {
@@ -484,8 +505,36 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
     // come that close (a curve lies inside its box); each is sampled once.
     // The same ways are tried in the same order as going through them all.
     let (lo, hi) = crate::net::bbox(&b);
-    // (segment, its box, its samples)
-    type Near = (usize, (P, P), Vec<(f32, P)>);
+    // (segment, its box, its samples, how far from each end of this one
+    // the two run side by side out of a switch)
+    type Near = (usize, (P, P), Vec<(f32, P)>, (f32, f32));
+    let sm = samples(&b);
+    // A railway leaving another at a switch runs beside it until they
+    // part: how far from that end of this one they do (0 elsewhere, and
+    // where they never part).
+    let parting = |o: usize, osm: &[(f32, P)], at_a: bool| -> f32 {
+        let h = net.segs[o];
+        let n = if at_a { g.a } else { g.b };
+        if g.way != Way::Rail || h.way != Way::Rail || (h.a != n && h.b != n) {
+            return 0.0;
+        }
+        if dot(net.dir_from(End { seg: s, at_a }), net.dir_from(End { seg: o, at_a: h.a == n })) < crate::track::SWITCH_DOT {
+            return 0.0;
+        }
+        let lim = (g.way.half() + h.way.half()) * 0.85;
+        let order: Vec<usize> = if at_a { (0..sm.len()).collect() } else { (0..sm.len()).rev().collect() };
+        for k in order {
+            let (t, p) = sm[k];
+            let gone = if at_a { t * l } else { (1.0 - t) * l };
+            if gone > crate::track::SWITCH_MAX {
+                break;
+            }
+            if osm.windows(2).map(|w| dist(closest_on(w[0].1, w[1].1, p).0, p)).fold(f32::MAX, f32::min) >= lim {
+                return gone;
+            }
+        }
+        0.0
+    };
     let cand: Vec<Near> = net
         .segs
         .iter()
@@ -497,12 +546,14 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
         })
         .map(|(o, _)| {
             let ob = net.bez(o);
-            (o, crate::net::bbox(&ob), samples(&ob))
+            let osm = samples(&ob);
+            let part = (parting(o, &osm, true), parting(o, &osm, false));
+            (o, crate::net::bbox(&ob), osm, part)
         })
         .collect();
-    for (t, p) in samples(&b) {
+    for &(t, p) in &sm {
         let along = t * l;
-        for (o, (ol, oh), osm) in &cand {
+        for (o, (ol, oh), osm, part) in &cand {
             let h = net.segs[*o];
             let lim = (g.way.half() + h.way.half()) * 0.85;
             if p[0] < ol[0] - lim || p[0] > oh[0] + lim || p[1] < ol[1] - lim || p[1] > oh[1] + lim {
@@ -513,7 +564,7 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
             if shared {
                 continue;
             }
-            if along < lim + 0.6 || l - along < lim + 0.6 {
+            if along < lim + 0.6 || l - along < lim + 0.6 || along < part.0 || l - along < part.1 {
                 // At its ends a way may touch another (it joins it).
                 continue;
             }
@@ -758,7 +809,8 @@ mod tests {
         g.money = 1e9;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         assert_eq!(g.build_way(&straight([x, y], [x + 8.0, y]), Way::Street, false).problem, None);
-        assert_eq!(g.build_way(&straight([x + 4.0, y - 3.0], [x + 4.0, y + 3.0]), Way::Rail, false).problem, None);
+        // (Short of the map's railway: a railway joins another only along it.)
+        assert_eq!(g.build_way(&straight([x + 4.0, y - 2.4], [x + 4.0, y + 2.4]), Way::Rail, false).problem, None);
         // Track, a sewer and paving on the east half only.
         let east = g.tram_seg_at([x + 6.0, y]).unwrap();
         assert!(g.toggle_tram([x + 6.0, y]).is_ok());
@@ -767,8 +819,8 @@ mod tests {
         let along = |g: &Game, f: &dyn Fn(&crate::net::Seg) -> bool| -> f32 { (0..g.net.segs.len()).filter(|&s| f(&g.net.segs[s])).map(|s| length(&g.net.bez(s))).sum() };
         let had = (along(&g, &|s| s.tram), along(&g, &|s| s.sewer), along(&g, &|s| s.paved == 2));
         assert!(had.0 > 3.0, "{had:?}");
-        assert_eq!(g.bulldoze_at([x + 4.0, y + 2.5]), Some(Way::Rail));
-        assert_eq!(g.bulldoze_at([x + 4.0, y - 2.5]), Some(Way::Rail));
+        assert_eq!(g.bulldoze_at([x + 4.0, y + 2.0]), Some(Way::Rail));
+        assert_eq!(g.bulldoze_at([x + 4.0, y - 2.0]), Some(Way::Rail));
         assert!(g.net.segs.iter().all(|s| s.way != Way::Rail || s.county));
         let now = (along(&g, &|s| s.tram), along(&g, &|s| s.sewer), along(&g, &|s| s.paved == 2));
         assert!((now.0 - had.0).abs() < 0.05 && (now.1 - had.1).abs() < 0.05 && (now.2 - had.2).abs() < 0.05, "{had:?} -> {now:?}");

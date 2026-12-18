@@ -66,6 +66,7 @@ pub fn service_dept(s: crate::services::Service) -> Dept {
         | Service::Hospital
         | Service::Sanatorium
         | Service::Park
+        | Service::CityPark
         | Service::College
         | Service::HistoricDistrict
         | Service::Courthouse

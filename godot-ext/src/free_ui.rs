@@ -75,13 +75,15 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Depot => "click beside the railway: it stands along the track, its platform on the line; goods ship from it, and a street to its front lets people into town",
                 Service::GrandStation => "click beside the railway (3 by 2): its train shed opens onto the line; a street to its front brings the people in",
                 Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
+                Service::CityPark => "drag from beside a road out over open ground or whole blocks, up to a kilometre a side: one park with lawns, paths and groves, a pond when big. Roads inside close at its edge and buildings on it are cleared. The bigger it is, the further it lifts the streets around it and the more their land is worth",
                 Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
                 Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",
                 Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
                 Service::Garage => "click beside a road (2 by 2): from 1918 a tall building's people need somewhere to park, and builders stop at 6 floors without it. It holds 400 cars for the buildings within 6 units, and full, its fees pay most of its upkeep",
                 _ => "click beside a road",
             };
-            (format!("{key} {label}"), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}.{} On one of its own kind, bring it up to date", s.name(), if s.sized() { " Pick it again for a bigger size." } else { "" }))
+            let mend = if era_world::parks::is_area(s) { "" } else { " On one of its own kind, bring it up to date" };
+            (format!("{} {label}", key.replace("Shift+", "^")), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}.{}{mend}", s.name(), if s.sized() { " Pick it again for a bigger size." } else { "" }))
         })
         .collect();
     let one = |label: &str, act: FreeAct, tip: &str| (label.to_string(), act, tip.to_string());
@@ -149,6 +151,8 @@ pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
         Service::School => (Key::C, "C"),
         Service::College => (Key::V, "V"),
         Service::Park => (Key::N, "N"),
+        // (With Shift; `service_of_key` finds the plot park first.)
+        Service::CityPark => (Key::N, "Shift+N"),
         Service::Hospital => (Key::M, "M"),
         Service::Depot => (Key::D, "D"),
         Service::Port => (Key::Q, "Q"),
@@ -193,7 +197,7 @@ fn icon_of(act: FreeAct) -> usize {
             Service::School => SCHOOL,
             Service::College => COLLEGE,
             Service::Port => PORT,
-            Service::Park => PARK,
+            Service::Park | Service::CityPark => PARK,
             Service::Hospital => HOSPITAL,
             Service::Depot => DEPOT,
             Service::Waterworks => WATERWORKS,

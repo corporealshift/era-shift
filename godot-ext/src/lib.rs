@@ -858,6 +858,8 @@ pub struct EraCity {
     free_level: Option<LevelDrag>,
     /// Where a purchase of land being dragged out began.
     free_land_from: Option<[f32; 2]>,
+    /// Where a city park is being dragged out from (`era_world::parks`).
+    free_park_from: Option<[f32; 2]>,
     /// The Info tool's card, while it's open.
     free_inspect: Option<inspect_ui::InspectCard>,
     inspect_panel: Option<Gd<PanelContainer>>,
@@ -1102,6 +1104,7 @@ impl INode3D for EraCity {
             free_hist_on: true,
             free_level: None,
             free_land_from: None,
+            free_park_from: None,
             free_inspect: None,
             inspect_panel: None,
             inspect_labels: Vec::new(),
@@ -2241,6 +2244,16 @@ impl EraCity {
         }
     }
 
+    fn push_key_shift(&mut self, key: Key) {
+        for pressed in [true, false] {
+            let mut k = InputEventKey::new_gd();
+            k.set_keycode(key);
+            k.set_shift_pressed(true);
+            k.set_pressed(pressed);
+            self.push(k.upcast());
+        }
+    }
+
     fn push_key_alt(&mut self, key: Key) {
         for pressed in [true, false] {
             let mut k = InputEventKey::new_gd();
@@ -2357,7 +2370,11 @@ impl EraCity {
                 self.push_key(Key::K);
             }
             57 => self.free_drag(from, to),
-            58 => {
+            // A city park dragged out (Shift+N) over the zoned plots south
+            // of the first street.
+            58 => self.push_key_shift(Key::N),
+            59 => self.free_drag(pt(2.0, 0.7), pt(9.0, 6.0)),
+            60 => {
                 let s = &self.free_seen;
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
@@ -2374,6 +2391,7 @@ impl EraCity {
                     }),
                     ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
                     ("dragging out land (K) bought it", land == (1, 2)),
+                    ("dragging out a city park (Shift+N) laid it out", g.services.iter().any(|s| s.kind == era_world::services::Service::CityPark)),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -2387,20 +2405,20 @@ impl EraCity {
             // still under way a while): streets built while a tick runs on
             // its own thread stay built as ticks land, and undo as before.
             // (--tick-phase: the same with ticks in the frame, to compare.)
-            60 => {
+            63 => {
                 self.set_speed(3);
                 self.free_seen_ticks.push(ticks);
             }
-            62 => self.push_key(Key::KEY_2),
-            64 | 72 if *THREADED_TICKS && self.ticking.is_none() => self.free_selftest = Some(f),
-            64 => self.free_click(pt(0.0, -4.0), false),
-            65 => self.free_click(pt(6.0, -4.0), false),
-            70 | 80 | 200 | 210 => self.free_seen_ticks.push(ticks),
-            72 => self.free_click(pt(0.0, -8.0), false),
-            73 => self.free_click(pt(6.0, -8.0), false),
+            65 => self.push_key(Key::KEY_2),
+            67 | 75 if *THREADED_TICKS && self.ticking.is_none() => self.free_selftest = Some(f),
+            67 => self.free_click(pt(0.0, -4.0), false),
+            68 => self.free_click(pt(6.0, -4.0), false),
+            73 | 83 | 203 | 213 => self.free_seen_ticks.push(ticks),
+            75 => self.free_click(pt(0.0, -8.0), false),
+            76 => self.free_click(pt(6.0, -8.0), false),
             // (Within UNDO_WEEKS of the build.)
-            202 => self.push_key_mod(Key::Z, true),
-            212 => {
+            205 => self.push_key_mod(Key::Z, true),
+            215 => {
                 let s = &self.free_seen_ticks;
                 let ok = [
                     ("a street built while a tick ran", s[1].0 > s[0].0),
@@ -4252,6 +4270,18 @@ impl EraCity {
                 draw_rect(&mut hm, map, plan.rect, [0.92, 0.18, 0.14, 0.26], [0.85, 0.10, 0.10, 1.0], bw);
             }
         }
+        // A city park being dragged out: its outline, green if it can be
+        // laid out, red if not.
+        if let (Some(a), Some(b), Some(kind)) = (self.free_park_from, self.free_hover, self.free_service.filter(|&s| era_world::parks::is_area(s))) {
+            match game.plan_area(kind, a, b) {
+                Ok(plan) => draw_quad(&mut hm, map, plan.site.corners, [0.10, 0.85, 0.25, 0.30], [0.04, 0.72, 0.18, 1.0], bw),
+                Err(_) => {
+                    if let Ok(site) = era_world::parks::area_site(&game.net, kind, a, b) {
+                        draw_quad(&mut hm, map, site.corners, [0.92, 0.18, 0.14, 0.26], [0.85, 0.10, 0.10, 1.0], bw);
+                    }
+                }
+            }
+        }
         // An engine shed about to go up: its outline, and the doorway.
         if self.laying_shed()
             && let Some(p) = self.free_hover
@@ -4611,6 +4641,20 @@ impl EraCity {
                     self.free_overlay = if next == 0 { Overlay::None } else { list[(next - 1) as usize].0 };
                     self.say_overlay();
                 }
+                Key::N if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    // A city park, dragged out (again: put it down).
+                    let s = era_world::services::Service::CityPark;
+                    self.free_service = if self.free_service == Some(s) { None } else { Some(s) };
+                    self.free_park_from = None;
+                    self.free_size = 0;
+                    self.free_plant = None;
+                    self.free_zone = None;
+                    self.free_dozer = false;
+                    self.free_tram = false;
+                    self.free_line = None;
+                    self.free_parking = false;
+                    self.free_pts.clear();
+                }
                 key if !k.is_ctrl_pressed() && !k.is_alt_pressed() && free_ui::service_of_key(key).is_some() => {
                     // A service's own key: pick it (again: put it down).
                     let s = free_ui::service_of_key(key).unwrap();
@@ -4730,8 +4774,9 @@ impl EraCity {
                     self.free_service = None;
                     self.free_pts.clear();
                 }
-                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() || self.free_service.is_some() || self.free_land_from.is_some() => {
+                Key::ESCAPE if !self.free_pts.is_empty() || self.free_zone.is_some() || self.free_service.is_some() || self.free_land_from.is_some() || self.free_park_from.is_some() => {
                     self.free_land_from = None;
+                    self.free_park_from = None;
                     self.free_pts.clear();
                     self.free_zone = None;
                     self.free_service = None;
@@ -4754,6 +4799,24 @@ impl EraCity {
                         Some(Ok(cost)) => {
                             self.synth.play(sound::Sfx::Build);
                             self.show_toast(&format!("Bought the land, ${cost:.0}"));
+                        }
+                        Some(Err(why)) => {
+                            self.synth.play(sound::Sfx::Denied);
+                            self.show_toast(&why);
+                        }
+                        None => {}
+                    }
+                    return true;
+                }
+                // A city park dragged out: laid out on letting go.
+                if let Some(a) = self.free_park_from.take()
+                    && let Some(kind) = self.free_service.filter(|&s| era_world::parks::is_area(s))
+                {
+                    let b = self.pick_free(mb.get_position()).or(self.free_hover).unwrap_or(a);
+                    match free_mut!(self).map(|g| g.build_area(kind, a, b)) {
+                        Some(Ok(plan)) => {
+                            self.synth.play(sound::Sfx::Plant);
+                            self.show_toast(&plan.text());
                         }
                         Some(Err(why)) => {
                             self.synth.play(sound::Sfx::Denied);
@@ -4834,6 +4897,11 @@ impl EraCity {
                         self.show_toast("Historic districts are painted over plots");
                     }
                 }
+                return true;
+            }
+            if self.free_service.is_some_and(era_world::parks::is_area) {
+                // Dragged out from here; laid out on letting go.
+                self.free_park_from = Some(p);
                 return true;
             }
             if self.free_service == Some(era_world::services::Service::Park)
@@ -5384,6 +5452,18 @@ impl EraCity {
                         None => "Historic districts are painted over plots".into(),
                     };
                     format!("Historic district: {what}; {} old buildings kept, ${:.0} a month in grants", g.historic_kept(), g.historic_kept() as f64 * era_world::civic::HISTORIC_GRANT)
+                } else if let Some(kind) = self.free_service.filter(|&s| era_world::parks::is_area(s)) {
+                    let what = match self.free_park_from {
+                        Some(a) => match g.plan_area(kind, a, p) {
+                            Ok(plan) => {
+                                let up = era_world::calendar::weekly(plan.site.upkeep() * g.civic_upkeep(kind));
+                                format!("{}; ${:.0} a month; lifts the streets within {:.0} units of it. Let go to lay it out", plan.text(), era_world::calendar::a_month(up), era_world::parks::edge_reach(plan.site.area()))
+                            }
+                            Err(why) => why,
+                        },
+                        None => "drag from beside a road out over open ground or whole blocks: its front lies along that road, and roads inside it close at its edge. The bigger it is, the further it lifts the streets around it".to_string(),
+                    };
+                    format!("{} (Shift+N): {what}", kind.name())
                 } else if self.free_service == Some(era_world::services::Service::Park) && g.service_at(p).is_none() {
                     let what = match g.plot_at(p).ok_or("Parks go on plots".to_string()).and_then(|k| g.plan_green(k).map(|c| (k, c))) {
                         Ok((k, cost)) => {
@@ -5630,6 +5710,26 @@ fn draw_band(hm: &mut ArtMesh, map: &era_world::Map, a: [f32; 2], b: [f32; 2], c
             colour,
             [p0[0], y0 - 1.0, p0[1]],
         );
+    }
+}
+
+/// A four-cornered piece of ground shaded over it (draped, a quad every 4
+/// units or so), with a border `bw` wide along its edge.
+fn draw_quad(hm: &mut ArtMesh, map: &era_world::Map, c: [[f32; 2]; 4], fill: [f32; 4], border: [f32; 4], bw: f32) {
+    use era_world::geom::{dist, lerp};
+    let water_y = era_art::freeworld::draw_y(era_world::water::WATER_LEVEL);
+    let py = |q: [f32; 2]| era_art::freeworld::surface_y(map, q[0], q[1]).max(water_y) + 0.06;
+    let (sx, sz) = ((dist(c[0], c[1]) / 4.0).ceil().clamp(1.0, 64.0) as usize, (dist(c[0], c[3]) / 4.0).ceil().clamp(1.0, 64.0) as usize);
+    let at = |i: usize, j: usize| lerp(lerp(c[0], c[1], i as f32 / sx as f32), lerp(c[3], c[2], i as f32 / sx as f32), j as f32 / sz as f32);
+    for j in 0..sz {
+        for i in 0..sx {
+            let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+            let y = q.map(py);
+            hm.quad_out([q[0][0], y[0], q[0][1]], [q[1][0], y[1], q[1][1]], [q[2][0], y[2], q[2][1]], [q[3][0], y[3], q[3][1]], fill, [q[0][0], y[0] - 1.0, q[0][1]]);
+        }
+    }
+    for k in 0..4 {
+        draw_band(hm, map, c[k], c[(k + 1) % 4], border, bw);
     }
 }
 

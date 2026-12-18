@@ -1763,6 +1763,10 @@ fn service_frontage(m: &mut Mesh, g: &Game, services: &[usize]) {
     let apron_col = if year < 1925 { PAVE_SETTS } else { PAVE_CONC };
 
     for s in services.iter().map(|&k| &g.services[k]) {
+        if era_world::parks::is_area(s.kind) {
+            crate::bigparks::park_ground(m, g, s);
+            continue;
+        }
         if matches!(s.kind, Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict | Service::Port | Service::Lighthouse | Service::CountyFair | Service::DriveIn | Service::Stadium | Service::WaterTower) {
             continue;
         }
@@ -1965,6 +1969,10 @@ pub fn lot_blocks(g: &Game, all: bool, ground: u64) -> Vec<LotBlock> {
         }
         for s in services.iter().map(|&k| &g.services[k]) {
             (s.kind as u8, s.size, s.sanatorium).hash(&mut h);
+            // A city park's paths go by its era's look.
+            if era_world::parks::is_area(s.kind) {
+                crate::models::park_look(g.tech_for(era_world::services::Service::Park)).hash(&mut h);
+            }
             for q in s.corners {
                 h.at(q);
                 (lo, hi) = ([lo[0].min(q[0]), lo[1].min(q[1])], [hi[0].max(q[0]), hi[1].max(q[1])]);
@@ -2278,6 +2286,10 @@ fn depot_riders(g: &Game, s: &era_world::services::Site, main: &Instance) -> Vec
 pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instance> {
     use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING, GROUNDS_QUAY};
     use era_world::services::Service;
+    // A city park, drawn whole (`bigparks`).
+    if era_world::parks::is_area(s.kind) {
+        return crate::bigparks::park_instances(g, s);
+    }
     let mut out = Vec::new();
     let sq = s.squares();
     // (Asked of rail yards alone: it goes through every mill in town.)
@@ -2320,6 +2332,8 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::Lighthouse => Model::Lighthouse,
         Service::HistoricDistrict => Model::HistoricMarker,
         Service::Garage => Model::ParkingGarage((g.year() >= era_world::era::POSTWAR_YEAR) as u8),
+        // (Drawn whole above.)
+        Service::CityPark => return out,
     };
     let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
     // The middle and large sizes have buildings of their own, over the

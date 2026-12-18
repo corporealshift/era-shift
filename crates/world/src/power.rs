@@ -228,6 +228,8 @@ impl Game {
             site.kind,
             Service::Port | Service::Lighthouse | Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict
         ) && !(site.kind == Service::Power && site.tech == HYDRO)
+            // (A city park lies over the land as it is.)
+            && !crate::parks::is_area(site.kind)
         {
             self.lay_terrace(&site);
         }

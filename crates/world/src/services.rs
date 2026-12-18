@@ -62,15 +62,19 @@ pub enum Service {
     HistoricDistrict,
     /// A parking garage (1918), for the tall buildings near it (`needs`).
     Garage,
+    /// A city park dragged out over an area, as big as the player makes
+    /// it (`parks`).
+    CityPark,
 }
 
 impl Service {
-    pub const ALL: [Service; 16] = [
+    pub const ALL: [Service; 17] = [
         Service::Police,
         Service::Fire,
         Service::School,
         Service::College,
         Service::Park,
+        Service::CityPark,
         Service::Hospital,
         Service::Depot,
         Service::Port,
@@ -96,6 +100,7 @@ impl Service {
                 | Service::School
                 | Service::College
                 | Service::Park
+                | Service::CityPark
                 | Service::Hospital
                 | Service::Sanatorium
                 | Service::Waterworks
@@ -111,6 +116,7 @@ impl Service {
             Service::Fire => "Fire station",
             Service::School => "School",
             Service::Park => "Park",
+            Service::CityPark => "City park",
             Service::Hospital => "Hospital",
             Service::Depot => "Railway depot",
             Service::Waterworks => "Waterworks",
@@ -174,6 +180,9 @@ impl Service {
             Service::Lighthouse => 800.0,
             Service::HistoricDistrict => crate::civic::HISTORIC_COST,
             Service::Garage => 2500.0,
+            // Each unit of room (`parks::AREA_ROOM`): two fifths of plot
+            // parks' rate for the ground.
+            Service::CityPark => 0.4 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -211,6 +220,7 @@ impl Service {
             Service::HistoricDistrict => 0.0,
             // Less what its fees pay (`Game::garage_keep`).
             Service::Garage => 15.0,
+            Service::CityPark => 0.4 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -315,6 +325,7 @@ impl Service {
             Service::Stadium => 30,
             Service::Lighthouse => 2,
             Service::HistoricDistrict | Service::Garage => 0,
+            Service::CityPark => 1,
         }
     }
     /// How far its crews or pupils go by car, in units (about 16 m; 0: it

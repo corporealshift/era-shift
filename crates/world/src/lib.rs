@@ -14,6 +14,7 @@ pub mod kerb;
 pub mod mapgen;
 pub mod near;
 pub mod net;
+pub mod parks;
 pub mod par;
 pub mod plots;
 pub mod power;

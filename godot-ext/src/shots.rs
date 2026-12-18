@@ -224,6 +224,12 @@ impl EraCity {
                 let (k, size) = k.split_once('@').map_or((k, 0), |(k, s)| (k, s.parse().unwrap_or(0)));
                 let Some(kind) = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k.to_lowercase() || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                // citypark:x0,z0,x1,z1: dragged out from beside a road.
+                if era_world::parks::is_area(kind) && n.len() == 4 {
+                    let r = map.build_area(kind, [n[0] + ox, n[1] + oy], [n[2] + ox, n[3] + oy]).map(|p| p.text());
+                    godot_print!("[free] {} at {n:?}: {r:?}", kind.name());
+                    continue;
+                }
                 if n.len() == 2 {
                     // (Shots may place what the date hasn't unlocked yet.)
                     let (y, fire, college) = (map.week, map.town.fire_unlocked, map.town.college_unlocked);

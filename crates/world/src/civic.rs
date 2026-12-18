@@ -271,7 +271,8 @@ impl Game {
 
     /// What the landmarks add to land values at c: the courthouse most.
     pub fn civic_value(&self, c: P) -> f32 {
-        let mut v = 0.0;
+        // The parks laid out over an area, the bigger the more.
+        let mut v = self.area_parks_at(c).1;
         for s in &self.services {
             let (r, lift) = match s.kind {
                 Service::Courthouse => (HALL_REACH, HALL_VALUE),
@@ -366,7 +367,14 @@ impl Game {
     /// The landmark's upkeep this year against its listed upkeep (1 for
     /// anything else).
     pub fn civic_upkeep(&self, kind: Service) -> f64 {
-        if kind.is_landmark() { upkeep_factor(kind, self.draw_of(kind)) } else { 1.0 }
+        if kind.is_landmark() {
+            upkeep_factor(kind, self.draw_of(kind))
+        } else if crate::parks::is_area(kind) {
+            // As parks on plots: dearer as they get pools and courts.
+            crate::modern::TECH_UPKEEP[self.tech_for(Service::Park).min(crate::modern::TOP_TECH) as usize]
+        } else {
+            1.0
+        }
     }
 
     /// Newcomers a week-step the grand station brings.

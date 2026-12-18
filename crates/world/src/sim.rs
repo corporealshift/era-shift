@@ -1492,6 +1492,20 @@ impl Game {
             if staffing <= 0.0 {
                 continue;
             }
+            // A park laid out over an area lifts the plots around it, the
+            // further the bigger it is, from its edge (`parks`).
+            if crate::parks::is_area(site.kind) {
+                let r = crate::parks::edge_reach(site.area());
+                near.around(site.centre(), r + 0.5 * site.wide().hypot(site.deep()), &mut cand);
+                for &j in &cand {
+                    let p = &mut self.plots[j];
+                    let d = crate::ground::poly_distance(&site.corners, p.centre).max(0.0);
+                    if d < r {
+                        p.st.park = p.st.park.max(staffing * (1.0 - d / r));
+                    }
+                }
+                continue;
+            }
             if site.kind == Service::Park {
                 let c = site.centre();
                 near.around(c, 4.0, &mut cand);

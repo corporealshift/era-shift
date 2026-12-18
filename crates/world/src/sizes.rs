@@ -86,6 +86,9 @@ impl Site {
 
     /// How many small ones it does the work of.
     pub fn room(&self) -> f32 {
+        if crate::parks::is_area(self.kind) {
+            return self.area() / crate::parks::AREA_ROOM;
+        }
         if self.kind == Service::Depot { FREIGHT_ROOM[self.size()] } else { ROOM[self.size()] }
     }
 

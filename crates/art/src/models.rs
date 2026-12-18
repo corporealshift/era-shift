@@ -4,7 +4,7 @@
 use crate::mesh::*;
 
 mod parks;
-pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS};
+pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS, PIECES as PARK_PIECES, PIECE_BANDSTAND, PIECE_FOUNTAIN, PIECE_MONUMENT};
 mod air;
 pub(crate) mod amenity;
 pub mod bigserv;
@@ -90,6 +90,9 @@ pub enum Model {
     Ship,
     /// A park: its era's look and its layout (`parks`).
     Park(u8, u8),
+    /// A city park's centrepiece (`parks::PIECES`): the monument, the
+    /// bandstand, the fountain.
+    ParkPiece(u8),
     /// Homes and shops by setting, era and trade (`homes`): painted
     /// Victorian row houses (variant, level); seventies garden apartments;
     /// a corner store (era, variant, level, cross street on the right);
@@ -356,6 +359,7 @@ impl Model {
 
     pub fn all() -> Vec<Model> {
         let mut parks: Vec<Model> = (0..PARK_LOOKS).flat_map(|l| (0..PARK_VARIANTS).map(move |v| Model::Park(l, v))).collect();
+        parks.extend((0..parks::PIECES).map(Model::ParkPiece));
         parks.extend((0..PLANT_KINDS).map(Model::Plant));
         parks.extend((0..ROTOR_STEPS).map(Model::Rotor));
         parks.extend([Model::Pole, Model::Wires]);
@@ -623,6 +627,7 @@ impl Model {
             Model::Port => port(&mut m),
             Model::Jetty => jetty(&mut m),
             Model::Park(look, var) => parks::park(&mut m, look, var),
+            Model::ParkPiece(k) => parks::piece(&mut m, k),
             Model::Plant(k) => power::plant(&mut m, k),
             Model::Rotor(k) => power::rotor(&mut m, k),
             Model::Pole => power::pole(&mut m),

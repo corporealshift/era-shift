@@ -11,6 +11,22 @@ use super::*;
 pub const PARK_LOOKS: u8 = 6;
 pub const PARK_VARIANTS: u8 = 3;
 
+/// City parks' centrepieces (`Model::ParkPiece`): the soldiers'
+/// monument, the bandstand, the fountain.
+pub const PIECES: u8 = 3;
+pub const PIECE_MONUMENT: u8 = 0;
+pub const PIECE_BANDSTAND: u8 = 1;
+pub const PIECE_FOUNTAIN: u8 = 2;
+
+/// A city park's centrepiece, about its middle, standing on the ground.
+pub(crate) fn piece(m: &mut Mesh, k: u8) {
+    match k {
+        PIECE_MONUMENT => monument(m, 0.0, 0.0),
+        PIECE_BANDSTAND => bandstand(m),
+        _ => fountain(m, 0.0, 0.0, 0.3),
+    }
+}
+
 /// The look for a park's technology level (0..=6).
 pub fn park_look(tech: u8) -> u8 {
     [0, 1, 2, 2, 3, 4, 5][tech.min(6) as usize]

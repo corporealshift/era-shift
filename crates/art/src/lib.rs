@@ -3,6 +3,7 @@
 //! the Godot extension draws them.
 
 pub mod beyond;
+mod bigparks;
 pub mod chunks;
 pub mod freeoverlay;
 pub mod freetown;

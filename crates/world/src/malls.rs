@@ -137,7 +137,9 @@ mod tests {
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
         g.year_set(1950);
         g.build_way(&straight([x, y], [x + 16.0, y]), Way::Avenue, false);
-        let side = if g.plot_at([x + 8.0, y + 1.5]).is_some() { 1.6 } else { -1.6 };
+        // (Away from the railway, three units off the road: the mall's two
+        // units deep don't fit between them.)
+        let side = if g.map.rail[0][1] > y { -1.6 } else { 1.6 };
         assert!(g.build_service(Service::Mall, [x + 8.0, y + side]).is_err(), "not before 1956");
         g.year_set(1960);
         g.build_service(Service::Mall, [x + 8.0, y + side]).unwrap();

@@ -219,6 +219,10 @@ pub struct WayBlocks {
     profiles: Vec<Vec<Sample>>,
     tapers: HashMap<(usize, bool), f32>,
     kerb_nodes: Option<Vec<KerbNode>>,
+    /// Each railway's ends of the line (`track::line_ends`), and which
+    /// leave a switch as its branch (drawn a hair under the line's).
+    line_ends: Vec<[(f32, f32); 2]>,
+    branch: Vec<bool>,
 }
 
 impl WayBlocks {
@@ -229,6 +233,8 @@ impl WayBlocks {
         let profiles: Vec<Vec<Sample>> = par::map(net.segs.len(), 32, |s| net.profile(&g.map, s));
         let tapers = taper_ends(net, &js);
         let kerb_nodes = net.segs.iter().any(|x| x.kerb.on()).then(|| net.kerb_nodes());
+        let line_ends = era_world::track::line_ends(net, g.map.size());
+        let branch = branches(net);
         // Each way as it lies, and each node with the ways that meet there.
         // A way's drawn by those at its two ends. (Which number it has
         // matters to dirt alone: no two dirt roads are quite one colour.)
@@ -282,7 +288,7 @@ impl WayBlocks {
         }
         let mut blocks: Vec<WayBlock> = at.into_values().collect();
         blocks.push(WayBlock { at: None, key: key(g), casts: true, segs: Vec::new(), nodes: Vec::new(), js: Vec::new() });
-        WayBlocks { blocks, js, spans, profiles, tapers, kerb_nodes }
+        WayBlocks { blocks, js, spans, profiles, tapers, kerb_nodes, line_ends, branch }
     }
 
     /// Draw one of the blocks.
@@ -292,7 +298,7 @@ impl WayBlocks {
         for &s in &b.segs {
             let pr = &self.profiles[s];
             if net.segs[s].way == Way::Rail {
-                rail(&mut m, g, s, pr);
+                rail(&mut m, g, s, pr, &self.line_ends[s], self.branch[s]);
             } else {
                 road(&mut m, net, s, self.spans[s], pr, (self.tapers.get(&(s, true)).copied(), self.tapers.get(&(s, false)).copied()));
                 if let Some(kn) = self.kerb_nodes.as_ref().filter(|_| net.segs[s].kerb.on()) {
@@ -313,7 +319,17 @@ impl WayBlocks {
         }
         for &n in &b.nodes {
             if let Some(x) = Crossing::at(net, n) {
-                level_crossing(&mut m, net, &self.profiles, n, &x);
+                // (The tracks as far apart as they are there.)
+                let hg = net
+                    .ends(n)
+                    .into_iter()
+                    .find(|e| net.segs[e.seg].way == Way::Rail)
+                    .map(|e| {
+                        let l = length(&net.bez(e.seg));
+                        era_world::track::half_gap_on(&self.line_ends[e.seg], l, if e.at_a { 0.0 } else { l })
+                    })
+                    .unwrap_or(0.5 * era_world::track::GAP);
+                level_crossing(&mut m, net, &self.profiles, n, &x, hg);
             }
         }
         for j in b.js.iter().map(|&k| &self.js[k]) {
@@ -654,7 +670,7 @@ struct Crossing {
 
 /// How far either side of the line's middle a level crossing's deck
 /// reaches (the railway's bed).
-const BED: f32 = 0.3;
+const BED: f32 = Way::Rail.half();
 /// The planks' height over the line, and the rails' over the planks.
 const DECK: f32 = 0.014;
 
@@ -727,55 +743,145 @@ fn off_decks(xs: &[Crossing], a: P, b: P) -> Vec<(f32, f32)> {
     parts
 }
 
-fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample]) {
+/// Which railway segments leave a switch as its branch rather than as the
+/// line (of the two leaving it along each other, the one that bends away
+/// sooner): drawn a hair under the line where the two lie together, so
+/// neither flickers through the other.
+fn branches(net: &Net) -> Vec<bool> {
+    let mut out = vec![false; net.segs.len()];
+    let rail = |s: usize| net.segs[s].way == Way::Rail;
+    // How far a segment has turned from the way it leaves its node, a
+    // unit along it.
+    let away = |e: era_world::net::End| {
+        let b = net.bez(e.seg);
+        let l = length(&b).max(1e-3);
+        let t = (1.0 / l).min(1.0);
+        let q = eval(&b, if e.at_a { t } else { 1.0 - t });
+        cross(net.dir_from(e), sub(q, net.nodes[net.node_of(e)].p)).abs()
+    };
+    for n in 0..net.nodes.len() {
+        let ends: Vec<_> = net.ends(n).into_iter().filter(|e| rail(e.seg)).collect();
+        if ends.len() < 3 {
+            continue;
+        }
+        for (i, &e) in ends.iter().enumerate() {
+            for &f in &ends[i + 1..] {
+                if dot(net.dir_from(e), net.dir_from(f)) < era_world::track::SWITCH_DOT {
+                    continue;
+                }
+                let (ae, af) = (away(e), away(f));
+                let b = if (ae - af).abs() > 1e-4 { if ae > af { e } else { f } } else if e.seg > f.seg { e } else { f };
+                out[b.seg] = true;
+            }
+        }
+    }
+    out
+}
+
+/// A railway: ballast under both its tracks (planks on a bridge or deck),
+/// a sleeper across each track at every section and its two rails along,
+/// up to a level crossing's edge. At the end of a line the two tracks
+/// come together into one (`track::half_gap_on`).
+fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample], ends: &[(f32, f32); 2], branch: bool) {
     let net = &g.net;
     let secs = sections(net, s, 0.0, 1.0, pr, 0.12);
     let xs: Vec<Crossing> = [net.segs[s].a, net.segs[s].b].into_iter().filter_map(|n| Crossing::at(net, n)).collect();
     let half = Way::Rail.half();
+    // (A branch a hair under the line where they lie together.)
+    let low = if branch { -0.002 } else { 0.0 };
+    let mut cum = vec![0.0f32; secs.len()];
+    for k in 1..secs.len() {
+        cum[k] = cum[k - 1] + dist(secs[k - 1].p, secs[k].p);
+    }
+    let l = cum[cum.len() - 1];
+    let hg: Vec<f32> = cum.iter().map(|&x| era_world::track::half_gap_on(ends, l, x)).collect();
+    // The bed narrows with the tracks to one track's at the end of a line.
+    let bed: Vec<f32> = hg.iter().map(|&h| ONE_BED + (half - ONE_BED) * h / (0.5 * era_world::track::GAP)).collect();
     let part = |a: Sec, c: Sec, f0: f32, f1: f32| (Sec { p: lerp(a.p, c.p, f0), y: a.y + (c.y - a.y) * f0, ..a }, Sec { p: lerp(a.p, c.p, f1), y: a.y + (c.y - a.y) * f1, ..a });
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
         if a.bed == Bed::Ground {
-            strip(m, a, c, -half, half, 0.012, BALLAST);
-            for (o, toward) in [(half, 1.0), (-half, -1.0)] {
-                for (f0, f1) in off_decks(&xs, off(a.p, a.d, o), off(c.p, c.d, o)) {
+            let (ba, bc) = (bed[k], bed[k + 1]);
+            strip2(m, a, c, (-ba, ba), (-bc, bc), 0.012 + low, BALLAST);
+            for toward in [1.0, -1.0] {
+                let (oa, oc) = (toward * ba, toward * bc);
+                for (f0, f1) in off_decks(&xs, off(a.p, a.d, oa), off(c.p, c.d, oc)) {
                     let (sa, sc) = part(a, c, f0, f1);
-                    face(m, sa, sc, o, -SKIRT, 0.012, BALLAST, toward);
+                    face2(m, sa, sc, (oa + (oc - oa) * f0, oa + (oc - oa) * f1), -SKIRT, 0.012 + low, BALLAST, toward);
                 }
             }
         } else {
-            strip(m, a, c, -half * 0.8, half * 0.8, 0.012, TIE);
+            strip(m, a, c, -half * 0.8, half * 0.8, 0.012 + low, TIE);
         }
-        // Sleepers across (none under a level crossing's planks), rails
-        // along, up to the crossing's edge.
+        // Sleepers across each track (one long one where the two run
+        // together), none under a level crossing's planks.
         let e = Sec { p: add(a.p, mul(a.d, 0.035)), ..a };
-        let tie = [off(a.p, a.d, -0.17), off(a.p, a.d, 0.17), off(e.p, e.d, -0.17), off(e.p, e.d, 0.17), a.p, e.p];
-        if !xs.iter().any(|x| tie.iter().any(|&q| x.covers(q))) {
-            strip(m, a, e, -0.17, 0.17, 0.02, TIE);
+        let h = hg[k];
+        let ties: Vec<(f32, f32)> = if h < 0.17 { vec![(-h - 0.17, h + 0.17)] } else { vec![(-h - 0.17, -h + 0.17), (h - 0.17, h + 0.17)] };
+        for (t0, t1) in ties {
+            let tie = [off(a.p, a.d, t0), off(a.p, a.d, t1), off(e.p, e.d, t0), off(e.p, e.d, t1), off(a.p, a.d, 0.5 * (t0 + t1)), off(e.p, e.d, 0.5 * (t0 + t1))];
+            if !xs.iter().any(|x| tie.iter().any(|&q| x.covers(q))) {
+                strip(m, a, e, t0, t1, 0.02 + low, TIE);
+            }
         }
-        for o in [-0.075, 0.075] {
-            // (Clear of the deck along both its edges, so the square end of
-            // a rail running into an angled crossing doesn't poke onto it.)
-            let (pa, pb) = (off_decks(&xs, off(a.p, a.d, o - 0.009), off(c.p, c.d, o - 0.009)), off_decks(&xs, off(a.p, a.d, o + 0.009), off(c.p, c.d, o + 0.009)));
-            let parts: Vec<(f32, f32)> = pa.iter().flat_map(|&(a0, a1)| pb.iter().map(move |&(b0, b1)| (a0.max(b0), a1.min(b1)))).filter(|(f0, f1)| f1 - f0 > 1e-4).collect();
-            for &(f0, f1) in &parts {
-                let (sa, sc) = part(a, c, f0, f1);
-                strip(m, sa, sc, o - 0.009, o + 0.009, 0.034, STEEL);
-                face(m, sa, sc, o + 0.009, 0.02, 0.034, STEEL, 1.0);
-                face(m, sa, sc, o - 0.009, 0.02, 0.034, STEEL, -1.0);
-                // Its end where it goes into the crossing.
-                for (f, end) in [(f0, f0 > 1e-4), (f1, f1 < 1.0 - 1e-4)] {
-                    if end {
-                        let (q, _) = part(a, c, f, f);
-                        let (p0, p1) = (off(q.p, q.d, o - 0.009), off(q.p, q.d, o + 0.009));
-                        let inside = add(q.p, mul(q.d, if f == f0 { 0.02 } else { -0.02 }));
-                        m.quad_out(at(p0, q.y + 0.012), at(p1, q.y + 0.012), at(p1, q.y + 0.034), at(p0, q.y + 0.034), darken(STEEL, 0.85), at(off(inside, q.d, o), q.y + 0.02));
+        // Each track's rails, up to the crossing's edge (one track where
+        // the two have come together).
+        let tracks: &[f32] = if hg[k] < 1e-4 && hg[k + 1] < 1e-4 { &[0.0] } else { &[-1.0, 1.0] };
+        for &side in tracks {
+            let (ca, cc) = (side * hg[k], side * hg[k + 1]);
+            for r in [-0.075, 0.075] {
+                let (oa, oc) = (ca + r, cc + r);
+                // (Clear of the deck along both its edges, so the square end of
+                // a rail running into an angled crossing doesn't poke onto it.)
+                let (pa, pb) = (off_decks(&xs, off(a.p, a.d, oa - 0.009), off(c.p, c.d, oc - 0.009)), off_decks(&xs, off(a.p, a.d, oa + 0.009), off(c.p, c.d, oc + 0.009)));
+                let parts: Vec<(f32, f32)> = pa.iter().flat_map(|&(a0, a1)| pb.iter().map(move |&(b0, b1)| (a0.max(b0), a1.min(b1)))).filter(|(f0, f1)| f1 - f0 > 1e-4).collect();
+                for &(f0, f1) in &parts {
+                    let (sa, sc) = part(a, c, f0, f1);
+                    let (o0, o1) = (oa + (oc - oa) * f0, oa + (oc - oa) * f1);
+                    strip2(m, sa, sc, (o0 - 0.009, o0 + 0.009), (o1 - 0.009, o1 + 0.009), 0.034 + low, STEEL);
+                    face2(m, sa, sc, (o0 + 0.009, o1 + 0.009), 0.02 + low, 0.034 + low, STEEL, 1.0);
+                    face2(m, sa, sc, (o0 - 0.009, o1 - 0.009), 0.02 + low, 0.034 + low, STEEL, -1.0);
+                    // Its end where it goes into the crossing.
+                    for (f, end) in [(f0, f0 > 1e-4), (f1, f1 < 1.0 - 1e-4)] {
+                        if end {
+                            let (q, _) = part(a, c, f, f);
+                            let o = oa + (oc - oa) * f;
+                            let (p0, p1) = (off(q.p, q.d, o - 0.009), off(q.p, q.d, o + 0.009));
+                            let inside = add(q.p, mul(q.d, if f == f0 { 0.02 } else { -0.02 }));
+                            m.quad_out(at(p0, q.y + 0.012), at(p1, q.y + 0.012), at(p1, q.y + 0.034), at(p0, q.y + 0.034), darken(STEEL, 0.85), at(off(inside, q.d, o), q.y + 0.02));
+                        }
                     }
                 }
             }
         }
     }
-    let _ = g;
+    // A buffer stop at the end of the line.
+    for (k, at_a) in [(0, true), (1, false)] {
+        if ends[k].0 == 0.0 && secs.len() >= 2 {
+            let (q, n) = if at_a { (secs[0], secs[1]) } else { (secs[secs.len() - 1], secs[secs.len() - 2]) };
+            let into = norm(sub(n.p, q.p));
+            buffer_stop(m, q.p, into, q.y);
+        }
+    }
+}
+
+/// One track's bed (where a line's two have come together).
+const ONE_BED: f32 = 0.3;
+const BUFFER: Rgba = with([0.62, 0.16, 0.12, 1.0], mat::PAINT);
+
+/// A buffer stop at the end of a line at p, the line running on along
+/// `into`: a beam across the rails on two posts, braced back.
+fn buffer_stop(m: &mut Mesh, p: P, into: P, y: f32) {
+    let c = add(p, mul(into, 0.06));
+    let side = left(into);
+    let top = y + 0.075;
+    for o in [-0.075, 0.075] {
+        let foot = add(c, mul(side, o));
+        m.beam(at(foot, y + 0.03), at(foot, top), 0.012, TIMBER);
+        let back = add(foot, mul(into, -0.09));
+        m.beam(at(back, y + 0.03), at(foot, top - 0.01), 0.008, TIMBER);
+    }
+    m.beam(at(add(c, mul(side, -0.13)), top), at(add(c, mul(side, 0.13)), top), 0.018, BUFFER);
 }
 
 /// The height of the railway as drawn nearest a point (the line through
@@ -800,7 +906,7 @@ fn line_y(net: &Net, profiles: &[Vec<Sample>], node: usize, q: P) -> f32 {
 /// angled road and short of its corners), level with the line, the rails
 /// running through it flush with a groove inside each for the wheels'
 /// flanges.
-fn level_crossing(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], node: usize, x: &Crossing) {
+fn level_crossing(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], node: usize, x: &Crossing, hg: f32) {
     let groove = with([0.16, 0.14, 0.12, 1.0], mat::PLAIN);
     let h = x.half;
     // One plane, climbing straight along the line from the deck's one end
@@ -851,12 +957,15 @@ fn level_crossing(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], node: usize
         let y: Vec<f32> = q.iter().map(|&p| y_at(p) + dy).collect();
         m.quad_out(at(q[0], y[0]), at(q[1], y[1]), at(q[2], y[2]), at(q[3], y[3]), col, at(q[0], y[0] - 1.0));
     };
-    for o in [-0.075f32, 0.075] {
-        let inward = -o.signum();
-        for &(r0, r1, top, _) in &bands {
-            lane(o - 0.009, o + 0.009, r0, r1, top + 0.0015, STEEL, m);
-            let (g0, g1) = (o + inward * 0.009, o + inward * 0.03);
-            lane(g0.min(g1), g0.max(g1), r0, r1, top + 0.0008, groove, m);
+    let tracks: &[f32] = if hg > 1e-3 { &[-hg, hg] } else { &[0.0] };
+    for &c in tracks {
+        for g in [-0.075f32, 0.075] {
+            let (o, inward) = (c + g, -g.signum());
+            for &(r0, r1, top, _) in &bands {
+                lane(o - 0.009, o + 0.009, r0, r1, top + 0.0015, STEEL, m);
+                let (g0, g1) = (o + inward * 0.009, o + inward * 0.03);
+                lane(g0.min(g1), g0.max(g1), r0, r1, top + 0.0008, groove, m);
+            }
         }
     }
 }

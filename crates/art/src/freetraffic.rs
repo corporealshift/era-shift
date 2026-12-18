@@ -39,6 +39,9 @@ struct Track {
     /// The box round its curve (min, max), for keeping traffic near the
     /// camera.
     bbox: (P, P),
+    /// A railway: its ends of the line (`track::line_ends`), where its two
+    /// tracks come together.
+    ends: [(f32, f32); 2],
 }
 
 impl Track {
@@ -66,6 +69,19 @@ impl Track {
         let (a, b) = (self.table[k - 1], self.table[k]);
         let f = if b.1 > a.1 { (s - a.1) / (b.1 - a.1) } else { 0.0 };
         (a.0 + (b.0 - a.0) * f, a.2 + (b.2 - a.2) * f)
+    }
+
+    /// A railway: how far either track is from its middle at distance s
+    /// from its start.
+    fn half_gap(&self, s: f32) -> f32 {
+        era_world::track::half_gap_on(&self.ends, self.len(), s)
+    }
+
+    /// The middle of the way at distance r from its start: point and
+    /// heading (start to end).
+    fn centre(&self, r: f32) -> (P, P) {
+        let (t, _) = self.at(r.clamp(0.0, self.len()));
+        (eval(&self.bez, t), norm(tangent(&self.bez, t)))
     }
 
     /// How steeply the way climbs at distance s along it, counted in the
@@ -114,7 +130,8 @@ impl Track {
             d = mul(d, -1.0);
         }
         let o = if self.way == Way::Rail {
-            0.0
+            // The right-hand track (`track`).
+            self.half_gap(s)
         } else if lane == WALK_LANE {
             // The sidewalk on the right, or the verge of a lane.
             let w = self.way.sidewalk();
@@ -198,6 +215,8 @@ const TRAIN_CARS: f32 = 2.2;
 const TRAIN_LEN: f32 = TRAIN_CARS + 0.25;
 /// Seconds a train stands at the end of the line before it goes back.
 const TRAIN_DWELL: f32 = 4.0;
+/// How far a train goes crossing over from one track to the other.
+const CROSS: f32 = 3.0;
 /// How much of where a train's engine has been it keeps (a little more
 /// than its cars), and how far apart the points are.
 const TRAIL: f32 = 3.4;
@@ -642,11 +661,26 @@ struct Vehicle {
     /// before stopping again.
     station_pause: f32,
     station_cool: f32,
+    /// A train crossing over to its own track (having turned back short
+    /// of the end of a line, or run round its train): how far to the right
+    /// of it it was, and how far it has gone since (it's over in `CROSS`).
+    shift: [f32; 2],
 }
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0], station_pause: 0.0, station_cool: 0.0 }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0], station_pause: 0.0, station_cool: 0.0, shift: [0.0, 0.0] }
+    }
+
+    /// A train crossing over to its own track: how far to the right of it
+    /// it is now.
+    fn cross(&self) -> f32 {
+        let [o, gone] = self.shift;
+        if o == 0.0 {
+            return 0.0;
+        }
+        let u = (gone / CROSS).clamp(0.0, 1.0);
+        o * (1.0 - u * u * (3.0 - 2.0 * u))
     }
 
     /// Cars, lorries, buses and carts: they ease in and out of their speed.
@@ -1390,7 +1424,7 @@ impl FreeTraffic {
     }
 
     fn place(&self, v: &Vehicle) -> (P, P, f32, f32) {
-        match &v.turning {
+        let (p, d, y, climb) = match &v.turning {
             Some((c, len, s, y0, y1)) => {
                 let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
                 (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t, (y1 - y0) / len.max(0.05))
@@ -1399,7 +1433,17 @@ impl FreeTraffic {
                 let (p, d, y) = self.tracks[v.seg].pose(v.fwd, v.lane, v.s);
                 (p, d, y, self.tracks[v.seg].climb(v.fwd, v.s))
             }
-        }
+        };
+        (add(p, mul(right(d), v.cross())), d, y, climb)
+    }
+
+    /// Train k has just been put on its way afresh with its head at
+    /// `head`: it crosses over from there to its own track as it goes.
+    fn cross_over(&mut self, k: usize, head: P) {
+        let v = &self.vehicles[k];
+        let (p, d, _) = self.tracks[v.seg].pose(v.fwd, v.lane, v.s);
+        let o = dot(sub(head, p), right(d));
+        self.vehicles[k].shift = [if o.abs() < 0.02 { 0.0 } else { o.clamp(-era_world::track::GAP, era_world::track::GAP) }, 0.0];
     }
 
     /// Smoke and steam: a steam engine puffs from its stack as it runs
@@ -1523,6 +1567,7 @@ impl FreeTraffic {
     fn rebuild(&mut self, g: &Game) {
         let net = &g.net;
         let (_, spans) = crate::ways::drawn_spans(net);
+        let line_ends = era_world::track::line_ends(net, g.map.size());
         self.tracks = (0..net.segs.len())
             .map(|s| {
                 let bez = net.bez(s);
@@ -1543,7 +1588,7 @@ impl FreeTraffic {
                 let k = net.segs[s].kerb;
                 let depth = |on: bool| if k.on() && on { k.style.depth() } else { 0.0 };
                 let bbox = era_world::net::bbox(&bez);
-                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)], bbox }
+                Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)], bbox, ends: line_ends[s] }
             })
             .collect();
         // Vehicles on segments that are gone, or have changed, start again.
@@ -1636,16 +1681,20 @@ impl FreeTraffic {
         self.loop_of.clear();
         let net = &g.net;
         let rail = |s: usize| net.segs[s].way == Way::Rail && !net.raised(s);
-        // Points along stretch s from node `from`, as drawn, up to `most`.
+        // Points along stretch s from node `from`, as drawn, up to `most`:
+        // on the track a train coming in toward the end of the line runs
+        // on (on its right; on the left going out, as these all go).
         let along = |s: usize, from: usize, most: f32| -> Vec<[f32; 3]> {
             let bz = net.bez(s);
             let n = ((length(&bz) / 0.05).ceil() as usize).max(2);
             let fwd = net.segs[s].a == from;
+            let tr = &self.tracks[s];
             let mut out: Vec<[f32; 3]> = Vec::new();
             let mut d = 0.0;
             for i in 0..=n {
                 let t = if fwd { i as f32 / n as f32 } else { 1.0 - i as f32 / n as f32 };
-                let q = eval(&bz, t);
+                let out_d = mul(norm(tangent(&bz, t)), if fwd { 1.0 } else { -1.0 });
+                let q = add(eval(&bz, t), mul(left(out_d), tr.half_gap(tr.s_at(t))));
                 if let Some(l) = out.last() {
                     d += dist([l[0], l[2]], q);
                 }
@@ -1847,6 +1896,12 @@ impl FreeTraffic {
         let v = &mut self.vehicles[k];
         let tr = &self.tracks[v.seg];
         v.moving = go > 0.0;
+        if v.shift[0] != 0.0 {
+            v.shift[1] += go;
+            if v.shift[1] >= CROSS {
+                v.shift = [0.0, 0.0];
+            }
+        }
         match v.kind {
             Kind::Walker(look) => v.phase += go / crate::models::ped_cycle(look),
             Kind::Cyclist(_) => v.phase += go / crate::models::CYCLE_STEP,
@@ -1984,16 +2039,18 @@ impl FreeTraffic {
             let n = (l / 0.02).ceil().max(1.0) as usize;
             for i in 0..=n {
                 let r = l * i as f32 / n as f32;
-                let (q, _, _) = tr.pose(true, 0, r);
+                // (On the line's middle: the train is on either track.)
+                let (q, _) = tr.centre(r);
                 let d = (q[0] - h1[0]).powi(2) + (q[1] - h1[2]).powi(2);
                 if best.is_none_or(|b| d < b.0) {
                     best = Some((d, seg, r));
                 }
             }
         }
-        let Some((_, seg, r)) = best.filter(|b| b.0 < 0.15 * 0.15) else { return false };
+        let near = 0.15 + 0.5 * era_world::track::GAP;
+        let Some((_, seg, r)) = best.filter(|b| b.0 < near * near) else { return false };
         let tr = &self.tracks[seg];
-        let (_, along, _) = tr.pose(true, 0, r);
+        let (_, along) = tr.centre(r);
         let fwd = dot(along, on) > 0.0;
         let s = if fwd { r } else { tr.len() - r };
         let past = norm([h0[0] - prev[0], h0[2] - prev[2]]);
@@ -2005,6 +2062,7 @@ impl FreeTraffic {
         v.trail = trail;
         v.pushed = !v.pushed;
         v.tender_first = !v.tender_first;
+        self.cross_over(k, [h1[0], h1[2]]);
         true
     }
 
@@ -2044,16 +2102,17 @@ impl FreeTraffic {
             let n = (l / 0.02).ceil().max(1.0) as usize;
             for i in 0..=n {
                 let r = l * i as f32 / n as f32;
-                let (q, _, _) = tr.pose(true, 0, r);
+                let (q, _) = tr.centre(r);
                 let d = (q[0] - c[0]).powi(2) + (q[1] - c[2]).powi(2);
                 if best.is_none_or(|b| d < b.0) {
                     best = Some((d, seg, r));
                 }
             }
         }
-        let Some((_, seg, r)) = best.filter(|b| b.0 < 0.15 * 0.15) else { return false };
+        let near = 0.15 + 0.5 * era_world::track::GAP;
+        let Some((_, seg, r)) = best.filter(|b| b.0 < near * near) else { return false };
         let tr = &self.tracks[seg];
-        let fwd = dot(tr.pose(true, 0, r).1, on) > 0.0;
+        let fwd = dot(tr.centre(r).1, on) > 0.0;
         let then = (seg, fwd, if fwd { r } else { tr.len() - r });
         // Its trail then: the train as it stands, and a little past its
         // last car's far end, toward the end of the line.
@@ -2090,10 +2149,16 @@ impl FreeTraffic {
         }
         let r = v.runround.take().unwrap();
         (v.seg, v.fwd, v.s, v.lane) = (r.then.0, r.then.1, r.then.2, 0);
+        let head = r.trail.last().map(|q| [q[0], q[2]]);
         v.trail = r.trail;
         v.came = r.segs;
         v.tender_first = !v.tender_first;
         v.flipped = !v.flipped;
+        // (It couples on at the far end of its train, on the track the
+        // train came in on: it crosses over to its own as it pulls away.)
+        if let Some(h) = head {
+            self.cross_over(k, h);
+        }
     }
 
     /// Where a train's engine is, and the way it faces: leading; pushing
@@ -2359,7 +2424,9 @@ mod tests {
                 _ => 9,
             });
             assert_eq!(train.len(), 5, "frame {i}: {} cars and engine (pushed {}, seg {} at {:.2})", train.len(), v.pushed, v.seg, v.s);
-            assert!(train.iter().all(|c| (c.pos[2] - z).abs() < 0.01), "frame {i}: off the line");
+            // (On the line: on a track, or the one they come together in.)
+            let on = 0.5 * era_world::track::GAP + 0.01;
+            assert!(train.iter().all(|c| (c.pos[2] - z).abs() < on), "frame {i}: off the line {:?}", train.iter().map(|c| c.pos[2] - z).collect::<Vec<_>>());
             let engine = train[4].pos[0];
             (lo, hi) = (lo.min(engine), hi.max(engine));
             // Its cars before the engine, half a unit apart, as it pulls
@@ -2455,7 +2522,8 @@ mod tests {
                 && i == d + 300
             {
                 assert!(eng.pos[0] < coupled_x - 1.0, "pulling away west ({:.2} from where it coupled on)", eng.pos[0] - coupled_x);
-                assert!(cars.iter().all(|c| c.pos[0] > eng.pos[0] && (c.pos[2] - z).abs() < 0.01), "its cars behind it on the line");
+                // (On the line: crossing over to its own track as it goes.)
+                assert!(cars.iter().all(|c| c.pos[0] > eng.pos[0] && (c.pos[2] - z).abs() < 0.5 * era_world::track::GAP + 0.03), "its cars behind it on the line {:?} {:?}", eng.pos, cars.iter().map(|c| c.pos).collect::<Vec<_>>());
                 break;
             }
         }
@@ -2605,8 +2673,10 @@ mod tests {
                 let gap = ((w[0].pos[0] - w[1].pos[0]).powi(2) + (w[0].pos[2] - w[1].pos[2]).powi(2)).sqrt();
                 assert!((gap - 0.5).abs() < 0.02, "cars {gap:.3} apart");
             }
-            // All on the line.
-            assert!(cars.iter().all(|c| (c.pos[2] - z).abs() < 0.01));
+            // All on the line: on the right-hand track (south of the
+            // middle, going east), or where it comes together with the
+            // other at the end of the line.
+            assert!(cars.iter().all(|c| (-0.01..0.5 * era_world::track::GAP + 0.01).contains(&(c.pos[2] - z))), "{:?}", cars.iter().map(|c| c.pos[2] - z).collect::<Vec<_>>());
             // Until the last car is over the road.
             if t.vehicles[0].seg != first && t.vehicles[0].s > 3.0 {
                 over = true;

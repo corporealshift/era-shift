@@ -25,11 +25,13 @@ use crate::preview::Loss;
 /// From the end of the line to the first switch: room for the engine.
 pub const LOOP_STUB: f32 = 0.6;
 /// Each crossover, along the line.
-pub const LOOP_CROSS: f32 = 4.5;
+pub const LOOP_CROSS: f32 = 5.5;
 /// The straight between them.
 pub const LOOP_MIDDLE: f32 = 0.5;
-/// The loop's track beside the line's, centre to centre.
-pub const LOOP_OFFSET: f32 = 0.6;
+/// The loop's track beside the line's, centre to centre: a double-track
+/// bed's width (`Way::Rail.half()` each side), so the two beds lie side by
+/// side; at the line's end both have narrowed to one track.
+pub const LOOP_OFFSET: f32 = 1.1;
 
 /// An engine shed: from the end of the line out to its doors (a train
 /// and room to spare), how far it runs on past the end (the engine's

@@ -4,6 +4,11 @@
 //! railway may; a line laid on from the end of another runs on from it.
 //! Where two lines cross at grade (a diamond) trains go straight over; at
 //! a switch they take either way on, but never a corner.
+//!
+//! A line is double track (Kyle picked it over trains waiting for each
+//! other on one): trains keep to the right-hand track, so they never meet
+//! head on. At the end of a line the two come together into one, so a
+//! train standing at the end goes back out on the other.
 
 use crate::geom::*;
 use crate::net::{End, Net, Seg, Way, EPS};
@@ -18,6 +23,81 @@ pub const KINK_DOT: f32 = 0.7;
 /// The longest a new line may run beside the one it leaves before they
 /// are clear of each other (a switch's gentle bend away).
 pub const SWITCH_MAX: f32 = 16.0;
+
+/// A line's two tracks, centre to centre.
+pub const GAP: f32 = 0.44;
+/// The end of a line: the last `STUB` of it one track (room for a train
+/// to stand), the two coming together over `MERGE` before that.
+pub const STUB: f32 = 2.8;
+pub const MERGE: f32 = 2.0;
+
+/// How far either track is from the line's middle at distance x from
+/// the end of the line (infinite where there is none): none on the stub,
+/// coming apart smoothly to half the gap.
+pub fn half_gap(x: f32) -> f32 {
+    let u = ((x - STUB) / MERGE).clamp(0.0, 1.0);
+    0.5 * GAP * u * u * (3.0 - 2.0 * u)
+}
+
+/// Whether node n is the end of a line: one track there (not where it
+/// runs off the map: it goes on there).
+pub fn line_end(net: &Net, size: P, n: usize) -> bool {
+    rail_ends(net, n).len() == 1 && !crate::rail::on_edge(size, net.nodes[n].p)
+}
+
+/// For each segment, and each end of it (a, then b): how far along the
+/// plain line (on through nodes where just two pieces of track meet) the
+/// end of the line is that way, and how long that plain line is from it;
+/// infinite where it doesn't end that way (and for roads).
+pub fn line_ends(net: &Net, size: P) -> Vec<[(f32, f32); 2]> {
+    let none = (f32::INFINITY, f32::INFINITY);
+    let mut at: Vec<Vec<End>> = vec![Vec::new(); net.nodes.len()];
+    let mut len = vec![0.0f32; net.segs.len()];
+    for (s, g) in net.segs.iter().enumerate() {
+        if g.way == Way::Rail {
+            at[g.a].push(End { seg: s, at_a: true });
+            at[g.b].push(End { seg: s, at_a: false });
+            len[s] = length(&net.bez(s));
+        }
+    }
+    let end_here = |n: usize| at[n].len() == 1 && !crate::rail::on_edge(size, net.nodes[n].p);
+    // Out from node `n` along the plain line, away from segment `from`:
+    // the length to where it stops, and whether it's the end of a line.
+    let walk = |mut n: usize, mut from: usize| -> (f32, bool) {
+        let mut d = 0.0;
+        for _ in 0..256 {
+            if at[n].len() != 2 {
+                return (d, end_here(n));
+            }
+            let Some(e) = at[n].iter().find(|e| e.seg != from) else { return (d, false) };
+            d += len[e.seg];
+            from = e.seg;
+            n = net.other(*e);
+        }
+        (d, false)
+    };
+    (0..net.segs.len())
+        .map(|s| {
+            let g = net.segs[s];
+            if g.way != Way::Rail {
+                return [none, none];
+            }
+            let (da, ea) = walk(g.a, s);
+            let (db, eb) = walk(g.b, s);
+            let run = da + len[s] + db;
+            [if ea { (da, run) } else { none }, if eb { (db, run) } else { none }]
+        })
+        .collect()
+}
+
+/// Half the gap between a segment's two tracks at distance `along` from
+/// its a end (of `l`), given its `line_ends`. A plain line too short for
+/// the stub and the coming together has them both, shortened to fit.
+pub fn half_gap_on(ends: &[(f32, f32); 2], l: f32, along: f32) -> f32 {
+    let full = STUB + MERGE;
+    let at = |(d, run): (f32, f32), x: f32| if run < full { (d + x) * full / run.max(1e-3) } else { d + x };
+    half_gap(at(ends[0], along).min(at(ends[1], l - along)))
+}
 
 fn rail(s: &Seg) -> bool {
     s.way == Way::Rail

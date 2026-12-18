@@ -380,7 +380,7 @@ impl Site {
 
 /// How far from the railway's middle a station's back (its platform)
 /// stands: just clear of the track's bed.
-pub const STATION_OFF: f32 = 0.32;
+pub const STATION_OFF: f32 = crate::net::Way::Rail.half() + 0.02;
 
 /// Whether a service is a station, placed by the railway rather than a
 /// road (Kyle: "the train station should be placed on the train tracks

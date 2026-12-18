@@ -46,15 +46,16 @@ impl Way {
         self != Way::Rail
     }
 
-    /// Half the way's width, sidewalks included.
-    pub fn half(self) -> f32 {
+    /// Half the way's width, sidewalks included (a railway's bed: two
+    /// tracks, `track::GAP` apart).
+    pub const fn half(self) -> f32 {
         match self {
             Way::Lane => 0.32,
             Way::Street => 0.5,
             Way::Avenue => 0.72,
             Way::Boulevard => 0.95,
             Way::Expressway => 0.8,
-            Way::Rail => 0.3,
+            Way::Rail => 0.48,
         }
     }
 

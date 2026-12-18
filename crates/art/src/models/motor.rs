@@ -2704,3 +2704,455 @@ pub(super) fn train_car(m: &mut Mesh, var: u8) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// True-scale parked vehicles (exact 1:1 scale parity with road `motor::car`
+// and `motor::truck`, built with a lean vertex budget for parking garages,
+// surface lots, driveways, and civic aprons; all lamps unlit when parked).
+// ---------------------------------------------------------------------------
+
+pub(crate) const PARKED_SEDAN: u8 = 0;
+pub(crate) const PARKED_SUV: u8 = 1;
+pub(crate) const PARKED_COMPACT: u8 = 2;
+pub(crate) const PARKED_PICKUP: u8 = 3;
+pub(crate) const PARKED_CLASSIC: u8 = 4;
+
+/// Unlit headlamp lens & deep ruby unlit tail lens (never glow at night).
+const PARKED_HEAD: Rgba = with([0.88, 0.90, 0.92, 1.0], mat::METAL);
+const PARKED_TAIL: Rgba = with([0.56, 0.08, 0.08, 1.0], mat::PAINT);
+
+/// Lean 8-sided wheel + hubcap for parked vehicles (stands cleanly on y = 0).
+fn parked_wheel(m: &mut Mesh, x: f32, z: f32, r: f32, w: f32, hub: Rgba) {
+    let sign = x.signum();
+    let (a, b) = (x - w * 0.5, x + w * 0.5);
+    m.cylinder_x(a, b, r, z, r, 8, TIRE, DARK);
+    let ox = x + sign * (w * 0.5 + 0.0008);
+    let ix = x + sign * (w * 0.5 - 0.002);
+    m.cylinder_x(ox.min(ix), ox.max(ix), r, z, r * 0.56, 8, hub, hub);
+}
+
+/// Tapered parked-car cabin: sloped windshield/rear glass, angled side panes,
+/// painted roof cap and crisp A/C pillars.
+#[allow(clippy::too_many_arguments)]
+fn parked_cabin(
+    m: &mut Mesh,
+    w0: f32,
+    w1: f32,
+    y0: f32,
+    y1: f32,
+    z0: f32,
+    z1: f32,
+    t0: f32,
+    t1: f32,
+    roof_col: Rgba,
+    pillar_col: Rgba,
+) {
+    let inside = v(0.0, 0.5 * (y0 + y1), 0.5 * (z0 + z1));
+    // Front windshield, rear glass, left & right side glass
+    m.quad_out(v(-w0, y0, z1), v(w0, y0, z1), v(w1, y1, t1), v(-w1, y1, t1), CAR_GLASS, inside);
+    m.quad_out(v(w0, y0, z0), v(-w0, y0, z0), v(-w1, y1, t0), v(w1, y1, t0), CAR_GLASS, inside);
+    m.quad_out(v(w0, y0, z1), v(w0, y0, z0), v(w1, y1, t0), v(w1, y1, t1), CAR_GLASS, inside);
+    m.quad_out(v(-w0, y0, z0), v(-w0, y0, z1), v(-w1, y1, t1), v(-w1, y1, t0), CAR_GLASS, inside);
+    // Painted roof panel (slight crown lip)
+    m.cuboid(
+        v(-w1 - 0.001, y1 - 0.001, t0 - 0.002),
+        v(w1 + 0.001, y1 + 0.007, t1 + 0.002),
+        roof_col,
+        roof_col,
+    );
+    // Corner A & C pillars so the greenhouse reads cleanly from any zoom
+    for sx in [-1.0f32, 1.0] {
+        m.beam(v(sx * w0, y0, z1 - 0.001), v(sx * w1, y1, t1 - 0.001), 0.0032, pillar_col);
+        m.beam(v(sx * w0, y0, z0 + 0.002), v(sx * w1, y1, t0 + 0.002), 0.0042, pillar_col);
+    }
+}
+
+/// One true-scale parked car facing +Z, standing on y = 0.
+/// Exact scale parity with road `motor::car`:
+/// - `PARKED_SEDAN` (0):   0.104 W x 0.260 L x 0.118 H
+/// - `PARKED_SUV` (1):     0.112 W x 0.272 L x 0.138 H
+/// - `PARKED_COMPACT` (2): 0.100 W x 0.230 L x 0.114 H
+/// - `PARKED_PICKUP` (3):  0.110 W x 0.280 L x 0.132 H
+/// - `PARKED_CLASSIC` (4): 0.104 W x 0.264 L x 0.134 H
+pub(crate) fn parked_car(style: u8, paint: Rgba) -> Mesh {
+    let mut m = Mesh::new();
+    match style % 5 {
+        PARKED_SEDAN => {
+            let (w, back, front, waist) = (0.052f32, -0.130f32, 0.130f32, 0.076f32);
+            // Sculpted 3-box lower hull with gently sloping bonnet & rear deck
+            hull(
+                &mut m,
+                w,
+                &[
+                    (back, 0.028),
+                    (front, 0.026),
+                    (front, 0.056),
+                    (front - 0.014, 0.064),
+                    (0.044, waist),
+                    (-0.076, waist),
+                    (back + 0.012, 0.071),
+                    (back, 0.063),
+                ],
+                paint,
+                paint,
+            );
+            // Dark lower rocker/underbody
+            m.cuboid(v(-w * 0.92, 0.020, back + 0.004), v(w * 0.92, 0.030, front - 0.004), DARK, DARK);
+            parked_cabin(&mut m, w * 0.92, w * 0.78, waist - 0.002, 0.112, -0.078, 0.048, -0.048, 0.010, paint, TRIM_DARK);
+            // Bumpers, grille & unlit headlamps / tail lamps
+            m.block(v(-w * 0.98, 0.024, front - 0.003), v(w * 0.98, 0.038, front + 0.005), RUBBER);
+            m.block(v(-w * 0.98, 0.024, back - 0.005), v(w * 0.98, 0.039, back + 0.003), RUBBER);
+            m.block(v(-0.024, 0.040, front - 0.002), v(0.024, 0.054, front + 0.003), DARK);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.035 - 0.010, 0.044, front - 0.003), v(sx * 0.035 + 0.010, 0.056, front + 0.003), PARKED_HEAD);
+                m.block(v(sx * 0.035 - 0.011, 0.050, back - 0.003), v(sx * 0.035 + 0.011, 0.062, back + 0.002), PARKED_TAIL);
+            }
+            for z in [back + 0.044, front - 0.044] {
+                for sx in [-1.0f32, 1.0] {
+                    parked_wheel(&mut m, sx * (w - 0.005), z, 0.025, 0.018, SILVER);
+                }
+            }
+        }
+        PARKED_SUV => {
+            let (w, back, front, waist) = (0.056f32, -0.136f32, 0.136f32, 0.088f32);
+            hull(
+                &mut m,
+                w,
+                &[
+                    (back, 0.036),
+                    (front, 0.034),
+                    (front, 0.068),
+                    (front - 0.014, 0.079),
+                    (0.054, waist),
+                    (back + 0.008, waist),
+                    (back, waist - 0.006),
+                ],
+                paint,
+                paint,
+            );
+            // Black lower SUV cladding & bumpers
+            m.cuboid(v(-w * 0.96, 0.026, back + 0.004), v(w * 0.96, 0.040, front - 0.004), RUBBER, RUBBER);
+            parked_cabin(&mut m, w * 0.93, w * 0.81, waist - 0.002, 0.131, back + 0.008, 0.056, back + 0.022, 0.020, paint, TRIM_DARK);
+            // Roof rails
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.038 - 0.003, 0.137, back + 0.026), v(sx * 0.038 + 0.003, 0.143, 0.016), TRIM_DARK);
+            }
+            m.block(v(-w, 0.032, front - 0.003), v(w, 0.048, front + 0.005), RUBBER);
+            m.block(v(-w, 0.032, back - 0.005), v(w, 0.048, back + 0.003), RUBBER);
+            m.block(v(-0.028, 0.052, front - 0.002), v(0.028, 0.068, front + 0.003), DARK);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.039 - 0.010, 0.056, front - 0.003), v(sx * 0.039 + 0.010, 0.069, front + 0.003), PARKED_HEAD);
+                m.block(v(sx * 0.042 - 0.008, 0.064, back - 0.003), v(sx * 0.042 + 0.008, 0.084, back + 0.002), PARKED_TAIL);
+            }
+            for z in [back + 0.044, front - 0.044] {
+                for sx in [-1.0f32, 1.0] {
+                    parked_wheel(&mut m, sx * (w - 0.004), z, 0.030, 0.020, SILVER);
+                }
+            }
+        }
+        PARKED_COMPACT => {
+            let (w, back, front, waist) = (0.050f32, -0.114f32, 0.116f32, 0.074f32);
+            hull(
+                &mut m,
+                w,
+                &[
+                    (back, 0.028),
+                    (front, 0.026),
+                    (front, 0.054),
+                    (front - 0.014, 0.063),
+                    (0.042, waist),
+                    (back + 0.008, waist),
+                    (back, waist - 0.006),
+                ],
+                paint,
+                paint,
+            );
+            m.cuboid(v(-w * 0.92, 0.020, back + 0.004), v(w * 0.92, 0.030, front - 0.004), DARK, DARK);
+            parked_cabin(&mut m, w * 0.91, w * 0.77, waist - 0.002, 0.109, back + 0.008, 0.044, back + 0.032, 0.008, paint, TRIM_DARK);
+            m.block(v(-w * 0.98, 0.024, front - 0.003), v(w * 0.98, 0.037, front + 0.004), RUBBER);
+            m.block(v(-w * 0.98, 0.024, back - 0.004), v(w * 0.98, 0.037, back + 0.003), RUBBER);
+            m.block(v(-0.022, 0.038, front - 0.002), v(0.022, 0.052, front + 0.003), DARK);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.033 - 0.009, 0.043, front - 0.003), v(sx * 0.033 + 0.009, 0.054, front + 0.003), PARKED_HEAD);
+                m.block(v(sx * 0.034 - 0.009, 0.052, back - 0.003), v(sx * 0.034 + 0.009, 0.064, back + 0.002), PARKED_TAIL);
+            }
+            for z in [back + 0.038, front - 0.038] {
+                for sx in [-1.0f32, 1.0] {
+                    parked_wheel(&mut m, sx * (w - 0.005), z, 0.024, 0.017, SILVER);
+                }
+            }
+        }
+        PARKED_PICKUP => {
+            let (w, back, front, waist) = (0.055f32, -0.140f32, 0.140f32, 0.084f32);
+            // Front hood + cab lower body
+            hull(
+                &mut m,
+                w,
+                &[
+                    (-0.018, 0.034),
+                    (front, 0.034),
+                    (front, 0.072),
+                    (front - 0.012, 0.080),
+                    (0.058, waist),
+                    (-0.018, waist),
+                ],
+                paint,
+                paint,
+            );
+            // Open rear bed: dark bed floor, left & right walls, tailgate
+            m.cuboid(v(-w, 0.034, back), v(w, 0.054, -0.018), paint, DARK);
+            for sx in [-1.0f32, 1.0] {
+                let (xa, xb) = if sx < 0.0 { (-w, -w + 0.010) } else { (w - 0.010, w) };
+                m.cuboid(v(xa, 0.054, back), v(xb, waist, -0.018), paint, paint);
+            }
+            m.cuboid(v(-w, 0.054, back), v(w, waist, back + 0.010), paint, paint);
+            // Cab greenhouse
+            parked_cabin(&mut m, w * 0.92, w * 0.80, waist - 0.002, 0.126, -0.014, 0.062, -0.010, 0.032, paint, paint);
+            // Chrome bumpers & grille
+            m.block(v(-w * 1.02, 0.030, front - 0.002), v(w * 1.02, 0.044, front + 0.006), CHROME);
+            m.block(v(-w * 1.02, 0.030, back - 0.006), v(w * 1.02, 0.044, back + 0.002), CHROME);
+            m.block(v(-0.030, 0.048, front - 0.002), v(0.030, 0.070, front + 0.003), CHROME);
+            m.block(v(-0.025, 0.051, front + 0.001), v(0.025, 0.067, front + 0.004), DARK);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.040 - 0.009, 0.054, front - 0.002), v(sx * 0.040 + 0.009, 0.068, front + 0.003), PARKED_HEAD);
+                m.block(v(sx * 0.046 - 0.006, 0.056, back - 0.003), v(sx * 0.046 + 0.006, 0.078, back + 0.002), PARKED_TAIL);
+            }
+            for z in [back + 0.048, front - 0.046] {
+                for sx in [-1.0f32, 1.0] {
+                    parked_wheel(&mut m, sx * (w - 0.004), z, 0.029, 0.020, SILVER);
+                }
+            }
+        }
+        _ => {
+            // PARKED_CLASSIC (1930s-50s rounded sedan with chrome grille & bumpers)
+            let (w, back, front, waist) = (0.052f32, -0.132f32, 0.132f32, 0.082f32);
+            hull(
+                &mut m,
+                w,
+                &[
+                    (back, 0.030),
+                    (front, 0.030),
+                    (front, 0.066),
+                    (front - 0.016, 0.078),
+                    (0.044, waist),
+                    (-0.074, waist),
+                    (back + 0.014, 0.072),
+                    (back, 0.056),
+                ],
+                paint,
+                paint,
+            );
+            // Running boards / chrome side trim strip
+            m.cuboid(v(-w * 1.04, 0.024, -0.062), v(w * 1.04, 0.032, 0.062), BLACK_PAINT, BLACK_PAINT);
+            parked_cabin(&mut m, w * 0.90, w * 0.78, waist - 0.002, 0.126, -0.074, 0.046, -0.056, 0.022, paint, paint);
+            // Chrome bumpers & tall classic radiator grille
+            m.block(v(-w * 1.02, 0.028, front - 0.002), v(w * 1.02, 0.040, front + 0.007), CHROME);
+            m.block(v(-w * 1.02, 0.028, back - 0.007), v(w * 1.02, 0.040, back + 0.002), CHROME);
+            m.block(v(-0.020, 0.042, front - 0.002), v(0.020, 0.070, front + 0.004), CHROME);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.036 - 0.008, 0.050, front - 0.002), v(sx * 0.036 + 0.008, 0.064, front + 0.004), PARKED_HEAD);
+                m.block(v(sx * 0.038 - 0.007, 0.048, back - 0.003), v(sx * 0.038 + 0.007, 0.060, back + 0.002), PARKED_TAIL);
+            }
+            for z in [back + 0.044, front - 0.044] {
+                for sx in [-1.0f32, 1.0] {
+                    parked_wheel(&mut m, sx * (w - 0.005), z, 0.027, 0.017, WHITEWALL);
+                }
+            }
+        }
+    }
+    m
+}
+
+/// A true-scale parked police cruiser (black-and-white with roof lightbar for
+/// modern eras; dark classic prowl car for early era).
+pub(crate) fn parked_police(classic: bool) -> Mesh {
+    let body_col = if classic {
+        with([0.14, 0.16, 0.22, 1.0], mat::PAINT)
+    } else {
+        with([0.12, 0.13, 0.15, 1.0], mat::PAINT)
+    };
+    let mut m = parked_car(if classic { PARKED_CLASSIC } else { PARKED_SEDAN }, body_col);
+    let white = with([0.95, 0.95, 0.94, 1.0], mat::PAINT);
+    if !classic {
+        // White doors & white roof cap (iconic black-and-white livery)
+        m.cuboid(v(-0.053, 0.030, -0.058), v(0.053, 0.074, 0.038), white, white);
+        m.cuboid(v(-0.041, 0.112, -0.050), v(0.041, 0.120, 0.012), white, white);
+        // Red & blue roof lightbar (unlit paint while parked)
+        let y = 0.120;
+        m.block(v(-0.030, y, -0.020), v(-0.004, y + 0.011, -0.008), with([0.82, 0.14, 0.14, 1.0], mat::PAINT));
+        m.block(v(-0.004, y, -0.020), v(0.004, y + 0.011, -0.008), white);
+        m.block(v(0.004, y, -0.020), v(0.030, y + 0.011, -0.008), with([0.14, 0.34, 0.86, 1.0], mat::PAINT));
+        // Push-bumper up front
+        m.block(v(-0.024, 0.026, 0.134), v(0.024, 0.054, 0.140), TRIM_DARK);
+    } else {
+        // Single red roof beacon on classic patrol car
+        m.cylinder(0.0, -0.014, 0.132, 0.146, 0.009, 8, with([0.80, 0.14, 0.14, 1.0], mat::PAINT), CHROME);
+    }
+    m
+}
+
+/// A true-scale parked hospital ambulance (0.120 W x 0.296 L x 0.165 H).
+pub(crate) fn parked_ambulance() -> Mesh {
+    let mut m = Mesh::new();
+    let white = with([0.95, 0.95, 0.94, 1.0], mat::PAINT);
+    let red = with([0.78, 0.14, 0.14, 1.0], mat::PAINT);
+    // Box patient module
+    m.cuboid(v(-0.060, 0.034, -0.148), v(0.060, 0.158, 0.044), white, white);
+    // Red stripe & cross on both sides
+    m.block(v(-0.0615, 0.068, -0.146), v(0.0615, 0.084, 0.134), red);
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.0615;
+        m.block(v(x.min(x + sx * 0.002), 0.104, -0.072), v(x.max(x + sx * 0.002), 0.120, -0.028), red);
+        m.block(v(x.min(x + sx * 0.002), 0.092, -0.058), v(x.max(x + sx * 0.002), 0.132, -0.042), red);
+    }
+    // Van front cab
+    hull(
+        &mut m,
+        0.055,
+        &[
+            (0.040, 0.034),
+            (0.148, 0.034),
+            (0.148, 0.074),
+            (0.114, 0.090),
+            (0.040, 0.090),
+        ],
+        white,
+        white,
+    );
+    parked_cabin(&mut m, 0.052, 0.046, 0.088, 0.134, 0.042, 0.116, 0.044, 0.084, white, white);
+    // Roof emergency lightbar + front grille & bumpers
+    m.block(v(-0.040, 0.158, 0.026), v(0.040, 0.169, 0.042), red);
+    m.block(v(-0.014, 0.158, 0.025), v(0.014, 0.170, 0.043), white);
+    m.block(v(-0.058, 0.030, 0.145), v(0.058, 0.044, 0.153), CHROME);
+    m.block(v(-0.062, 0.030, -0.153), v(0.062, 0.044, -0.145), CHROME);
+    m.block(v(-0.028, 0.050, 0.146), v(0.028, 0.068, 0.151), DARK);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.040 - 0.009, 0.054, 0.146), v(sx * 0.040 + 0.009, 0.068, 0.151), PARKED_HEAD);
+        m.block(v(sx * 0.046 - 0.008, 0.056, -0.151), v(sx * 0.046 + 0.008, 0.078, -0.146), PARKED_TAIL);
+    }
+    for z in [-0.094f32, 0.096] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.052, z, 0.029, 0.020, SILVER);
+        }
+    }
+    m
+}
+
+/// A true-scale parked pumper fire engine (0.132 W x 0.370 L x 0.180 H).
+pub(crate) fn parked_fire_engine() -> Mesh {
+    let mut m = Mesh::new();
+    let red = with([0.76, 0.12, 0.10, 1.0], mat::PAINT);
+    let white = with([0.95, 0.95, 0.94, 1.0], mat::PAINT);
+    // Main pumper body & silver side roll-up equipment doors
+    m.cuboid(v(-0.066, 0.038, -0.185), v(0.066, 0.148, 0.064), red, red);
+    m.block(v(-0.0675, 0.054, -0.165), v(0.0675, 0.128, 0.048), SILVER);
+    m.block(v(-0.068, 0.098, -0.180), v(0.068, 0.108, 0.180), white);
+    // Flat-front fire cab with split windshield & roof lightbar
+    m.cuboid(v(-0.064, 0.038, 0.064), v(0.064, 0.166, 0.185), red, white);
+    m.quad_out(v(-0.056, 0.102, 0.1865), v(0.056, 0.102, 0.1865), v(0.056, 0.152, 0.1865), v(-0.056, 0.152, 0.1865), CAR_GLASS, v(0.0, 0.12, 0.10));
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.0655;
+        m.quad_out(v(x, 0.102, 0.090), v(x, 0.102, 0.176), v(x, 0.150, 0.176), v(x, 0.150, 0.090), CAR_GLASS, v(0.0, 0.12, 0.13));
+    }
+    // Roof emergency lightbar + silver extension ladder along the top
+    m.block(v(-0.046, 0.166, 0.148), v(0.046, 0.180, 0.166), red);
+    m.block(v(-0.014, 0.166, 0.147), v(0.014, 0.181, 0.167), white);
+    for sx in [-0.022f32, 0.022] {
+        m.block(v(sx - 0.005, 0.148, -0.190), v(sx + 0.005, 0.164, 0.060), CHROME);
+    }
+    for k in 0..7 {
+        let z = -0.172 + 0.036 * k as f32;
+        m.block(v(-0.022, 0.152, z - 0.003), v(0.022, 0.160, z + 0.003), CHROME);
+    }
+    // Chrome front bumper, grille & unlit lamps
+    m.block(v(-0.068, 0.032, 0.183), v(0.068, 0.054, 0.194), CHROME);
+    m.block(v(-0.036, 0.056, 0.184), v(0.036, 0.094, 0.189), CHROME);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.048 - 0.010, 0.060, 0.184), v(sx * 0.048 + 0.010, 0.078, 0.189), PARKED_HEAD);
+        m.block(v(sx * 0.050 - 0.009, 0.056, -0.188), v(sx * 0.050 + 0.009, 0.082, -0.183), PARKED_TAIL);
+    }
+    for z in [-0.118f32, 0.126] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.058, z, 0.034, 0.024, CHROME);
+        }
+    }
+    m
+}
+
+/// A true-scale parked freight truck (0.136 W x 0.410 L x 0.220 H, matching
+/// road `Model::Truck`). `look == 0` builds a wooden stake/tarp lorry; later
+/// looks build a corrugated white box van with a coloured livery band.
+pub(crate) fn parked_truck(look: u8, band: Rgba) -> Mesh {
+    let mut m = Mesh::new();
+    let white = with([0.92, 0.92, 0.90, 1.0], mat::PAINT);
+    // Undercarriage frame
+    m.cuboid(v(-0.048, 0.034, -0.205), v(0.048, 0.054, 0.195), DARK, DARK);
+    if look == 0 {
+        let wood = with([0.52, 0.36, 0.22, 1.0], mat::PLANKS);
+        let tarp = with([0.46, 0.48, 0.38, 1.0], mat::STUCCO);
+        // Classic hood & cab
+        m.cuboid(v(-0.054, 0.050, 0.015), v(0.054, 0.168, 0.115), band, band);
+        m.cuboid(v(-0.042, 0.050, 0.115), v(0.042, 0.112, 0.195), band, band);
+        m.quad_out(v(-0.046, 0.114, 0.1165), v(0.046, 0.114, 0.1165), v(0.046, 0.158, 0.1165), v(-0.046, 0.158, 0.1165), CAR_GLASS, v(0.0, 0.13, 0.06));
+        // Wooden stake bed & canvas tarp
+        m.cuboid(v(-0.066, 0.054, -0.205), v(0.066, 0.116, 0.008), wood, wood);
+        m.cuboid(v(-0.060, 0.116, -0.198), v(0.060, 0.175, 0.002), tarp, tarp);
+        m.block(v(-0.056, 0.034, 0.194), v(0.056, 0.048, 0.202), CHROME);
+    } else {
+        // Modern cab-over / short-nose box truck
+        m.cuboid(v(-0.062, 0.048, 0.088), v(0.062, 0.188, 0.198), band, band);
+        m.quad_out(v(-0.056, 0.122, 0.1995), v(0.056, 0.122, 0.1995), v(0.056, 0.178, 0.1995), v(-0.056, 0.178, 0.1995), CAR_GLASS, v(0.0, 0.15, 0.12));
+        for sx in [-1.0f32, 1.0] {
+            let x = sx * 0.0635;
+            m.quad_out(v(x, 0.122, 0.132), v(x, 0.122, 0.192), v(x, 0.176, 0.192), v(x, 0.176, 0.132), CAR_GLASS, v(0.0, 0.15, 0.16));
+        }
+        m.block(v(-0.038, 0.060, 0.197), v(0.038, 0.092, 0.202), DARK);
+        m.block(v(-0.064, 0.034, 0.196), v(0.064, 0.050, 0.205), RUBBER);
+        // Tall white cargo box with coloured livery stripe
+        m.cuboid(v(-0.068, 0.054, -0.205), v(0.068, 0.220, 0.082), white, SILVER);
+        m.block(v(-0.0695, 0.118, -0.198), v(0.0695, 0.146, 0.074), band);
+    }
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.046 - 0.009, 0.064, 0.194), v(sx * 0.046 + 0.009, 0.080, 0.201), PARKED_HEAD);
+        m.block(v(sx * 0.052 - 0.009, 0.058, -0.208), v(sx * 0.052 + 0.009, 0.074, -0.203), PARKED_TAIL);
+    }
+    for (z, w) in [(-0.142f32, 0.026f32), (0.145, 0.020)] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.058, z, 0.033, w, SILVER);
+        }
+    }
+    m
+}
+
+/// A true-scale parked yellow school bus (0.118 W x 0.356 L x 0.164 H).
+pub(crate) fn parked_school_bus() -> Mesh {
+    let mut m = Mesh::new();
+    let yellow = with([0.94, 0.72, 0.10, 1.0], mat::PAINT);
+    // Main passenger body + short engine hood
+    m.cuboid(v(-0.058, 0.036, -0.178), v(0.058, 0.158, 0.118), yellow, yellow);
+    m.cuboid(v(-0.044, 0.036, 0.118), v(0.044, 0.104, 0.178), yellow, yellow);
+    // Front windshield, rear glass, and dark side window strip (never glows!)
+    m.quad_out(v(-0.050, 0.104, 0.1195), v(0.050, 0.104, 0.1195), v(0.048, 0.148, 0.114), v(-0.048, 0.148, 0.114), CAR_GLASS, v(0.0, 0.12, 0.05));
+    m.quad_out(v(0.046, 0.100, -0.1795), v(-0.046, 0.100, -0.1795), v(-0.046, 0.144, -0.1795), v(0.046, 0.144, -0.1795), CAR_GLASS, v(0.0, 0.12, 0.0));
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.0592;
+        m.quad_out(v(x, 0.102, -0.166), v(x, 0.102, 0.108), v(x, 0.142, 0.108), v(x, 0.142, -0.166), CAR_GLASS, v(0.0, 0.12, 0.0));
+        // Black rub-rails along the flanks
+        m.block(v(x.min(x + sx * 0.002), 0.086, -0.174), v(x.max(x + sx * 0.002), 0.094, 0.114), DARK);
+    }
+    // Roof crown, grille & bumpers
+    m.cuboid(v(-0.048, 0.158, -0.170), v(0.048, 0.164, 0.112), yellow, yellow);
+    m.block(v(-0.030, 0.052, 0.177), v(0.030, 0.092, 0.181), DARK);
+    m.block(v(-0.056, 0.032, 0.176), v(0.056, 0.046, 0.184), DARK);
+    m.block(v(-0.060, 0.032, -0.183), v(0.060, 0.046, -0.176), DARK);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.038 - 0.008, 0.060, 0.176), v(sx * 0.038 + 0.008, 0.074, 0.181), PARKED_HEAD);
+        m.block(v(sx * 0.044 - 0.008, 0.060, -0.181), v(sx * 0.044 + 0.008, 0.076, -0.177), PARKED_TAIL);
+    }
+    for z in [-0.112f32, 0.128] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.052, z, 0.031, 0.020, SILVER);
+        }
+    }
+    m
+}

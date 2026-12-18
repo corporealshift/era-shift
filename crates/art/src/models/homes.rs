@@ -381,10 +381,13 @@ pub(super) fn diner(m: &mut Mesh, var: u8) {
     // Vestibule and door.
     m.cuboid(v(-0.04, 0.0, z1), v(0.06, yt - 0.01, z1 + 0.06), CHROME, CHROME);
     door(m, 0.01, z1 + 0.06, 0.05, 0.1, GLASS);
-    // Lot and a couple of cars.
+    // Lot and a couple of true-scale classic cars.
+    m.own_parking = true;
     m.pad(-0.48, 0.18, 0.48, 0.48, 0.004, with([0.62, 0.58, 0.50, 1.0], mat::DIRT));
-    later_car(m, -0.3, 0.33, true, var);
-    later_car(m, 0.28, 0.33, true, var + 1);
+    let p0 = LOT_CAR_PAINT[(var as usize * 5 + 3) % LOT_CAR_PAINT.len()];
+    let p1 = LOT_CAR_PAINT[((var as usize + 1) * 5 + 3) % LOT_CAR_PAINT.len()];
+    m.append(&motor::parked_car(motor::PARKED_CLASSIC, p0), std::f32::consts::PI, v(-0.30, 0.010, 0.34));
+    m.append(&motor::parked_car(motor::PARKED_CLASSIC, p1), std::f32::consts::PI, v(0.28, 0.010, 0.34));
     m.pad(-0.48, -0.48, 0.48, -0.2, 0.004, LAWN);
 }
 
@@ -402,22 +405,25 @@ pub(super) fn drive_in(m: &mut Mesh, var: u8) {
     m.quad_out(v(-0.22, 0.13, 0.02), v(0.22, 0.13, 0.02), v(0.22, 0.155, 0.08), v(-0.22, 0.155, 0.08), roof, v(0.0, 0.0, 0.0));
     m.block(v(-0.005, 0.11, -0.1), v(0.005, 0.32, -0.09), CHROME);
     m.block(v(-0.06, 0.24, -0.1), v(0.06, 0.3, -0.088), with([roof[0], roof[1], roof[2], 1.0], mat::NEON));
-    // Covered carhop stalls down each side, cars nosed in.
+    // Covered carhop stalls down each side, true-scale 1950s cars nosed in.
+    m.own_parking = true;
     for side in [-1.0f32, 1.0] {
-        let (a, b) = if side < 0.0 { (-0.47, -0.2) } else { (0.2, 0.47) };
-        let (sa, sb) = if side < 0.0 { (a + 0.08, b) } else { (a, b - 0.08) };
-        m.block(v(sa, 0.1, -0.38), v(sb, 0.108, 0.32), [0.95, 0.95, 0.92, 1.0]);
-        m.block(v(sa - 0.003, 0.092, 0.32), v(sb + 0.003, 0.11, 0.326), roof);
-        for z in [-0.4f32, 0.34] {
-            m.block(v(0.5 * (sa + sb) - 0.006, 0.0, z), v(0.5 * (sa + sb) + 0.006, 0.1, z + 0.012), CHROME);
+        let (a, b) = if side < 0.0 { (-0.48, -0.19) } else { (0.19, 0.48) };
+        let (sa, sb) = if side < 0.0 { (a + 0.06, b) } else { (a, b - 0.06) };
+        m.block(v(sa, 0.145, -0.36), v(sb, 0.155, 0.38), [0.95, 0.95, 0.92, 1.0]);
+        m.block(v(sa - 0.003, 0.136, 0.38), v(sb + 0.003, 0.157, 0.386), roof);
+        for z in [-0.36f32, 0.37] {
+            m.block(v(0.5 * (sa + sb) - 0.007, 0.0, z), v(0.5 * (sa + sb) + 0.007, 0.145, z + 0.014), CHROME);
         }
-        for k in 0..4 {
-            let z = -0.32 + 0.2 * k as f32;
-            m.block(v(a + 0.01, 0.004, z - 0.002), v(b - 0.01, 0.007, z + 0.002), TRIM);
+        for k in 0..3 {
+            let z = -0.32 + 0.24 * k as f32;
+            m.block(v(a + 0.01, 0.004, z - 0.0025), v(b - 0.01, 0.0075, z + 0.0025), TRIM);
             if !(k + var as usize).is_multiple_of(3) {
-                later_car(m, 0.5 * (a + b), z + 0.1, false, (k as u8).wrapping_add(var));
+                let paint = LOT_CAR_PAINT[((k + var as usize) * 5 + 3) % LOT_CAR_PAINT.len()];
+                let yaw = if side < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 };
+                m.append(&motor::parked_car(motor::PARKED_CLASSIC, paint), yaw, v(0.5 * (a + b), 0.010, z + 0.12));
             }
-            m.block(v(if side < 0.0 { b - 0.02 } else { a + 0.01 }, 0.0, z + 0.09), v(if side < 0.0 { b - 0.01 } else { a + 0.02 }, 0.06, z + 0.11), [0.85, 0.2, 0.15, 1.0]); // menu board
+            m.block(v(if side < 0.0 { b - 0.02 } else { a + 0.01 }, 0.0, z + 0.105), v(if side < 0.0 { b - 0.01 } else { a + 0.02 }, 0.075, z + 0.135), [0.85, 0.2, 0.15, 1.0]); // menu board
         }
     }
 }
@@ -497,7 +503,7 @@ pub(super) fn cabin(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
             door(m, 0.17, 0.12, 0.06, 0.11, GLASS);
             m.block(v(-0.34, 0.03, 0.1), v(0.32, 0.045, 0.24), WOOD);
             m.block(v(-0.34, 0.08, 0.235), v(0.32, 0.085, 0.24), IRON);
-            later_car(m, 0.38, 0.32, true, var);
+            later_car(m, 0.38, 0.35, true, var);
         }
     }
     m.pad(-0.06, 0.2, 0.0, 0.48, 0.004, with([0.6, 0.55, 0.45, 1.0], mat::DIRT)); // path
@@ -621,7 +627,7 @@ pub(super) fn mansion(m: &mut Mesh, era: u8, var: u8, lvl: u8) {
                 m.block(v(-0.4, 0.0, 0.2), v(-0.06, 0.009, 0.4), CONCRETE);
                 m.block(v(-0.37, 0.0, 0.23), v(-0.09, 0.012, 0.37), WATER_BLUE);
             }
-            later_car(m, 0.3, 0.3, true, var);
+            later_car(m, 0.28, 0.32, true, var);
         }
     }
     // Clipped hedges along the front and a gravel sweep (the old ones).

@@ -104,13 +104,33 @@ fn entrance(m: &mut Mesh, cx: f32, z: f32, look: u8, paint: Rgba) {
     }
 }
 
-/// Cars parked in a row along x from x0, noses in.
+/// True-scale cars parked in a row along x from x0, noses in, with painted bay stripes.
+/// Placed at y = 0.015 (post-fit > 0.0095) so sloped sites never stretch tyres into stilts.
 fn parked(m: &mut Mesh, n: usize, x0: f32, z: f32, paint: Option<Rgba>) {
+    let pitch = 0.185;
+    for k in 0..=n {
+        let sx = x0 + pitch * (k as f32 - 0.5);
+        m.block(v(sx - 0.003, 0.014, z - 0.125), v(sx + 0.003, 0.0165, z + 0.125), WHITE);
+    }
     for k in 0..n {
         if (k * 5 + n) % 4 != 1 || paint.is_some() {
             let p = paint.unwrap_or(LOT_CAR_PAINT[(k * 7 + n) % LOT_CAR_PAINT.len()]);
-            m.append(&amenity::small_car(p), 0.0, v(x0 + 0.11 * k as f32, 0.008, z));
+            let style = ((k + n) % 4) as u8;
+            let yaw = if (k + n) % 3 == 0 { std::f32::consts::PI } else { 0.0 };
+            m.append(&motor::parked_car(style, p), yaw, v(x0 + pitch * k as f32, 0.015, z));
         }
+    }
+}
+
+/// True-scale police cruisers parked in a row along x from x0.
+fn parked_cruisers(m: &mut Mesh, n: usize, x0: f32, z: f32, classic: bool) {
+    let pitch = 0.19;
+    for k in 0..=n {
+        let sx = x0 + pitch * (k as f32 - 0.5);
+        m.block(v(sx - 0.003, 0.014, z - 0.125), v(sx + 0.003, 0.0165, z + 0.125), WHITE);
+    }
+    for k in 0..n {
+        m.append(&motor::parked_police(classic), 0.0, v(x0 + pitch * k as f32, 0.015, z));
     }
 }
 
@@ -137,7 +157,6 @@ fn police(m: &mut Mesh, big: bool, look: u8) {
             m.block(v(x - 0.018, 0.17, z + 0.01), v(x + 0.018, 0.22, z + 0.045), rgb(0.25, 0.45, 1.0));
         }
     };
-    let cars = if look == 0 { IRON } else { WHITE };
     if big {
         let t = wing(m, [-0.5, -0.6, 0.5, 0.5], if look == 0 { 6 } else { 8 }, look, brick);
         wing(m, [-1.3, -0.5, -0.5, 0.38], 4, look, brick);
@@ -161,18 +180,20 @@ fn police(m: &mut Mesh, big: bool, look: u8) {
                 }
             }
         }
-        parked(m, 9, -1.2, 0.7, Some(cars));
-        parked(m, 9, 0.35, 0.7, Some(cars));
-        flagpole(m, 0.34, 0.78, 0.8, rgb(0.7, 0.15, 0.15));
+        parked_cruisers(m, 5, -1.20, 0.72, look == 0);
+        parked_cruisers(m, 5, 0.44, 0.72, look == 0);
+        flagpole(m, 0.28, 0.78, 0.8, rgb(0.7, 0.15, 0.15));
     } else {
         let t = wing(m, [-0.75, -0.6, 0.45, 0.4], 3, look, brick);
         if look == 0 {
             m.hip(-0.75, -0.6, 0.45, 0.4, t, 0.18, SLATE);
         }
         entrance(m, -0.15, 0.4, look, BLUE);
-        m.pad(0.5, -0.7, 0.95, 0.95, 0.007, LOT);
+        m.block(v(0.5, 0.0, -0.7), v(0.95, 0.015, 0.95), LOT);
         for k in 0..6 {
-            m.append(&amenity::small_car(cars), std::f32::consts::FRAC_PI_2, v(0.78, 0.008, -0.55 + 0.17 * k as f32));
+            let z = -0.48 + 0.22 * k as f32;
+            m.block(v(0.58, 0.014, z - 0.113), v(0.88, 0.0165, z - 0.107), WHITE);
+            m.append(&motor::parked_police(look == 0), std::f32::consts::FRAC_PI_2, v(0.74, 0.015, z));
         }
         for x in [-0.37f32, 0.07] {
             m.block(v(x - 0.018, 0.17, 0.41), v(x + 0.018, 0.22, 0.445), rgb(0.25, 0.45, 1.0));
@@ -198,16 +219,11 @@ fn fire(m: &mut Mesh, big: bool, look: u8) {
             m.block(v(x - half + 0.015, 0.05 * i as f32 + 0.02, zf + 0.014), v(x + half - 0.015, 0.05 * i as f32 + 0.05, zf + 0.017), WINDOW);
         }
     }
-    m.pad(x0, zf, x1, 0.97, 0.007, with(rgb(0.55, 0.54, 0.51), mat::CONCRETE));
-    // Two engines out on it.
+    m.block(v(x0, 0.0, zf), v(x1, 0.015, 0.97), with(rgb(0.55, 0.54, 0.51), mat::CONCRETE));
+    // Two true-scale pumper engines out on the apron.
     for k in [0usize, doors - 1] {
         let x = x0 + step * (k as f32 + 0.5);
-        m.block(v(x - 0.045, 0.02, 0.5), v(x + 0.045, 0.1, 0.74), RED);
-        m.block(v(x - 0.04, 0.1, 0.66), v(x + 0.04, 0.13, 0.73), CAR_GLASS);
-        m.block(v(x - 0.025, 0.1, 0.48), v(x + 0.025, 0.118, 0.64), TIN);
-        for z in [0.55f32, 0.69] {
-            m.block(v(x - 0.05, 0.0, z - 0.02), v(x + 0.05, 0.04, z + 0.02), WHEEL);
-        }
+        m.append(&motor::parked_fire_engine(), 0.0, v(x, 0.015, 0.65));
     }
     // The hose-drying tower.
     let (a, b) = (x1 + 0.02, x1 + 0.3);
@@ -234,10 +250,10 @@ fn fire(m: &mut Mesh, big: bool, look: u8) {
     }
     if big {
         // The drill yard and its practice house.
-        m.pad(x1 + 0.35, -0.8, 1.45, 0.9, 0.007, LOT);
+        m.block(v(x1 + 0.35, 0.0, -0.8), v(1.45, 0.015, 0.9), LOT);
         m.cuboid(v(1.16, 0.0, -0.65), v(1.42, 0.5, -0.4), darken(SLAB, 0.8), TAR);
         m.windows(v(1.16, 0.05, -0.65), v(1.42, 0.5, -0.4), 3, 1, 1, IRON);
-        parked(m, 3, 1.16, 0.3, None);
+        parked(m, 2, 1.19, 0.35, None);
     }
 }
 
@@ -264,9 +280,8 @@ fn school(m: &mut Mesh, big: bool, look: u8) {
         m.cylinder_x(0.1, 0.85, 0.3, -0.575, 0.272, 16, TIN, if look == 0 { brick } else { CREAM });
         oval(m, [0.05, -0.2, 1.9, 0.92], true);
         if look > 0 {
-            m.pad(1.0, -0.88, 1.92, -0.35, 0.007, LOT);
-            parked(m, 8, 1.08, -0.5, None);
-            parked(m, 8, 1.08, -0.74, None);
+            m.block(v(1.0, 0.0, -0.88), v(1.92, 0.015, -0.35), LOT);
+            parked(m, 4, 1.18, -0.62, None);
         }
         flagpole(m, -0.82, 0.75, 0.75, rgb(0.2, 0.3, 0.6));
     } else {
@@ -323,12 +338,16 @@ fn hospital(m: &mut Mesh, big: bool, look: u8) {
             _ => helipad(m, 0.05, -0.25, t),
         }
         // The ambulance bay, and the car park beside.
-        m.pad(1.15, -0.85, 1.92, 0.95, 0.007, LOT);
+        m.block(v(1.15, 0.0, -0.85), v(1.92, 0.015, 0.95), LOT);
         for r in 0..4 {
-            parked(m, 6, 1.27, -0.68 + 0.42 * r as f32, None);
+            parked(m, 4, 1.26, -0.66 + 0.46 * r as f32, None);
         }
-        m.block(v(0.6, 0.16, 0.3), v(1.0, 0.18, 0.55), RED);
-        m.append(&amenity::small_car(WHITE), 0.0, v(0.8, 0.008, 0.45));
+        m.block(v(0.58, 0.0, 0.28), v(1.02, 0.015, 0.68), LOT);
+        m.block(v(0.60, 0.195, 0.30), v(1.00, 0.215, 0.62), RED);
+        for x in [0.62f32, 0.98] {
+            m.block(v(x - 0.012, 0.0, 0.59), v(x + 0.012, 0.195, 0.614), SLAB);
+        }
+        m.append(&motor::parked_ambulance(), 0.0, v(0.80, 0.015, 0.47));
         m.pad(-1.7, 0.36, -0.55, 0.9, 0.006, LAWN);
         tree(m, 2, -1.45, 0.62, 0.8);
         tree(m, 4, -0.9, 0.64, 0.8);
@@ -345,9 +364,9 @@ fn hospital(m: &mut Mesh, big: bool, look: u8) {
         m.pad(-0.36, 0.1, -0.24, 0.98, 0.0075, PAVED);
         tree(m, 2, -0.65, 0.5, 0.75);
         tree(m, 4, 0.05, 0.52, 0.75);
-        m.pad(0.76, -0.85, 1.42, 0.95, 0.007, LOT);
+        m.block(v(0.76, 0.0, -0.85), v(1.42, 0.015, 0.95), LOT);
         for r in 0..4 {
-            parked(m, 5, 0.87, -0.68 + 0.42 * r as f32, None);
+            parked(m, 3, 0.90, -0.66 + 0.46 * r as f32, None);
         }
     }
 }
@@ -451,7 +470,7 @@ fn sewage(m: &mut Mesh, big: bool, look: u8) {
 fn depot(m: &mut Mesh, big: bool, look: u8) {
     let (w, d) = if big { (5.0f32, 2.0f32) } else { (3.0, 1.0) };
     let (hw, zb, zf) = (0.5 * w - 0.06, -0.5 * d + 0.02, 0.5 * d);
-    m.pad(-hw, zb, hw, zf - 0.02, 0.006, YARD);
+    m.block(v(-hw, 0.0, zb), v(hw, 0.015, zf - 0.02), YARD);
     let brick = BRICKS[3];
     let wall = [brick, CREAM, with([0.50, 0.58, 0.64, 1.0], mat::METAL)][look as usize];
     // The platform, its canopy on posts.
@@ -478,11 +497,7 @@ fn depot(m: &mut Mesh, big: bool, look: u8) {
     };
     let truck = |m: &mut Mesh, x: f32, z: f32, k: usize| {
         let paint = LOT_CAR_PAINT[(k * 5 + 1) % LOT_CAR_PAINT.len()];
-        m.block(v(x - 0.04, 0.025, z - 0.13), v(x + 0.04, 0.12, z + 0.06), if look == 0 { DARK_WOOD } else { WHITE });
-        m.block(v(x - 0.036, 0.025, z + 0.07), v(x + 0.036, 0.09, z + 0.12), paint);
-        for zz in [z - 0.08, z + 0.09] {
-            m.block(v(x - 0.044, 0.0, zz - 0.02), v(x + 0.044, 0.035, zz + 0.02), WHEEL);
-        }
+        m.append(&motor::parked_truck(look, paint), 0.0, v(x, 0.015, z));
     };
     if big {
         shed(m, -2.35, 0.1, zb + 0.18, zb + 0.72, 0.32);
@@ -492,9 +507,9 @@ fn depot(m: &mut Mesh, big: bool, look: u8) {
             m.hip(-2.3, 0.2, -1.3, 0.72, t, 0.18, SLATE);
         }
         entrance(m, -1.8, 0.72, look, RAIL_GREEN);
-        m.pad(-1.2, -0.2, hw, 0.9, 0.0075, LOT);
-        for k in 0..7 {
-            truck(m, -1.0 + 0.24 * k as f32, 0.02, k);
+        m.block(v(-1.2, 0.0, -0.2), v(hw, 0.0155, 0.9), LOT);
+        for k in 0..5 {
+            truck(m, -1.00 + 0.33 * k as f32, 0.06, k);
         }
         // The yard crane, over its stacks: crates, then steel boxes.
         let c0 = 0.55f32;
@@ -518,16 +533,16 @@ fn depot(m: &mut Mesh, big: bool, look: u8) {
         m.beam(v(1.1, 0.62, 0.0), v(1.7, 0.62, 0.0), 0.02, gold);
         m.beam(v(1.1, 0.62, -0.82), v(1.7, 0.62, -0.82), 0.02, gold);
         m.block(v(1.3, 0.5, -0.5), v(1.5, 0.6, -0.34), IRON);
-        parked(m, 9, 0.7, 0.62, None);
+        parked(m, 6, 0.78, 0.65, None);
     } else {
-        shed(m, -1.4, 0.35, zb + 0.18, zb + 0.6, 0.28);
+        shed(m, -1.4, 0.35, zb + 0.18, zb + 0.50, 0.28);
         let t = wing(m, [0.45, zb + 0.18, 1.1, zb + 0.6], 2, look, brick);
         if look == 0 {
             m.hip(0.45, zb + 0.18, 1.1, zb + 0.6, t, 0.14, SLATE);
         }
         door(m, 0.77, zb + 0.6, 0.1, 0.15, RAIL_GREEN);
         for k in 0..4 {
-            truck(m, -1.1 + 0.36 * k as f32, 0.3, k);
+            truck(m, -1.12 + 0.38 * k as f32, 0.26, k);
         }
     }
 }

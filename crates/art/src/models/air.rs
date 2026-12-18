@@ -228,22 +228,107 @@ pub(crate) fn tower(m: &mut Mesh) {
     m.beam(v(0.0, 0.515, 0.0), v(0.0, 0.58, 0.0), 0.004, DARK);
 }
 
-/// A parking garage: decks open at the sides, ramps' end walls.
+/// An airport multi-deck parking garage (built at 1:1 true world scale inside
+/// [-0.46, 0.46] x [-0.30, 0.30]): open concrete decks with parapets, safety
+/// rails, warm soffit lighting, sloped ramps, glass stair tower with a blue P,
+/// painted stalls, and true-scale parked cars.
 pub(crate) fn garage(m: &mut Mesh) {
-    let c = with([0.72, 0.71, 0.68, 1.0], mat::CONCRETE);
-    for k in 0..4 {
-        let y = k as f32 * 0.07;
-        m.block(v(-0.4, y, -0.3), v(0.4, y + 0.014, 0.3), c);
-        if k < 3 {
-            for x in [-0.38f32, 0.0, 0.38] {
-                for zz in [-0.28f32, 0.28] {
-                    m.block(v(x - 0.012, y, zz - 0.012), v(x + 0.012, y + 0.07, zz + 0.012), c);
-                }
+    const DECKS: usize = 3;
+    const H: f32 = 0.172;
+    let top = DECKS as f32 * H;
+    let (hx, hz) = (0.45f32, 0.29f32);
+    let c = with([0.76, 0.75, 0.72, 1.0], mat::CONCRETE);
+    let cap = with([0.84, 0.83, 0.80, 1.0], mat::CONCRETE);
+    let ramp = with([0.52, 0.52, 0.50, 1.0], mat::CONCRETE);
+    let blue = with([0.12, 0.34, 0.72, 1.0], mat::PAINT);
+    let blue_lit = with([0.16, 0.44, 0.88, 1.0], mat::BACKLIT);
+    let white_lit = with([0.98, 0.98, 0.96, 1.0], mat::BACKLIT);
+    let lamp = with([1.0, 0.93, 0.72, 1.0], mat::LAMP);
+    let pi = std::f32::consts::PI;
+    // Apron & decks
+    m.block(v(-hx - 0.02, 0.0, -hz - 0.01), v(hx + 0.02, 0.014, hz + 0.02), CONC_PAVE);
+    for k in 0..=DECKS {
+        let y = k as f32 * H;
+        m.cuboid(v(-hx, (y - 0.016).max(0.0), -hz), v(hx, y + 0.008, hz), c, TARMAC);
+        if k >= 1 {
+            // Subtle warm ceiling light strips near the outer fascia of each deck
+            let ly = y - 0.022;
+            for x in [-0.26f32, 0.04, 0.30] {
+                m.block(v(x - 0.06, ly, hz - 0.08), v(x + 0.06, y - 0.016, hz - 0.04), lamp);
+                m.block(v(x - 0.06, ly, -hz + 0.04), v(x + 0.06, y - 0.016, -hz + 0.08), lamp);
+            }
+            // Parapets + coping + steel safety rail
+            for (a, b) in [
+                ((-hx, hz - 0.020), (hx, hz)),
+                ((-hx, -hz), (hx, -hz + 0.020)),
+                ((-hx, -hz), (-hx + 0.020, hz)),
+                ((hx - 0.020, -hz), (hx, hz)),
+            ] {
+                m.block(v(a.0, y, a.1), v(b.0, y + 0.044, b.1), c);
+                m.block(v(a.0 - 0.002, y + 0.044, a.1 - 0.002), v(b.0 + 0.002, y + 0.052, b.1 + 0.002), cap);
+            }
+            let ry = y + 0.070;
+            m.block(v(-hx + 0.01, ry, hz - 0.014), v(0.24, ry + 0.006, hz - 0.007), DARK);
+            m.block(v(-hx + 0.01, ry, -hz + 0.007), v(hx - 0.01, ry + 0.006, -hz + 0.014), DARK);
+        }
+    }
+    // Perimeter columns
+    for i in 0..4 {
+        let x = -hx + 0.025 + (2.0 * hx - 0.05) * i as f32 / 3.0;
+        for z in [-hz + 0.025, hz - 0.025] {
+            m.block(v(x - 0.018, 0.0, z - 0.018), v(x + 0.018, top + 0.052, z + 0.018), c);
+        }
+    }
+    // Sloped ramp along the front-left lane connecting decks
+    for k in 0..DECKS {
+        let y0 = k as f32 * H + 0.008;
+        let y1 = (k + 1) as f32 * H + 0.008;
+        let (xa, xb) = if k % 2 == 0 { (-0.36f32, 0.14f32) } else { (0.14f32, -0.36f32) };
+        m.quad_out(v(xa, y0, 0.06), v(xa, y0, 0.24), v(xb, y1, 0.24), v(xb, y1, 0.06), ramp, v(0.0, y0 - 0.5, 0.15));
+    }
+    // True-scale parked cars on open decks & roof (4 bays across back row, clear of ramp & stair tower)
+    for k in 1..=DECKS {
+        let y = k as f32 * H + 0.008;
+        for i in 0..4 {
+            let x = -0.30 + 0.195 * i as f32;
+            m.block(v(x - 0.097, y, -hz + 0.025), v(x - 0.093, y + 0.003, 0.01), PAINT_W);
+            if (i * 3 + k * 2) % 4 != 0 || k == DECKS {
+                let paint = LOT_CAR_PAINT[(i * 5 + k * 7 + 1) % LOT_CAR_PAINT.len()];
+                let yaw = if (i + k) % 2 == 0 { 0.0 } else { pi };
+                m.append(&motor::parked_car(((i + k) % 4) as u8, paint), yaw, v(x, y, -0.13));
             }
         }
     }
-    m.block(v(-0.4, 0.21, -0.3), v(-0.36, 0.25, 0.3), c);
-    m.block(v(0.36, 0.0, -0.3), v(0.4, 0.21, 0.3), c);
+    // Roof ramp curb, two parallel front bays & rooftop light poles
+    let ry = top + 0.008;
+    m.block(v(-0.38, ry, 0.04), v(0.16, ry + 0.055, 0.065), c);
+    for (i, x) in [-0.26f32, 0.04].into_iter().enumerate() {
+        let paint = LOT_CAR_PAINT[(i * 7 + 4) % LOT_CAR_PAINT.len()];
+        m.append(&motor::parked_car((i as u8 + 1) % 3, paint), std::f32::consts::FRAC_PI_2, v(x, ry, 0.17));
+    }
+    for lx in [-0.40f32, 0.40] {
+        m.block(v(lx - 0.007, ry, -0.02), v(lx + 0.007, ry + 0.20, -0.006), DARK);
+        m.block(v(lx - 0.024, ry + 0.195, -0.022), v(lx + 0.024, ry + 0.205, -0.004), lamp);
+    }
+    // Glass stair/elevator tower on front-right corner + blue P sign
+    let (x0, x1, t) = (0.24, 0.46, top + 0.15);
+    m.cuboid(v(x0, 0.0, 0.06), v(x1, t, hz + 0.01), c, cap);
+    m.windows(v(x0, 0.0, 0.06), v(x1, t, hz + 0.01), DECKS, 2, 2, WINDOW);
+    m.block(v(0.22, t, 0.16), v(0.46, t + 0.18, 0.22), blue);
+    for (z, side) in [(0.221f32, 1.0f32), (0.159, -1.0)] {
+        m.quad_out(v(0.225, t + 0.008, z), v(0.455, t + 0.008, z), v(0.455, t + 0.172, z), v(0.225, t + 0.172, z), blue_lit, v(0.34, t + 0.09, 0.19 - side * 0.1));
+    }
+    for (z, side) in [(0.224f32, 1.0f32), (0.156, -1.0)] {
+        for (a, b, y0, y1) in [
+            (-0.048f32, -0.024f32, 0.03f32, 0.155f32),
+            (-0.024, 0.046, 0.130, 0.155),
+            (-0.024, 0.046, 0.075, 0.098),
+            (0.030, 0.054, 0.085, 0.145),
+        ] {
+            let (a, b) = (0.34 + side * a, 0.34 + side * b);
+            m.quad_out(v(a, t + y0, z), v(b, t + y0, z), v(b, t + y1, z), v(a, t + y1, z), white_lit, v(0.34, t + 0.09, 0.19));
+        }
+    }
 }
 
 /// A windsock on its pole, streaming east (+x).

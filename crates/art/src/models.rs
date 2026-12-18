@@ -4962,25 +4962,68 @@ const LOT_CAR_PAINT: [Rgba; 12] = [
 fn later_car(m: &mut Mesh, x: f32, z: f32, along_z: bool, k: u8) {
     m.own_parking = true;
     let paint = LOT_CAR_PAINT[(k as usize * 5 + 3) % LOT_CAR_PAINT.len()];
-    let (hx, hz) = if along_z { (0.03, 0.06) } else { (0.06, 0.03) };
-    m.block(v(x - hx * 0.96, 0.006, z - hz * 0.92), v(x + hx * 0.96, 0.015, z + hz * 0.92), WHEEL);
-    m.block(v(x - hx, 0.014, z - hz), v(x + hx, 0.046, z + hz), paint);
-    m.block(v(x - hx * 0.8, 0.046, z - hz * 0.6), v(x + hx * 0.8, 0.07, z + hz * 0.5), CAR_GLASS);
+    // Compact & sedan profiles match road `motor::car` scale while fitting neatly
+    // inside single-plot residential driveways without clipping garages or lot edges.
+    let style = if k % 3 == 0 { motor::PARKED_SEDAN } else { motor::PARKED_COMPACT };
+    let yaw = if along_z {
+        if k % 2 == 0 { 0.0 } else { std::f32::consts::PI }
+    } else if k % 2 == 0 {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        -std::f32::consts::FRAC_PI_2
+    };
+    m.append(&motor::parked_car(style, paint), yaw, v(x, 0.010, z));
 }
 
 /// The glass of a car, parked or on the move: dark reflective automotive
 /// glazing, not lit up at night like a building window.
 const CAR_GLASS: Rgba = with([0.10, 0.14, 0.20, 1.0], mat::CARGLASS);
 
-/// A painted parking lot with cars along the front (z from z0 to 0.5).
+/// A painted parking lot with true-scale cars along the front (z from z0 to 0.49).
+/// Deep aprons (`0.49 - z0 >= 0.29`) get perpendicular nose-in stalls with wheel
+/// stops; narrower front strips get parallel kerbside bays so cars stay inside the lot.
 fn later_lot(m: &mut Mesh, x0: f32, x1: f32, z0: f32, cars: u8, seed: u8) {
+    m.own_parking = true;
     m.pad(x0, z0, x1, 0.49, 0.006, LOT);
-    let n = 5;
-    for k in 0..n {
-        let x = x0 + (x1 - x0) * (k as f32 + 0.5) / n as f32;
-        m.pad(x - 0.002 + 0.04, z0 + 0.02, x + 0.002 + 0.04, z0 + 0.14, 0.008, TRIM);
-        if (k as u8 + seed) % 2 == 0 && (k as u8) < cars {
-            later_car(m, x, z0 + 0.08, true, k as u8 + seed);
+    let w = x1 - x0;
+    let depth = 0.49 - z0;
+    let stripe = with([0.92, 0.92, 0.88, 1.0], mat::PAINT);
+    let stop = with([0.78, 0.77, 0.74, 1.0], mat::CONCRETE);
+    if depth >= 0.29 {
+        let n = ((w - 0.04) / 0.185).floor().max(1.0) as usize;
+        let pitch = (w - 0.04) / n as f32;
+        let zc = (z0 + 0.155).min(0.355);
+        for k in 0..=n {
+            let sx = x0 + 0.02 + pitch * k as f32;
+            m.pad(sx - 0.0025, zc - 0.125, sx + 0.0025, zc + 0.125, 0.008, stripe);
+        }
+        let mut placed = 0u8;
+        for k in 0..n {
+            let x = x0 + 0.02 + pitch * (k as f32 + 0.5);
+            m.block(v(x - 0.045, 0.006, zc - 0.115), v(x + 0.045, 0.017, zc - 0.098), stop);
+            if (k as u8 + seed) % 3 != 1 && placed < cars {
+                let paint = LOT_CAR_PAINT[((k as u8 + seed) as usize * 5 + 3) % LOT_CAR_PAINT.len()];
+                let style = ((k as u8).wrapping_add(seed)) % 4;
+                let yaw = if (k as u8 + seed) % 2 == 0 { 0.0 } else { std::f32::consts::PI };
+                m.append(&motor::parked_car(style, paint), yaw, v(x, 0.010, zc));
+                placed += 1;
+            }
+        }
+    } else {
+        let n = ((w - 0.04) / 0.30).floor().max(1.0) as usize;
+        let pitch = (w - 0.04) / n as f32;
+        let zc = (0.5 * (z0 + 0.48)).clamp(z0 + 0.062, 0.432);
+        for k in 0..=n {
+            let sx = x0 + 0.02 + pitch * k as f32;
+            m.pad(sx - 0.0025, zc - 0.056, sx + 0.0025, zc + 0.056, 0.008, stripe);
+        }
+        let mut placed = 0u8;
+        for k in 0..n {
+            let x = x0 + 0.02 + pitch * (k as f32 + 0.5);
+            if ((k as u8 + seed) % 3 != 2 || n <= 2) && placed < cars {
+                later_car(m, x, zc, false, (k as u8).wrapping_add(seed));
+                placed += 1;
+            }
         }
     }
 }
@@ -5020,9 +5063,9 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 door(m, x0 + 0.23, z1, 0.045, 0.11, POP[(var + 1) as usize % 4]);
                 let cx = x1 + 0.03;
                 if lvl >= 2 {
-                    m.block(v(cx, 0.13, -0.1), v(cx + 0.2, 0.145, 0.16), TRIM);
+                    m.block(v(cx, 0.145, -0.1), v(cx + 0.2, 0.16, 0.16), TRIM);
                     for (px, pz) in [(cx + 0.18, -0.08), (cx + 0.18, 0.14)] {
-                        m.block(v(px, 0.0, pz), v(px + 0.012, 0.13, pz + 0.012), TRIM);
+                        m.block(v(px, 0.0, pz), v(px + 0.012, 0.145, pz + 0.012), TRIM);
                     }
                 }
                 m.pad(cx, -0.1, cx + 0.18, 0.48, 0.006, CONCRETE);
@@ -5046,10 +5089,10 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.gable(xm, -0.18, x1 + 0.02, 0.14, 0.25, 0.05, false, roof, wall);
             // Double garage under the raised wing.
             m.block(v(xm + 0.03, 0.0, 0.12), v(x1 - 0.03, 0.1, 0.126), mix(wall, DARK_WOOD, 0.5));
-            m.pad(xm + 0.02, 0.12, x1 - 0.02, 0.48, 0.006, CONCRETE);
-            later_car(m, xm + 0.08, 0.3, true, var + 2);
+            m.pad(xm + 0.01, 0.12, x1 + 0.01, 0.48, 0.006, CONCRETE);
+            later_car(m, xm + 0.075, 0.31, true, var + 2);
             if lvl >= 2 {
-                later_car(m, x1 - 0.08, 0.3, true, var + 3);
+                later_car(m, x1 - 0.065, 0.31, true, var + 3);
             }
             door(m, -0.2, 0.14, 0.045, 0.12, POP[2]);
             if lvl == 3 {
@@ -5086,7 +5129,7 @@ fn later_house(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
             m.gable(x1, -0.08, x1 + gw + 0.01, 0.22, 0.16, 0.075, true, roof, wall);
             m.block(v(x1 + 0.03, 0.0, 0.20), v(x1 + gw - 0.03, 0.115, 0.206), TRIM);
             m.pad(x1 + 0.02, 0.20, x1 + gw - 0.02, 0.48, 0.006, CONCRETE);
-            later_car(m, x1 + gw * 0.5, 0.36, true, var + lvl + 1);
+            later_car(m, x1 + gw * 0.5, 0.35, true, var + lvl + 1);
             tree(m, var, -0.4, 0.36, 0.55);
             tree(m, var.wrapping_add(3), 0.4, -0.38, 0.7);
         }
@@ -5350,10 +5393,10 @@ fn later_works(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
 }
 
 /// A mall lot's bays at true size (2 by 2 units): rows at z, bays from x.
-const MALL_ROWS: [f32; 3] = [0.3, 0.54, 0.78];
-const MALL_BAYS: usize = 21;
-const MALL_BAY0: f32 = -0.84;
-const MALL_BAY: f32 = 0.084;
+const MALL_ROWS: [f32; 2] = [0.34, 0.74];
+const MALL_BAYS: usize = 10;
+const MALL_BAY0: f32 = -0.81;
+const MALL_BAY: f32 = 0.18;
 
 /// A shopping mall: 0 trading (anchor stores, a skylit atrium, a full
 /// lot), 1 dead (faded, signs gone, boarded doors, weeds in an empty lot).
@@ -5384,7 +5427,11 @@ fn mall(m: &mut Mesh, dead: bool) {
                 if (k * 7 + row * 3) % 5 == 0 {
                     continue;
                 }
-                later_car(m, MALL_BAY0 + MALL_BAY * k as f32, z, true, (k + row) as u8);
+                let x = MALL_BAY0 + MALL_BAY * k as f32;
+                let paint = LOT_CAR_PAINT[((k + row * 5) * 5 + 3) % LOT_CAR_PAINT.len()];
+                let style = ((k + row * 3) % 4) as u8;
+                let yaw = if (k + row) % 3 == 0 { std::f32::consts::PI } else { 0.0 };
+                m.append(&motor::parked_car(style, paint), yaw, v(x, 0.014, z));
             }
         }
         civic::fit(m, from, 2.0, 2.0);
@@ -5420,7 +5467,6 @@ fn town_centre(m: &mut Mesh) {
 /// 1 open-plan concrete school with a gym (1970), 2 glass magnet / STEM
 /// campus with a playing field (1985 on).
 fn school_gen(m: &mut Mesh, k: u8) {
-    let bus = [0.95, 0.72, 0.10, 1.0];
     match k {
         0 => {
             m.cuboid(v(-0.44, 0.0, -0.42), v(0.44, 0.18, -0.08), BRICKS[2], TAR);
@@ -5429,10 +5475,10 @@ fn school_gen(m: &mut Mesh, k: u8) {
             door(m, 0.0, 0.0, 0.08, 0.13, TRIM);
             flagpole(m, 0.2, 0.08, 0.36, [0.7, 0.15, 0.15, 1.0]);
             m.pad(-0.48, 0.1, 0.1, 0.48, 0.005, LOT);
-            for k in 0..3 {
-                let x = -0.4 + 0.16 * k as f32;
-                m.block(v(x - 0.04, 0.0, 0.18), v(x + 0.04, 0.08, 0.42), bus);
-                m.block(v(x - 0.041, 0.045, 0.2), v(x + 0.041, 0.07, 0.4), WINDOW);
+            for k in 0..2 {
+                let x = -0.34 + 0.21 * k as f32;
+                m.pad(x - 0.095, 0.12, x - 0.090, 0.46, 0.007, TRIM);
+                m.append(&motor::parked_school_bus(), 0.0, v(x, 0.010, 0.30));
             }
         }
         1 => {
@@ -5530,36 +5576,71 @@ fn grounds(m: &mut Mesh, k: u8) {
             m.block(v(-0.5, 0.0, -0.5), v(0.5, 0.035, 0.5), with(rgb(0.30, 0.42, 0.50), mat::WATER));
         }
         GROUNDS_MALL_LOT => {
+            let stripe = with([0.92, 0.92, 0.88, 1.0], mat::PAINT);
+            let stop = with([0.78, 0.77, 0.74, 1.0], mat::CONCRETE);
+            let lamp = with([1.0, 0.93, 0.72, 1.0], mat::LAMP);
             m.sheet(-0.49, -0.49, 0.49, 0.49, 0.006, 24, 0.03, LOT);
             for &z in &MALL_ROWS {
+                let zm = z / 2.0;
                 for k in 0..=MALL_BAYS {
                     let x = (MALL_BAY0 + MALL_BAY * (k as f32 - 0.5)) / 2.0;
-                    m.block(v(x - 0.0015, 0.006, z / 2.0 - 0.035), v(x + 0.0015, 0.008, z / 2.0 + 0.035), TRIM);
+                    m.block(v(x - 0.0018, 0.006, zm - 0.068), v(x + 0.0018, 0.0085, zm + 0.068), stripe);
+                }
+                for k in 0..MALL_BAYS {
+                    let x = (MALL_BAY0 + MALL_BAY * k as f32) / 2.0;
+                    m.block(v(x - 0.022, 0.006, zm - 0.060), v(x + 0.022, 0.015, zm - 0.052), stop);
                 }
             }
-            for (x, z) in [(-0.45f32, 0.45f32), (0.45, 0.45), (0.0, 0.47)] {
-                m.block(v(x - 0.006, 0.0, z - 0.006), v(x + 0.006, 0.28, z + 0.006), IRON); // lamp posts
-                m.block(v(x - 0.03, 0.27, z - 0.012), v(x + 0.03, 0.29, z + 0.012), IRON);
+            for (x, z) in [(-0.46f32, 0.27f32), (0.46, 0.27), (0.0, 0.27), (-0.45, 0.46), (0.45, 0.46)] {
+                m.block(v(x - 0.005, 0.0, z - 0.005), v(x + 0.005, 0.28, z + 0.005), IRON);
+                m.block(v(x - 0.028, 0.272, z - 0.010), v(x + 0.028, 0.286, z + 0.010), IRON);
+                for sx in [-0.018f32, 0.018] {
+                    m.block(v(x + sx - 0.008, 0.266, z - 0.007), v(x + sx + 0.008, 0.273, z + 0.007), lamp);
+                }
             }
         }
         GROUNDS_PARKING | GROUNDS_DEAD_LOT => {
             let full = k == GROUNDS_PARKING;
+            let stripe = with([0.92, 0.92, 0.88, 1.0], mat::PAINT);
+            let curb = with([0.76, 0.75, 0.72, 1.0], mat::CONCRETE);
+            let lamp = with([1.0, 0.93, 0.72, 1.0], mat::LAMP);
             // Draped over the ground (see freetown::DRAPE): a fine sheet
             // that bends with it, its edge carried a little down into it.
             m.sheet(-0.49, -0.49, 0.49, 0.49, 0.006, 24, 0.03, LOT);
-            for row in 0..3 {
-                let z = -0.34 + 0.32 * row as f32;
-                for c in 0..6 {
-                    let x = -0.40 + 0.16 * c as f32;
-                    m.block(v(x - 0.003 + 0.08, 0.006, z - 0.07), v(x + 0.003 + 0.08, 0.008, z + 0.07), TRIM);
-                    if full && (c + row * 2) % 3 != 0 {
-                        later_car(m, x + 0.01, z, true, (c + row) as u8);
+            // Low perimeter concrete kerbs along back & sides, leaving the street entry open.
+            m.block(v(-0.485, 0.006, -0.485), v(0.485, 0.022, -0.465), curb);
+            m.block(v(-0.485, 0.006, -0.465), v(-0.465, 0.022, 0.465), curb);
+            m.block(v(0.465, 0.006, -0.465), v(0.485, 0.022, 0.465), curb);
+            // Two facing rows of 5 true-scale bays (0.180 pitch) across a 0.37 central driving aisle.
+            for (row, (z, stop_z)) in [(-0.32f32, -0.445f32), (0.31, 0.435)].into_iter().enumerate() {
+                for c in 0..=5 {
+                    let sx = -0.45 + 0.18 * c as f32;
+                    m.block(v(sx - 0.003, 0.006, z - 0.125), v(sx + 0.003, 0.009, z + 0.125), stripe);
+                }
+                for c in 0..5 {
+                    let x = -0.36 + 0.18 * c as f32;
+                    m.block(v(x - 0.048, 0.006, stop_z - 0.009), v(x + 0.048, 0.018, stop_z + 0.009), curb);
+                    if full && (c * 2 + row * 3) % 5 < 3 {
+                        let paint = LOT_CAR_PAINT[((c + row * 5) * 5 + 3) % LOT_CAR_PAINT.len()];
+                        let style = ((c + row * 2) % 4) as u8;
+                        let yaw = if (c + row) % 3 == 0 {
+                            if row == 0 { 0.0 } else { std::f32::consts::PI }
+                        } else if row == 0 {
+                            std::f32::consts::PI
+                        } else {
+                            0.0
+                        };
+                        m.append(&motor::parked_car(style, paint), yaw, v(x, 0.010, z));
                     }
                 }
             }
-            for (x, z) in [(-0.45f32, -0.45f32), (0.45, 0.45)] {
-                m.block(v(x - 0.006, 0.0, z - 0.006), v(x + 0.006, 0.28, z + 0.006), IRON); // lamp posts
-                m.block(v(x - 0.03, 0.27, z - 0.012), v(x + 0.03, 0.29, z + 0.012), IRON);
+            // Twin-head parking-lot light standards flanking the central aisle.
+            for x in [-0.455f32, 0.455] {
+                m.block(v(x - 0.007, 0.0, -0.007), v(x + 0.007, 0.28, 0.007), IRON);
+                m.block(v(x - 0.010, 0.272, -0.036), v(x + 0.010, 0.288, 0.036), IRON);
+                for sz in [-0.024f32, 0.024] {
+                    m.block(v(x - 0.009, 0.265, sz - 0.011), v(x + 0.009, 0.273, sz + 0.011), lamp);
+                }
             }
             if !full {
                 // Weeds through the cracks.
@@ -6465,8 +6546,8 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.gable(x0, z0, x1, z1, 0.0, h, true, roof, wood);
                 m.quad_out(v(x0 + 0.04, 0.0, z1 + 0.004), v(x1 - 0.04, 0.0, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), v(0.0, h - 0.06, z1 + 0.004), GLASS, v(0.0, 0.1, 0.0));
                 m.block(v(x0, 0.0, z1), v(x1, 0.02, z1 + 0.14), DARK_WOOD); // deck
-                m.pad(0.24, -0.1, 0.38, 0.48, 0.006, with([0.55, 0.50, 0.42, 1.0], mat::BALLAST)); // gravel
-                later_car(m, 0.31, 0.3, true, var);
+                m.pad(0.24, -0.1, 0.40, 0.48, 0.006, with([0.55, 0.50, 0.42, 1.0], mat::BALLAST)); // gravel
+                later_car(m, 0.32, 0.32, true, var);
                 tree(m, var, -0.33, -0.3, 0.6);
                 tree(m, var.wrapping_add(2), 0.33, -0.34, 0.6);
             } else {
@@ -6482,7 +6563,7 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                 m.quad_out(v(xm - 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.32, z0 - 0.02), v(x1 + 0.02, 0.26, z1 + 0.03), v(xm - 0.02, 0.26, z1 + 0.03), TAR, v(0.05, 0.0, 0.0));
                 m.block(v(x0 + 0.04, 0.04, z1), v(x0 + 0.24, 0.14, z1 + 0.006), WINDOW);
                 door(m, xm + 0.06, z1, 0.05, 0.13, POP[var as usize % 4]);
-                m.pad(xm + 0.12, z1, x1, 0.48, 0.006, CONCRETE);
+                m.pad(xm + 0.12, z1, (x1 + 0.03).min(0.46), 0.48, 0.006, CONCRETE);
                 later_car(m, xm + 0.2, 0.32, true, var + 1);
                 tree(m, var, -0.33, -0.34, 0.6);
             }
@@ -6533,8 +6614,8 @@ fn later_house_alt(m: &mut Mesh, s: u8, var: u8, lvl: u8) {
                     m.block(v(x, 0.0, z1 + 0.07), v(x + 0.01, 0.09, z1 + 0.08), TRIM);
                 }
                 door(m, -0.02, z1, 0.045, 0.11, POP[var as usize % 4]);
-                m.pad(0.26, -0.06, 0.4, 0.48, 0.006, CONCRETE);
-                later_car(m, 0.33, 0.3, true, var + lvl);
+                m.pad(0.25, -0.06, 0.41, 0.48, 0.006, CONCRETE);
+                later_car(m, 0.33, 0.32, true, var + lvl);
                 tree(m, var.wrapping_add(1), 0.33, -0.34, 0.6);
             }
         }

@@ -251,14 +251,6 @@ pub(super) fn sanatorium(m: &mut Mesh, hospital: bool) {
     fit(m, from, w, d);
 }
 
-/// One small parked car at true size, facing +Z.
-pub(super) fn small_car(paint: Rgba) -> Mesh {
-    let mut c = Mesh::new();
-    c.cuboid(v(-0.022, 0.006, -0.045), v(0.022, 0.026, 0.045), paint, paint);
-    c.cuboid(v(-0.018, 0.026, -0.022), v(0.018, 0.042, 0.018), with([0.12, 0.14, 0.18, 1.0], mat::PAINT), paint);
-    c
-}
-
 /// The drive-in theater (3 by 2): the screen tower stands on the street
 /// with its back to it, the theatre's name painted there; behind it rows
 /// of humped gravel and speaker posts curve round to face the screen, the
@@ -267,8 +259,8 @@ pub(super) fn small_car(paint: Rgba) -> Mesh {
 pub(super) fn drive_in(m: &mut Mesh, open: bool) {
     let from = m.positions.len();
     let (w, d) = (3.0, 2.0);
-    // The lot.
-    m.block(v(-1.48, 0.0, -0.98), v(1.48, 0.004, 0.66), GRAVEL);
+    // The lot (solid top at y = 0.015 so post-fit y > 0.0095 avoids terrain-skirt stretching on car tyres).
+    m.block(v(-1.48, 0.0, -0.98), v(1.48, 0.015, 0.66), GRAVEL);
     // The screen tower: lit face to the lot, a painted back to the street.
     let (sx, sz, s0, s1) = (0.72, 0.78, 0.1, 0.6);
     // (Unlit and weathered once the shows stop.)
@@ -310,28 +302,33 @@ pub(super) fn drive_in(m: &mut Mesh, open: bool) {
     for (x, y) in [(-0.6, 0.52), (-0.45, 0.2), (0.5, 0.54), (0.62, 0.22), (-0.2, 0.55), (0.25, 0.16)] {
         m.quad_out(v(x - 0.02, y, sz + 0.062), v(x, y - 0.02, sz + 0.062), v(x + 0.02, y, sz + 0.062), v(x, y + 0.02, sz + 0.062), [0.98, 0.86, 0.40, 1.0], v(x, y, sz - 1.0));
     }
-    // Rows curving round the screen, with posts and cars.
+    // Rows curving round the screen, spaced for true-scale 1950s cars with speaker posts.
     let cars = LOT_CAR_PAINT;
     let mut k = 0usize;
-    for row in 0..6 {
-        let r = 0.5 + 0.22 * row as f32;
-        let n = 6 + 3 * row;
+    for row in 0..4 {
+        let r = 0.56 + 0.36 * row as f32;
+        let n = 5 + 3 * row;
         for i in 0..n {
-            let a = std::f32::consts::PI * (0.2 + 0.6 * (i as f32 + 0.5) / n as f32);
+            let a = std::f32::consts::PI * (0.19 + 0.62 * (i as f32 + 0.5) / n as f32);
             let (x, z) = (-r * a.cos(), sz - r * a.sin());
-            if x.abs() > 1.38 || z < -0.92 || z > 0.6 {
+            // Keep clear of site margins and the central projection booth / snack bar.
+            if x.abs() > 1.26 || z < -0.82 || z > 0.46 || (x.abs() < 0.36 && z > -0.58 && z < -0.06) {
                 continue;
             }
             let yaw = (-x).atan2(sz - z);
-            m.block(v(x - 0.004, 0.0, z - 0.004), v(x + 0.004, 0.045, z + 0.004), IRON);
+            // Speaker post with twin metal speaker housings on top.
+            m.block(v(x - 0.005, 0.0, z - 0.005), v(x + 0.005, 0.072, z + 0.005), IRON);
+            m.block(v(x - 0.015, 0.066, z - 0.008), v(x + 0.015, 0.082, z + 0.008), TIN);
             k += 1;
             if open && !(k * 7).is_multiple_of(5) {
-                let c = small_car(cars[k % cars.len()]);
-                let (ox, oz) = (x + 0.035 * yaw.cos(), z - 0.035 * yaw.sin());
-                m.append(&c, yaw, v(ox, 0.004, oz));
+                let c = motor::parked_car(motor::PARKED_CLASSIC, cars[k % cars.len()]);
+                let (ox, oz) = (x + 0.088 * yaw.cos(), z - 0.088 * yaw.sin());
+                if ox.abs() < 1.32 && oz > -0.84 && oz < 0.50 {
+                    m.append(&c, yaw, v(ox, 0.015, oz));
+                }
             }
         }
-        // The hump the cars nose up on.
+        // The gravel hump each curved row noses up onto.
         let n = 24;
         for i in 0..n {
             let (a0, a1) = (std::f32::consts::PI * (0.18 + 0.64 * i as f32 / n as f32), std::f32::consts::PI * (0.18 + 0.64 * (i + 1) as f32 / n as f32));
@@ -341,7 +338,7 @@ pub(super) fn drive_in(m: &mut Mesh, open: bool) {
                 p[0].abs() <= 1.4 && p[2] >= -0.95 && p[2] <= 0.62
             };
             if ok(a0) && ok(a1) {
-                m.quad_out(at(a0, -0.02, 0.008), at(a1, -0.02, 0.008), at(a1, 0.02, 0.008), at(a0, 0.02, 0.008), with([0.62, 0.60, 0.55, 1.0], mat::BALLAST), v(0.0, -1.0, sz));
+                m.quad_out(at(a0, -0.025, 0.018), at(a1, -0.025, 0.018), at(a1, 0.025, 0.018), at(a0, 0.025, 0.018), with([0.62, 0.60, 0.55, 1.0], mat::BALLAST), v(0.0, -1.0, sz));
             }
         }
     }
@@ -525,92 +522,228 @@ pub(super) fn historic_marker(m: &mut Mesh) {
     fit(m, from, 1.0, 1.0);
 }
 
-/// A city parking garage (2 by 2, six decks, 400 cars). Built 1918 to the
-/// war (`open` false) it's a brick loft building with big steel windows
-/// and a pair of wide doors; later (`open`) bare concrete decks, open at
-/// the sides between their parapets, cars showing over them and on the
-/// roof, a glass stair tower at one corner with a blue P.
+/// A city parking garage (2 by 2, five tall decks, 400 cars). Built 1918 to the
+/// war (`open` false) it's a brick loft building with big steel windows,
+/// arched/linteled entry bays and classic cars at the apron; later (`open`)
+/// bare concrete decks with guard rails, sloped internal ramps, warm soffit
+/// lights, painted stalls, true-scale cars on every deck and roof, an entry
+/// booth with striped gates, and a glass stair tower topped by a framed blue P.
 pub(super) fn parking_garage(m: &mut Mesh, open: bool) {
     let from = m.positions.len();
     let (w, d) = (2.0, 2.0);
-    let (hx, zb, zf) = (0.92, -0.92, 0.86);
-    const DECKS: usize = 6;
-    const H: f32 = 0.15;
+    let (hx, zb, zf) = (0.92, -0.92, 0.84);
+    const DECKS: usize = 5;
+    const H: f32 = 0.175;
     let top = DECKS as f32 * H;
     let dark = with([0.10, 0.10, 0.11, 1.0], mat::PAINT);
-    let blue = with([0.12, 0.32, 0.68, 1.0], mat::PAINT);
+    let blue = with([0.12, 0.34, 0.72, 1.0], mat::PAINT);
+    let blue_lit = with([0.16, 0.44, 0.88, 1.0], mat::BACKLIT);
     let white = with([0.96, 0.96, 0.94, 1.0], mat::PAINT);
-    // The pavement round it, and the drive in from the street.
-    m.block(v(-0.98, 0.0, -0.98), v(0.98, 0.005, 0.98), with([0.60, 0.59, 0.56, 1.0], mat::PAVING));
-    m.block(v(-0.44, 0.005, zf), v(0.44, 0.008, 0.99), LOT);
-    let car = |m: &mut Mesh, k: usize, x: f32, y: f32, z: f32, yaw: f32| {
-        m.append(&small_car(LOT_CAR_PAINT[(k * 7 + 3) % LOT_CAR_PAINT.len()]), yaw, v(x, y, z));
+    let white_lit = with([0.98, 0.98, 0.96, 1.0], mat::BACKLIT);
+    let stripe = with([0.92, 0.92, 0.88, 1.0], mat::PAINT);
+    let yellow = with([0.92, 0.76, 0.16, 1.0], mat::PAINT);
+    let stop_col = with([0.82, 0.81, 0.77, 1.0], mat::CONCRETE);
+    // Solid threshold pavement apron (top at 0.016 so post-fit y > 0.0095 keeps street-level cars flush without wheel stilts).
+    m.block(v(-0.98, 0.0, -0.98), v(0.98, 0.016, 0.98), with([0.60, 0.59, 0.56, 1.0], mat::PAVING));
+    m.block(v(-0.46, 0.014, zf), v(0.46, 0.018, 0.99), LOT);
+    let car = |m: &mut Mesh, k: usize, style: u8, x: f32, y: f32, z: f32, yaw: f32| {
+        let paint = LOT_CAR_PAINT[(k * 7 + 3) % LOT_CAR_PAINT.len()];
+        m.append(&motor::parked_car(style, paint), yaw, v(x, y, z));
     };
     let quarter = std::f32::consts::FRAC_PI_2;
+    let pi = std::f32::consts::PI;
     if open {
-        let c = with([0.74, 0.73, 0.69, 1.0], mat::CONCRETE);
-        let shade = with([0.34, 0.34, 0.34, 1.0], mat::CONCRETE);
+        let c = with([0.75, 0.74, 0.70, 1.0], mat::CONCRETE);
+        let c_cap = with([0.83, 0.82, 0.78, 1.0], mat::CONCRETE);
+        let shade = with([0.24, 0.25, 0.27, 1.0], mat::CONCRETE);
+        let ramp_col = with([0.52, 0.52, 0.50, 1.0], mat::CONCRETE);
+        // Painted entry/exit lane center line on the street apron.
+        m.block(v(-0.008, 0.018, zf + 0.02), v(0.008, 0.020, 0.98), yellow);
         for k in 0..=DECKS {
             let y = k as f32 * H;
-            m.cuboid(v(-hx, (y - 0.016).max(0.0), zb), v(hx, y + 0.008, zf), c, LOT);
-            if k == 0 {
-                continue;
-            }
-            // Parapets round each deck.
-            for (a, b) in [((-hx, zf - 0.02), (hx, zf)), ((-hx, zb), (hx, zb + 0.02)), ((-hx, zb), (-hx + 0.02, zf)), ((hx - 0.02, zb), (hx, zf))] {
-                m.block(v(a.0, y, a.1), v(b.0, y + 0.052, b.1), c);
+            m.cuboid(v(-hx, (y - 0.018).max(0.0), zb), v(hx, y + 0.008, zf), c, LOT);
+            // Warm fluorescent soffit light strips near the outer fascia of each deck so decks glow warmly at night.
+            if k >= 1 {
+                let ly = y - 0.024;
+                for x in [-0.62f32, -0.22, 0.18, 0.50] {
+                    m.block(v(x - 0.075, ly, zf - 0.10), v(x + 0.075, y - 0.016, zf - 0.05), LANTERN);
+                    m.block(v(x - 0.075, ly, zb + 0.05), v(x + 0.075, y - 0.016, zb + 0.10), LANTERN);
+                }
+                for z in [-0.36f32, 0.06, 0.42] {
+                    m.block(v(-hx + 0.05, ly, z - 0.07), v(-hx + 0.10, y - 0.016, z + 0.07), LANTERN);
+                    m.block(v(hx - 0.10, ly, z - 0.07), v(hx - 0.05, y - 0.016, z + 0.07), LANTERN);
+                }
+                // Perimeter spandrel parapets + coping + steel safety rail above.
+                for (a, b) in [
+                    ((-hx, zf - 0.024), (hx, zf)),
+                    ((-hx, zb), (hx, zb + 0.024)),
+                    ((-hx, zb), (-hx + 0.024, zf)),
+                    ((hx - 0.024, zb), (hx, zf)),
+                ] {
+                    m.block(v(a.0, y, a.1), v(b.0, y + 0.048, b.1), c);
+                    m.block(v(a.0 - 0.003, y + 0.048, a.1 - 0.003), v(b.0 + 0.003, y + 0.056, b.1 + 0.003), c_cap);
+                }
+                // Guard cable / safety rail along all 4 sides above the parapet.
+                let ry = y + 0.076;
+                m.block(v(-hx + 0.01, ry, zf - 0.016), v(0.64, ry + 0.007, zf - 0.008), IRON);
+                m.block(v(-hx + 0.01, ry, zb + 0.008), v(hx - 0.01, ry + 0.007, zb + 0.016), IRON);
+                m.block(v(-hx + 0.008, ry, zb + 0.01), v(-hx + 0.016, ry + 0.007, zf - 0.01), IRON);
+                m.block(v(hx - 0.016, ry, zb + 0.01), v(hx - 0.008, ry + 0.007, 0.56), IRON);
             }
         }
-        // Columns between the decks, and the ramps' dark core within.
+        // Structural perimeter columns.
         for i in 0..6 {
             let x = -hx + 0.03 + (2.0 * hx - 0.06) * i as f32 / 5.0;
             for z in [zb + 0.03, zf - 0.03] {
-                m.block(v(x - 0.018, 0.0, z - 0.018), v(x + 0.018, top, z + 0.018), c);
+                m.block(v(x - 0.020, 0.0, z - 0.020), v(x + 0.020, top + 0.056, z + 0.020), c);
             }
         }
         for i in 1..5 {
             let z = zb + 0.03 + (zf - zb - 0.06) * i as f32 / 5.0;
             for x in [-hx + 0.03, hx - 0.03] {
-                m.block(v(x - 0.018, 0.0, z - 0.018), v(x + 0.018, top, z + 0.018), c);
+                m.block(v(x - 0.020, 0.0, z - 0.020), v(x + 0.020, top + 0.056, z + 0.020), c);
             }
         }
-        m.block(v(-0.62, 0.0, -0.6), v(0.62, top - 0.02, 0.5), shade);
-        // Cars nosed up to the parapets, and over the roof.
+        // Recessed shadowed core + visible sloped concrete ramps rising between decks.
+        m.block(v(-0.28, 0.0, -0.34), v(0.24, top - 0.018, 0.24), shade);
+        for k in 0..DECKS {
+            let y0 = k as f32 * H + 0.008;
+            let y1 = (k + 1) as f32 * H + 0.008;
+            let (za, zb_r) = if k % 2 == 0 { (-0.34f32, 0.24f32) } else { (0.24f32, -0.34f32) };
+            // Sloped concrete ramp slab on the west bay (-0.54..-0.28)
+            m.quad_out(v(-0.54, y0, za), v(-0.28, y0, za), v(-0.28, y1, zb_r), v(-0.54, y1, zb_r), ramp_col, v(-0.41, y0 - 0.5, 0.0));
+            m.quad_out(v(-0.54, y0 - 0.018, za), v(-0.54, y1 - 0.018, zb_r), v(-0.28, y1 - 0.018, zb_r), v(-0.28, y0 - 0.018, za), c, v(-0.41, y1 + 0.5, 0.0));
+            // Sloped concrete ramp slab on the east bay (0.24..0.48) going the opposite way
+            m.quad_out(v(0.24, y0, zb_r), v(0.48, y0, zb_r), v(0.48, y1, za), v(0.24, y1, za), ramp_col, v(0.36, y0 - 0.5, 0.0));
+        }
+        // True-scale parked cars around every open deck (1..DECKS), well clear of parapets & stair tower.
         for k in 1..DECKS {
             let y = k as f32 * H + 0.008;
-            for i in 0..13 {
-                let x = -0.78 + 0.13 * i as f32;
+            // Front bays (7 stalls, stopping well before stair tower at x = 0.62)
+            for i in 0..7 {
+                let x = -0.68 + 0.19 * i as f32;
+                m.block(v(x - 0.095, y, zf - 0.30), v(x - 0.091, y + 0.002, zf - 0.04), stripe);
                 if (i * 5 + k * 3) % 4 != 0 {
-                    car(m, i + k * 13, x, y, zf - 0.1, 0.0);
-                    car(m, i + k * 13 + 5, x, y, zb + 0.1, 0.0);
+                    let yaw = if (i + k) % 3 == 0 { pi } else { 0.0 };
+                    car(m, i + k * 13, ((i + k * 2) % 4) as u8, x, y, zf - 0.17, yaw);
                 }
-                let z = -0.7 + 0.11 * i as f32;
-                if (i * 3 + k * 5) % 4 != 0 && z < 0.66 {
-                    car(m, i + k * 11 + 2, hx - 0.1, y, z, quarter);
-                    car(m, i + k * 11 + 7, -hx + 0.1, y, z, quarter);
+            }
+            // Back bays (8 stalls)
+            for i in 0..8 {
+                let x = -0.68 + 0.19 * i as f32;
+                m.block(v(x - 0.095, y, zb + 0.04), v(x - 0.091, y + 0.002, zb + 0.30), stripe);
+                if (i * 3 + k * 5) % 4 != 0 {
+                    let yaw = if (i + k) % 2 == 0 { pi } else { 0.0 };
+                    car(m, i + k * 13 + 5, ((i * 3 + k) % 4) as u8, x, y, zb + 0.17, yaw);
+                }
+            }
+            // Left & right flank bays (clear of front & back rows and stair tower)
+            for i in 0..5 {
+                let z = -0.40 + 0.195 * i as f32;
+                if (i * 3 + k * 5) % 4 != 0 {
+                    let yaw = if (i + k) % 2 == 0 { -quarter } else { quarter };
+                    car(m, i + k * 11 + 7, ((i + k) % 4) as u8, -hx + 0.17, y, z, yaw);
+                }
+                if i < 4 && (i * 5 + k * 2) % 4 != 0 {
+                    let yaw = if (i + k) % 2 == 0 { quarter } else { -quarter };
+                    car(m, i + k * 11 + 2, ((i * 2 + k + 1) % 4) as u8, hx - 0.17, y, z, yaw);
                 }
             }
         }
-        for (r, z) in [-0.7f32, -0.28, 0.14, 0.56].into_iter().enumerate() {
-            for i in 0..12 {
-                if (i * 7 + r * 5) % 3 != 0 {
-                    car(m, i + r * 12, -0.74 + 0.12 * i as f32, top + 0.008, z, 0.0);
-                }
+        // Roof deck: ramp emergence parapet + dark sloped asphalt ramp cover, painted stalls, wheel stops, cars & light poles.
+        let ry = top + 0.008;
+        // Concrete ramp opening curb & sheltered concrete canopy hood so it reads cleanly in summer & snow
+        m.block(v(-0.56, ry, -0.34), v(-0.26, ry + 0.072, -0.31), c);
+        m.block(v(-0.56, ry, -0.34), v(-0.53, ry + 0.072, 0.24), c);
+        m.block(v(-0.29, ry, -0.34), v(-0.26, ry + 0.072, 0.24), c);
+        m.quad_out(v(-0.53, ry + 0.003, 0.22), v(-0.29, ry + 0.003, 0.22), v(-0.29, ry - 0.065, -0.30), v(-0.53, ry - 0.065, -0.30), LOT, v(-0.41, ry - 0.5, 0.0));
+        m.block(v(-0.56, ry + 0.072, -0.34), v(-0.26, ry + 0.095, -0.10), c_cap);
+        // Back roof row (8 bays at z = -0.74)
+        for i in 0..8 {
+            let x = -0.68 + 0.19 * i as f32;
+            m.block(v(x - 0.095, ry, zb + 0.04), v(x - 0.091, ry + 0.003, zb + 0.31), stripe);
+            m.block(v(x - 0.048, ry, zb + 0.055), v(x + 0.048, ry + 0.014, zb + 0.075), stop_col);
+            if (i * 7 + 1) % 4 != 0 {
+                let yaw = if i % 3 == 0 { 0.0 } else { pi };
+                car(m, i + 101, (i % 4) as u8, x, ry, zb + 0.18, yaw);
             }
         }
-        // The way in under the first deck.
-        m.quad_out(v(-0.4, 0.008, zf + 0.002), v(0.4, 0.008, zf + 0.002), v(0.4, H - 0.02, zf + 0.002), v(-0.4, H - 0.02, zf + 0.002), dark, v(0.0, 0.1, 0.0));
-        m.block(v(-0.012, 0.0, zf - 0.01), v(0.012, H, zf + 0.012), with([0.92, 0.76, 0.16, 1.0], mat::PAINT));
-        // The stair tower, its landings lit behind glass.
-        let (x0, x1, t) = (0.68, 0.96, top + 0.16);
-        m.block(v(x0, 0.0, 0.64), v(x1, t, 0.92), c);
-        m.windows(v(x0, 0.0, 0.64), v(x1, t, 0.92), DECKS, 2, 4, WINDOW);
-        // The P, above the roof, facing the street and back over it.
-        m.block(v(0.62, t, 0.74), v(1.0, t + 0.28, 0.82), blue);
-        for (z, side) in [(0.823f32, 1.0f32), (0.737, -1.0)] {
-            for (a, b, y0, y1) in [(-0.08f32, -0.045f32, 0.04f32, 0.24f32), (-0.045, 0.07, 0.205, 0.24), (-0.045, 0.07, 0.115, 0.15), (0.05, 0.085, 0.13, 0.225)] {
-                let (a, b) = (0.81 + side * a, 0.81 + side * b);
-                m.quad_out(v(a, t + y0, z), v(b, t + y0, z), v(b, t + y1, z), v(a, t + y1, z), white, v(0.81, t + 0.1, 0.78));
+        m.block(v(0.745, ry, zb + 0.04), v(0.749, ry + 0.003, zb + 0.31), stripe);
+        // Center-right roof row (5 bays at z = -0.06, clear of ramp opening)
+        for i in 0..5 {
+            let x = -0.08 + 0.19 * i as f32;
+            m.block(v(x - 0.095, ry, -0.20), v(x - 0.091, ry + 0.003, 0.08), stripe);
+            m.block(v(x - 0.048, ry, -0.18), v(x + 0.048, ry + 0.014, -0.16), stop_col);
+            if (i * 5 + 2) % 3 != 0 {
+                let yaw = if i % 2 == 0 { 0.0 } else { pi };
+                car(m, i + 119, ((i + 1) % 4) as u8, x, ry, -0.06, yaw);
+            }
+        }
+        m.block(v(0.775, ry, -0.20), v(0.779, ry + 0.003, 0.08), stripe);
+        // Front roof row (6 bays at z = 0.66, stopping cleanly before stair tower)
+        for i in 0..6 {
+            let x = -0.68 + 0.19 * i as f32;
+            m.block(v(x - 0.095, ry, zf - 0.31), v(x - 0.091, ry + 0.003, zf - 0.04), stripe);
+            m.block(v(x - 0.048, ry, zf - 0.075), v(x + 0.048, ry + 0.014, zf - 0.055), stop_col);
+            if (i * 7 + 3) % 4 != 0 {
+                let yaw = if i % 3 == 1 { pi } else { 0.0 };
+                car(m, i + 137, ((i + 2) % 4) as u8, x, ry, zf - 0.18, yaw);
+            }
+        }
+        m.block(v(0.365, ry, zf - 0.31), v(0.369, ry + 0.003, zf - 0.04), stripe);
+        // Rooftop twin-head lamp standards (glow warmly at night).
+        for (lx, lz) in [(-0.84f32, -0.36f32), (0.84, -0.36), (-0.84, 0.36)] {
+            m.block(v(lx - 0.008, ry, lz - 0.008), v(lx + 0.008, ry + 0.24, lz + 0.008), IRON);
+            m.block(v(lx - 0.042, ry + 0.235, lz - 0.010), v(lx + 0.042, ry + 0.248, lz + 0.010), IRON);
+            for sx in [-0.030f32, 0.030] {
+                m.block(v(lx + sx - 0.012, ry + 0.228, lz - 0.008), v(lx + sx + 0.012, ry + 0.236, lz + 0.008), LANTERN);
+            }
+        }
+        // Ground-floor entrance & exit portal with attendant booth and striped barrier gates.
+        m.quad_out(v(-0.44, 0.008, zf + 0.002), v(0.44, 0.008, zf + 0.002), v(0.44, H - 0.020, zf + 0.002), v(-0.44, H - 0.020, zf + 0.002), dark, v(0.0, 0.1, 0.0));
+        // Central concrete island + pay booth
+        m.cuboid(v(-0.062, 0.008, zf - 0.04), v(0.062, 0.068, zf + 0.055), c, c);
+        m.cuboid(v(-0.056, 0.068, zf - 0.034), v(0.056, 0.128, zf + 0.048), WINDOW, c_cap);
+        m.block(v(-0.072, 0.128, zf - 0.044), v(0.072, 0.140, zf + 0.062), blue);
+        // Yellow protective bollards & red/white striped barrier arms (entry arm lowered, exit raised)
+        for bx in [-0.43f32, -0.075, 0.075, 0.43] {
+            m.cylinder(bx, zf + 0.035, 0.008, 0.058, 0.011, 6, yellow, yellow);
+        }
+        let red_arm = with([0.82, 0.16, 0.14, 1.0], mat::PAINT);
+        for seg in 0..4 {
+            let xa = -0.39 + 0.076 * seg as f32;
+            let col = if seg % 2 == 0 { red_arm } else { white };
+            m.block(v(xa, 0.046, zf + 0.028), v(xa + 0.074, 0.056, zf + 0.036), col);
+        }
+        m.beam(v(0.09, 0.050, zf + 0.032), v(0.32, 0.132, zf + 0.032), 0.006, red_arm);
+        // Glass stair & elevator tower at the front-right corner.
+        let (x0, x1, t) = (0.64, 0.95, top + 0.18);
+        m.cuboid(v(x0, 0.0, 0.56), v(x1, t, 0.90), c, c_cap);
+        m.windows(v(x0, 0.0, 0.56), v(x1, t, 0.90), DECKS, 2, 4, WINDOW);
+        m.block(v(x0 - 0.010, t, 0.55), v(x1 + 0.010, t + 0.018, 0.91), c_cap);
+        // Framed illuminated blue P sign above the stair tower.
+        m.block(v(0.58, t + 0.018, 0.70), v(0.98, t + 0.30, 0.78), blue);
+        for (z, side) in [(0.781f32, 1.0f32), (0.699, -1.0)] {
+            m.quad_out(
+                v(0.59, t + 0.032, z),
+                v(0.97, t + 0.032, z),
+                v(0.97, t + 0.288, z),
+                v(0.59, t + 0.288, z),
+                blue_lit,
+                v(0.78, t + 0.15, 0.74 - side * 0.1),
+            );
+        }
+        m.block(v(0.57, t + 0.018, 0.695), v(0.99, t + 0.032, 0.785), white);
+        m.block(v(0.57, t + 0.288, 0.695), v(0.99, t + 0.302, 0.785), white);
+        for (z, side) in [(0.784f32, 1.0f32), (0.696, -1.0)] {
+            for (a, b, y0, y1) in [
+                (-0.08f32, -0.042f32, 0.055f32, 0.265f32),
+                (-0.042, 0.072, 0.228, 0.265),
+                (-0.042, 0.072, 0.136, 0.172),
+                (0.048, 0.086, 0.150, 0.250),
+            ] {
+                let (a, b) = (0.78 + side * a, 0.78 + side * b);
+                m.quad_out(v(a, t + y0, z), v(b, t + y0, z), v(b, t + y1, z), v(a, t + y1, z), white_lit, v(0.78, t + 0.15, 0.74));
             }
         }
     } else {
@@ -618,29 +751,37 @@ pub(super) fn parking_garage(m: &mut Mesh, open: bool) {
         let stone = with([0.80, 0.76, 0.66, 1.0], mat::STONE);
         m.cuboid(v(-hx, 0.0, zb), v(hx, top, zf), brick, TAR);
         m.windows(v(-hx, H, zb), v(hx, top, zf), DECKS - 1, 9, 9, WINDOW);
-        // A stone base and cornice, and brick piers up the street front.
-        m.block(v(-hx - 0.012, H - 0.012, zb - 0.012), v(hx + 0.012, H + 0.012, zf + 0.012), stone);
-        m.block(v(-hx - 0.025, top, zb - 0.025), v(hx + 0.025, top + 0.03, zf + 0.025), stone);
-        m.cuboid(v(-hx, top + 0.03, zf - 0.04), v(hx, top + 0.07, zf), brick, stone);
-        m.cuboid(v(-0.34, top + 0.07, zf - 0.04), v(0.34, top + 0.15, zf), brick, stone);
-        for x in [-0.9, -0.46, 0.46, 0.9] {
-            m.block(v(x - 0.03, 0.0, zf), v(x + 0.03, top, zf + 0.018), brick);
+        // Stone belt course, dentil cornice, stepped front parapet, and brick pilasters.
+        m.block(v(-hx - 0.014, H - 0.012, zb - 0.014), v(hx + 0.014, H + 0.014, zf + 0.014), stone);
+        m.block(v(-hx - 0.028, top, zb - 0.028), v(hx + 0.028, top + 0.032, zf + 0.028), stone);
+        m.cuboid(v(-hx, top + 0.032, zf - 0.045), v(hx, top + 0.076, zf), brick, stone);
+        m.cuboid(v(-0.36, top + 0.076, zf - 0.045), v(0.36, top + 0.158, zf), brick, stone);
+        m.block(v(-0.38, top + 0.158, zf - 0.052), v(0.38, top + 0.174, zf + 0.008), stone);
+        for x in [-0.90f32, -0.46, 0.46, 0.90] {
+            m.block(v(x - 0.032, 0.0, zf), v(x + 0.032, top, zf + 0.020), brick);
         }
-        // Two wide doors, and the sign over them.
-        for x in [-0.22f32, 0.22] {
-            m.quad_out(v(x - 0.17, 0.008, zf + 0.004), v(x + 0.17, 0.008, zf + 0.004), v(x + 0.17, H - 0.03, zf + 0.004), v(x - 0.17, H - 0.03, zf + 0.004), dark, v(0.0, 0.1, 0.0));
+        // Two generous framed vehicle portals with stone lintels & warm entry sconces.
+        for x in [-0.23f32, 0.23] {
+            m.block(v(x - 0.185, 0.0, zf - 0.004), v(x + 0.185, H - 0.012, zf + 0.014), stone);
+            m.quad_out(v(x - 0.165, 0.008, zf + 0.016), v(x + 0.165, 0.008, zf + 0.016), v(x + 0.165, H - 0.028, zf + 0.016), v(x - 0.165, H - 0.028, zf + 0.016), dark, v(0.0, 0.1, 0.0));
         }
-        car(m, 4, -0.22, 0.008, zf + 0.06, 0.0);
-        m.block(v(-0.42, H + 0.016, zf), v(0.42, H + 0.075, zf + 0.03), with([0.12, 0.20, 0.16, 1.0], mat::PAINT));
+        for lx in [-0.43f32, 0.0, 0.43] {
+            m.block(v(lx - 0.012, 0.115, zf + 0.016), v(lx + 0.012, 0.145, zf + 0.036), LANTERN);
+        }
+        // Two true-scale classic 1930s cars sitting cleanly on the solid 0.016 apron (no wheel stilts on slopes!).
+        car(m, 4, motor::PARKED_CLASSIC, -0.23, 0.016, zf - 0.01, 0.0);
+        car(m, 9, motor::PARKED_CLASSIC, 0.62, 0.016, zf + 0.085, quarter);
+        // Vintage painted GARAGE signboard over the portals.
+        m.block(v(-0.44, H + 0.018, zf), v(0.44, H + 0.082, zf + 0.032), with([0.12, 0.20, 0.16, 1.0], mat::PAINT));
         for k in 0..6 {
-            // GARAGE, as six gilt blocks from across the street.
-            let x = -0.3 + 0.12 * k as f32;
-            m.block(v(x - 0.035, H + 0.028, zf + 0.03), v(x + 0.035, H + 0.063, zf + 0.034), with([0.90, 0.76, 0.36, 1.0], mat::PAINT));
+            let x = -0.31 + 0.124 * k as f32;
+            m.block(v(x - 0.036, H + 0.030, zf + 0.032), v(x + 0.036, H + 0.068, zf + 0.037), with([0.90, 0.76, 0.36, 1.0], mat::PAINT));
         }
-        // The car lift's headhouse, and a skylight down the roof.
-        m.cuboid(v(0.3, top, -0.6), v(0.66, top + 0.16, -0.24), brick, TAR);
-        m.cuboid(v(-0.68, top, -0.52), v(0.06, top + 0.07, -0.3), stone, TAR);
-        m.windows(v(-0.68, top, -0.52), v(0.06, top + 0.07, -0.3), 1, 8, 2, WINDOW);
+        // Car-lift headhouse and pitched glass roof monitor skylight.
+        m.cuboid(v(0.30, top, -0.60), v(0.66, top + 0.17, -0.24), brick, TAR);
+        m.block(v(0.28, top + 0.17, -0.62), v(0.68, top + 0.188, -0.22), stone);
+        m.cuboid(v(-0.68, top, -0.52), v(0.08, top + 0.06, -0.28), stone, TAR);
+        m.gable(-0.68, -0.52, 0.08, -0.28, top + 0.06, 0.06, false, WINDOW, stone);
     }
     fit(m, from, w, d);
 }

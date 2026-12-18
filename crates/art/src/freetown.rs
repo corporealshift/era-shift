@@ -2521,18 +2521,21 @@ fn airport(g: &Game, s: &era_world::services::Site) -> Vec<Instance> {
         0 => &[(Model::Terminal(0), -1.6, 0.3, 1.2), (Model::Hangar(0), -2.9, 0.45, 1.3), (Model::Windsock, 0.3, 0.9, 1.0)],
         1 => &[(Model::Terminal(1), -2.6, 0.34, 1.6), (Model::Hangar(1), 2.2, 0.42, 1.4), (Model::Windsock, 0.8, 0.95, 1.0)],
         2 => &[(Model::Terminal(2), -2.5, 0.36, 1.8), (Model::ControlTower, -0.6, 0.35, 1.3), (Model::Hangar(1), 2.4, 0.42, 1.4)],
-        3 => &[(Model::Garage, -3.55, 0.33, 0.8), (Model::Terminal(3), -2.1, 0.36, 1.7), (Model::ControlTower, -0.5, 0.35, 1.3), (Model::Hangar(1), 2.4, 0.42, 1.4)],
+        3 => &[(Model::Garage, -3.48, 0.33, 1.0), (Model::Terminal(3), -2.1, 0.36, 1.7), (Model::ControlTower, -0.5, 0.35, 1.3), (Model::Hangar(1), 2.4, 0.42, 1.4)],
         _ => &[(Model::Hangar(2), 0.9, 0.2, 1.0), (Model::Windsock, 1.8, 0.3, 0.8)],
     };
     for &(m, x, d, sc) in parts {
         put(m, x, d, sc, ys, &mut out);
     }
     if (1..=3).contains(&look) {
-        let p = at(0.9, 0.33);
-        let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), p, ys);
-        lot.scale = [1.6, 1.0, 0.6];
-        lay(&mut lot, g, &[at2(&at, -0.1, 0.03), at2(&at, 1.9, 0.03), at2(&at, 1.9, 0.63), at2(&at, -0.1, 0.63)]);
-        out.push(lot);
+        // Two near-square lots side by side so parked cars keep true proportions.
+        for &(cx, x0, x1) in &[(0.48f32, 0.06f32, 0.90f32), (1.32, 0.90, 1.74)] {
+            let p = at(cx, 0.34);
+            let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), p, ys);
+            lot.scale = [0.82, 1.0, 0.66];
+            lay(&mut lot, g, &[at2(&at, x0, 0.01), at2(&at, x1, 0.01), at2(&at, x1, 0.67), at2(&at, x0, 0.67)]);
+            out.push(lot);
+        }
     }
     // Planes waiting on the apron, one for each airline (light planes at
     // an airfield), heading along the field.

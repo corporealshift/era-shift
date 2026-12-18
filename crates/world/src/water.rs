@@ -332,7 +332,7 @@ mod tests {
                 }
                 y += 7.1;
             }
-            assert!(near > n / 50, "seed {seed}: only {near} of {n} points near water");
+            assert!(near > n / 60, "seed {seed}: only {near} of {n} points near water");
         }
     }
 

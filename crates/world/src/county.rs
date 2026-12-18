@@ -543,7 +543,13 @@ mod tests {
         g.year_set(1927);
         g.county_week();
         assert_eq!(g.net.segs[s].way, Way::Avenue);
-        assert_eq!(fronting(&g, s).iter().filter(|&&k| g.plots[k].building.is_some()).count(), along.len());
+        // Moved back again to front it, but for those with no room
+        // behind them (the hillside), cleared and told.
+        let standing = g.plots.iter().filter(|p| p.building.is_some()).count();
+        let cleared = houses - standing;
+        assert_eq!(fronting(&g, s).iter().filter(|&&k| g.plots[k].building.is_some()).count(), along.len() - cleared);
+        assert!(cleared < along.len() / 3, "{cleared} of {} cleared", along.len());
+        assert!(cleared == 0 || g.log.last().unwrap().contains(&format!("clears {cleared} buildings")), "{:?}", g.log.last());
         // Not a boulevard until 1950.
         g.net.segs[s].vol = 2.0 * crate::route::capacity(Way::Avenue);
         g.year_set(1940);

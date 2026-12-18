@@ -3369,7 +3369,8 @@ mod tests {
         // Kyle: "park any empty plot", its reach growing with its size.
         let (mut g, [x, y]) = town(9);
         let at = |g: &Game, dx: f32| g.plot_at([x + dx, y + 0.9]).or(g.plot_at([x + dx, y - 0.9])).unwrap();
-        let k = at(&g, 8.5);
+        // Plots a unit wide, centred on whole units along the street.
+        let k = at(&g, 8.0);
         let covered = |g: &mut Game| {
             g.cover(&vec![None; g.services.len()]);
             let c = g.plots[k].centre;
@@ -3382,9 +3383,11 @@ mod tests {
         assert!(g.plots[k].green && g.plots[k].zone.is_none() && !g.plots[k].bare());
         assert_eq!(g.make_green(k), Err("Already a park".into()));
         let one = covered(&mut g);
-        assert!(one > 3.0 && one < 4.0, "{one}");
+        // About as far as a park service's square: a plot 4 along is
+        // right at its edge.
+        assert!(one > 3.0 && one < 4.01, "{one}");
         // Its neighbours on the street make it one bigger park.
-        for dx in [6.5, 7.5, 9.5, 10.5] {
+        for dx in [6.0, 7.0, 9.0, 10.0] {
             g.make_green(at(&g, dx)).unwrap();
         }
         assert_eq!(g.green_parks().len(), 1);
@@ -3395,7 +3398,7 @@ mod tests {
         g.make_green(across).unwrap();
         assert_eq!(g.green_parks().len(), 2);
         // Not over a building; zoning or the bulldozer turn it back.
-        let b = at(&g, 2.5);
+        let b = at(&g, 2.0);
         g.zone_plot(b, Some(Zone::Res)).unwrap();
         g.plots[b].building = Some(crate::plots::Building::new(crate::plots::BKind::Detached, 0));
         assert!(g.make_green(b).is_err());

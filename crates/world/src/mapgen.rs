@@ -17,6 +17,11 @@ const OX: f32 = 32.0;
 const OY: f32 = 32.0;
 const VW: f32 = 64.0;
 const VH: f32 = 64.0;
+/// How far the road in runs beside the railway, centre to centre: the
+/// gap it had beside a single track (3.0, with a bed 0.3 each side),
+/// widened by as much as double track widened the bed, so the strip of
+/// land between the two keeps its width.
+const ROAD_OFF: f32 = 3.0 + crate::net::Way::Rail.half() - 0.3;
 
 /// Smooth value noise in 0..1 at (x, y), `scale` units per cell.
 fn value_noise(seed: u64, x: f32, y: f32, scale: f32) -> f32 {
@@ -176,7 +181,7 @@ fn lay_out_classic(s: u64) -> Laid {
     }
 
     let rail = vec![[0.0, rail_y], [SIZE[0], rail_y]];
-    let side = if coast_north { 3.0 } else { -3.0 };
+    let side = if coast_north { ROAD_OFF } else { -ROAD_OFF };
     let mut road_y = rail_y + side;
     if water.edge_distance([0.5, road_y]) < 1.0 {
         road_y = rail_y - side;
@@ -249,8 +254,8 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
     // Default rail passes through the center zone so towns have central access.
     let mut rail_p0 = [0.0f32, oy + r.range(24.0, 40.0)];
     let mut rail_p1 = [SIZE[0], oy + r.range(24.0, 40.0)];
-    let mut road_p0 = [0.0f32, rail_p0[1] + 3.0];
-    let mut road_p1 = [ox + r.range(14.0, 24.0), rail_p0[1] + 3.0];
+    let mut road_p0 = [0.0f32, rail_p0[1] + ROAD_OFF];
+    let mut road_p1 = [ox + r.range(14.0, 24.0), rail_p0[1] + ROAD_OFF];
     let mut ridge_gorge = false;
     let mut hill_amp = 1.6 + 2.2 * r.next();
     let mut hill_scale = r.range(12.0, 21.0);
@@ -302,7 +307,7 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
                 rail_p0 = [rx0, 0.0];
                 rail_p1 = [rx1, SIZE[1]];
                 let from_south = r.next() < 0.5;
-                let side = if rx0 < ox + 25.0 { 3.0 } else { -3.0 };
+                let side = if rx0 < ox + 25.0 { ROAD_OFF } else { -ROAD_OFF };
                 let end_y = if from_south { oy + r.range(36.0, 44.0) } else { oy + r.range(16.0, 26.0) };
                 let x_at = rx0 + (rx1 - rx0) * (end_y / SIZE[1]);
                 road_p0 = [rx0 + side, if from_south { SIZE[1] } else { 0.0 }];
@@ -373,9 +378,9 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
                 rail_p0 = [rx, 0.0];
                 rail_p1 = [rx + r.range(-6.0, 6.0), SIZE[1]];
                 let from_south = r.next() < 0.5;
-                road_p0 = [rx + 3.0, if from_south { SIZE[1] } else { 0.0 }];
+                road_p0 = [rx + ROAD_OFF, if from_south { SIZE[1] } else { 0.0 }];
                 let end_y = oy + if from_south { r.range(36.0, 44.0) } else { r.range(18.0, 26.0) };
-                road_p1 = [rx + 3.0, end_y];
+                road_p1 = [rx + ROAD_OFF, end_y];
             } else {
                 // Wide north-south river winding across an east-west rail valley.
                 let mid = ox + r.range(24.0, 40.0);
@@ -394,8 +399,8 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
                 rail_p0 = [0.0, ry];
                 rail_p1 = [SIZE[0], ry + r.range(-8.0, 8.0)];
                 let from_east = r.next() < 0.5;
-                road_p0 = [if from_east { SIZE[0] } else { 0.0 }, ry - 3.0];
-                road_p1 = [ox + if from_east { r.range(36.0, 46.0) } else { r.range(14.0, 24.0) }, ry - 3.0];
+                road_p0 = [if from_east { SIZE[0] } else { 0.0 }, ry - ROAD_OFF];
+                road_p1 = [ox + if from_east { r.range(36.0, 46.0) } else { r.range(14.0, 24.0) }, ry - ROAD_OFF];
             }
             if r.next() < 0.55 {
                 let fy = oy + r.range(12.0, VH - 12.0);
@@ -417,8 +422,8 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
             rail_p0 = [0.0, ry];
             rail_p1 = [SIZE[0], ry + r.range(-6.0, 6.0)];
             let from_east = r.next() < 0.5;
-            road_p0 = [if from_east { SIZE[0] } else { 0.0 }, ry + 3.0];
-            road_p1 = [ox + if from_east { r.range(38.0, 48.0) } else { r.range(14.0, 24.0) }, ry + 3.0];
+            road_p0 = [if from_east { SIZE[0] } else { 0.0 }, ry + ROAD_OFF];
+            road_p1 = [ox + if from_east { r.range(38.0, 48.0) } else { r.range(14.0, 24.0) }, ry + ROAD_OFF];
             let target_lakes = 3 + r.pick_idx(4); // 3..=6 lakes
             for _ in 0..(target_lakes * 4) {
                 if lakes >= target_lakes as u8 {
@@ -461,7 +466,7 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
             let ry = oy + r.range(27.0, 37.0);
             rail_p0 = [0.0, ry];
             rail_p1 = [SIZE[0], ry + r.range(-5.0, 5.0)];
-            let side = if coast_north { 3.0 } else { -3.0 };
+            let side = if coast_north { ROAD_OFF } else { -ROAD_OFF };
             road_p0 = [if r.next() < 0.5 { 0.0 } else { SIZE[0] }, ry + side];
             road_p1 = [if road_p0[0] < 1.0 { ox + r.range(15.0, 24.0) } else { ox + r.range(38.0, 48.0) }, ry + side];
             let r_mid = ry + if coast_north { 11.0 } else { -11.0 };
@@ -521,7 +526,7 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
             }
             let mid = lerp(rail_p0, rail_p1, 0.45);
             let dir = norm(sub(rail_p1, rail_p0));
-            let perp = mul(left(dir), if north == east { -3.0 } else { 3.0 });
+            let perp = mul(left(dir), if north == east { -ROAD_OFF } else { ROAD_OFF });
             let start_edge = if east { [0.0, (rail_p0[1] + perp[1]).clamp(oy + 15.0, oy + VH - 15.0)] } else { [SIZE[0], (rail_p1[1] + perp[1]).clamp(oy + 15.0, oy + VH - 15.0)] };
             road_p0 = start_edge;
             road_p1 = add(mid, perp);
@@ -553,8 +558,8 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
     if sea_clearance(&water, road[0], road[1]) < 1.0 {
         let dir = norm(sub(rail_p1, rail_p0));
         let perp = left(dir);
-        road[0] = add(road_p0, mul(perp, 6.0));
-        road[1] = add(road_p1, mul(perp, 6.0));
+        road[0] = add(road_p0, mul(perp, 2.0 * ROAD_OFF));
+        road[1] = add(road_p1, mul(perp, 2.0 * ROAD_OFF));
     }
 
     let gorge_at = ridge_gorge.then_some(road_p1);
@@ -578,7 +583,8 @@ fn hills(sh: &Shape, rail: &[P], o: P, ridges: Option<P>, p: P) -> f32 {
     let Shape { s, gorge_at, hill_amp, hill_scale, ridge_gorge, .. } = *sh;
     let (ox, oy) = (o[0], o[1]);
     let d_rail = line_distance(rail, p);
-    let flat = ((d_rail - 3.0).max(0.0) / 8.0).min(1.0);
+    // Level out to the road in beside the railway, rising past it.
+    let flat = ((d_rail - ROAD_OFF).max(0.0) / 8.0).min(1.0);
     let town_flat = if let Some(c) = gorge_at { ((dist(p, c) - 10.0).max(0.0) / 8.0).min(1.0) } else { 1.0 };
     let n = fbm(s ^ 0x4111, p[0] - ox, p[1] - oy, hill_scale);
     let mut hill = (((n - 0.42) * 2.4).max(0.0) * hill_amp * flat).min(if ridge_gorge { 5.0 } else { 4.0 });

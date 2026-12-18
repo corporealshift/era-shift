@@ -18,6 +18,8 @@ pub(crate) struct InspectCard {
     pub week: u32,
     pub net: u64,
     pub card: Inspect,
+    /// The money when its buttons were last worked out.
+    pub money: f64,
 }
 
 /// The card's width on the screen.
@@ -59,6 +61,16 @@ impl EraCity {
         up.set_visible(false);
         col.add_child(&up);
         self.inspect_upgrade = Some(up);
+        // Expanding it in place to its next size (issue #10; Kyle:
+        // "Existing services can be optionally upgraded in place to their
+        // larger building"). Hovering it outlines where it would stand.
+        let mut ex = Button::new_alloc();
+        ex.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        ex.set_custom_minimum_size(Vector2::new(0.0, 32.0));
+        ex.connect("pressed", &Callable::from_object_method(&self.to_gd(), "inspect_expand"));
+        ex.set_visible(false);
+        col.add_child(&ex);
+        self.inspect_expand = Some(ex);
         panel.add_child(&col);
         panel.set_visible(false);
         root.add_child(&panel);
@@ -71,7 +83,7 @@ impl EraCity {
         let Some(g) = self.free.as_ref() else { return };
         match g.inspect(p) {
             Some(card) => {
-                self.free_inspect = Some(InspectCard { at: p, week: g.week, net: era_art::ways::key(g), card });
+                self.free_inspect = Some(InspectCard { at: p, week: g.week, net: era_art::ways::key(g), card, money: g.money });
                 self.synth.play(sound::Sfx::Click);
             }
             None => {
@@ -89,7 +101,7 @@ impl EraCity {
             && (c.week != g.week || c.card.road.is_some() && c.net != era_art::ways::key(g))
         {
             match g.inspect(c.at) {
-                Some(card) => (c.card, c.week, c.net) = (card, g.week, era_art::ways::key(g)),
+                Some(card) => (c.card, c.week, c.net, c.money) = (card, g.week, era_art::ways::key(g), g.money),
                 // Bulldozed, or burned and cleared: nothing to show.
                 None => self.free_inspect = None,
             }
@@ -100,6 +112,17 @@ impl EraCity {
             && c.card.upgrade.is_some()
         {
             c.card.upgrade = g.service_at(c.at).and_then(|k| g.upgrade_offer(k));
+        }
+        // (Expanding looks over the land beside it: only when the money
+        // has changed.)
+        if let (Some(c), Some(g)) = (self.free_inspect.as_mut(), self.free.as_ref())
+            && c.card.expand.is_some()
+            && c.money != g.money
+        {
+            let k = g.service_at(c.at);
+            c.card.expand = k.and_then(|k| g.expand_offer(k));
+            c.card.expand_to = k.and_then(|k| g.plan_expand(k).ok()).map(|e| e.site.corners);
+            c.money = g.money;
         }
         let Some(mut panel) = self.inspect_panel.clone() else { return };
         let Some(c) = self.free_inspect.as_ref() else {
@@ -127,6 +150,17 @@ impl EraCity {
                     b.set_text(&u.label);
                     b.set_disabled(u.refused.is_some());
                     b.set_tooltip_text(u.refused.as_deref().unwrap_or("Bring it up to date with the day's equipment (Ctrl+Z undoes it)"));
+                    b.set_visible(true);
+                }
+                None => b.set_visible(false),
+            }
+        }
+        if let Some(b) = self.inspect_expand.as_mut() {
+            match &card.expand {
+                Some(u) => {
+                    b.set_text(&u.label);
+                    b.set_disabled(u.refused.is_some());
+                    b.set_tooltip_text(u.refused.as_deref().unwrap_or("Expand it where it stands to its next size: room for more, more staff and upkeep; it clears what stands where it grows, outlined in green (Ctrl+Z undoes it)"));
                     b.set_visible(true);
                 }
                 None => b.set_visible(false),
@@ -168,6 +202,13 @@ impl EraCity {
             shade_strip(hm, map, &c.card.strip, fill, line);
         } else if c.card.outline.len() >= 3 {
             shade(hm, map, &c.card.outline, fill, line);
+        }
+        // Where expanding it would take it, while the button's under the
+        // pointer.
+        if let Some(to) = c.card.expand_to
+            && self.inspect_expand.as_ref().is_some_and(|b| b.is_visible() && (b.is_hovered() || self.expand_shown))
+        {
+            shade(hm, map, &to, [0.10, 0.85, 0.25, 0.22], [0.04, 0.72, 0.18, 1.0]);
         }
     }
 }
@@ -279,6 +320,31 @@ impl EraCity {
                 self.undo_commit();
                 self.synth.play(sound::Sfx::Build);
                 self.show_toast(&format!("Upgraded: {what}, ${cost:.0}"));
+            }
+            Err(why) => {
+                self.undo_mark = None;
+                self.synth.play(sound::Sfx::Denied);
+                self.show_toast(&why);
+            }
+        }
+        if let Some(c) = self.free_inspect.as_mut() {
+            c.week = u32::MAX;
+        }
+    }
+
+    /// The card's expand button: expand the service it's of to its next
+    /// size where it stands (undoable), and show the card again.
+    #[func]
+    pub fn inspect_expand(&mut self) {
+        let Some(at) = self.free_inspect.as_ref().map(|c| c.at) else { return };
+        let Some(g) = free_mut!(self) else { return };
+        self.undo_mark = Some((g.undo_mark(), "expanding".into()));
+        match g.expand_at(at) {
+            Ok(e) => {
+                self.undo_commit();
+                self.synth.play(sound::Sfx::Build);
+                let clears = e.clears.text().map(|t| format!("; it {}", t.to_lowercase())).unwrap_or_default();
+                self.show_toast(&format!("Expanded into {}, ${:.0}{clears}", e.site.name().to_lowercase(), e.cost));
             }
             Err(why) => {
                 self.undo_mark = None;

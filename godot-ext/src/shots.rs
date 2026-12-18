@@ -262,6 +262,17 @@ impl EraCity {
             // hospital; the fair and the drive-in are gone in their years).
             map.civic_week();
         }
+        // --expand "x,z;x,z": the services standing there expanded to
+        // their next size where they stand (a point twice: twice).
+        if let Some(spec) = arg("--expand") {
+            for part in spec.split(';') {
+                let n: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() == 2 {
+                    let r = map.expand_at([n[0] + ox, n[1] + oy]).map(|e| (e.site.name(), e.cost, e.clears.text()));
+                    godot_print!("[free] expanding at {n:?}: {r:?}");
+                }
+            }
+        }
         if let Some(months) = arg("--grow").and_then(|m| m.parse::<u32>().ok()) {
             // --keep-up Y: from year Y, pave every street with the best
             // surface and refit the services each January, as a careful

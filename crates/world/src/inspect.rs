@@ -106,6 +106,10 @@ pub struct Inspect {
     pub strip: Vec<[P; 2]>,
     /// A service's card: bringing it up to date, for the card's button.
     pub upgrade: Option<Upgrade>,
+    /// A service's card: expanding it to its next size where it stands
+    /// (`expand`), for the card's other button; and where it would stand.
+    pub expand: Option<Upgrade>,
+    pub expand_to: Option<[P; 4]>,
 }
 
 /// What a service's card offers to bring it up to date (Kyle: "you
@@ -630,6 +634,8 @@ impl Game {
             }
         }
         out.upgrade = self.upgrade_offer(k);
+        out.expand = self.expand_offer(k);
+        out.expand_to = self.plan_expand(k).ok().map(|e| e.site.corners);
         let need = s.staff_needed();
         if need > 0 && s.kind.hires_first() {
             out.lines.push("A town service: it hires before shops, mills and other work".into());

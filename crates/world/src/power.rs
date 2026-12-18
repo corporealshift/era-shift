@@ -205,6 +205,14 @@ impl Game {
     /// port) gets its flat ground out to the water, and an airport, a
     /// fairground, a stadium or a drive-in is levelled.
     pub(crate) fn put_site(&mut self, site: Site) {
+        self.lay_site(&site);
+        self.services.push(site);
+        self.refresh_plots();
+    }
+
+    /// The ground and plots under a site as it's put down (`put_site`), or
+    /// as it's expanded where it stands (`Game::expand`).
+    pub(crate) fn lay_site(&mut self, site: &Site) {
         self.plots.retain(|pl| pl.building.is_some() || crate::plots::shared(&pl.poly, &site.corners) <= 0.05);
         // Built plots whose yards it takes are cut back clear of it.
         for pl in self.plots.iter_mut() {
@@ -215,17 +223,17 @@ impl Game {
             }
         }
         if matches!(site.kind, Service::Port | Service::Lighthouse) || (site.kind == Service::Power && site.tech == HYDRO) {
-            self.lay_quay(&site);
+            self.lay_quay(site);
         }
         // Fields laid flat: runways, a fair's racetrack and midway, a
         // stadium's pitch, a drive-in's rows (Kyle: "the fair grounds need
         // to level the terrain when they get placed so that they make
         // sense").
         if matches!(site.kind, Service::Airport | Service::Airfield) {
-            self.lay_field(&site);
+            self.lay_field(site);
         }
         if crate::civic::graded(site.kind) {
-            self.lay_pad(&site);
+            self.lay_pad(site);
         } else if !matches!(
             site.kind,
             Service::Port | Service::Lighthouse | Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict
@@ -233,13 +241,11 @@ impl Game {
             // (A park or playground lies over the land as it is.)
             && !(crate::parks::is_area(site.kind) && !crate::parks::levelled(site.kind))
         {
-            self.lay_terrace(&site);
+            self.lay_terrace(site);
         }
         if site.kind == Service::Airport {
             self.town.air_grant = false;
         }
-        self.services.push(site);
-        self.refresh_plots();
     }
 
     /// Buying the electric company's plant k: what it costs, or why not.

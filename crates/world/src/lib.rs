@@ -4,6 +4,7 @@
 pub mod calendar;
 pub mod era;
 pub mod earth;
+pub mod expand;
 pub mod game;
 pub mod geom;
 pub mod ground;

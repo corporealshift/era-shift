@@ -841,6 +841,9 @@ pub struct EraCity {
     /// `--free-selftest`: the frame of the scripted run, and what it has
     /// seen (segments, money, zoned plots, services) at each step.
     free_selftest: Option<u32>,
+    /// The self-test's police station before and after expanding, and
+    /// after Ctrl+Z.
+    free_seen_expand: Vec<Option<(u8, [f32; 2])>>,
     free_seen: Vec<(usize, f64, usize, usize)>,
     /// With `--threaded-ticks`, the selftest's second part: (ways, tick)
     /// as it goes.
@@ -867,6 +870,10 @@ pub struct EraCity {
     inspect_labels: Vec<Gd<Label>>,
     /// The card's button that brings a service up to date.
     inspect_upgrade: Option<Gd<Button>>,
+    inspect_expand: Option<Gd<Button>>,
+    /// The card's Expand outline shown without the pointer on its button
+    /// (screenshots).
+    expand_shown: bool,
     /// The service tool (B cycles through them).
     free_service: Option<era_world::services::Service>,
     /// The kind of power plant the Power tool builds (None: the era's
@@ -1096,6 +1103,7 @@ impl INode3D for EraCity {
             need_sprites: Vec::new(),
             need_shown: Vec::new(),
             free_selftest: None,
+            free_seen_expand: Vec::new(),
             free_seen: Vec::new(),
             free_seen_ticks: Vec::new(),
             free_seen_sizes: Vec::new(),
@@ -1109,6 +1117,8 @@ impl INode3D for EraCity {
             inspect_panel: None,
             inspect_labels: Vec::new(),
             inspect_upgrade: None,
+            inspect_expand: None,
+            expand_shown: false,
             free_service: None,
             free_plant: None,
             free_size: 0,
@@ -1236,8 +1246,11 @@ impl INode3D for EraCity {
         }
         // --inspect x,z: the Info tool's card open on what stands there.
         if let Some(at) = point("--inspect") {
-            self.free_inspect = Some(inspect_ui::InspectCard { at, week: u32::MAX, net: 0, card: Default::default() });
+            self.free_inspect = Some(inspect_ui::InspectCard { at, week: u32::MAX, net: 0, card: Default::default(), money: 0.0 });
         }
+        // --expand-shown: the card's Expand outline shown as if its button
+        // were under the pointer.
+        self.expand_shown = args.iter().any(|a| a == "--expand-shown");
         // --key K: a tool key pressed at the start (W, J, K, Y, L, T, P, B, E).
         // `--speed N`: start the clock (screenshots of a town at work).
         if let Some(n) = arg("--speed").and_then(|s| s.parse::<u32>().ok()) {
@@ -2288,6 +2301,13 @@ impl EraCity {
         }
     }
 
+    /// The newest police station's size and where it stands (the
+    /// self-test's expanding).
+    fn police_size(&self) -> Option<(u8, [f32; 2])> {
+        let g = self.free.as_ref()?;
+        g.services.iter().rev().find(|s| s.kind == era_world::services::Service::Police).map(|s| (s.size, s.centre()))
+    }
+
     /// A drag with the mouse from a to b on the free world, by input events.
     fn free_drag(&mut self, a: [f32; 2], b: [f32; 2]) {
         let (sa, sb) = (self.free_screen(a), self.free_screen(b));
@@ -2377,7 +2397,26 @@ impl EraCity {
                 self.push_key(Key::N);
             }
             59 => self.free_drag(pt(2.0, 0.7), pt(9.0, 6.0)),
+            // A police station expanded from its card (issue #10), and
+            // Ctrl+Z taking it back.
             60 => {
+                if let Some(g) = free_mut!(self) {
+                    let _ = g.build_sized(era_world::services::Service::Police, 0, pt(2.0, -1.3));
+                }
+                if let Some(c) = self.free.as_ref().and_then(|g| g.services.iter().rev().find(|s| s.kind == era_world::services::Service::Police)).map(|s| s.centre()) {
+                    self.open_inspect(c);
+                }
+            }
+            61 => self.free_seen_expand.push(self.police_size()),
+            62 => self.inspect_expand(),
+            63 => self.free_seen_expand.push(self.police_size()),
+            64 => self.push_key_mod(Key::Z, true),
+            65 => {
+                self.free_seen_expand.push(self.police_size());
+                // (The card shut, so the clicks after reach the map.)
+                self.close_inspect();
+            }
+            66 => {
                 let s = &self.free_seen;
                 let ok = [
                     ("a street from the road's end", s[1].0 == s[0].0 + 1 && s[1].1 < s[0].1),
@@ -2395,6 +2434,10 @@ impl EraCity {
                     ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
                     ("dragging out land (K) bought it", land == (1, 2)),
                     ("dragging out a city park (N, N) laid it out", g.services.iter().any(|s| s.kind == era_world::services::Service::CityPark)),
+                    ("the card's Expand made the police station a precinct house where it stood, and Ctrl+Z took it back", {
+                        let e = &self.free_seen_expand;
+                        e.len() == 3 && e[0].is_some_and(|(z, _)| z == 0) && e[1].is_some_and(|(z, at)| z == 1 && era_world::geom::dist(at, e[0].unwrap().1) < 1.5) && e[2] == e[0]
+                    }),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -2408,20 +2451,20 @@ impl EraCity {
             // still under way a while): streets built while a tick runs on
             // its own thread stay built as ticks land, and undo as before.
             // (--tick-phase: the same with ticks in the frame, to compare.)
-            63 => {
+            69 => {
                 self.set_speed(3);
                 self.free_seen_ticks.push(ticks);
             }
-            65 => self.push_key(Key::KEY_2),
-            67 | 75 if *THREADED_TICKS && self.ticking.is_none() => self.free_selftest = Some(f),
-            67 => self.free_click(pt(0.0, -4.0), false),
-            68 => self.free_click(pt(6.0, -4.0), false),
-            73 | 83 | 203 | 213 => self.free_seen_ticks.push(ticks),
-            75 => self.free_click(pt(0.0, -8.0), false),
-            76 => self.free_click(pt(6.0, -8.0), false),
+            71 => self.push_key(Key::KEY_2),
+            73 | 81 if *THREADED_TICKS && self.ticking.is_none() => self.free_selftest = Some(f),
+            73 => self.free_click(pt(0.0, -4.0), false),
+            74 => self.free_click(pt(6.0, -4.0), false),
+            79 | 89 | 209 | 219 => self.free_seen_ticks.push(ticks),
+            81 => self.free_click(pt(0.0, -8.0), false),
+            82 => self.free_click(pt(6.0, -8.0), false),
             // (Within UNDO_WEEKS of the build.)
-            205 => self.push_key_mod(Key::Z, true),
-            215 => {
+            211 => self.push_key_mod(Key::Z, true),
+            221 => {
                 let s = &self.free_seen_ticks;
                 let ok = [
                     ("a street built while a tick ran", s[1].0 > s[0].0),

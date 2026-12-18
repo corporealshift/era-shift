@@ -1334,7 +1334,16 @@ impl INode3D for EraCity {
         // over the middle of the view.
         if let Some(spec) = arg("--pick") {
             let (name, size) = spec.split_once('@').unwrap_or((&spec, "0"));
-            if let Some(s) = era_world::services::Service::ALL.into_iter().find(|s| s.name().to_lowercase().starts_with(&name.to_lowercase())) {
+            // A park over an area (--pick plaza), dragged out from
+            // --park-from x,z to the view's middle.
+            if let Some(s) = era_world::parks::PARK_KINDS.into_iter().filter(|&k| era_world::parks::is_area(k)).find(|s| s.name().to_lowercase().replace(' ', "").starts_with(&name.to_lowercase())) {
+                self.free_service = Some(s);
+                self.hover_force = Some([self.target.x, self.target.z]);
+                let p: Vec<f32> = arg("--park-from").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if p.len() == 2 {
+                    self.free_park_from = Some([p[0] + ox, p[1] + oy]);
+                }
+            } else if let Some(s) = era_world::services::Service::ALL.into_iter().find(|s| s.name().to_lowercase().starts_with(&name.to_lowercase())) {
                 for _ in 0..=size.parse::<u8>().unwrap_or(0) {
                     self.step_size(s);
                 }
@@ -2244,16 +2253,6 @@ impl EraCity {
         }
     }
 
-    fn push_key_shift(&mut self, key: Key) {
-        for pressed in [true, false] {
-            let mut k = InputEventKey::new_gd();
-            k.set_keycode(key);
-            k.set_shift_pressed(true);
-            k.set_pressed(pressed);
-            self.push(k.upcast());
-        }
-    }
-
     fn push_key_alt(&mut self, key: Key) {
         for pressed in [true, false] {
             let mut k = InputEventKey::new_gd();
@@ -2372,7 +2371,11 @@ impl EraCity {
             57 => self.free_drag(from, to),
             // A city park dragged out (Shift+N) over the zoned plots south
             // of the first street.
-            58 => self.push_key_shift(Key::N),
+            // (N picks the park on plots, again the city park.)
+            58 => {
+                self.push_key(Key::N);
+                self.push_key(Key::N);
+            }
             59 => self.free_drag(pt(2.0, 0.7), pt(9.0, 6.0)),
             60 => {
                 let s = &self.free_seen;
@@ -2391,7 +2394,7 @@ impl EraCity {
                     }),
                     ("Alt+T showed the traffic overlay", self.free_overlay == Overlay::Traffic),
                     ("dragging out land (K) bought it", land == (1, 2)),
-                    ("dragging out a city park (Shift+N) laid it out", g.services.iter().any(|s| s.kind == era_world::services::Service::CityPark)),
+                    ("dragging out a city park (N, N) laid it out", g.services.iter().any(|s| s.kind == era_world::services::Service::CityPark)),
                 ];
                 for (what, pass) in ok {
                     godot_print!("[free-selftest] {what}: {}", if pass { "ok" } else { "FAILED" });
@@ -4641,19 +4644,10 @@ impl EraCity {
                     self.free_overlay = if next == 0 { Overlay::None } else { list[(next - 1) as usize].0 };
                     self.say_overlay();
                 }
-                Key::N if k.is_shift_pressed() && !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
-                    // A city park, dragged out (again: put it down).
-                    let s = era_world::services::Service::CityPark;
-                    self.free_service = if self.free_service == Some(s) { None } else { Some(s) };
-                    self.free_park_from = None;
-                    self.free_size = 0;
-                    self.free_plant = None;
-                    self.free_zone = None;
-                    self.free_dozer = false;
-                    self.free_tram = false;
-                    self.free_line = None;
-                    self.free_parking = false;
-                    self.free_pts.clear();
+                Key::N if !k.is_ctrl_pressed() && !k.is_alt_pressed() => {
+                    // The Parks tool: N goes on through the kinds of park,
+                    // Shift+N back (Escape puts it down).
+                    self.next_park(if k.is_shift_pressed() { -1 } else { 1 });
                 }
                 key if !k.is_ctrl_pressed() && !k.is_alt_pressed() && free_ui::service_of_key(key).is_some() => {
                     // A service's own key: pick it (again: put it down).
@@ -5457,13 +5451,16 @@ impl EraCity {
                         Some(a) => match g.plan_area(kind, a, p) {
                             Ok(plan) => {
                                 let up = era_world::calendar::weekly(plan.site.upkeep() * g.civic_upkeep(kind));
-                                format!("{}; ${:.0} a month; lifts the streets within {:.0} units of it. Let go to lay it out", plan.text(), era_world::calendar::a_month(up), era_world::parks::edge_reach(plan.site.area()))
+                                format!("{}; ${:.0} a month; reaches {:.0} units round it. Let go to lay it out", plan.text(), era_world::calendar::a_month(up), era_world::parks::edge_reach(kind, plan.site.area()))
                             }
                             Err(why) => why,
                         },
-                        None => "drag from beside a road out over open ground or whole blocks: its front lies along that road, and roads inside it close at its edge. The bigger it is, the further it lifts the streets around it".to_string(),
+                        None => {
+                            let (lo, hi) = era_world::parks::sides(kind);
+                            format!("drag from beside a road out over open ground or whole blocks ({lo:.0} to {hi:.0} units a side): its front lies along that road, and roads inside it close at its edge. {}", era_world::parks::about(kind))
+                        }
                     };
-                    format!("{} (Shift+N): {what}", kind.name())
+                    format!("{} (N: the next kind of park): {what}", kind.name())
                 } else if self.free_service == Some(era_world::services::Service::Park) && g.service_at(p).is_none() {
                     let what = match g.plot_at(p).ok_or("Parks go on plots".to_string()).and_then(|k| g.plan_green(k).map(|c| (k, c))) {
                         Ok((k, cost)) => {
@@ -5473,7 +5470,7 @@ impl EraCity {
                         }
                         Err(why) => why,
                     };
-                    format!("Park (N): {what}")
+                    format!("Park (N: the next kind of park): {what}")
                 } else if self.free_service == Some(era_world::services::Service::Power) {
                     let kind = self.plant_kind();
                     let pk = era_world::power::PLANTS[kind as usize];

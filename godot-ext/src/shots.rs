@@ -222,7 +222,7 @@ impl EraCity {
             for part in spec.split(';') {
                 let Some((k, rest)) = part.split_once(':') else { continue };
                 let (k, size) = k.split_once('@').map_or((k, 0), |(k, s)| (k, s.parse().unwrap_or(0)));
-                let Some(kind) = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).find(|x| x.name().to_lowercase().replace(' ', "") == k.to_lowercase() || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
+                let Some(kind) = era_world::services::Service::ALL.into_iter().chain(era_world::civic::LANDMARKS).chain(era_world::parks::PARK_KINDS).find(|x| x.name().to_lowercase().replace(' ', "") == k.to_lowercase() || x.name().to_lowercase().split(' ').any(|w| w.starts_with(&k.to_lowercase()))) else { continue };
                 let n: Vec<f32> = rest.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 // citypark:x0,z0,x1,z1: dragged out from beside a road.
                 if era_world::parks::is_area(kind) && n.len() == 4 {

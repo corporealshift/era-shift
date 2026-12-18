@@ -66,6 +66,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Airport => "Airport",
                 Service::Airfield => "Airfield",
                 Service::Garage => "Garage",
+                Service::Park => "Parks",
                 s => s.name().trim_end_matches(" station"),
             };
             let key = service_key(s).map(|k| k.1).unwrap_or("");
@@ -74,8 +75,7 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
                 Service::Depot => "click beside the railway: it stands along the track, its platform on the line; goods ship from it, and a street to its front lets people into town",
                 Service::GrandStation => "click beside the railway (3 by 2): its train shed opens onto the line; a street to its front brings the people in",
-                Service::Park => "click an empty plot, drag to paint, shift-click a whole side of the street: it lifts the plots near it, the further the bigger the park",
-                Service::CityPark => "drag from beside a road out over open ground or whole blocks, up to a kilometre a side: one park with lawns, paths and groves, a pond when big. Roads inside close at its edge and buildings on it are cleared. The bigger it is, the further it lifts the streets around it and the more their land is worth",
+                Service::Park => "pick it again (or N again) for the next kind, Shift+N back: a park on plots (click an empty plot, drag to paint, shift-click a whole side of the street); then dragged out from beside a road over open ground or whole blocks, roads inside closing at its edge, a city park (lawns, paths, groves, a pond when big, up to a kilometre a side), a plaza (draws shoppers to the shops round it), a playground (lifts the homes near it), ball fields (lift homes further off)",
                 Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
                 Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",
                 Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
@@ -152,7 +152,6 @@ pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
         Service::College => (Key::V, "V"),
         Service::Park => (Key::N, "N"),
         // (With Shift; `service_of_key` finds the plot park first.)
-        Service::CityPark => (Key::N, "Shift+N"),
         Service::Hospital => (Key::M, "M"),
         Service::Depot => (Key::D, "D"),
         Service::Port => (Key::Q, "Q"),
@@ -197,7 +196,7 @@ fn icon_of(act: FreeAct) -> usize {
             Service::School => SCHOOL,
             Service::College => COLLEGE,
             Service::Port => PORT,
-            Service::Park | Service::CityPark => PARK,
+            Service::Park | Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields => PARK,
             Service::Hospital => HOSPITAL,
             Service::Depot => DEPOT,
             Service::Waterworks => WATERWORKS,
@@ -573,6 +572,37 @@ impl EraCity {
         }
     }
 
+    /// The Parks tool: the next kind of park (`step` 1), or the one before
+    /// (-1), round and round; kinds not yet open are passed over. Out of
+    /// the tool, N takes the park on plots and Shift+N the last kind.
+    pub(crate) fn next_park(&mut self, step: i32) {
+        use era_world::parks::PARK_KINDS;
+        let n = PARK_KINDS.len() as i32;
+        let now = self.free_service.and_then(|s| PARK_KINDS.iter().position(|&k| k == s));
+        let start = match now {
+            Some(i) => i as i32 + step,
+            None if step > 0 => 0,
+            None => n - 1,
+        };
+        let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
+        let pick = (0..n).map(|k| PARK_KINDS[(start + step * k).rem_euclid(n) as usize]).find(|&s| open(s)).unwrap_or(Service::Park);
+        self.free_service = Some(pick);
+        self.free_park_from = None;
+        self.free_size = 0;
+        self.free_plant = None;
+        self.free_zone = None;
+        self.free_dozer = false;
+        self.free_tram = false;
+        self.free_line = None;
+        self.free_parking = false;
+        self.free_pts.clear();
+        let what = match pick {
+            Service::Park => "on plots: click an empty one, drag to paint".to_string(),
+            k => era_world::parks::about(k).to_string(),
+        };
+        self.show_toast(&format!("{} (N: the next kind of park): {what}", pick.name()));
+    }
+
     /// Follow the free toolbar (clicked) and keep it showing the tool and
     /// speed chosen by keys.
     pub(crate) fn poll_free_ui(&mut self) {
@@ -607,6 +637,10 @@ impl EraCity {
                 self.free_shed = false;
             }
             self.free_pts.clear();
+        } else if pressed.is_none() && self.free_button_last.map(|k| self.free_buttons[k].1) == Some(FreeAct::Service(Service::Park)) {
+            // The Parks button clicked again: the next kind of park (Kyle:
+            // "one button that cycles through them").
+            self.next_park(1);
         } else if pressed.is_none()
             && let Some(FreeAct::Service(s)) = self.free_button_last.map(|k| self.free_buttons[k].1)
             && s.sized()
@@ -617,6 +651,7 @@ impl EraCity {
         let now = self.free_act_now();
         let shown = match now {
             Some(FreeAct::Service(s)) if s.is_landmark() => Some(FreeAct::Landmark),
+            Some(FreeAct::Service(s)) if era_world::parks::is_park(s) => Some(FreeAct::Service(Service::Park)),
             n => n,
         };
         let want = self.free_buttons.iter().position(|(_, a)| Some(*a) == shown);

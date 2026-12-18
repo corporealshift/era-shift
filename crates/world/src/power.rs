@@ -153,6 +153,8 @@ impl Site {
         match self.kind {
             Service::Power => PLANTS[self.tech.min(WIND) as usize].staff,
             Service::College => crate::services::COLLEGE_STAFF[self.tech.min(crate::modern::TOP_TECH) as usize],
+            // (A park over an area has its keeper however small.)
+            k if crate::parks::is_area(k) => (self.kind.staff() as f32 * self.room()).round().max(1.0) as u16,
             _ => (self.kind.staff() as f32 * self.room()) as u16,
         }
     }
@@ -228,8 +230,8 @@ impl Game {
             site.kind,
             Service::Port | Service::Lighthouse | Service::Airport | Service::Airfield | Service::Park | Service::HistoricDistrict
         ) && !(site.kind == Service::Power && site.tech == HYDRO)
-            // (A city park lies over the land as it is.)
-            && !crate::parks::is_area(site.kind)
+            // (A park or playground lies over the land as it is.)
+            && !(crate::parks::is_area(site.kind) && !crate::parks::levelled(site.kind))
         {
             self.lay_terrace(&site);
         }

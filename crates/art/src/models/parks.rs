@@ -11,18 +11,55 @@ use super::*;
 pub const PARK_LOOKS: u8 = 6;
 pub const PARK_VARIANTS: u8 = 3;
 
-/// City parks' centrepieces (`Model::ParkPiece`): the soldiers'
-/// monument, the bandstand, the fountain.
-pub const PIECES: u8 = 3;
+/// What stands in the parks laid out over an area (`Model::ParkPiece`):
+/// the centrepieces (the soldiers' monument, the bandstand, the
+/// fountain); a playground's swings and slides, and the later steel ones;
+/// and ball fields' light masts, bleachers and backstops.
+pub const PIECES: u8 = 8;
 pub const PIECE_MONUMENT: u8 = 0;
 pub const PIECE_BANDSTAND: u8 = 1;
 pub const PIECE_FOUNTAIN: u8 = 2;
+pub const PIECE_PLAYGROUND: u8 = 3;
+pub const PIECE_PLAYGROUND_LATER: u8 = 4;
+pub const PIECE_MAST: u8 = 5;
+pub const PIECE_BLEACHERS: u8 = 6;
+pub const PIECE_BACKSTOP: u8 = 7;
 
-/// A city park's centrepiece, about its middle, standing on the ground.
+/// One of them, about its middle, standing on the ground (the bleachers
+/// face -z, rising toward +z; the backstop curves round behind, toward +z).
 pub(crate) fn piece(m: &mut Mesh, k: u8) {
     match k {
         PIECE_MONUMENT => monument(m, 0.0, 0.0),
         PIECE_BANDSTAND => bandstand(m),
+        PIECE_PLAYGROUND | PIECE_PLAYGROUND_LATER => playground(m, k == PIECE_PLAYGROUND_LATER),
+        PIECE_MAST => {
+            m.beam(v(0.0, 0.0, 0.0), v(0.0, 0.48, 0.0), 0.008, FENCE);
+            m.block(v(-0.05, 0.46, -0.02), v(0.05, 0.5, 0.0), FENCE);
+            m.block(v(-0.045, 0.465, -0.024), v(0.045, 0.495, -0.02), LAMP_GLOW);
+        }
+        PIECE_BLEACHERS => {
+            for r in 0..4 {
+                let z = 0.05 * r as f32;
+                m.block(v(-0.25, 0.0, z), v(0.25, 0.018 + 0.02 * r as f32, z + 0.05), WOOD);
+            }
+            m.block(v(-0.25, 0.0, 0.2), v(0.25, 0.1, 0.205), FENCE);
+        }
+        PIECE_BACKSTOP => {
+            let n = 6;
+            let pt = |i: usize| {
+                let a = std::f32::consts::PI * (0.15 + 0.7 * i as f32 / n as f32);
+                (0.22 * a.cos(), 0.22 * a.sin())
+            };
+            for i in 0..=n {
+                let (x, z) = pt(i);
+                m.beam(v(x, 0.0, z), v(x, 0.2, z), 0.004, FENCE);
+            }
+            for i in 0..n {
+                let ((x0, z0), (x1, z1)) = (pt(i), pt(i + 1));
+                m.beam(v(x0, 0.2, z0), v(x1, 0.2, z1), 0.003, FENCE);
+                m.quad_out(v(x0, 0.01, z0), v(x1, 0.01, z1), v(x1, 0.2, z1), v(x0, 0.2, z0), with([0.55, 0.57, 0.6, 1.0], mat::METAL), v(0.0, 0.1, 0.0));
+            }
+        }
         _ => fountain(m, 0.0, 0.0, 0.3),
     }
 }

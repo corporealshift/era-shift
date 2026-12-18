@@ -1494,14 +1494,15 @@ impl Game {
             }
             // A park laid out over an area lifts the plots around it, the
             // further the bigger it is, from its edge (`parks`).
+            // (Each kind does most for its own: `parks::weight`.)
             if crate::parks::is_area(site.kind) {
-                let r = crate::parks::edge_reach(site.area());
+                let r = crate::parks::edge_reach(site.kind, site.area());
                 near.around(site.centre(), r + 0.5 * site.wide().hypot(site.deep()), &mut cand);
                 for &j in &cand {
                     let p = &mut self.plots[j];
                     let d = crate::ground::poly_distance(&site.corners, p.centre).max(0.0);
                     if d < r {
-                        p.st.park = p.st.park.max(staffing * (1.0 - d / r));
+                        p.st.park = p.st.park.max(staffing * (1.0 - d / r) * crate::parks::weight(site.kind, p.zone));
                     }
                 }
                 continue;
@@ -1935,6 +1936,8 @@ impl Game {
             v += (0.025 * homes).min(0.3);
             v -= (CROWD_LV * crowd).min(CROWD_LV_MAX);
             v += self.civic_value(p.centre);
+            // Parks over an area, by what the plot is (`parks::weight`).
+            v += self.area_parks_at(p.centre, p.zone).1;
             if self.kept_as_built(k) {
                 v += crate::civic::HISTORIC_VALUE;
             }

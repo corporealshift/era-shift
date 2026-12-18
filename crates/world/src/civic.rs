@@ -271,8 +271,7 @@ impl Game {
 
     /// What the landmarks add to land values at c: the courthouse most.
     pub fn civic_value(&self, c: P) -> f32 {
-        // The parks laid out over an area, the bigger the more.
-        let mut v = self.area_parks_at(c).1;
+        let mut v = 0.0;
         for s in &self.services {
             let (r, lift) = match s.kind {
                 Service::Courthouse => (HALL_REACH, HALL_VALUE),

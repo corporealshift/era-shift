@@ -8,7 +8,7 @@
 
 use crate::freeworld::ground_y;
 use crate::mesh::{mat, with, Mesh, Rgba};
-use crate::models::{CONIFERS, PIECE_BANDSTAND, PIECE_FOUNTAIN, PIECE_MONUMENT, PROP_BENCH, PROP_FLOWERS, PROP_GAS_LAMP, PROP_STREET_LIGHT, TREE_VARIANTS};
+use crate::models::{CONIFERS, PIECE_BACKSTOP, PIECE_BANDSTAND, PIECE_BLEACHERS, PIECE_FOUNTAIN, PIECE_MAST, PIECE_MONUMENT, PIECE_PLAYGROUND, PIECE_PLAYGROUND_LATER, PROP_BENCH, PROP_FLOWERS, PROP_GAS_LAMP, PROP_STREET_LIGHT, TREE_VARIANTS};
 use crate::scene::Instance;
 use crate::terrain::{hash, hash01};
 use crate::Model;
@@ -93,8 +93,28 @@ fn trees(l: &Layout) -> Vec<(P, u8, f32, f32)> {
     out
 }
 
-/// The ground of a city park: its lawn, paths and plaza, and its pond.
+/// The ground of a park laid out over an area.
 pub(crate) fn park_ground(m: &mut Mesh, g: &Game, s: &Site) {
+    match s.kind {
+        Service::Plaza => plaza_ground(m, g, s),
+        Service::Playground => playground_ground(m, g, s),
+        Service::BallFields => fields_ground(m, g, s),
+        _ => city_ground(m, g, s),
+    }
+}
+
+/// What stands in a park laid out over an area.
+pub(crate) fn park_instances(g: &Game, s: &Site) -> Vec<Instance> {
+    match s.kind {
+        Service::Plaza => plaza_instances(g, s),
+        Service::Playground => playground_instances(g, s),
+        Service::BallFields => fields_instances(g, s),
+        _ => city_instances(g, s),
+    }
+}
+
+/// The ground of a city park: its lawn, paths and plaza, and its pond.
+fn city_ground(m: &mut Mesh, g: &Game, s: &Site) {
     let l = Layout::of(s);
     let path = if look(g) <= 1 { GRAVEL } else { WALK };
     let w = |q: P| l.world(q);
@@ -131,7 +151,7 @@ pub(crate) fn park_ground(m: &mut Mesh, g: &Game, s: &Site) {
 
 /// What stands in a city park: its trees, its centrepiece, benches and
 /// lamps along the paths, flowers round the plaza, reeds round the pond.
-pub(crate) fn park_instances(g: &Game, s: &Site) -> Vec<Instance> {
+fn city_instances(g: &Game, s: &Site) -> Vec<Instance> {
     let l = Layout::of(s);
     let mut out = Vec::new();
     let at = |q: P, dy: f32| {
@@ -205,6 +225,497 @@ pub(crate) fn park_instances(g: &Game, s: &Site) -> Vec<Instance> {
     out
 }
 
+// ---- The everyday parks: a plaza, a playground, ball fields. ----
+
+/// Something standing at q of a park's frame (`Layout::world`), dy over
+/// the ground, turned to face the frame's direction d.
+fn stand(g: &Game, l: &Layout, model: Model, q: P, dy: f32, d: P, scale: f32) -> Instance {
+    let p = l.world(q);
+    let f = add(mul(l.along, d[0]), mul(l.back, d[1]));
+    let mut i = Instance::new(model, [p[0], ground_y(&g.map, p[0], p[1]) + dy, p[1]], f[0].atan2(f[1]));
+    i.scale = [scale; 3];
+    i
+}
+
+/// A rectangle of the frame, [u0, v0] to [u1, v1], in the world.
+fn rect(l: &Layout, lo: P, hi: P) -> [P; 4] {
+    [l.world(lo), l.world([hi[0], lo[1]]), l.world(hi), l.world([lo[0], hi[1]])]
+}
+
+/// A circle of the frame, in the world.
+fn ring(l: &Layout, c: P, r: f32, n: usize) -> Vec<P> {
+    (0..n).map(|k| std::f32::consts::TAU * k as f32 / n as f32).map(|a| l.world([c[0] + r * a.cos(), c[1] + r * a.sin()])).collect()
+}
+
+/// A tree's variety: broad-leaved, as a town plants them (the
+/// ornamental trees of its medians).
+fn street_tree(k: usize) -> u8 {
+    [0u8, 1, 2, 5, 6][(hash(k, 6) % 5) as usize]
+}
+
+const PAVE_Y: f32 = 0.022;
+const PAVE_TOP: f32 = 0.026;
+
+/// A plaza's paving by its era: setts, then concrete slabs, then brick
+/// pavers; and the darker joints and border.
+fn paving(look: u8) -> (Rgba, Rgba) {
+    match look {
+        0 | 1 => (with([0.55, 0.52, 0.48, 1.0], mat::SETTS), with([0.42, 0.40, 0.37, 1.0], mat::SETTS)),
+        2 | 3 => (with([0.78, 0.77, 0.73, 1.0], mat::PAVING), with([0.62, 0.61, 0.58, 1.0], mat::PAVING)),
+        _ => (with([0.66, 0.50, 0.42, 1.0], mat::PAVING), with([0.52, 0.42, 0.38, 1.0], mat::PAVING)),
+    }
+}
+
+/// A plaza's middle, and the round of paving its centrepiece stands on.
+fn plaza_middle(l: &Layout) -> (P, f32) {
+    ([0.5 * l.w, 0.5 * l.d], (0.12 * l.w.min(l.d)).clamp(0.3, 1.4))
+}
+
+/// Where a plaza's trees stand: in rows just inside its edges, if it's
+/// big enough for them, clear of the middle.
+fn plaza_trees(l: &Layout) -> Vec<P> {
+    let mut out = Vec::new();
+    if l.w.min(l.d) < 2.5 {
+        return out;
+    }
+    let (c, r) = plaza_middle(l);
+    let i = 0.45;
+    let k = [[i, i], [l.w - i, i], [l.w - i, l.d - i], [i, l.d - i]];
+    for e in 0..4 {
+        let (a, b) = (k[e], k[(e + 1) % 4]);
+        let n = (dist(a, b) / 0.9).round().max(1.0) as usize;
+        for t in 0..n {
+            let q = lerp(a, b, t as f32 / n as f32);
+            if dist(q, c) > r + 0.45 {
+                out.push(q);
+            }
+        }
+    }
+    out
+}
+
+/// A big plaza's lawn beds, one in each quarter.
+fn plaza_beds(l: &Layout) -> Vec<(P, P)> {
+    if l.w.min(l.d) < 6.0 {
+        return Vec::new();
+    }
+    let (hw, hd) = (0.1 * l.w, 0.1 * l.d);
+    [[0.27, 0.27], [0.73, 0.27], [0.73, 0.73], [0.27, 0.73]].iter().map(|f| [f[0] * l.w, f[1] * l.d]).map(|c| ([c[0] - hw, c[1] - hd], [c[0] + hw, c[1] + hd])).collect()
+}
+
+fn plaza_ground(m: &mut Mesh, g: &Game, s: &Site) {
+    let l = Layout::of(s);
+    let (pave, joint) = paving(look(g));
+    drape_grid(m, g, rect(&l, [0.0, 0.0], [l.w, l.d]), PAVE_Y, pave, 0.35);
+    // Its border, and the joints a unit apart.
+    let k = [[0.06, 0.06], [l.w - 0.06, 0.06], [l.w - 0.06, l.d - 0.06], [0.06, l.d - 0.06]];
+    for e in 0..4 {
+        drape_band(m, g, l.world(k[e]), l.world(k[(e + 1) % 4]), 0.06, PAVE_Y + 0.002, joint);
+    }
+    let mut u = 1.0;
+    while u < l.w - 0.3 {
+        drape_band(m, g, l.world([u, 0.12]), l.world([u, l.d - 0.12]), 0.007, PAVE_Y + 0.001, joint);
+        u += 1.0;
+    }
+    let mut v = 1.0;
+    while v < l.d - 0.3 {
+        drape_band(m, g, l.world([0.12, v]), l.world([l.w - 0.12, v]), 0.007, PAVE_Y + 0.001, joint);
+        v += 1.0;
+    }
+    let (c, r) = plaza_middle(&l);
+    drape_fan(m, g, &ring(&l, c, r + 0.08, 24), PAVE_TOP, joint);
+    drape_fan(m, g, &ring(&l, c, r, 24), PAVE_TOP + 0.002, with([0.80, 0.78, 0.72, 1.0], mat::STONE));
+    // Tree grates, and the beds' lawns.
+    for q in plaza_trees(&l) {
+        drape_grid(m, g, rect(&l, [q[0] - 0.1, q[1] - 0.1], [q[0] + 0.1, q[1] + 0.1]), PAVE_TOP, with([0.22, 0.22, 0.23, 1.0], mat::METAL), 0.2);
+    }
+    for (lo, hi) in plaza_beds(&l) {
+        drape_grid(m, g, rect(&l, [lo[0] - 0.05, lo[1] - 0.05], [hi[0] + 0.05, hi[1] + 0.05]), PAVE_TOP, joint, 0.35);
+        drape_grid(m, g, rect(&l, lo, hi), PAVE_TOP + 0.002, LAWN, 0.35);
+    }
+}
+
+fn plaza_instances(g: &Game, s: &Site) -> Vec<Instance> {
+    let l = Layout::of(s);
+    let mut out = Vec::new();
+    let lk = look(g);
+    let (c, r) = plaza_middle(&l);
+    let (piece, k) = match lk {
+        0 => (PIECE_MONUMENT, (r / 0.3).clamp(1.0, 3.0)),
+        1 => (PIECE_BANDSTAND, (r / 0.18).clamp(1.2, 3.0)),
+        _ => (PIECE_FOUNTAIN, (0.85 * r / 0.3).clamp(0.8, 4.0)),
+    };
+    out.push(stand(g, &l, Model::ParkPiece(piece), c, PAVE_TOP, [0.0, -1.0], k));
+    let trees = plaza_trees(&l);
+    for (n, &q) in trees.iter().enumerate() {
+        let kk = l.seed.wrapping_add(n * 7);
+        out.push(stand(g, &l, Model::Tree(street_tree(l.seed.wrapping_add(n / 6))), q, PAVE_TOP, [hash01(kk, 3) - 0.5, 0.5], 1.15 + 0.2 * hash01(kk, 4)));
+    }
+    // Benches between the trees, facing in; lamps at the corners and
+    // halfway along.
+    let lamp = if g.year() < 1925 { PROP_GAS_LAMP } else { PROP_STREET_LIGHT };
+    if l.w.min(l.d) >= 2.5 {
+        let i = 0.75;
+        let k = [[i, i], [l.w - i, i], [l.w - i, l.d - i], [i, l.d - i]];
+        for e in 0..4 {
+            let (a, b) = (k[e], k[(e + 1) % 4]);
+            let inward = left(norm(sub(b, a)));
+            let n = (dist(a, b) / 1.8).round().max(1.0) as usize;
+            for t in 0..n {
+                let q = lerp(a, b, (t as f32 + 0.5) / n as f32);
+                if dist(q, c) > r + 0.35 {
+                    out.push(stand(g, &l, Model::Prop(PROP_BENCH), q, PAVE_Y, inward, 1.0));
+                }
+            }
+        }
+        for (q, d) in [([0.3, 0.3], [1.0, 1.0]), ([l.w - 0.3, 0.3], [-1.0, 1.0]), ([l.w - 0.3, l.d - 0.3], [-1.0, -1.0]), ([0.3, l.d - 0.3], [1.0, -1.0])] {
+            out.push(stand(g, &l, Model::Prop(lamp), q, PAVE_Y, d, 1.0));
+        }
+    } else {
+        out.push(stand(g, &l, Model::Prop(lamp), [0.2, 0.2], PAVE_Y, [1.0, 1.0], 1.0));
+    }
+    // Flowers round the middle, and in the beds.
+    let n = (std::f32::consts::TAU * (r + 0.16) / 0.1) as usize;
+    for i in 0..n {
+        let a = std::f32::consts::TAU * (i as f32 + 0.5) / n as f32;
+        out.push(stand(g, &l, Model::Prop(PROP_FLOWERS), [c[0] + (r + 0.16) * a.cos(), c[1] + (r + 0.16) * a.sin()], PAVE_TOP, [a.cos(), a.sin()], 1.4));
+    }
+    for (lo, hi) in plaza_beds(&l) {
+        let mid = lerp(lo, hi, 0.5);
+        out.push(stand(g, &l, Model::Tree(street_tree(l.seed)), mid, PAVE_TOP, [0.0, 1.0], 1.6));
+        for t in 0..12 {
+            let a = std::f32::consts::TAU * t as f32 / 12.0;
+            let q = [mid[0] + 0.42 * (hi[0] - lo[0]) * a.cos(), mid[1] + 0.42 * (hi[1] - lo[1]) * a.sin()];
+            out.push(stand(g, &l, Model::Prop(PROP_FLOWERS), q, PAVE_TOP, [a.cos(), a.sin()], 1.4));
+        }
+    }
+    out
+}
+
+/// A playground's play area: its middle and half sizes.
+fn play_area(l: &Layout) -> (P, P) {
+    // (About 30 by 20 m at most: a big playground keeps its lawn.)
+    let (pw, pd) = ((l.w - 0.8).clamp(0.5, 2.0), (l.d - 0.9).clamp(0.5, 1.3));
+    let lo = 0.45 + 0.5 * pd;
+    let hi = l.d - 0.25 - 0.5 * pd;
+    let cz = if hi > lo { (0.55 * l.d).clamp(lo, hi) } else { 0.5 * l.d };
+    ([0.5 * l.w, cz], [0.5 * pw.min(l.w - 0.1), 0.5 * pd.min(l.d - 0.1)])
+}
+
+fn playground_ground(m: &mut Mesh, g: &Game, s: &Site) {
+    let l = Layout::of(s);
+    let lk = look(g);
+    let (c, h) = play_area(&l);
+    let (lo, hi) = (sub(c, h), add(c, h));
+    // Sand, then bark, then the rubber matting; the path in from the
+    // front. (One grid, so none of it lies under another.)
+    let floor = match lk {
+        0..=2 => with([0.86, 0.78, 0.58, 1.0], mat::SAND),
+        3 | 4 => with([0.48, 0.34, 0.24, 1.0], mat::DIRT),
+        _ => with([0.30, 0.48, 0.52, 1.0], mat::PAINT),
+    };
+    let path = if lk <= 1 { GRAVEL } else { WALK };
+    let half = 0.07;
+    drape_cells(m, g, &l, [&[lo[0], hi[0], c[0] - half, c[0] + half], &[lo[1], hi[1]]], 0.3, LAWN_Y, |q| {
+        if q[0] > lo[0] && q[0] < hi[0] && q[1] > lo[1] && q[1] < hi[1] {
+            floor
+        } else if (q[0] - c[0]).abs() < half && q[1] < lo[1] {
+            path
+        } else {
+            LAWN
+        }
+    });
+    // A low fence round it, a gate in its front.
+    let fence = if lk <= 2 { with([0.14, 0.15, 0.15, 1.0], mat::METAL) } else { with([0.20, 0.36, 0.24, 1.0], mat::PAINT) };
+    let k = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+    let y = |q: P| ground_y(&g.map, q[0], q[1]);
+    for e in 0..4 {
+        let (a, b) = (k[e], k[(e + 1) % 4]);
+        let n = (dist(a, b) / 0.3).ceil().max(1.0) as usize;
+        for t in 0..n {
+            let (q0, q1) = (lerp(a, b, t as f32 / n as f32), lerp(a, b, (t + 1) as f32 / n as f32));
+            // (The gate.)
+            if e == 0 && (lerp(q0, q1, 0.5)[0] - c[0]).abs() < 0.14 {
+                continue;
+            }
+            let (w0, w1) = (l.world(q0), l.world(q1));
+            let (y0, y1) = (y(w0), y(w1));
+            m.beam([w0[0], y0, w0[1]], [w0[0], y0 + 0.07, w0[1]], 0.004, fence);
+            for hgt in [0.035, 0.065] {
+                m.beam([w0[0], y0 + hgt, w0[1]], [w1[0], y1 + hgt, w1[1]], 0.0025, fence);
+            }
+        }
+    }
+}
+
+fn playground_instances(g: &Game, s: &Site) -> Vec<Instance> {
+    let l = Layout::of(s);
+    let mut out = Vec::new();
+    let lk = look(g);
+    let (c, h) = play_area(&l);
+    let piece = if lk >= 3 { PIECE_PLAYGROUND_LATER } else { PIECE_PLAYGROUND };
+    let (nx, nz) = (((2.0 * h[0]) / 0.8).floor().clamp(1.0, 2.0) as usize, 1);
+    let (cw, cd) = (2.0 * h[0] / nx as f32, 2.0 * h[1] / nz as f32);
+    let k = (cw.min(cd) / 0.7).clamp(0.6, 1.3);
+    for j in 0..nz {
+        for i in 0..nx {
+            let q = [c[0] - h[0] + (i as f32 + 0.5) * cw, c[1] - h[1] + (j as f32 + 0.5) * cd];
+            let d = if (i + j) % 2 == 0 { [0.0, 1.0] } else { [0.0, -1.0] };
+            out.push(stand(g, &l, Model::ParkPiece(piece), q, PATH_Y, d, k));
+        }
+    }
+    // Benches by the gate for the grown-ups, a lamp.
+    let (lo, hi) = (sub(c, h), add(c, h));
+    for dx in [-0.35f32, 0.35] {
+        let q = [c[0] + dx, lo[1] - 0.12];
+        if q[1] > 0.08 {
+            out.push(stand(g, &l, Model::Prop(PROP_BENCH), q, LAWN_Y, [0.0, 1.0], 1.0));
+        }
+    }
+    let lamp = if g.year() < 1925 { PROP_GAS_LAMP } else { PROP_STREET_LIGHT };
+    if lo[1] > 0.2 {
+        out.push(stand(g, &l, Model::Prop(lamp), [c[0] + 0.15, 0.1], LAWN_Y, [0.0, 1.0], 1.0));
+    }
+    // Trees on the lawn round it, for shade.
+    let step = 0.6;
+    for j in 0..(l.d / step) as usize {
+        for i in 0..(l.w / step) as usize {
+            let kk = l.seed.wrapping_mul(31) ^ (j * 1000 + i);
+            let q = [(i as f32 + 0.5) * step + (hash01(kk, 1) - 0.5) * 0.3, (j as f32 + 0.5) * step + (hash01(kk, 2) - 0.5) * 0.3];
+            let out_of_play = q[0] < lo[0] - 0.35 || q[0] > hi[0] + 0.35 || q[1] < lo[1] - 0.35 || q[1] > hi[1] + 0.35;
+            let edge = q[0].min(l.w - q[0]).min(q[1]).min(l.d - q[1]);
+            if out_of_play && edge > 0.25 && (q[0] - c[0]).abs() > 0.3 && hash01(kk, 5) < 0.55 {
+                out.push(stand(g, &l, Model::Tree(street_tree(kk)), q, LAWN_Y, [hash01(kk, 3) - 0.5, 0.5], 1.3 + 0.5 * hash01(kk, 4)));
+            }
+        }
+    }
+    out
+}
+
+/// A ball diamond: home plate, the foul lines' directions (along the
+/// frame's axes, into the field), the base path's length, and the
+/// outfield fence's radius from home.
+struct Diamond {
+    home: P,
+    f1: P,
+    f3: P,
+    base: f32,
+    fence: f32,
+}
+
+impl Diamond {
+    fn diag(&self) -> P {
+        norm(add(self.f1, self.f3))
+    }
+    /// The pitcher's mound.
+    fn mound(&self) -> P {
+        add(self.home, mul(self.diag(), 0.672 * self.base * std::f32::consts::SQRT_2))
+    }
+    /// The bases: first, second, third.
+    fn bases(&self) -> [P; 3] {
+        [add(self.home, mul(self.f1, self.base)), add(self.home, mul(add(self.f1, self.f3), self.base)), add(self.home, mul(self.f3, self.base))]
+    }
+    /// The infield's dirt: from home out along the foul lines to the arc
+    /// round the mound.
+    fn infield(&self) -> Vec<P> {
+        let (m, r) = (self.mound(), 1.05 * self.base);
+        let cut = |f: P| {
+            let a = dot(sub(m, self.home), f);
+            let perp = dist(add(self.home, mul(f, a)), m);
+            add(self.home, mul(f, a + (r * r - perp * perp).max(0.0).sqrt()))
+        };
+        let (p1, p3) = (cut(self.f1), cut(self.f3));
+        let ang = |p: P| (p[1] - m[1]).atan2(p[0] - m[0]);
+        let (a1, mut a3) = (ang(p1), ang(p3));
+        // The long way round, through the outfield.
+        let mid = ang(add(m, self.diag()));
+        let within = |a: f32, b: f32, x: f32| {
+            let (b, x) = ((b - a).rem_euclid(std::f32::consts::TAU), (x - a).rem_euclid(std::f32::consts::TAU));
+            x < b
+        };
+        if !within(a1, a3, mid) {
+            a3 -= std::f32::consts::TAU;
+        }
+        let span = if a3 >= a1 { a3 - a1 } else { a3 - a1 + std::f32::consts::TAU };
+        let mut out = vec![self.home, p1];
+        for k in 1..16 {
+            let a = a1 + span * k as f32 / 16.0;
+            out.push([m[0] + r * a.cos(), m[1] + r * a.sin()]);
+        }
+        out.push(p3);
+        out
+    }
+    /// The outfield fence, foul line to foul line.
+    fn arc(&self, r: f32, n: usize) -> Vec<P> {
+        (0..=n).map(|k| k as f32 / n as f32 * std::f32::consts::FRAC_PI_2).map(|a| add(self.home, add(mul(self.f1, r * a.cos()), mul(self.f3, r * a.sin())))).collect()
+    }
+}
+
+/// The diamonds ball fields have room for: the ground cut into fields 4
+/// to 6 units (65 to 100 m) square, each with home toward the middle so
+/// they fan out from it (one alone: home at its front corner).
+fn diamonds(l: &Layout) -> Vec<Diamond> {
+    let n = |len: f32| ((len / 5.0).round() as usize).min((len / 4.0).floor() as usize).max(1);
+    let (nx, nz) = (n(l.w), n(l.d));
+    let (cw, cd) = (l.w / nx as f32, l.d / nz as f32);
+    let mut out = Vec::new();
+    for j in 0..nz {
+        for i in 0..nx {
+            let (x0, z0) = (i as f32 * cw, j as f32 * cd);
+            let west = if nx == 1 { true } else { x0 + 0.5 * cw >= 0.5 * l.w };
+            let front = if nz == 1 { true } else { z0 + 0.5 * cd >= 0.5 * l.d };
+            let inset = 0.35;
+            let hx = if west { x0 + inset } else { x0 + cw - inset };
+            let hz = if front { z0 + inset } else { z0 + cd - inset };
+            let f1 = [if west { 1.0 } else { -1.0 }, 0.0];
+            let f3 = [0.0, if front { 1.0 } else { -1.0 }];
+            let f = cw.min(cd);
+            out.push(Diamond { home: [hx, hz], f1, f3, base: (0.26 * f).min(1.7), fence: f - inset - 0.3 });
+        }
+    }
+    out
+}
+
+fn fields_ground(m: &mut Mesh, g: &Game, s: &Site) {
+    let l = Layout::of(s);
+    drape_grid(m, g, rect(&l, [0.0, 0.0], [l.w, l.d]), LAWN_Y, LAWN, 0.35);
+    let mown = with([0.38, 0.62, 0.30, 1.0], mat::GRASS);
+    let dirt = with([0.64, 0.45, 0.31, 1.0], mat::DIRT);
+    let chalk = with([0.95, 0.95, 0.92, 1.0], mat::PAINT);
+    let w = |ps: &[P]| ps.iter().map(|&q| l.world(q)).collect::<Vec<P>>();
+    for dm in diamonds(&l) {
+        // Fair ground, mown; the infield's dirt and grass; the mound and
+        // home's circle; the bases; the foul lines.
+        let mut fair = vec![dm.home];
+        fair.extend(dm.arc(dm.fence - 0.02, 20));
+        drape_fan(m, g, &w(&fair), LAWN_Y + 0.006, mown);
+        drape_fan(m, g, &w(&dm.infield()), LAWN_Y + 0.012, dirt);
+        let [b1, b2, b3] = dm.bases();
+        let mid = lerp(dm.home, b2, 0.5);
+        let grass: Vec<P> = [dm.home, b1, b2, b3].iter().map(|&q| add(mid, mul(sub(q, mid), 0.8))).collect();
+        drape_fan(m, g, &w(&grass), LAWN_Y + 0.018, mown);
+        drape_fan(m, g, &ring(&l, dm.mound(), 0.09 * dm.base, 12), LAWN_Y + 0.024, dirt);
+        drape_fan(m, g, &ring(&l, dm.home, 0.2 * dm.base, 14), LAWN_Y + 0.024, dirt);
+        for b in [b1, b2, b3, dm.home] {
+            drape_grid(m, g, rect(&l, sub(b, [0.025, 0.025]), add(b, [0.025, 0.025])), LAWN_Y + 0.03, chalk, 0.1);
+        }
+        for f in [dm.f1, dm.f3] {
+            drape_band(m, g, l.world(dm.home), l.world(add(dm.home, mul(f, dm.fence))), 0.012, LAWN_Y + 0.028, chalk);
+        }
+        // The outfield fence.
+        let fence = with([0.18, 0.32, 0.22, 1.0], mat::PAINT);
+        let arc = w(&dm.arc(dm.fence, 24));
+        for k in 0..arc.len() - 1 {
+            let (a, b) = (arc[k], arc[k + 1]);
+            let (ya, yb) = (ground_y(&g.map, a[0], a[1]), ground_y(&g.map, b[0], b[1]));
+            let inside = l.world(dm.home);
+            let iy = ground_y(&g.map, inside[0], inside[1]);
+            m.quad_out([a[0], ya, a[1]], [b[0], yb, b[1]], [b[0], yb + 0.07, b[1]], [a[0], ya + 0.07, a[1]], fence, [inside[0], iy + 0.03, inside[1]]);
+            m.quad_out([a[0], ya, a[1]], [b[0], yb, b[1]], [b[0], yb + 0.07, b[1]], [a[0], ya + 0.07, a[1]], fence, add3_out(a, b, inside, iy));
+        }
+    }
+}
+
+/// A point beyond a fence's stretch a to b, away from the inside point, to
+/// face its other side out.
+fn add3_out(a: P, b: P, inside: P, iy: f32) -> [f32; 3] {
+    let m = lerp(a, b, 0.5);
+    let o = add(m, sub(m, inside));
+    [o[0], iy + 0.03, o[1]]
+}
+
+fn fields_instances(g: &Game, s: &Site) -> Vec<Instance> {
+    let l = Layout::of(s);
+    let mut out = Vec::new();
+    let lk = look(g);
+    let ds = diamonds(&l);
+    for dm in &ds {
+        let k = (dm.base / 1.2).clamp(0.8, 1.4);
+        out.push(stand(g, &l, Model::ParkPiece(PIECE_BACKSTOP), dm.home, LAWN_Y, mul(dm.diag(), -1.0), k));
+        // Bleachers along the lines from home, outside them, facing in.
+        out.push(stand(g, &l, Model::ParkPiece(PIECE_BLEACHERS), add(add(dm.home, mul(dm.f1, 0.6 * dm.base)), mul(dm.f3, -0.26)), LAWN_Y, mul(dm.f3, -1.0), k));
+        out.push(stand(g, &l, Model::ParkPiece(PIECE_BLEACHERS), add(add(dm.home, mul(dm.f3, 0.6 * dm.base)), mul(dm.f1, -0.26)), LAWN_Y, mul(dm.f1, -1.0), k));
+        // Lit for night games from the 1950s.
+        if lk >= 3 {
+            let km = (dm.fence / 2.0).clamp(1.2, 2.5);
+            let r = dm.fence + 0.12;
+            let a = 0.35f32;
+            for q in [
+                add(add(dm.home, mul(dm.f1, 0.55 * dm.fence)), mul(dm.f3, -0.2)),
+                add(add(dm.home, mul(dm.f3, 0.55 * dm.fence)), mul(dm.f1, -0.2)),
+                add(dm.home, add(mul(dm.f1, r * a.cos()), mul(dm.f3, r * a.sin()))),
+                add(dm.home, add(mul(dm.f1, r * a.sin()), mul(dm.f3, r * a.cos()))),
+            ] {
+                out.push(stand(g, &l, Model::ParkPiece(PIECE_MAST), q, LAWN_Y, sub(dm.mound(), q), km));
+            }
+        }
+    }
+    // Trees on the ground the fields leave.
+    let clear = |q: P| ds.iter().all(|dm| {
+        let r = sub(q, dm.home);
+        let (a, b) = (dot(r, dm.f1), dot(r, dm.f3));
+        // Outside its fence, or behind home and the bleachers.
+        (a < -0.45 || b < -0.45 || a.hypot(b) > dm.fence + 0.35) && dist(q, dm.home) > 0.6
+    });
+    let step = 0.7;
+    for j in 0..(l.d / step) as usize {
+        for i in 0..(l.w / step) as usize {
+            let kk = l.seed.wrapping_mul(37) ^ (j * 1000 + i);
+            let q = [(i as f32 + 0.5) * step + (hash01(kk, 1) - 0.5) * 0.3, (j as f32 + 0.5) * step + (hash01(kk, 2) - 0.5) * 0.3];
+            let edge = q[0].min(l.w - q[0]).min(q[1]).min(l.d - q[1]);
+            if edge > 0.2 && clear(q) && hash01(kk, 5) < 0.5 {
+                out.push(stand(g, &l, Model::Tree(street_tree(kk)), q, LAWN_Y, [hash01(kk, 3) - 0.5, 0.5], 1.3 + 0.5 * hash01(kk, 4)));
+            }
+        }
+    }
+    out
+}
+
+/// The ground's height at p, or higher close by (within r): what's draped
+/// over it stays over the ground between its corners, where the ground
+/// bends (a bank, a terrace's edge).
+fn high_y(g: &Game, p: P, r: f32) -> f32 {
+    [[0.0, 0.0], [r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]].iter().map(|d| ground_y(&g.map, p[0] + d[0], p[1] + d[1])).fold(f32::MIN, f32::max)
+}
+
+/// A park's ground as one grid over its frame, each cell coloured by what
+/// lies at its middle (so nothing on it lies under another, to show
+/// through where the ground bends): cut along u and along v at `cuts`,
+/// and every `cell` or so between.
+fn drape_cells(m: &mut Mesh, g: &Game, l: &Layout, [us, vs]: [&[f32]; 2], cell: f32, dy: f32, col: impl Fn(P) -> Rgba) {
+    let split = |cuts: &[f32], len: f32| {
+        let mut c: Vec<f32> = cuts.iter().copied().filter(|x| *x > 0.0 && *x < len).chain([0.0, len]).collect();
+        c.sort_by(f32::total_cmp);
+        c.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        let mut out = vec![0.0];
+        for w in c.windows(2) {
+            let n = ((w[1] - w[0]) / cell).ceil().max(1.0) as usize;
+            out.extend((1..=n).map(|k| w[0] + (w[1] - w[0]) * k as f32 / n as f32));
+        }
+        out
+    };
+    let (xs, zs) = (split(us, l.w), split(vs, l.d));
+    let row: Vec<Vec<[f32; 3]>> = zs
+        .iter()
+        .map(|&v| {
+            xs.iter()
+                .map(|&u| {
+                    let p = l.world([u, v]);
+                    [p[0], high_y(g, p, 0.5 * cell) + dy, p[1]]
+                })
+                .collect()
+        })
+        .collect();
+    for j in 0..zs.len() - 1 {
+        for i in 0..xs.len() - 1 {
+            let (a, b, c, d) = (row[j][i], row[j][i + 1], row[j + 1][i + 1], row[j + 1][i]);
+            let colour = col([0.5 * (xs[i] + xs[i + 1]), 0.5 * (zs[j] + zs[j + 1])]);
+            let below = [0.25 * (a[0] + b[0] + c[0] + d[0]), 0.25 * (a[1] + b[1] + c[1] + d[1]) - 1.0, 0.25 * (a[2] + b[2] + c[2] + d[2])];
+            m.quad_out(a, b, c, d, colour, below);
+        }
+    }
+}
+
 /// A quad draped over the ground in cells about `cell` across.
 fn drape_grid(m: &mut Mesh, g: &Game, q: [P; 4], dy: f32, col: Rgba, cell: f32) {
     let nx = (dist(q[0], q[1]).max(dist(q[3], q[2])) / cell).ceil().max(1.0) as usize;
@@ -212,7 +723,7 @@ fn drape_grid(m: &mut Mesh, g: &Game, q: [P; 4], dy: f32, col: Rgba, cell: f32) 
     let pt = |i: usize, j: usize| {
         let (u, v) = (i as f32 / nx as f32, j as f32 / nz as f32);
         let p = lerp(lerp(q[0], q[1], u), lerp(q[3], q[2], u), v);
-        [p[0], ground_y(&g.map, p[0], p[1]) + dy, p[1]]
+        [p[0], high_y(g, p, 0.5 * cell) + dy, p[1]]
     };
     let row: Vec<Vec<[f32; 3]>> = (0..=nz).map(|j| (0..=nx).map(|i| pt(i, j)).collect()).collect();
     for j in 0..nz {
@@ -247,7 +758,7 @@ fn flat_fan(m: &mut Mesh, edge: &[P], y: f32, col: Rgba) {
 fn drape_fan(m: &mut Mesh, g: &Game, edge: &[P], dy: f32, col: Rgba) {
     let mid = edge.iter().fold([0.0, 0.0], |acc, q| add(acc, mul(*q, 1.0 / edge.len() as f32)));
     let rings = (edge.iter().map(|&q| dist(q, mid)).fold(0.0f32, f32::max) / 0.5).ceil().max(1.0) as usize;
-    let pt = |q: P| [q[0], ground_y(&g.map, q[0], q[1]) + dy, q[1]];
+    let pt = |q: P| [q[0], high_y(g, q, 0.2) + dy, q[1]];
     let n = edge.len();
     for k in 0..n {
         let (e0, e1) = (edge[k], edge[(k + 1) % n]);

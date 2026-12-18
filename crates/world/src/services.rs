@@ -65,16 +65,20 @@ pub enum Service {
     /// A city park dragged out over an area, as big as the player makes
     /// it (`parks`).
     CityPark,
+    /// Everyday parks, dragged out as the city park is (`parks`): a paved
+    /// square, a playground, ball fields.
+    Plaza,
+    Playground,
+    BallFields,
 }
 
 impl Service {
-    pub const ALL: [Service; 17] = [
+    pub const ALL: [Service; 16] = [
         Service::Police,
         Service::Fire,
         Service::School,
         Service::College,
         Service::Park,
-        Service::CityPark,
         Service::Hospital,
         Service::Depot,
         Service::Port,
@@ -101,6 +105,9 @@ impl Service {
                 | Service::College
                 | Service::Park
                 | Service::CityPark
+                | Service::Plaza
+                | Service::Playground
+                | Service::BallFields
                 | Service::Hospital
                 | Service::Sanatorium
                 | Service::Waterworks
@@ -117,6 +124,9 @@ impl Service {
             Service::School => "School",
             Service::Park => "Park",
             Service::CityPark => "City park",
+            Service::Plaza => "Plaza",
+            Service::Playground => "Playground",
+            Service::BallFields => "Ball fields",
             Service::Hospital => "Hospital",
             Service::Depot => "Railway depot",
             Service::Waterworks => "Waterworks",
@@ -182,7 +192,11 @@ impl Service {
             Service::Garage => 2500.0,
             // Each unit of room (`parks::AREA_ROOM`): two fifths of plot
             // parks' rate for the ground.
+            // (Paved; the swings and slides; the fields seeded.)
             Service::CityPark => 0.4 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
+            Service::Plaza => 0.6 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
+            Service::Playground => 0.8 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
+            Service::BallFields => 0.25 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -221,6 +235,8 @@ impl Service {
             // Less what its fees pay (`Game::garage_keep`).
             Service::Garage => 15.0,
             Service::CityPark => 0.4 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
+            Service::Plaza | Service::BallFields => 0.32 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
+            Service::Playground => 0.6 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -325,7 +341,7 @@ impl Service {
             Service::Stadium => 30,
             Service::Lighthouse => 2,
             Service::HistoricDistrict | Service::Garage => 0,
-            Service::CityPark => 1,
+            Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields => 1,
         }
     }
     /// How far its crews or pupils go by car, in units (about 16 m; 0: it

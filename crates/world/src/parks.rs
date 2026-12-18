@@ -9,6 +9,13 @@
 //! (measured from its edge) and the more it adds to their land's worth,
 //! and the more it costs, takes to keep and needs in staff
 //! (`Site::room`).
+//!
+//! The everyday parks are dragged out the same way, each with its own
+//! sizes and its own pull (Kyle chose "Different effects"): a plaza, paved,
+//! draws shoppers to the shops and offices round it; a playground lifts
+//! the homes near it; ball fields lift homes further off. The Parks button
+//! goes through the kinds (`PARK_KINDS`; Kyle: "one button that cycles
+//! through them").
 
 use crate::game::Game;
 use crate::geom::*;
@@ -19,29 +26,107 @@ use crate::services::{Service, Site};
 
 /// The kinds dragged out over an area.
 pub fn is_area(kind: Service) -> bool {
-    matches!(kind, Service::CityPark)
+    matches!(kind, Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields)
+}
+
+/// The Parks button's kinds, in the order it goes through them: the park
+/// on plots, then those dragged out.
+pub const PARK_KINDS: [Service; 5] = [Service::Park, Service::CityPark, Service::Plaza, Service::Playground, Service::BallFields];
+
+/// Whether the Parks button has this kind.
+pub fn is_park(kind: Service) -> bool {
+    PARK_KINDS.contains(&kind)
 }
 
 /// The shortest and the longest its sides may be (a unit is about 16 m:
-/// a city park runs to a kilometre).
-pub fn sides(_kind: Service) -> (f32, f32) {
-    (3.0, 64.0)
+/// a city park runs to a kilometre; ball fields' least is a diamond's).
+pub fn sides(kind: Service) -> (f32, f32) {
+    match kind {
+        Service::Plaza => (1.5, 12.0),
+        Service::Playground => (1.0, 5.0),
+        Service::BallFields => (4.0, 20.0),
+        _ => (3.0, 64.0),
+    }
+}
+
+/// Whether it's levelled when laid out (as buildings are, from its
+/// front): a paved square and playing fields are flat; a park and a
+/// playground lie over the land as it is (eased, `Game::shape_park`).
+pub fn levelled(kind: Service) -> bool {
+    matches!(kind, Service::Plaza | Service::BallFields)
+}
+
+/// Its name with an article, for the news: "a plaza", "ball fields".
+pub fn a_name(kind: Service) -> String {
+    match kind {
+        Service::BallFields => "ball fields".to_string(),
+        k => format!("a {}", k.name().to_lowercase()),
+    }
+}
+
+/// What it does, for the tool's hint.
+pub fn about(kind: Service) -> &'static str {
+    match kind {
+        Service::CityPark => "lawns, paths and groves, a pond when big; it lifts the streets around it, further the bigger it is, and their land's worth",
+        Service::Plaza => "a paved square, the era's fountain or monument in it; it draws shoppers to the shops and offices round it and adds to their land's worth, less to homes",
+        Service::Playground => "swings, slides and a sandpit, fenced; it lifts the homes near it, little else",
+        Service::BallFields => "ball diamonds, levelled, with bleachers (lit at night from 1950); it lifts the homes for some way round, less the shops",
+        _ => "",
+    }
+}
+
+/// How much it does for plots of each zone (homes, shops and offices,
+/// mills, farms, unzoned).
+pub fn weight(kind: Service, zone: Option<crate::plots::Zone>) -> f32 {
+    use crate::plots::Zone;
+    match (kind, zone) {
+        (Service::Plaza, Some(Zone::Com)) => 1.0,
+        (Service::Plaza, Some(Zone::Res)) => 0.5,
+        (Service::Plaza, _) => 0.2,
+        (Service::Playground, Some(Zone::Res)) => 1.0,
+        (Service::Playground, Some(Zone::Com)) => 0.3,
+        (Service::Playground, _) => 0.0,
+        (Service::BallFields, Some(Zone::Res)) => 0.8,
+        (Service::BallFields, Some(Zone::Com)) => 0.3,
+        (Service::BallFields, _) => 0.0,
+        (_, Some(Zone::Ind | Zone::Farm)) => 0.6,
+        _ => 1.0,
+    }
 }
 
 /// The area one unit of room is (`Site::room`): a park's price, upkeep
 /// and staff go by it (a gardener or keeper to about 0.8 ha).
 pub const AREA_ROOM: f32 = 32.0;
 
-/// How far past its edge a park of this area lifts the plots around it:
-/// 8 units (about 130 m) for a 10 by 10 park, 20 for 30 by 30.
-pub fn edge_reach(area: f32) -> f32 {
-    2.0 + 0.6 * area.sqrt()
+/// How far past its edge a park of this kind and area lifts the plots
+/// around it: a city park 8 units (about 130 m) at 10 by 10, 20 at 30 by
+/// 30; a plaza 6.5 at 10 by 10; a playground 4.5 at 3 by 3; ball fields
+/// 5.5 at 8 by 6.
+pub fn edge_reach(kind: Service, area: f32) -> f32 {
+    match kind {
+        Service::Plaza => 1.5 + 0.5 * area.sqrt(),
+        Service::Playground => 3.0 + 0.5 * area.sqrt(),
+        Service::BallFields => 3.0 + 0.35 * area.sqrt(),
+        _ => 2.0 + 0.6 * area.sqrt(),
+    }
 }
 
-/// What a park of this area adds to the worth of the land at its edge,
-/// tapering to nothing at `edge_reach`.
-pub fn edge_value(area: f32) -> f32 {
-    (0.01 * area.sqrt()).min(0.1)
+/// What a park of this kind and area adds to the worth of the land at its
+/// edge (for the zone `weight` takes most from it), tapering to nothing
+/// at `edge_reach`.
+pub fn edge_value(kind: Service, area: f32) -> f32 {
+    let s = area.sqrt();
+    match kind {
+        Service::Plaza => (0.012 * s).min(0.08),
+        Service::Playground => (0.005 * s).min(0.02),
+        Service::BallFields => (0.004 * s).min(0.03),
+        _ => (0.01 * s).min(0.1),
+    }
+}
+
+/// A length as the hint has it: "2", "1.5".
+fn short(x: f32) -> String {
+    if (x - x.round()).abs() < 0.05 { format!("{x:.0}") } else { format!("{x:.1}") }
 }
 
 /// A road running along a side within this much of it (past its own
@@ -183,8 +268,18 @@ pub fn area_site(net: &Net, kind: Service, a: P, b: P) -> Result<Site, String> {
             u0 = u1 - lo;
         }
     }
+    // Taken out past its largest to a kerb, it keeps to its largest (the
+    // kerb it reached on one side only kept).
+    if u1 - u0 > hi {
+        if at_right && !at_left {
+            u0 = u1 - hi;
+        } else {
+            u1 = u0 + hi;
+        }
+    }
+    v1 = v1.min(hi);
     if u1 - u0 < lo || v1 < lo {
-        return Err(format!("Too small there: at least {lo:.0} by {lo:.0} between the roads"));
+        return Err(format!("Too small there: at least {} by {} between the roads", short(lo), short(lo)));
     }
     let f0 = add(o, mul(dir, u0));
     let f1 = add(o, mul(dir, u1));
@@ -379,9 +474,11 @@ impl Game {
             self.prune_sheds();
         }
         self.money -= plan.cost;
-        self.shape_park(&site);
+        if !levelled(kind) {
+            self.shape_park(&site);
+        }
         self.put_site(site.clone());
-        let mut msg = format!("Laid out a {} {:.0} by {:.0} at {}", kind.name().to_lowercase(), site.wide(), site.deep(), self.place_name(site.centre()));
+        let mut msg = format!("Laid out {} {} by {} at {}", a_name(kind), short(site.wide()), short(site.deep()), self.place_name(site.centre()));
         if plan.closes > 0 {
             msg += &format!(", closing {} road{} at its edge", plan.closes, if plan.closes == 1 { "" } else { "s" });
         }
@@ -396,16 +493,16 @@ impl Game {
     /// How much the parks laid out over an area lift the plot at c (0..1,
     /// as a park's `PlotState::park`), and what they add to the worth of
     /// its land.
-    pub(crate) fn area_parks_at(&self, c: P) -> (f32, f32) {
+    pub(crate) fn area_parks_at(&self, c: P, zone: Option<crate::plots::Zone>) -> (f32, f32) {
         let (mut lift, mut value) = (0.0f32, 0.0f32);
         for s in self.services.iter().filter(|s| is_area(s.kind)) {
             let a = s.area();
-            let r = edge_reach(a);
+            let r = edge_reach(s.kind, a);
             let d = crate::ground::poly_distance(&s.corners, c).max(0.0);
             if d < r {
-                let w = s.staffing() * (1.0 - d / r);
+                let w = s.staffing() * (1.0 - d / r) * weight(s.kind, zone);
                 lift = lift.max(w);
-                value += edge_value(a) * w;
+                value += edge_value(s.kind, a) * w;
             }
         }
         (lift, value)
@@ -472,6 +569,8 @@ impl Game {
             [dot(r, l.along), dot(r, l.back)]
         };
         let wet = crate::water::WATER_LEVEL;
+        // (Eased in from its edge; less far in a small one.)
+        let band = (0.3 * w.min(d)).min(1.2);
         let mut set = Vec::new();
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -481,7 +580,7 @@ impl Game {
                     continue;
                 }
                 let h = f.at(i, j);
-                set.push((j * f.nx + i, h + (patch(q[0], q[1]) - h) * ease(edge / 1.2)));
+                set.push((j * f.nx + i, h + (patch(q[0], q[1]) - h) * ease(edge / band)));
             }
         }
         let f = &mut self.map.ground.height;
@@ -737,7 +836,7 @@ mod tests {
         }
         let s = g.services[0].clone();
         assert!(s.staff > 0, "it hired its keepers");
-        let r = edge_reach(s.area());
+        let r = edge_reach(s.kind, s.area());
         let lift = |near: bool| g.plots.iter().filter(|p| (crate::ground::poly_distance(&s.corners, p.centre) < 2.0) == near && (near || crate::ground::poly_distance(&s.corners, p.centre) > r + 1.0)).map(|p| p.st.park).fold(0.0f32, f32::max);
         assert!(lift(true) > 0.5 && lift(false) == 0.0, "{} by it, {} past its reach", lift(true), lift(false));
     }
@@ -748,14 +847,14 @@ mod tests {
         g.build_area(Service::CityPark, [31.0, 30.7], [39.5, 39.5]).unwrap();
         let small = g.services[0].clone();
         g.services[0].staff = g.services[0].staff_needed();
-        let r1 = edge_reach(small.area());
+        let r1 = edge_reach(Service::CityPark, small.area());
         // East of it, from its edge (x = 39.5).
-        let east = |g: &Game, x: f32, d: f32| g.area_parks_at([x + d, 35.0]);
+        let east = |g: &Game, x: f32, d: f32| g.area_parks_at([x + d, 35.0], Some(Zone::Res));
         assert!(east(&g, 39.5, 0.5).0 > 0.8 && east(&g, 39.5, r1 + 0.5) == (0.0, 0.0), "{:?}", east(&g, 39.5, 0.5));
         let mut big = grid();
         big.build_area(Service::CityPark, [31.0, 30.7], [60.0, 60.0]).unwrap();
         big.services[0].staff = big.services[0].staff_needed();
-        assert!(edge_reach(big.services[0].area()) > r1 + 3.0);
+        assert!(edge_reach(Service::CityPark, big.services[0].area()) > r1 + 3.0);
         let (bl, bv) = east(&big, 59.5, 3.0);
         let (sl, sv) = east(&g, 39.5, 3.0);
         assert!(bl > sl && bv > sv, "{bl} {bv} against {sl} {sv}");
@@ -807,5 +906,58 @@ mod tests {
             }
         }
         assert!(under > 50 && bed + 0.03 < rim, "the bed's {bed} high, the rim {rim} ({under} under water)");
+    }
+    #[test]
+    fn each_kind_keeps_to_its_sizes_and_has_a_keeper() {
+        let g = grid();
+        // A playground dragged too far comes in to its largest; ball
+        // fields need room for a diamond.
+        let pg = area_site(&g.net, Service::Playground, [31.0, 30.7], [39.0, 38.0]).unwrap();
+        assert!(pg.wide() <= 5.01 && pg.deep() <= 5.01, "{} by {}", pg.wide(), pg.deep());
+        assert!(area_site(&g.net, Service::BallFields, [31.0, 30.7], [33.0, 33.0]).is_ok_and(|s| s.wide() >= 3.99 && s.deep() >= 3.99));
+        let mut g = grid();
+        g.build_area(Service::Playground, [31.0, 30.7], [32.5, 32.5]).unwrap();
+        assert_eq!(g.services[0].staff_needed(), 1, "a small one still has its keeper");
+        assert!(g.log.last().is_some_and(|m| m.starts_with("Laid out a playground")), "{:?}", g.log.last());
+    }
+
+    #[test]
+    fn a_plaza_does_most_for_shops_and_a_playground_for_homes() {
+        let at = |kind: Service| {
+            let mut g = grid();
+            g.build_area(kind, [31.0, 30.7], [39.5, 39.5]).unwrap();
+            g.services[0].staff = g.services[0].staff_needed();
+            // A unit east of its edge.
+            let c = [g.services[0].corners.iter().map(|q| q[0]).fold(f32::MIN, f32::max) + 1.0, 33.0];
+            (g.area_parks_at(c, Some(Zone::Com)), g.area_parks_at(c, Some(Zone::Res)))
+        };
+        let ((pc, pcv), (pr, prv)) = at(Service::Plaza);
+        assert!(pc > pr && pcv > prv, "a plaza: shops {pc} {pcv}, homes {pr} {prv}");
+        let ((gc, _), (gr, grv)) = at(Service::Playground);
+        assert!(gr > gc && gr > 0.5, "a playground: homes {gr}, shops {gc}");
+        // A city park's worth to the land is more than a playground's.
+        let ((_, _), (_, cv)) = at(Service::CityPark);
+        assert!(cv > grv, "{cv} against {grv}");
+    }
+
+    #[test]
+    fn a_plaza_and_ball_fields_are_levelled_and_a_playground_eased() {
+        for (kind, flat) in [(Service::Plaza, true), (Service::BallFields, true), (Service::Playground, false)] {
+            let mut g = grid();
+            let f = &mut g.map.ground.height;
+            for j in 0..f.ny {
+                for i in 0..f.nx {
+                    let p = f.pos(i, j);
+                    f.set(i, j, 0.5 + 0.04 * (p[1] - 30.0).max(0.0));
+                }
+            }
+            g.build_area(kind, [31.0, 30.7], [39.5, 39.5]).unwrap();
+            let s = g.services[0].clone();
+            // (A unit in from its front and back: its edges by the roads
+            // keep the roads' verges.)
+            let (f, b) = (lerp(s.corners[0], s.corners[1], 0.5), lerp(s.corners[3], s.corners[2], 0.5));
+            let (front, back) = (g.map.height(add(f, mul(norm(sub(b, f)), 1.0))), g.map.height(add(b, mul(norm(sub(f, b)), 1.0))));
+            assert_eq!((back - front).abs() < 0.05, flat, "{kind:?}: front {front}, back {back}");
+        }
     }
 }

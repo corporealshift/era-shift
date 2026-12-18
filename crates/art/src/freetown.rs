@@ -2333,7 +2333,7 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::HistoricDistrict => Model::HistoricMarker,
         Service::Garage => Model::ParkingGarage((g.year() >= era_world::era::POSTWAR_YEAR) as u8),
         // (Drawn whole above.)
-        Service::CityPark => return out,
+        Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields => return out,
     };
     let m = if s.sanatorium { Model::Sanatorium(1) } else { m };
     // The middle and large sizes have buildings of their own, over the

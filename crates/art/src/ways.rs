@@ -219,10 +219,38 @@ pub struct WayBlocks {
     profiles: Vec<Vec<Sample>>,
     tapers: HashMap<(usize, bool), f32>,
     kerb_nodes: Option<Vec<KerbNode>>,
-    /// Each railway's ends of the line (`track::line_ends`), and which
-    /// leave a switch as its branch (drawn a hair under the line's).
+    /// Each railway's ends of the line (`track::line_ends`), which leave a
+    /// switch as its branch, the rail switches (turnouts) and rail-rail
+    /// diamond crossings.
     line_ends: Vec<[(f32, f32); 2]>,
     branch: Vec<bool>,
+    switches: Vec<SwitchInfo>,
+    diamonds: Vec<DiamondInfo>,
+}
+
+/// A railway turnout (switch) at `node` where `branch_seg` diverges from
+/// `main_seg` along `dir`, bending toward `side` (+1 left of `dir`, -1 right).
+#[derive(Clone, Copy)]
+struct SwitchInfo {
+    node: usize,
+    main_seg: usize,
+    main_at_a: bool,
+    branch_seg: usize,
+    branch_at_a: bool,
+    dir: P,
+    side: f32,
+    hg: f32,
+}
+
+/// A 4-way rail-rail diamond crossing where two lines cross at grade at `node`.
+#[derive(Clone, Copy)]
+struct DiamondInfo {
+    node: usize,
+    p: P,
+    dir_a: P,
+    dir_b: P,
+    hg_a: f32,
+    hg_b: f32,
 }
 
 impl WayBlocks {
@@ -234,7 +262,7 @@ impl WayBlocks {
         let tapers = taper_ends(net, &js);
         let kerb_nodes = net.segs.iter().any(|x| x.kerb.on()).then(|| net.kerb_nodes());
         let line_ends = era_world::track::line_ends(net, g.map.size());
-        let branch = branches(net);
+        let (branch, switches, diamonds) = find_rail_junctions(net, &line_ends);
         // Each way as it lies, and each node with the ways that meet there.
         // A way's drawn by those at its two ends. (Which number it has
         // matters to dirt alone: no two dirt roads are quite one colour.)
@@ -281,14 +309,18 @@ impl WayBlocks {
             b.casts |= net.raised(s) || x.kerb.meters || profiles[s].iter().any(|q| q.bed != Bed::Ground);
         }
         for n in (0..net.nodes.len()).filter(|&n| !meet[n].is_empty()) {
-            block(&mut at, net.nodes[n].p, &[met[n]]).nodes.push(n);
+            let b = block(&mut at, net.nodes[n].p, &[met[n]]);
+            b.nodes.push(n);
+            if switches.iter().any(|sw| sw.node == n) {
+                b.casts = true;
+            }
         }
         for (k, j) in js.iter().enumerate() {
             block(&mut at, net.nodes[j.node].p, &[]).js.push(k);
         }
         let mut blocks: Vec<WayBlock> = at.into_values().collect();
         blocks.push(WayBlock { at: None, key: key(g), casts: true, segs: Vec::new(), nodes: Vec::new(), js: Vec::new() });
-        WayBlocks { blocks, js, spans, profiles, tapers, kerb_nodes, line_ends, branch }
+        WayBlocks { blocks, js, spans, profiles, tapers, kerb_nodes, line_ends, branch, switches, diamonds }
     }
 
     /// Draw one of the blocks.
@@ -298,7 +330,7 @@ impl WayBlocks {
         for &s in &b.segs {
             let pr = &self.profiles[s];
             if net.segs[s].way == Way::Rail {
-                rail(&mut m, g, s, pr, &self.line_ends[s], self.branch[s]);
+                rail(&mut m, g, s, pr, &self.line_ends, &self.branch, &self.switches, &self.diamonds);
             } else {
                 road(&mut m, net, s, self.spans[s], pr, (self.tapers.get(&(s, true)).copied(), self.tapers.get(&(s, false)).copied()));
                 if let Some(kn) = self.kerb_nodes.as_ref().filter(|_| net.segs[s].kerb.on()) {
@@ -330,6 +362,12 @@ impl WayBlocks {
                     })
                     .unwrap_or(0.5 * era_world::track::GAP);
                 level_crossing(&mut m, net, &self.profiles, n, &x, hg);
+            }
+            for sw in self.switches.iter().filter(|sw| sw.node == n) {
+                rail_switch(&mut m, net, &self.profiles, &self.line_ends, sw);
+            }
+            for dm in self.diamonds.iter().filter(|dm| dm.node == n) {
+                rail_diamond(&mut m, net, &self.profiles, dm);
             }
         }
         for j in b.js.iter().map(|&k| &self.js[k]) {
@@ -657,25 +695,26 @@ fn kerb_bays(m: &mut Mesh, net: &Net, s: usize, pr: &[Sample], nodes: &[KerbNode
 /// A level crossing: a road at grade over the railway at a node (two road
 /// ends or more there; the widest road): the node, the line's direction
 /// there and the road's, the road's half-width, its sidewalks' width,
-/// colour and height, and its surface's colour.
-struct Crossing {
-    p: P,
-    along: P,
-    road: P,
-    half: f32,
-    walk_w: f32,
-    walk: Rgba,
-    kh: f32,
+/// colour and height, and whether the road has motor-age painted markings.
+pub(crate) struct Crossing {
+    pub p: P,
+    pub along: P,
+    pub road: P,
+    pub half: f32,
+    pub walk_w: f32,
+    pub walk: Rgba,
+    pub kh: f32,
+    pub marked: bool,
 }
 
 /// How far either side of the line's middle a level crossing's deck
 /// reaches (the railway's bed).
-const BED: f32 = Way::Rail.half();
+pub(crate) const BED: f32 = Way::Rail.half();
 /// The planks' height over the line, and the rails' over the planks.
 const DECK: f32 = 0.014;
 
 impl Crossing {
-    fn at(n: &Net, node: usize) -> Option<Crossing> {
+    pub(crate) fn at(n: &Net, node: usize) -> Option<Crossing> {
         let ends = n.ends(node);
         if ends.iter().filter(|e| n.segs[e.seg].way.is_road() && !n.raised(e.seg)).count() < 2 {
             return None;
@@ -683,25 +722,27 @@ impl Crossing {
         let rail = ends.iter().find(|e| n.segs[e.seg].way == Way::Rail && !n.raised(e.seg))?;
         let e = ends.iter().filter(|e| n.segs[e.seg].way.is_road() && !n.raised(e.seg)).max_by(|x, y| n.segs[x.seg].way.half().total_cmp(&n.segs[y.seg].way.half()))?;
         let g = n.segs[e.seg];
-        let (walk, kh) = if seg_surface(&g) == Surface::Dirt { (BOARDWALK, 0.012) } else { (SIDEWALK, 0.02) };
+        let surf = seg_surface(&g);
+        let marked = matches!(surf, Surface::Macadam | Surface::Asphalt);
+        let (walk, kh) = if surf == Surface::Dirt { (BOARDWALK, 0.012) } else { (SIDEWALK, 0.02) };
         let along = norm(n.dir_from(*rail));
         let road = norm(n.dir_from(*e));
         // (Too shallow a crossing to draw: none is built so.)
         if cross(along, road).abs() < 0.2 {
             return None;
         }
-        Some(Crossing { p: n.nodes[node].p, along, road, half: g.way.half(), walk_w: g.way.sidewalk(), walk, kh })
+        Some(Crossing { p: n.nodes[node].p, along, road, half: g.way.half(), walk_w: g.way.sidewalk(), walk, kh, marked })
     }
 
     /// A point's place: along the line from the node, across it, and
     /// across the road from its middle.
-    fn uvr(&self, q: P) -> (f32, f32, f32) {
+    pub(crate) fn uvr(&self, q: P) -> (f32, f32, f32) {
         let d = sub(q, self.p);
         (dot(d, self.along), dot(d, left(self.along)), dot(d, left(self.road)))
     }
 
     /// The point v across the line and r across the road.
-    fn point(&self, v: f32, r: f32) -> P {
+    pub(crate) fn point(&self, v: f32, r: f32) -> P {
         let (c1, c2) = (dot(self.along, left(self.road)), dot(left(self.along), left(self.road)));
         let u = (r - v * c2) / c1;
         add(self.p, add(mul(self.along, u), mul(left(self.along), v)))
@@ -743,49 +784,345 @@ fn off_decks(xs: &[Crossing], a: P, b: P) -> Vec<(f32, f32)> {
     parts
 }
 
-/// Which railway segments leave a switch as its branch rather than as the
-/// line (of the two leaving it along each other, the one that bends away
-/// sooner): drawn a hair under the line where the two lie together, so
-/// neither flickers through the other.
-fn branches(net: &Net) -> Vec<bool> {
-    let mut out = vec![false; net.segs.len()];
-    let rail = |s: usize| net.segs[s].way == Way::Rail;
-    // How far a segment has turned from the way it leaves its node, a
-    // unit along it.
-    let away = |e: era_world::net::End| {
+/// Find all rail-rail junctions: diverging switch branches (`branch[s]`),
+/// detailed turnout specs (`SwitchInfo`), and 4-way rail diamond crossings
+/// (`DiamondInfo`).
+fn find_rail_junctions(net: &Net, line_ends: &[[(f32, f32); 2]]) -> (Vec<bool>, Vec<SwitchInfo>, Vec<DiamondInfo>) {
+    let mut is_branch = vec![false; net.segs.len()];
+    let mut switches = Vec::new();
+    let mut diamonds = Vec::new();
+    let is_rail = |s: usize| net.segs[s].way == Way::Rail;
+    // Signed lateral turn from the node's tangent, 1 unit along the segment (+ left, - right).
+    let turn_signed = |e: era_world::net::End| -> f32 {
         let b = net.bez(e.seg);
         let l = length(&b).max(1e-3);
-        let t = (1.0 / l).min(1.0);
+        let t = (1.2 / l).min(1.0);
         let q = eval(&b, if e.at_a { t } else { 1.0 - t });
-        cross(net.dir_from(e), sub(q, net.nodes[net.node_of(e)].p)).abs()
+        let d = norm(net.dir_from(e));
+        dot(left(d), sub(q, net.nodes[net.node_of(e)].p))
+    };
+    let hg_at_end = |e: era_world::net::End| -> f32 {
+        let l = length(&net.bez(e.seg));
+        era_world::track::half_gap_on(&line_ends[e.seg], l, if e.at_a { 0.0 } else { l })
     };
     for n in 0..net.nodes.len() {
-        let ends: Vec<_> = net.ends(n).into_iter().filter(|e| rail(e.seg)).collect();
+        let ends: Vec<_> = net.ends(n).into_iter().filter(|e| is_rail(e.seg)).collect();
         if ends.len() < 3 {
             continue;
         }
+        let mut found_switch = false;
         for (i, &e) in ends.iter().enumerate() {
             for &f in &ends[i + 1..] {
                 if dot(net.dir_from(e), net.dir_from(f)) < era_world::track::SWITCH_DOT {
                     continue;
                 }
-                let (ae, af) = (away(e), away(f));
-                let b = if (ae - af).abs() > 1e-4 { if ae > af { e } else { f } } else if e.seg > f.seg { e } else { f };
-                out[b.seg] = true;
+                found_switch = true;
+                let (te, tf) = (turn_signed(e), turn_signed(f));
+                let (ae, af) = (te.abs(), tf.abs());
+                let (main_e, branch_e, b_turn) = if (ae - af).abs() > 1e-4 {
+                    if ae > af { (f, e, te) } else { (e, f, tf) }
+                } else if e.seg > f.seg {
+                    (f, e, te)
+                } else {
+                    (e, f, tf)
+                };
+                is_branch[branch_e.seg] = true;
+                let dir = norm(net.dir_from(main_e));
+                let side = if b_turn >= 0.0 { 1.0 } else { -1.0 };
+                switches.push(SwitchInfo {
+                    node: n,
+                    main_seg: main_e.seg,
+                    main_at_a: main_e.at_a,
+                    branch_seg: branch_e.seg,
+                    branch_at_a: branch_e.at_a,
+                    dir,
+                    side,
+                    hg: hg_at_end(main_e),
+                });
             }
         }
+        // 4-way rail diamond crossing: two lines crossing at an angle without a switch pair.
+        if !found_switch && ends.len() >= 4 {
+            let mut best: Option<(f32, era_world::net::End, era_world::net::End)> = None;
+            for (i, &e) in ends.iter().enumerate() {
+                let de = norm(net.dir_from(e));
+                for &f in &ends[i + 1..] {
+                    let df = norm(net.dir_from(f));
+                    let s = cross(de, df).abs();
+                    if s >= 0.2 && best.is_none_or(|b| s > b.0) {
+                        best = Some((s, e, f));
+                    }
+                }
+            }
+            if let Some((_, ea, eb)) = best {
+                diamonds.push(DiamondInfo {
+                    node: n,
+                    p: net.nodes[n].p,
+                    dir_a: norm(net.dir_from(ea)),
+                    dir_b: norm(net.dir_from(eb)),
+                    hg_a: hg_at_end(ea),
+                    hg_b: hg_at_end(eb),
+                });
+            }
+        }
+    }
+    (is_branch, switches, diamonds)
+}
+
+/// Sample points `(p, d, hg)` along `seg` starting at `at_a` end up to `max_dist`.
+fn sample_rail_near(net: &Net, line_ends: &[[(f32, f32); 2]], seg: usize, at_a: bool, max_dist: f32) -> Vec<(P, P, f32)> {
+    let bz = net.bez(seg);
+    let l = length(&bz).max(1e-3);
+    let reach = max_dist.min(l);
+    let n = ((reach / 0.14).ceil() as usize).max(2);
+    let mut out = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let d = reach * k as f32 / n as f32;
+        let u = (d / l).clamp(0.0, 1.0);
+        let t = if at_a { u } else { 1.0 - u };
+        let along = if at_a { d } else { l - d };
+        let p = eval(&bz, t);
+        let mut dir = norm(tangent(&bz, t));
+        if !at_a {
+            dir = mul(dir, -1.0);
+        }
+        let hg = era_world::track::half_gap_on(&line_ends[seg], l, along);
+        out.push((p, dir, hg));
     }
     out
 }
 
+/// Signed lateral distance from `q` to the nearest sampled point of `curve`
+/// (and that nearest point's half-gap `hg`), if `q` is within longitudinal range.
+fn nearest_on_rail(curve: &[(P, P, f32)], q: P) -> Option<(f32, f32)> {
+    let mut best = (f32::MAX, 0.0f32, 0.0f32);
+    for w in curve.windows(2) {
+        let (c, f) = closest_on(w[0].0, w[1].0, q);
+        let d = dist(c, q);
+        if d < best.0 {
+            let dir = norm(lerp(w[0].1, w[1].1, f));
+            let lat = dot(left(dir), sub(q, c));
+            let hg = w[0].2 + (w[1].2 - w[0].2) * f;
+            best = (d, lat, hg);
+        }
+    }
+    (best.0 < 1.2).then_some((best.1, best.2))
+}
+
+/// A trackside switch stand with cast-iron base, weighted throw lever,
+/// red-and-white target vane, and warm night switch lantern.
+fn switch_stand(m: &mut Mesh, p: P, along: P, side: f32, bed_o: f32, y: f32, hg: f32) {
+    let out = mul(left(along), side);
+    let stand_p = add(p, mul(out, bed_o + 0.13));
+    let bar_end = add(p, mul(out, bed_o + 0.11));
+    let bar_start = add(p, mul(out, -(hg + 0.09)));
+    let red = with([0.78, 0.16, 0.12, 1.0], mat::PAINT);
+    let white = with([0.94, 0.94, 0.90, 1.0], mat::PAINT);
+    let lamp = with([1.0, 0.88, 0.55, 1.0], mat::LAMP);
+    // Extended headblock timbers under the switch stand
+    for du in [-0.045f32, 0.045] {
+        let c0 = add(add(p, mul(along, du)), mul(out, bed_o - 0.08));
+        let c1 = add(add(p, mul(along, du)), mul(out, bed_o + 0.22));
+        m.beam(at(c0, y + 0.017), at(c1, y + 0.017), 0.016, TIE);
+    }
+    // Steel throw-bar / stretcher rod connecting the points to the switch stand
+    m.beam(at(bar_start, y + 0.025), at(bar_end, y + 0.025), 0.0055, IRON);
+    // Cast-iron harp base + weighted throw handle
+    m.cylinder(stand_p[0], stand_p[1], y + 0.012, y + 0.048, 0.024, 6, IRON, IRON);
+    let lever_tip = add(stand_p, add(mul(along, 0.055), mul(out, 0.028)));
+    m.beam(at(stand_p, y + 0.042), at(lever_tip, y + 0.082), 0.006, IRON);
+    m.cylinder(lever_tip[0], lever_tip[1], y + 0.075, y + 0.095, 0.012, 6, red, red);
+    // Mast + red-and-white target vane facing along the track + top switch lantern
+    m.beam(at(stand_p, y + 0.045), at(stand_p, y + 0.185), 0.0065, IRON);
+    let tv_a = add(stand_p, mul(out, -0.040));
+    let tv_b = add(stand_p, mul(out, 0.040));
+    m.beam(at(tv_a, y + 0.140), at(tv_b, y + 0.140), 0.018, red);
+    let tw_a = add(stand_p, mul(along, -0.036));
+    let tw_b = add(stand_p, mul(along, 0.036));
+    m.beam(at(tw_a, y + 0.140), at(tw_b, y + 0.140), 0.014, white);
+    // Switch lantern housing & glowing amber lens at the mast top
+    m.cylinder(stand_p[0], stand_p[1], y + 0.182, y + 0.210, 0.013, 6, lamp, IRON);
+}
+
+/// Cast-steel frog casting plate and opposing check (guard) rail at a rail crossing point.
+fn frog_plate(m: &mut Mesh, p: P, along: P, y: f32, guard_o: Option<f32>) {
+    let plate_col = with([0.24, 0.25, 0.27, 1.0], mat::METAL);
+    let a = add(p, mul(along, -0.095));
+    let b = add(p, mul(along, 0.095));
+    let s = left(along);
+    let (p0, p1, p2, p3) = (add(a, mul(s, -0.042)), add(a, mul(s, 0.042)), add(b, mul(s, 0.042)), add(b, mul(s, -0.042)));
+    m.quad_out(at(p0, y + 0.023), at(p1, y + 0.023), at(p2, y + 0.023), at(p3, y + 0.023), plate_col, at(p, y - 0.5));
+    if let Some(go) = guard_o {
+        let ga = add(add(p, mul(along, -0.20)), mul(s, go));
+        let gb = add(add(p, mul(along, 0.20)), mul(s, go));
+        m.beam(at(ga, y + 0.030), at(gb, y + 0.030), 0.007, darken(STEEL, 0.90));
+    }
+}
+
+/// Exact frog intersection points `(pos, dir)` between a switch's main and branch rails.
+fn switch_frogs(net: &Net, line_ends: &[[(f32, f32); 2]], sw: &SwitchInfo) -> Vec<(P, P)> {
+    let main_pts = sample_rail_near(net, line_ends, sw.main_seg, sw.main_at_a, 7.5);
+    let branch_pts = sample_rail_near(net, line_ends, sw.branch_seg, sw.branch_at_a, 7.5);
+    let track_rails = |hg: f32| -> Vec<f32> {
+        if hg > 1e-3 { vec![-hg - 0.075, -hg + 0.075, hg - 0.075, hg + 0.075] } else { vec![-0.075, 0.075] }
+    };
+    let mut frogs: Vec<(P, P)> = Vec::new();
+    for w in branch_pts.windows(2) {
+        let b_mid = lerp(w[0].0, w[1].0, 0.5);
+        if dist(b_mid, net.nodes[sw.node].p) < 0.35 {
+            continue;
+        }
+        let b_dir = norm(lerp(w[0].1, w[1].1, 0.5));
+        let b_hg = 0.5 * (w[0].2 + w[1].2);
+        for &br in &track_rails(b_hg) {
+            let p0 = off(w[0].0, w[0].1, br);
+            let p1 = off(w[1].0, w[1].1, br);
+            let (Some((lat0, mhg0)), Some((lat1, mhg1))) = (nearest_on_rail(&main_pts, p0), nearest_on_rail(&main_pts, p1)) else {
+                continue;
+            };
+            let mhg = 0.5 * (mhg0 + mhg1);
+            for &mr in &track_rails(mhg) {
+                let (d0, d1) = (lat0 - mr, lat1 - mr);
+                if d0 * d1 <= 0.0 && (d0.abs() + d1.abs()) > 1e-5 {
+                    let f = d0.abs() / (d0.abs() + d1.abs());
+                    let fp = lerp(p0, p1, f);
+                    if !frogs.iter().any(|&(q, _)| dist(q, fp) < 0.14) {
+                        frogs.push((fp, b_dir));
+                    }
+                }
+            }
+        }
+    }
+    frogs
+}
+
+/// 3D switch hardware at a rail-rail turnout: tapered switch point blades,
+/// slide baseplates, cast-steel frogs where rails intersect, guard rails,
+/// and a trackside switch stand with target vane & night lantern.
+fn rail_switch(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], line_ends: &[[(f32, f32); 2]], sw: &SwitchInfo) {
+    let y = line_y(net, profiles, sw.node, net.nodes[sw.node].p);
+    let bed = ONE_BED + (Way::Rail.half() - ONE_BED) * sw.hg / (0.5 * era_world::track::GAP);
+    let p_points = add(net.nodes[sw.node].p, mul(sw.dir, 0.16));
+    let s = left(sw.dir);
+    let plate = with([0.26, 0.27, 0.29, 1.0], mat::METAL);
+    // Steel slide baseplates & tapered switch point blades inside each track at the switch mouth
+    let tracks: &[f32] = if sw.hg > 1e-3 { &[-sw.hg, sw.hg] } else { &[0.0] };
+    for &tc in tracks {
+        for d in [0.08f32, 0.24, 0.40, 0.56] {
+            let c = add(add(net.nodes[sw.node].p, mul(sw.dir, d)), mul(s, tc));
+            let a = add(c, mul(s, -0.105));
+            let b = add(c, mul(s, 0.105));
+            m.beam(at(a, y + 0.0215), at(b, y + 0.0215), 0.011, plate);
+        }
+        // Tapered inner switch blades converging toward the switch toe
+        for r in [-0.056f32, 0.056] {
+            let toe = add(add(net.nodes[sw.node].p, mul(sw.dir, 0.06)), mul(s, tc + r + sw.side * 0.010));
+            let heel = add(add(net.nodes[sw.node].p, mul(sw.dir, 0.56)), mul(s, tc + r));
+            m.beam(at(toe, y + 0.030), at(heel, y + 0.030), 0.006, STEEL);
+        }
+    }
+    // Trackside switch stand on the diverging side
+    switch_stand(m, p_points, sw.dir, sw.side, bed, y, sw.hg);
+    for (fp, fd) in switch_frogs(net, line_ends, sw) {
+        let fy = line_y(net, profiles, sw.node, fp);
+        let guard = -sw.side * 0.125;
+        frog_plate(m, fp, fd, fy, Some(guard));
+    }
+}
+
+/// 4-way rail-rail diamond crossing: crushed dark ballast cribbing, four
+/// cast-steel frog plates at the rail intersections, and steel flangeway check rails.
+fn rail_diamond(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], dm: &DiamondInfo) {
+    let y = line_y(net, profiles, dm.node, dm.p);
+    let bed = Way::Rail.half();
+    let crib = darken(BALLAST, 0.80);
+    let plate = with([0.24, 0.25, 0.27, 1.0], mat::METAL);
+    let sa = left(dm.dir_a);
+    let sb = left(dm.dir_b);
+    let c1 = dot(dm.dir_a, sb);
+    let c2 = dot(sa, sb);
+    if c1.abs() < 0.15 {
+        return;
+    }
+    let pt = |va: f32, vb: f32| -> P {
+        let u = (vb - va * c2) / c1;
+        add(dm.p, add(mul(dm.dir_a, u), mul(sa, va)))
+    };
+    // Subtle dark ballast cribbing across the diamond (replaces overlapping ties)
+    let corners = [pt(-bed, -bed), pt(bed, -bed), pt(bed, bed), pt(-bed, bed)];
+    m.quad_out(at(corners[0], y + 0.015), at(corners[1], y + 0.015), at(corners[2], y + 0.015), at(corners[3], y + 0.015), crib, at(dm.p, y - 1.0));
+    // Individual cast-steel diamond frog plates where each track pair crosses
+    let ta: &[f32] = if dm.hg_a > 1e-3 { &[-dm.hg_a, dm.hg_a] } else { &[0.0] };
+    let tb: &[f32] = if dm.hg_b > 1e-3 { &[-dm.hg_b, dm.hg_b] } else { &[0.0] };
+    for &va in ta {
+        for &vb in tb {
+            let p0 = pt(va - 0.105, vb - 0.105);
+            let p1 = pt(va + 0.105, vb - 0.105);
+            let p2 = pt(va + 0.105, vb + 0.105);
+            let p3 = pt(va - 0.105, vb + 0.105);
+            m.quad_out(at(p0, y + 0.022), at(p1, y + 0.022), at(p2, y + 0.022), at(p3, y + 0.022), plate, at(dm.p, y - 1.0));
+        }
+    }
+    // Steel check/guard rails along both crossing track pairs inside the diamond
+    for (dir, hg) in [(dm.dir_a, dm.hg_a), (dm.dir_b, dm.hg_b)] {
+        let side = left(dir);
+        let tracks: &[f32] = if hg > 1e-3 { &[-hg, hg] } else { &[0.0] };
+        for &tc in tracks {
+            for r in [-0.052f32, 0.052] {
+                let a = add(add(dm.p, mul(dir, -bed * 0.72)), mul(side, tc + r));
+                let b = add(add(dm.p, mul(dir, bed * 0.72)), mul(side, tc + r));
+                m.beam(at(a, y + 0.029), at(b, y + 0.029), 0.006, darken(STEEL, 0.88));
+            }
+        }
+    }
+}
+
 /// A railway: ballast under both its tracks (planks on a bridge or deck),
 /// a sleeper across each track at every section and its two rails along,
-/// up to a level crossing's edge. At the end of a line the two tracks
-/// come together into one (`track::half_gap_on`).
-fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample], ends: &[(f32, f32); 2], branch: bool) {
+/// up to a level crossing's edge. Conflicting ties are suppressed where
+/// branch tracks diverge from a main line or cross at a diamond, main lines
+/// extend into graduated long switch timbers through turnouts, and end-of-line
+/// tapers get frog plates & a switch stand.
+#[allow(clippy::too_many_arguments)]
+fn rail(
+    m: &mut Mesh,
+    g: &Game,
+    s: usize,
+    pr: &[Sample],
+    all_ends: &[[(f32, f32); 2]],
+    all_branch: &[bool],
+    switches: &[SwitchInfo],
+    diamonds: &[DiamondInfo],
+) {
     let net = &g.net;
+    let ends = &all_ends[s];
+    let branch = all_branch[s];
     let secs = sections(net, s, 0.0, 1.0, pr, 0.12);
     let xs: Vec<Crossing> = [net.segs[s].a, net.segs[s].b].into_iter().filter_map(|n| Crossing::at(net, n)).collect();
+    let seg_nodes = [net.segs[s].a, net.segs[s].b];
+    // Sample paired main lines (if this segment is a branch) so we suppress overlapping ties cleanly.
+    let avoid_mains: Vec<Vec<(P, P, f32)>> = if branch {
+        switches
+            .iter()
+            .filter(|sw| sw.branch_seg == s)
+            .map(|sw| sample_rail_near(net, all_ends, sw.main_seg, sw.main_at_a, 7.5))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Sample diverging branches (if this segment is a main line) for graduated long switch timbers,
+    // and collect frog points so wooden ties are omitted right under cast-steel frogs.
+    let child_branches: Vec<(f32, Vec<(P, P, f32)>)> = switches
+        .iter()
+        .filter(|sw| sw.main_seg == s)
+        .map(|sw| (sw.side, sample_rail_near(net, all_ends, sw.branch_seg, sw.branch_at_a, 7.0)))
+        .collect();
+    let near_frogs: Vec<P> = switches
+        .iter()
+        .filter(|sw| sw.main_seg == s || sw.branch_seg == s)
+        .flat_map(|sw| switch_frogs(net, all_ends, sw).into_iter().map(|(fp, _)| fp))
+        .collect();
+    let near_diamonds: Vec<&DiamondInfo> = diamonds.iter().filter(|dm| seg_nodes.contains(&dm.node)).collect();
     let half = Way::Rail.half();
     // (A branch a hair under the line where they lie together.)
     let low = if branch { -0.002 } else { 0.0 };
@@ -798,6 +1135,8 @@ fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample], ends: &[(f32, f32); 2],
     // The bed narrows with the tracks to one track's at the end of a line.
     let bed: Vec<f32> = hg.iter().map(|&h| ONE_BED + (half - ONE_BED) * h / (0.5 * era_world::track::GAP)).collect();
     let part = |a: Sec, c: Sec, f0: f32, f1: f32| (Sec { p: lerp(a.p, c.p, f0), y: a.y + (c.y - a.y) * f0, ..a }, Sec { p: lerp(a.p, c.p, f1), y: a.y + (c.y - a.y) * f1, ..a });
+    let mut taper_frog_done = [false; 2];
+    let mut taper_stand_done = [false; 2];
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
         if a.bed == Bed::Ground {
@@ -813,14 +1152,84 @@ fn rail(m: &mut Mesh, g: &Game, s: usize, pr: &[Sample], ends: &[(f32, f32); 2],
         } else {
             strip(m, a, c, -half * 0.8, half * 0.8, 0.012 + low, TIE);
         }
-        // Sleepers across each track (one long one where the two run
-        // together), none under a level crossing's planks.
+        // Sleepers across each track:
+        // - suppressed under level crossings and 4-way rail diamond crossings,
+        // - suppressed on branch tracks wherever they would clash with the main line's bed,
+        // - extended into continuous graduated switch timbers on the main line through a turnout,
+        // - skipped right at an end-of-line taper V-frog (replaced by a steel frog plate).
         let e = Sec { p: add(a.p, mul(a.d, 0.035)), ..a };
         let h = hg[k];
-        let ties: Vec<(f32, f32)> = if h < 0.17 { vec![(-h - 0.17, h + 0.17)] } else { vec![(-h - 0.17, -h + 0.17), (h - 0.17, h + 0.17)] };
-        for (t0, t1) in ties {
-            let tie = [off(a.p, a.d, t0), off(a.p, a.d, t1), off(e.p, e.d, t0), off(e.p, e.d, t1), off(a.p, a.d, 0.5 * (t0 + t1)), off(e.p, e.d, 0.5 * (t0 + t1))];
-            if !xs.iter().any(|x| tie.iter().any(|&q| x.covers(q))) {
+        // Detect single-to-double end-of-line taper switch points & V-frog
+        let near_end_idx = if cum[k] < l * 0.5 { 0usize } else { 1 };
+        if !taper_stand_done[near_end_idx] && hg[k] <= 0.008 && hg[k + 1] > 0.008 {
+            taper_stand_done[near_end_idx] = true;
+            switch_stand(m, a.p, a.d, 1.0, bed[k], a.y, 0.0);
+        } else if !taper_stand_done[near_end_idx] && hg[k] > 0.008 && hg[k + 1] <= 0.008 {
+            taper_stand_done[near_end_idx] = true;
+            switch_stand(m, c.p, mul(c.d, -1.0), 1.0, bed[k + 1], c.y, 0.0);
+        }
+        let at_taper_frog = (h - 0.075).abs() < 0.018 && (hg[k + 1] - hg[k]).abs() > 1e-4;
+        if at_taper_frog && !taper_frog_done[near_end_idx] {
+            taper_frog_done[near_end_idx] = true;
+            frog_plate(m, a.p, a.d, a.y, Some(0.125));
+            frog_plate(m, a.p, a.d, a.y, Some(-0.125));
+        }
+        let mut ties: Vec<(f32, f32)> = if h < 0.17 {
+            vec![(-h - 0.17, h + 0.17)]
+        } else {
+            vec![(-h - 0.17, -h + 0.17), (h - 0.17, h + 0.17)]
+        };
+        // On a main line through a turnout, extend the outer tie smoothly under the diverging branch.
+        if !branch && !child_branches.is_empty() {
+            for &(_, ref bcurve) in &child_branches {
+                if let Some((lat, bhg)) = nearest_on_rail(bcurve, a.p) {
+                    // `lat` is how far the branch centerline is from `a.p` (signed along left(branch_dir));
+                    // project branch centerline onto `a.d`'s left axis instead for exact sign!
+                    let mut best_p = bcurve[0].0;
+                    let mut best_d = f32::MAX;
+                    for &(bp, _, _) in bcurve {
+                        let d = dist(bp, a.p);
+                        if d < best_d {
+                            best_d = d;
+                            best_p = bp;
+                        }
+                    }
+                    let offset = dot(left(a.d), sub(best_p, a.p));
+                    if best_d < 0.82 && offset.abs() > 0.015 && offset.abs() < 0.56 {
+                        let reach_lo = (offset - bhg - 0.16).min(-h - 0.17);
+                        let reach_hi = (offset + bhg + 0.16).max(h + 0.17);
+                        if reach_hi - reach_lo <= 1.50 {
+                            ties = vec![(reach_lo, reach_hi)];
+                        }
+                    }
+                    let _ = lat;
+                }
+            }
+        }
+        if !at_taper_frog {
+            for (t0, t1) in ties {
+                let tie = [off(a.p, a.d, t0), off(a.p, a.d, t1), off(e.p, e.d, t0), off(e.p, e.d, t1), off(a.p, a.d, 0.5 * (t0 + t1)), off(e.p, e.d, 0.5 * (t0 + t1))];
+                if xs.iter().any(|x| tie.iter().any(|&q| x.covers(q))) {
+                    continue;
+                }
+                if near_diamonds.iter().any(|dm| tie.iter().any(|&q| dist(q, dm.p) < half + 0.16)) {
+                    continue;
+                }
+                // Keep wooden ties clear of cast-steel frog plates.
+                if near_frogs.iter().any(|&fp| {
+                    let (c, _) = closest_on(tie[0], tie[1], fp);
+                    dist(c, fp) < 0.075
+                }) {
+                    continue;
+                }
+                // Suppress branch ties wherever they would overlap or clash with the main line's
+                // graduated switch timbers (extended out to 0.56 from main's centerline).
+                if branch && avoid_mains.iter().any(|mc| {
+                    nearest_on_rail(mc, a.p).is_some_and(|(clat, _)| clat.abs() < 0.58)
+                        || tie.iter().any(|&q| nearest_on_rail(mc, q).is_some_and(|(lat, mhg)| lat.abs() < mhg + 0.23))
+                }) {
+                    continue;
+                }
                 strip(m, a, e, t0, t1, 0.02 + low, TIE);
             }
         }
@@ -965,6 +1374,70 @@ fn level_crossing(m: &mut Mesh, net: &Net, profiles: &[Vec<Sample>], node: usize
                 lane(o - 0.009, o + 0.009, r0, r1, top + 0.0015, STEEL, m);
                 let (g0, g1) = (o + inward * 0.009, o + inward * 0.03);
                 lane(g0.min(g1), g0.max(g1), r0, r1, top + 0.0008, groove, m);
+            }
+        }
+    }
+    // Motor-age road crossing markings (macadam/asphalt only, not 1890s cobble/dirt):
+    // white stop bars and advance R-X-R bands on each approaching right-hand lane.
+    if x.marked && hin > 0.14 {
+        for e in net.ends(node).into_iter().filter(|e| net.segs[e.seg].way.is_road() && !net.raised(e.seg)) {
+            let bz = net.bez(e.seg);
+            let seg_len = length(&bz);
+            let dir_out = norm(net.dir_from(e));
+            // Which side of the crossing (+BED or -BED along left(x.along)) this road leaves toward:
+            let side_v = dot(dir_out, left(x.along)).signum();
+            if side_v == 0.0 {
+                continue;
+            }
+            let sin_ang = cross(x.along, dir_out).abs().max(0.25);
+            let d_edge = BED / sin_ang;
+            let sample_road = |d: f32| -> (P, P, f32) {
+                let u = (d / seg_len.max(1e-3)).clamp(0.0, 1.0);
+                let t = if e.at_a { u } else { 1.0 - u };
+                let p = eval(&bz, t);
+                let mut dir = norm(tangent(&bz, t));
+                if !e.at_a {
+                    dir = mul(dir, -1.0);
+                }
+                (p, dir, draw_y(prof_at(&profiles[e.seg], t).0))
+            };
+            // White stop bar across the approaching right-hand lane just before the planks
+            let d_stop = d_edge + 0.12;
+            if seg_len > d_stop + 0.18 {
+                let (c, dir, ry0) = sample_road(d_stop);
+                let lr = left(dir);
+                let ry = ry0 + MARK_Y + 0.0012;
+                let a = add(c, mul(lr, 0.025));
+                let b = add(c, mul(lr, hin - 0.04));
+                mark_line(m, at(a, ry), at(b, ry), 0.032, LINE);
+            }
+            // Advance crossing X + twin transverse warning bars following the road curve & slope
+            let d_rxr = d_edge + 0.56;
+            if seg_len > d_rxr + 0.34 {
+                let lw = (hin * 0.36).min(0.16);
+                let ll = 0.14;
+                let (cf, df, yf) = sample_road(d_rxr - ll);
+                let (cb, db, yb) = sample_road(d_rxr + ll);
+                let lrf = left(df);
+                let lrb = left(db);
+                let y_f = yf + MARK_Y + 0.0012;
+                let y_b = yb + MARK_Y + 0.0012;
+                let mid_f = add(cf, mul(lrf, 0.5 * hin));
+                let mid_b = add(cb, mul(lrb, 0.5 * hin));
+                let p0 = add(mid_f, mul(lrf, -lw));
+                let p1 = add(mid_b, mul(lrb, lw));
+                let p2 = add(mid_f, mul(lrf, lw));
+                let p3 = add(mid_b, mul(lrb, -lw));
+                mark_line(m, at(p0, y_f), at(p1, y_b), 0.020, LINE);
+                mark_line(m, at(p2, y_f), at(p3, y_b), 0.020, LINE);
+                // Fore and aft white transverse bars framing the X
+                for d_bar in [d_rxr - ll - 0.06, d_rxr + ll + 0.06] {
+                    let (bc, bd, by) = sample_road(d_bar);
+                    let lrb = left(bd);
+                    let mid = add(bc, mul(lrb, 0.5 * hin));
+                    let ry = by + MARK_Y + 0.0012;
+                    mark_line(m, at(add(mid, mul(lrb, -lw)), ry), at(add(mid, mul(lrb, lw)), ry), 0.018, LINE);
+                }
             }
         }
     }
@@ -1353,5 +1826,37 @@ mod crossing_tests {
             let corner = add(mo.at, mul(left(mo.along), side));
             assert!((corner[1] - z).abs() >= BED, "its end at {corner:?} is on the railway's bed");
         }
+    }
+
+    #[test]
+    fn rail_switches_suppress_overlapping_ties_and_add_hardware() {
+        let mut g = Game::open(9);
+        g.money = 1e7;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
+        // Main east-west line, a diverging branch turnout at x+10, and a 4-way diamond at x+4.
+        assert_eq!(g.build_way(&straight([x, z], [x + 28.0, z]), Way::Rail, false).problem, None);
+        assert_eq!(g.build_way(&bent([x + 10.0, z], [x + 16.0, z], [x + 24.0, z + 5.0]), Way::Rail, false).problem, None);
+        assert_eq!(g.build_way(&straight([x + 4.0, z - 6.0], [x + 4.0, z + 6.0]), Way::Rail, false).problem, None);
+        let wb = WayBlocks::new(&g);
+        assert_eq!(wb.switches.len(), 1, "one turnout switch detected");
+        assert_eq!(wb.diamonds.len(), 1, "one 4-way rail diamond detected");
+        let m = ways(&g);
+        let diamond_p = [x + 4.0, z];
+        let switch_p = [x + 10.0, z];
+        let mut diamond_ties = 0usize;
+        let mut switch_stand_verts = 0usize;
+        for (q, col) in m.positions.iter().zip(&m.colors) {
+            let flat = [q[0], q[2]];
+            if *col == TIE && dist(flat, diamond_p) < BED * 0.9 {
+                diamond_ties += 1;
+            }
+            if dist(flat, switch_p) < 1.2 && q[1] > draw_y(g.net.node_y(&g.map, wb.switches[0].node)) + 0.14 {
+                switch_stand_verts += 1;
+            }
+        }
+        assert_eq!(diamond_ties, 0, "no wooden ties inside the 4-way rail diamond");
+        assert!(switch_stand_verts >= 8, "switch stand mast & target vane present at turnout");
     }
 }

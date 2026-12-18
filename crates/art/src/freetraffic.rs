@@ -815,6 +815,29 @@ pub struct FreeTraffic {
     /// over the line; the rest come in from the map's edge).
     trips: Trips,
     trains_on: bool,
+    /// Grade level crossings: signposts, flashing signals and animated gate arms.
+    crossings: Vec<RunCrossing>,
+    /// Crossing protection era (0: crossbuck <1925, 1: flashers 1925–1954, 2: gates 1955+).
+    crossing_era: u8,
+}
+
+/// One approaching corner of a road-rail level crossing.
+struct CrossingCorner {
+    post_pos: [f32; 3],
+    post_yaw: f32,
+    gate_pos: [f32; 3],
+    gate_yaw: f32,
+    arm_len: f32,
+}
+
+/// Live animation state of one level crossing.
+struct RunCrossing {
+    p: P,
+    corners: Vec<CrossingCorner>,
+    /// 0.0 = open (upright), 1.0 = closed (horizontal across oncoming lane).
+    gate: f32,
+    active: bool,
+    phase: u8,
 }
 
 /// Where trains go (Kyle picked trips over trains wandering): in from the
@@ -1183,6 +1206,7 @@ impl FreeTraffic {
             self.vehicles.swap_remove(k);
         }
         self.advance(g, dt);
+        self.update_crossings(g, dt);
         self.exhaust(dt);
     }
 
@@ -2122,6 +2146,110 @@ impl FreeTraffic {
         }
         self.find_loops(g);
         self.find_sheds(g);
+        self.find_crossings(g);
+    }
+
+    /// Locate every road-rail level crossing and precompute its approaching
+    /// right-hand signpost & gate pivot transforms.
+    fn find_crossings(&mut self, g: &Game) {
+        let prev = std::mem::take(&mut self.crossings);
+        let net = &g.net;
+        for node in 0..net.nodes.len() {
+            let Some(x) = crate::ways::Crossing::at(net, node) else {
+                continue;
+            };
+            let mut corners = Vec::new();
+            for e in net.ends(node).into_iter().filter(|e| net.segs[e.seg].way.is_road() && !net.raised(e.seg)) {
+                let sg = net.segs[e.seg];
+                let dir_out = norm(net.dir_from(e));
+                // Approaching cars travel along `-dir_out` and keep to their right = `left(dir_out)`.
+                let lane_right = left(dir_out);
+                let sin_ang = cross(x.along, dir_out).abs().max(0.25);
+                let d_post = crate::ways::BED / sin_ang + 0.14;
+                let lat_o = if sg.way.sidewalk() > 0.0 {
+                    sg.way.half() - sg.way.sidewalk() * 0.35
+                } else {
+                    sg.way.half() + 0.05
+                };
+                let q = add(add(x.p, mul(dir_out, d_post)), mul(lane_right, lat_o));
+                let y = if e.seg < self.tracks.len() {
+                    let bz = net.bez(e.seg);
+                    let len = length(&bz).max(1e-3);
+                    let u = (d_post / len).clamp(0.0, 1.0);
+                    let t = if e.at_a { u } else { 1.0 - u };
+                    self.tracks[e.seg].y_at_t(t) + if sg.way.sidewalk() > 0.0 { 0.018 } else { 0.006 }
+                } else {
+                    draw_y(g.map.ground.drawn().sample(q)) + 0.006
+                };
+                let post_yaw = dir_out[0].atan2(dir_out[1]);
+                // Pivot slightly behind the mast (track-side) so the upright gate clears the crossbuck & lights.
+                let gp = add(q, mul(dir_out, -0.022));
+                // Gate arm sweeps from the right-hand verge back across the oncoming lane toward center.
+                let arm_dir = mul(lane_right, -1.0);
+                let gate_yaw = arm_dir[0].atan2(arm_dir[1]);
+                let arm_len = (lat_o - 0.015).clamp(0.24, 1.05);
+                corners.push(CrossingCorner {
+                    post_pos: [q[0], y, q[1]],
+                    post_yaw,
+                    gate_pos: [gp[0], y + 0.098, gp[1]],
+                    gate_yaw,
+                    arm_len,
+                });
+            }
+            if corners.is_empty() {
+                continue;
+            }
+            let (gate, active) = prev.iter().find(|c| dist(c.p, x.p) < 0.25).map_or((0.0, false), |c| (c.gate, c.active));
+            self.crossings.push(RunCrossing {
+                p: x.p,
+                corners,
+                gate,
+                active,
+                phase: (node * 5) as u8 % 16,
+            });
+        }
+    }
+
+    /// Update flashing signal & animated gate arm state for every level crossing
+    /// based on approaching or occupying trains.
+    fn update_crossings(&mut self, g: &Game, dt: f32) {
+        let year = g.year();
+        self.crossing_era = if year < 1925 {
+            0
+        } else if year < 1955 {
+            1
+        } else {
+            2
+        };
+        if self.crossings.is_empty() {
+            return;
+        }
+        // Gather each live train's head pose & full consist body positions.
+        let mut train_heads: Vec<(P, P)> = Vec::new();
+        let mut train_bodies: Vec<P> = Vec::new();
+        for (k, v) in self.vehicles.iter().enumerate() {
+            if !matches!(v.kind, Kind::Train(_)) || v.in_shed.is_some() {
+                continue;
+            }
+            let (hp, hd, _, _) = self.place(v);
+            train_heads.push((hp, hd));
+            train_bodies.extend(self.body(k));
+        }
+        for c in &mut self.crossings {
+            let occupied = train_bodies.iter().any(|&bp| dist(bp, c.p) < 2.2);
+            let approaching = train_heads.iter().any(|&(hp, hd)| {
+                let d = dist(hp, c.p);
+                d < 5.5 && dot(hd, sub(c.p, hp)) > -0.3
+            });
+            c.active = occupied || approaching;
+            if dt <= 1e-6 {
+                c.gate = if c.active { 1.0 } else { 0.0 };
+            } else if c.active {
+                c.gate = (c.gate + dt * 1.8).min(1.0);
+            } else {
+                c.gate = (c.gate - dt * 1.1).max(0.0);
+            }
+        }
     }
 
     /// The engine sheds: each as drawn, and the way in to it where the
@@ -2740,6 +2868,23 @@ impl FreeTraffic {
                 d.ground = b.ground;
                 d.ground[2] += b.ground[0] * (at[0] - b.pos[0]) + b.ground[1] * (at[2] - b.pos[2]);
                 out.push(d);
+            }
+        }
+        // Level crossing signposts, flashing signals, and animated gate arms.
+        for c in &self.crossings {
+            let flashing = self.crossing_era >= 1 && (c.active || c.gate > 0.04);
+            let lamps = if flashing { scene::LEFT | scene::RIGHT | ((c.phase % 16) * scene::BLINK_STEP) } else { 0 };
+            for corner in &c.corners {
+                let mut post = Instance::new(Model::CrossingPost(self.crossing_era), corner.post_pos, corner.post_yaw);
+                post.lamps = lamps;
+                out.push(post);
+                if self.crossing_era >= 2 {
+                    let mut gate = Instance::new(Model::CrossingGate, corner.gate_pos, corner.gate_yaw);
+                    gate.scale[2] = corner.arm_len / 0.50;
+                    gate.pitch = (1.0 - c.gate) * 1.42;
+                    gate.lamps = lamps;
+                    out.push(gate);
+                }
             }
         }
         for v in &self.vehicles {
@@ -3566,5 +3711,61 @@ mod tests {
         assert!(longest < TRAIN_STUCK, "a train waited {longest:.0} s on others");
         assert!(came_in >= 4, "came in over the edge {came_in} times (each in place of one gone off it)");
         eprintln!("closest {closest:.2}, longest wait {longest:.1} s, came in {came_in}");
+    }
+
+    #[test]
+    fn level_crossings_upgrade_by_era_and_lower_gates_for_trains() {
+        let mut g = Game::open(9);
+        g.map.water = Default::default();
+        g.map.ground = era_world::ground::Ground::flat(g.map.size());
+        g.money = 1e7;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
+        assert_eq!(g.build_way(&straight([x, z], [x + 18.0, z]), Way::Rail, false).problem, None);
+        assert_eq!(g.build_way(&straight([x + 9.0, z - 5.0], [x + 9.0, z + 5.0]), Way::Street, false).problem, None);
+        let mut t = FreeTraffic::new(7);
+        // Era 0 (1900): wooden crossbucks only, no gates.
+        g.year_set(1900);
+        t.update(&g, 0.05);
+        let inst0 = t.instances();
+        assert_eq!(inst0.iter().filter(|i| i.model == Model::CrossingPost(0)).count(), 2);
+        assert_eq!(inst0.iter().filter(|i| i.model == Model::CrossingGate).count(), 0);
+        // Era 1 (1935): flashing signal masts, still no gates.
+        g.year_set(1935);
+        t.update(&g, 0.05);
+        let inst1 = t.instances();
+        assert_eq!(inst1.iter().filter(|i| i.model == Model::CrossingPost(1)).count(), 2);
+        assert_eq!(inst1.iter().filter(|i| i.model == Model::CrossingGate).count(), 0);
+        // Era 2 (1980): flashing signals + animated gates, upright when clear.
+        g.year_set(1980);
+        t.vehicles.clear();
+        t.update(&g, 0.05);
+        let open_inst = t.instances();
+        let open_gates: Vec<_> = open_inst.iter().filter(|i| i.model == Model::CrossingGate).collect();
+        assert_eq!(open_gates.len(), 2);
+        assert!(open_gates.iter().all(|i| i.pitch > 1.2 && i.lamps == 0), "gates upright and lamps off when clear");
+        // Put a train approaching the crossing from the west and step 1.2s so gates lower & lamps flash.
+        let west = (0..g.net.segs.len()).find(|&s| g.net.segs[s].way == Way::Rail && g.net.nodes[g.net.segs[s].a].p[0] < x + 1.0).unwrap();
+        let mut v = Vehicle::new(Kind::Train(2), west, true, 0, 6.5, 1.0);
+        v.trail = laid_trail(&t.tracks[west], true, 6.5);
+        t.vehicles = vec![v];
+        t.trains_on = true;
+        for _ in 0..25 {
+            t.update(&g, 0.05);
+        }
+        let closed_inst = t.instances();
+        let closed_gates: Vec<_> = closed_inst.iter().filter(|i| i.model == Model::CrossingGate).collect();
+        let closed_posts: Vec<_> = closed_inst.iter().filter(|i| i.model == Model::CrossingPost(2)).collect();
+        assert!(closed_gates.iter().all(|i| i.pitch < 0.25 && (i.lamps & (scene::LEFT | scene::RIGHT)) == (scene::LEFT | scene::RIGHT)), "gates lowered and flashing when train approaches");
+        assert!(closed_posts.iter().all(|i| (i.lamps & (scene::LEFT | scene::RIGHT)) == (scene::LEFT | scene::RIGHT)), "signal posts alternating crimson flashers");
+        // Remove the train and verify gates smoothly raise back upright and lamps switch off.
+        t.vehicles.clear();
+        for _ in 0..30 {
+            t.update(&g, 0.05);
+        }
+        let raised_inst = t.instances();
+        let raised_gates: Vec<_> = raised_inst.iter().filter(|i| i.model == Model::CrossingGate).collect();
+        assert!(raised_gates.iter().all(|i| i.pitch > 1.2 && i.lamps == 0), "gates raised and lamps off after train clears");
     }
 }

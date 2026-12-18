@@ -203,6 +203,15 @@ pub enum Model {
     TrafficLight,
     /// Bus stop marker (0: classic post & sign, 1: modern transit shelter).
     BusStop(u8),
+    /// A railroad level-crossing signpost facing +Z: 0 wooden crossbuck
+    /// (early steam era), 1 steel mast with crossbuck, bell & twin flashing
+    /// red lights (motor age), 2 same with automatic gate mechanism box
+    /// (postwar+).
+    CrossingPost(u8),
+    /// An animated red-and-white striped level-crossing gate arm pivoted at
+    /// the origin and extending +0.5 along +Z (scaled along Z to lane width,
+    /// pitched up when open and flat when lowered).
+    CrossingGate,
     /// Stone foundation under a building on sloping ground: unit height.
     Plinth,
     /// A car: era (`motor::car_era`) * `CAR_BODIES` + body.
@@ -511,7 +520,17 @@ impl Model {
         v.extend((0..BUS_ERAS).map(Model::Bus));
         v.extend((0..LOCO_ERAS).map(Model::Locomotive));
         v.extend((0..3).map(Model::Boulder));
-        v.extend([Model::Reeds(0), Model::Reeds(1), Model::TrafficLight, Model::BusStop(0), Model::BusStop(1)]);
+        v.extend([
+            Model::Reeds(0),
+            Model::Reeds(1),
+            Model::TrafficLight,
+            Model::BusStop(0),
+            Model::BusStop(1),
+            Model::CrossingPost(0),
+            Model::CrossingPost(1),
+            Model::CrossingPost(2),
+            Model::CrossingGate,
+        ]);
         v.append(&mut parks);
         let driven: Vec<Model> = v.iter().filter_map(|&m| Home::of(m)).map(Model::Driven).collect();
         v.extend(driven);
@@ -682,6 +701,8 @@ impl Model {
             Model::Reeds(k) => reeds(&mut m, k),
             Model::TrafficLight => traffic_light(&mut m),
             Model::BusStop(k) => bus_stop(&mut m, k),
+            Model::CrossingPost(era) => crossing_post(&mut m, era),
+            Model::CrossingGate => crossing_gate(&mut m),
             Model::Plinth => {
                 let stone = with(rgb(0.58, 0.54, 0.48), mat::STONE);
                 m.cuboid(
@@ -4307,6 +4328,106 @@ fn traffic_light(m: &mut Mesh) {
     let green = with(rgb(0.15, 0.85, 0.32), mat::NEON);
     for (y, col) in [(0.210f32, red), (0.193, amber), (0.176, green)] {
         m.block(v(-0.006, y - 0.005, 0.092), v(0.006, y + 0.005, 0.121), col);
+    }
+}
+
+/// Railroad level-crossing signpost facing oncoming road traffic (+Z):
+/// - `era == 0` (< 1925): white timber crossbuck signpost with X blades
+/// - `era == 1` (1925–1954): steel mast, crossbuck, warning bell, twin hooded
+///   flashing crimson signal lamps (`mat::SIGNAL`, left/right alternating)
+/// - `era == 2` (1955+): steel mast, crossbuck, bell, twin flashing crimson
+///   lamps, and side-mounted automatic gate motor housing.
+fn crossing_post(m: &mut Mesh, era: u8) {
+    let white = with([0.95, 0.95, 0.92, 1.0], mat::PAINT);
+    let black = with([0.12, 0.13, 0.14, 1.0], mat::PAINT);
+    let steel = with([0.66, 0.68, 0.70, 1.0], mat::METAL);
+    let iron = with([0.24, 0.25, 0.27, 1.0], mat::METAL);
+    let base_col = with([0.68, 0.67, 0.64, 1.0], mat::CONCRETE);
+    let red_lamp = with([0.78, 0.10, 0.08, 1.0], mat::SIGNAL);
+    // Concrete foundation pedestal & cast-iron collar
+    m.cuboid(v(-0.024, 0.0, -0.024), v(0.024, 0.020, 0.024), base_col, base_col);
+    if era == 0 {
+        // Early timber crossbuck post (0.30 tall)
+        m.cuboid(v(-0.011, 0.020, -0.011), v(0.011, 0.30, 0.011), white, white);
+        // Black base band (classic railway marker paint)
+        m.cuboid(v(-0.012, 0.020, -0.012), v(0.012, 0.075, 0.012), black, black);
+        // Classic wooden X crossbuck blades mounted on front (+Z)
+        let cy = 0.255;
+        let cz = 0.014;
+        for sgn in [-1.0f32, 1.0] {
+            let a = v(-0.072, cy - sgn * 0.048, cz);
+            let b = v(0.072, cy + sgn * 0.048, cz);
+            m.beam(a, b, 0.014, white);
+            // Dark border lettering hint across the blade face
+            m.beam(v(-0.058, cy - sgn * 0.039, cz + 0.008), v(0.058, cy + sgn * 0.039, cz + 0.008), 0.004, black);
+        }
+        // Lower "TRACKS" sign plate
+        m.block(v(-0.026, 0.165, 0.009), v(0.026, 0.192, 0.017), white);
+        m.block(v(-0.018, 0.173, 0.016), v(0.018, 0.184, 0.019), black);
+        return;
+    }
+    // Era 1 & 2: Galvanized steel signal mast (0.34 tall) + top warning bell
+    m.cylinder(0.0, 0.0, 0.020, 0.045, 0.017, 6, iron, iron);
+    m.cylinder(0.0, 0.0, 0.040, 0.340, 0.009, 8, steel, steel);
+    // Cast-iron warning bell on top of mast
+    m.cylinder(0.0, 0.0, 0.340, 0.362, 0.018, 8, iron, steel);
+    // White X crossbuck near the top (y = 0.285)
+    let cy = 0.285;
+    let cz = 0.013;
+    for sgn in [-1.0f32, 1.0] {
+        m.beam(v(-0.075, cy - sgn * 0.046, cz), v(0.075, cy + sgn * 0.046, cz), 0.013, white);
+        m.beam(v(-0.060, cy - sgn * 0.037, cz + 0.008), v(0.060, cy + sgn * 0.037, cz + 0.008), 0.0038, black);
+    }
+    // Horizontal signal cross-arm + twin circular hooded crimson signal lamps (x = ±0.056)
+    let sy = 0.195;
+    m.beam(v(-0.062, sy, 0.004), v(0.062, sy, 0.004), 0.0065, steel);
+    for sx in [-0.056f32, 0.056] {
+        // Circular black target backplate & visors facing both +Z (oncoming) and -Z (rear)
+        m.cylinder_z(sx, sy, -0.004, 0.014, 0.026, 10, black, black);
+        // Upper sun hood visor over each lens
+        m.block(v(sx - 0.018, sy + 0.010, 0.012), v(sx + 0.018, sy + 0.018, 0.028), black);
+        // Crimson flashing lens (x > 0 is left lamp, x < 0 is right lamp -> alternating in shader!)
+        m.cylinder_z(sx, sy, 0.013, 0.019, 0.014, 8, red_lamp, red_lamp);
+        // Rear confirmation lens so the crossing flashes from both directions
+        m.cylinder_z(sx, sy, -0.009, -0.003, 0.012, 8, red_lamp, red_lamp);
+    }
+    // "2 TRACKS" plaque between crossbuck & lights
+    m.block(v(-0.026, 0.228, 0.009), v(0.026, 0.250, 0.016), white);
+    m.block(v(-0.018, 0.235, 0.015), v(0.018, 0.243, 0.018), black);
+    if era >= 2 {
+        // Automatic gate motor mechanism housing at y = 0.098
+        m.cuboid(v(-0.026, 0.068, -0.032), v(0.026, 0.126, 0.016), steel, iron);
+        m.block(v(-0.020, 0.080, -0.034), v(0.020, 0.114, -0.030), iron);
+    }
+}
+
+/// Animated red-and-white diagonally striped railroad crossing gate arm,
+/// pivoted at (0, 0, 0) and extending +0.50 along +Z (scaled along Z per lane
+/// width; pitched up ~81° when open and flat at 0° when lowered).
+fn crossing_gate(m: &mut Mesh) {
+    let red = with([0.84, 0.14, 0.12, 1.0], mat::PAINT);
+    let white = with([0.96, 0.96, 0.93, 1.0], mat::PAINT);
+    let iron = with([0.24, 0.25, 0.27, 1.0], mat::METAL);
+    let red_lamp = with([0.82, 0.10, 0.08, 1.0], mat::SIGNAL);
+    // Cast-iron pivot hub & rear counterweight arm (-Z)
+    m.cylinder_x(-0.018, 0.018, 0.0, 0.0, 0.016, 8, iron, iron);
+    m.cuboid(v(-0.008, -0.008, -0.072), v(0.008, 0.008, 0.0), iron, iron);
+    m.cylinder_x(-0.022, 0.022, 0.0, -0.058, 0.020, 8, iron, iron);
+    // Alternating red-and-white striped boom arm (z = 0.0..0.50)
+    const SEGS: usize = 8;
+    for k in 0..SEGS {
+        let z0 = 0.50 * k as f32 / SEGS as f32;
+        let z1 = 0.50 * (k + 1) as f32 / SEGS as f32;
+        let col = if k % 2 == 0 { red } else { white };
+        let h = 0.011 - 0.003 * (k as f32 / SEGS as f32);
+        m.cuboid(v(-0.006, -h, z0), v(0.006, h, z1), col, col);
+    }
+    // Three crimson warning marker lights perched along the top of the arm
+    // (slight ±X offset lets outer & inner lamps alternate flashing via mat::SIGNAL).
+    for (i, z) in [0.14f32, 0.29, 0.44].into_iter().enumerate() {
+        let sx = if i % 2 == 0 { 0.002 } else { -0.002 };
+        m.block(v(sx - 0.004, 0.008, z - 0.005), v(sx + 0.004, 0.016, z + 0.005), iron);
+        m.block(v(sx - 0.006, 0.015, z - 0.007), v(sx + 0.006, 0.027, z + 0.007), red_lamp);
     }
 }
 

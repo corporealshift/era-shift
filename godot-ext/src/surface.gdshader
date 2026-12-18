@@ -148,7 +148,9 @@ void vertex() {
 			float bits = mod(f, 8.0);
 			paint = INSTANCE_CUSTOM.rgb;
 			brake = mod(bits, 2.0);
-			blink_side = mod(floor(bits / 2.0), 2.0) - floor(bits / 4.0);
+			float l_bit = mod(floor(bits / 2.0), 2.0);
+			float r_bit = floor(bits / 4.0);
+			blink_side = (l_bit > 0.5 && r_bit > 0.5) ? 2.0 : (l_bit - r_bit);
 			blink_at = floor(f / 8.0) / 16.0;
 			reach = 0.0;
 		}
@@ -814,9 +816,17 @@ void fragment() {
 		emit = c * (lamps * 3.2 + brake * (2.2 + 2.2 * lamps));
 		rough = 0.25;
 	} else if (code == SIGNAL) {
-		float on = (blink_side * side > 0.0) ? step(0.5, fract(TIME * 1.5 + blink_at)) : 0.0;
-		c = mix(c * 0.55, vec3(1.0, 0.62, 0.12), on);
-		emit = vec3(1.0, 0.42, 0.04) * on * (1.5 + 1.8 * lamps);
+		if (blink_side > 1.5) {
+			// Alternating twin crimson railroad crossing flashers (LEFT | RIGHT).
+			float phase = step(0.5, fract(TIME * 1.6 + blink_at));
+			float on = (side > 0.0) ? phase : (1.0 - phase);
+			c = mix(c * 0.30, vec3(1.0, 0.14, 0.08), on);
+			emit = vec3(1.0, 0.07, 0.03) * on * (2.6 + 2.4 * lamps);
+		} else {
+			float on = (blink_side * side > 0.0) ? step(0.5, fract(TIME * 1.5 + blink_at)) : 0.0;
+			c = mix(c * 0.55, vec3(1.0, 0.62, 0.12), on);
+			emit = vec3(1.0, 0.42, 0.04) * on * (1.5 + 1.8 * lamps);
+		}
 		rough = 0.25;
 	} else if (code == NEON) {
 		emit = c * (0.35 + 3.8 * lamps);

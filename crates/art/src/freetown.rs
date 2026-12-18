@@ -3021,6 +3021,13 @@ pub fn street_props(g: &Game) -> Vec<Instance> {
         (eval(bz, t), norm(tangent(bz, t)))
     };
 
+    // 0. Keep street props clear of railroad level-crossing posts & gate arms.
+    for ni in 0..g.net.nodes.len() {
+        if let Some(x) = crate::ways::Crossing::at(&g.net, ni) {
+            occupied.push((x.p, crate::ways::BED + x.half + 0.45));
+        }
+    }
+
     // 1. Motor-age traffic signals at 3+ way paved intersections.
     if motor {
         for (ni, node) in g.net.nodes.iter().enumerate() {

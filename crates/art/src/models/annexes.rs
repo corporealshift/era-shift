@@ -141,51 +141,88 @@ pub fn freight_siding(m: &mut Mesh, era: u8) {
     }
 }
 
-/// 3. Extra Dock Berth & Quay Crane (`2×2`, scaled `[2, 1, 2]`).
+/// 3. Extra Dock Berth & Deep-Water Quay Terminal (`3×2`, scaled `[3, 1, 2]`).
 pub fn dock_berth(m: &mut Mesh, era: u8) {
     // Deep masonry / concrete quay apron reaching into the water (-0.45..0.06).
     let quay_col = if era == 0 { STONE } else { CONCRETE };
-    m.block([-0.48, -0.45, -0.46], [0.48, 0.06, 0.46], quay_col);
-    m.block([-0.48, 0.06, -0.46], [0.48, 0.08, -0.41], STONE_DARK);
+    m.block([-0.49, -0.45, -0.47], [0.49, 0.06, 0.47], quay_col);
+    m.block([-0.49, 0.06, -0.47], [0.49, 0.08, -0.41], STONE_DARK);
     // Timber fender pilings & mooring bollards along the water edge (-Z).
-    for i in 0..7 {
-        let x = -0.42 + i as f32 * 0.14;
-        m.block([x - 0.015, -0.42, -0.48], [x + 0.015, 0.10, -0.455], TIMBER_DARK);
+    for i in 0..9 {
+        let x = -0.44 + i as f32 * 0.11;
+        m.block([x - 0.011, -0.42, -0.49], [x + 0.011, 0.10, -0.465], TIMBER_DARK);
     }
-    for &bx in &[-0.36f32, 0.0, 0.36] {
-        m.block([bx - 0.016, 0.08, -0.42], [bx + 0.016, 0.14, -0.38], STEEL);
+    for &bx in &[-0.40f32, -0.14, 0.14, 0.40] {
+        m.block([bx - 0.012, 0.08, -0.43], [bx + 0.012, 0.14, -0.39], STEEL);
     }
 
-    // Rail-mounted portal dock crane along the waterfront edge.
+    // Rail-mounted waterfront dock cranes along the quay (-Z).
     let crane_col = match era {
         0 => STEEL,
         1 => CRANE_ORANGE,
         _ => CRANE_BLUE,
     };
-    let cx = -0.12;
-    // Portal legs & machinery cab.
-    for (lx, lz) in [(-0.08, -0.34), (0.08, -0.34), (-0.08, -0.14), (0.08, -0.14)] {
-        m.beam([cx + lx, 0.06, lz], [cx + lx * 0.6, 0.34, -0.24 + (lz + 0.24) * 0.6], 0.014, crane_col);
-    }
-    m.block([cx - 0.07, 0.33, -0.31], [cx + 0.07, 0.46, -0.17], crane_col);
-    m.block([cx - 0.05, 0.38, -0.32], [cx + 0.05, 0.44, -0.305], GLASS_LIT);
-    // Tall angled crane boom jutting toward the berth.
-    m.beam([cx, 0.44, -0.24], [cx + 0.02, 0.76, -0.47], 0.014, crane_col);
-    m.beam([cx, 0.46, -0.18], [cx + 0.02, 0.76, -0.47], 0.008, STEEL_LIGHT);
-    // Hanging hoist cable & hook.
-    m.beam([cx + 0.02, 0.75, -0.46], [cx + 0.02, 0.34, -0.46], 0.005, STEEL_LIGHT);
-
-    // Transit shed & cargo stacks on the inland half (+Z).
-    let shed_wall = if era == 0 { BRICK } else { STEEL_LIGHT };
-    m.block([0.08, 0.06, 0.02], [0.43, 0.34, 0.38], shed_wall);
-    m.block([0.06, 0.34, 0.0], [0.45, 0.39, 0.40], ROOF_SLATE);
-    if era < 2 {
-        m.block([-0.42, 0.06, 0.08], [-0.14, 0.18, 0.28], TIMBER);
-        m.block([-0.38, 0.18, 0.11], [-0.18, 0.27, 0.24], TIMBER_DARK);
+    if era == 2 {
+        // Modern ship-to-shore blue container gantry crane spanning the apron.
+        for &cx in &[-0.22f32, 0.22] {
+            for (lx, lz) in [(-0.042, -0.38), (0.042, -0.38), (-0.042, -0.16), (0.042, -0.16)] {
+                m.beam([cx + lx, 0.06, lz], [cx + lx, 0.74, lz], 0.013, crane_col);
+            }
+            m.beam([cx - 0.042, 0.54, -0.38], [cx + 0.042, 0.54, -0.38], 0.013, crane_col);
+            m.beam([cx - 0.042, 0.54, -0.16], [cx + 0.042, 0.54, -0.16], 0.013, crane_col);
+            m.beam([cx - 0.042, 0.56, -0.48], [cx - 0.042, 0.56, 0.02], 0.015, crane_col);
+            m.beam([cx + 0.042, 0.56, -0.48], [cx + 0.042, 0.56, 0.02], 0.015, crane_col);
+            m.beam([cx - 0.042, 0.74, -0.27], [cx - 0.042, 0.56, -0.47], 0.007, STEEL_LIGHT);
+            m.beam([cx + 0.042, 0.74, -0.27], [cx + 0.042, 0.56, -0.47], 0.007, STEEL_LIGHT);
+            m.block([cx - 0.035, 0.48, -0.43], [cx + 0.035, 0.55, -0.33], CONCRETE);
+        }
     } else {
-        m.block([-0.42, 0.06, 0.04], [-0.10, 0.19, 0.16], CONT_TEAL);
-        m.block([-0.42, 0.06, 0.20], [-0.10, 0.19, 0.32], CONT_RED);
-        m.block([-0.40, 0.19, 0.04], [-0.12, 0.32, 0.16], CONT_GOLD);
+        // Twin rail-mounted steam / lattice portal dock cranes.
+        for &cx in &[-0.26f32, 0.16] {
+            for (lx, lz) in [(-0.048, -0.36), (0.048, -0.36), (-0.048, -0.16), (0.048, -0.16)] {
+                m.beam([cx + lx, 0.06, lz], [cx + lx * 0.6, 0.36, -0.26 + (lz + 0.26) * 0.6], 0.013, crane_col);
+            }
+            m.block([cx - 0.045, 0.35, -0.33], [cx + 0.045, 0.48, -0.19], crane_col);
+            m.block([cx - 0.032, 0.40, -0.34], [cx + 0.032, 0.46, -0.325], GLASS_LIT);
+            m.beam([cx, 0.46, -0.26], [cx + 0.01, 0.76, -0.48], 0.014, crane_col);
+            m.beam([cx, 0.48, -0.20], [cx + 0.01, 0.76, -0.48], 0.007, STEEL_LIGHT);
+            m.beam([cx + 0.01, 0.75, -0.47], [cx + 0.01, 0.34, -0.47], 0.005, STEEL_LIGHT);
+        }
+    }
+
+    // Inland berth structures (+Z): transit shed, oil/bulk storage tanks, and cargo stacks.
+    if era == 0 {
+        // Brick dockside transit shed + timber cargo stacks.
+        m.block([0.04, 0.06, 0.04], [0.45, 0.36, 0.40], BRICK);
+        m.block([0.02, 0.36, 0.02], [0.47, 0.42, 0.42], ROOF_SLATE);
+        m.block([-0.44, 0.06, 0.08], [-0.10, 0.18, 0.30], TIMBER);
+        m.block([-0.40, 0.18, 0.12], [-0.14, 0.27, 0.26], TIMBER_DARK);
+    } else if era == 1 {
+        // Steel transit warehouse + twin cylindrical coastal fuel/oil storage tanks!
+        m.block([-0.45, 0.06, 0.04], [-0.02, 0.36, 0.40], STEEL_LIGHT);
+        m.block([-0.46, 0.36, 0.02], [-0.01, 0.41, 0.42], ROOF_TIN);
+        for &tx in &[0.14f32, 0.35] {
+            m.cylinder(tx, 0.22, 0.06, 0.34, 0.085, 12, CONCRETE, STEEL_LIGHT);
+            m.cylinder(tx, 0.22, 0.34, 0.36, 0.088, 12, STEEL, STEEL);
+        }
+        // Pipeline header connecting tanks toward the tanker berth.
+        m.beam([0.14, 0.10, 0.14], [0.35, 0.10, 0.14], 0.012, STEEL_LIGHT);
+        m.beam([0.24, 0.10, 0.14], [0.24, 0.10, -0.38], 0.012, STEEL_LIGHT);
+    } else {
+        // Modern container marshaling stacks + liquid/bulk terminal storage tank!
+        for (i, &sx) in [-0.40f32, -0.24, -0.08, 0.08].iter().enumerate() {
+            let c0 = [CONT_TEAL, CONT_RED, CONT_GOLD, CRANE_BLUE][i % 4];
+            let c1 = [CONT_GOLD, CONT_TEAL, CONT_RED, CONT_GOLD][i % 4];
+            m.block([sx - 0.065, 0.06, 0.06], [sx + 0.065, 0.18, 0.20], c0);
+            m.block([sx - 0.065, 0.06, 0.24], [sx + 0.065, 0.18, 0.38], c1);
+            if i != 1 {
+                m.block([sx - 0.065, 0.18, 0.06], [sx + 0.065, 0.30, 0.20], c1);
+            }
+        }
+        // Cylindrical white coastal tanker storage tank on the right apron.
+        m.cylinder(0.34, 0.22, 0.06, 0.36, 0.10, 14, CONCRETE, STEEL_LIGHT);
+        m.cylinder(0.34, 0.22, 0.36, 0.385, 0.104, 14, CRANE_ORANGE, STEEL_LIGHT);
+        m.beam([0.34, 0.11, 0.12], [0.34, 0.11, -0.38], 0.012, STEEL_LIGHT);
     }
 }
 

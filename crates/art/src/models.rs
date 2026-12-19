@@ -24,6 +24,8 @@ mod skyscrapers;
 pub use skyscrapers::{FLOOR_H, LodTier, SkySpec};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
+mod ships;
+pub use ships::SHIP_KINDS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Model {
@@ -87,17 +89,17 @@ pub enum Model {
     /// The college's campus by its technology (1 to 6): it grows a
     /// building or two at each refit (`models::campus`).
     College(u8),
-    /// A port's warehouse, quay and crane (its jetty is `Jetty`).
-    Port,
-    /// A timber jetty on piles, from the water's edge out along +Z.
-    Jetty,
+    /// A port terminal complex by era (0 Victorian brick wharf, 1 mid-century concrete/cranes, 2 modern container terminal).
+    Port(u8),
+    /// A finger pier / jetty on pilings, from the quay wall out along +Z (0 timber, 1 concrete, 2 deep-water).
+    Jetty(u8),
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
     /// Horse-drawn steam pumper (rail era).
     FireWagon,
-    /// Coastal steamer, bow toward +Z.
-    Ship,
+    /// Cargo vessel by class (0 steamer, 1 timber barge, 2 liberty freighter, 3 oil tanker, 4 bulk carrier, 5 container ship, 6 harbor tug), bow toward +Z.
+    Ship(u8),
     /// A park: its era's look and its layout (`parks`).
     Park(u8, u8),
     /// A city park's centrepiece (`parks::PIECES`): the monument, the
@@ -305,7 +307,7 @@ impl Model {
                 | Model::FireStation
                 | Model::School
                 | Model::College(_)
-                | Model::Port
+                | Model::Port(_)
                 | Model::Ruin(_)
                 | Model::Park(..)
                 | Model::Plant(_)
@@ -447,8 +449,12 @@ impl Model {
             Model::Police,
             Model::FireStation,
             Model::School,
-            Model::Port,
-            Model::Jetty,
+            Model::Port(0),
+            Model::Port(1),
+            Model::Port(2),
+            Model::Jetty(0),
+            Model::Jetty(1),
+            Model::Jetty(2),
             Model::Hospital,
             Model::SteelWorks,
             Model::RailYard(0),
@@ -496,7 +502,13 @@ impl Model {
             Model::Ruin(2),
             Model::FireEngine,
             Model::FireWagon,
-            Model::Ship,
+            Model::Ship(0),
+            Model::Ship(1),
+            Model::Ship(2),
+            Model::Ship(3),
+            Model::Ship(4),
+            Model::Ship(5),
+            Model::Ship(6),
         ]);
         for l in 1..=3 {
             for k in 0..WORKS_VARIANTS {
@@ -667,8 +679,8 @@ impl Model {
             Model::FireStation => fire_station(&mut m),
             Model::School => school(&mut m),
             Model::College(k) => campus::college(&mut m, k),
-            Model::Port => port(&mut m),
-            Model::Jetty => jetty(&mut m),
+            Model::Port(era) => ships::port(&mut m, era),
+            Model::Jetty(era) => ships::jetty(&mut m, era),
             Model::Park(look, var) => parks::park(&mut m, look, var),
             Model::ParkPiece(k) => parks::piece(&mut m, k),
             Model::Plant(k) => power::plant(&mut m, k),
@@ -781,7 +793,7 @@ impl Model {
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
             Model::FireWagon => fire_wagon(&mut m),
-            Model::Ship => ship(&mut m),
+            Model::Ship(kind) => ships::ship(&mut m, kind),
             Model::Smoke => {
                 // Three puffs with smooth, radial normals (the smoke shader
                 // fades them toward their outlines).
@@ -3436,64 +3448,6 @@ fn school(m: &mut Mesh) {
     flagpole(m, -0.38, 0.38, 0.6, rgb(0.2, 0.3, 0.7));
 }
 
-fn port(m: &mut Mesh) {
-    // Warehouse at the back, the quay in front with a crane over it (the
-    // jetty is drawn on its own, down at the water).
-    let wall = with(rgb(0.56, 0.42, 0.30), mat::BRICK);
-    m.cuboid(v(-0.44, 0.0, -0.46), v(0.44, 0.28, -0.06), wall, wall);
-    m.gable(
-        -0.46,
-        -0.48,
-        0.46,
-        -0.04,
-        0.28,
-        0.12,
-        false,
-        rgb(0.35, 0.3, 0.28),
-        wall,
-    );
-    door(m, -0.2, -0.06, 0.16, 0.2, DARK_WOOD);
-    door(m, 0.2, -0.06, 0.16, 0.2, DARK_WOOD);
-    m.block(
-        v(-0.44, 0.0, -0.06),
-        v(0.44, 0.03, 0.5),
-        rgb(0.6, 0.55, 0.47),
-    ); // quay
-    // Crane
-    m.block(
-        v(0.26, 0.03, 0.2),
-        v(0.34, 0.5, 0.28),
-        rgb(0.25, 0.25, 0.27),
-    );
-    m.block(
-        v(0.28, 0.48, -0.05),
-        v(0.32, 0.52, 0.75),
-        rgb(0.25, 0.25, 0.27),
-    );
-    m.block(v(0.295, 0.25, 0.72), v(0.305, 0.48, 0.73), IRON);
-    for (x, z, c) in [
-        (-0.35, 0.1, WOOD),
-        (-0.26, 0.12, rgb(0.3, 0.4, 0.55)),
-        (-0.3, 0.24, rgb(0.6, 0.3, 0.2)),
-    ] {
-        m.block(v(x, 0.03, z), v(x + 0.08, 0.1, z + 0.08), c);
-    }
-}
-
-fn jetty(m: &mut Mesh) {
-    m.block(v(-0.12, 0.02, 0.0), v(0.12, 0.05, 1.0), WOOD);
-    for z in [0.08, 0.36, 0.64, 0.95] {
-        for x in [-0.12, 0.095] {
-            m.block(v(x, -1.0, z), v(x + 0.025, 0.02, z + 0.025), DARK_WOOD);
-        }
-    }
-    for z in [0.3, 0.9] {
-        for x in [-0.08, 0.06] {
-            m.cylinder(x + 0.01, z, 0.05, 0.09, 0.012, 6, IRON, IRON); // bollards
-        }
-    }
-}
-
 // ---------------------------------------------------------------- nature
 
 /// Tree kinds: 0-2 round broadleaf, 3 small fir, 4 tall pine, 5 birch,
@@ -4066,83 +4020,6 @@ fn ruin(m: &mut Mesh, k: u8) {
     m.cone(-0.12, 0.1, 0.0, 0.05, 0.09, 6, rgb(0.25, 0.22, 0.2));
     if k == 2 {
         m.cylinder(-0.3, -0.2, 0.0, 0.8, 0.045, 8, brick, soot); // the stack survives
-    }
-}
-
-/// A coastal steamer: black hull with a red waterline, white deckhouse,
-/// a funnel and two masts.
-fn ship(m: &mut Mesh) {
-    let hull = rgb(0.10, 0.10, 0.11);
-    let red = rgb(0.62, 0.16, 0.12);
-    let white = rgb(0.92, 0.90, 0.84);
-    let deck = rgb(0.62, 0.50, 0.36);
-    let (hw, l) = (0.16, 0.62);
-    // Hull: a box with a pointed bow.
-    m.cuboid(v(-hw, -0.06, -l), v(hw, -0.02, l - 0.18), red, red);
-    m.cuboid(v(-hw, -0.02, -l), v(hw, 0.1, l - 0.18), hull, deck);
-    let bow = l + 0.05;
-    for (y0, y1, c) in [(-0.06, -0.02, red), (-0.02, 0.1, hull)] {
-        m.quad_out(
-            v(-hw, y0, l - 0.18),
-            v(0.0, y0, bow),
-            v(0.0, y1, bow),
-            v(-hw, y1, l - 0.18),
-            c,
-            v(0.3, 0.0, l - 0.3),
-        );
-        m.quad_out(
-            v(hw, y0, l - 0.18),
-            v(0.0, y0, bow),
-            v(0.0, y1, bow),
-            v(hw, y1, l - 0.18),
-            c,
-            v(-0.3, 0.0, l - 0.3),
-        );
-    }
-    m.tri_out(
-        v(-hw, 0.1, l - 0.18),
-        v(hw, 0.1, l - 0.18),
-        v(0.0, 0.1, bow),
-        deck,
-        v(0.0, -1.0, l - 0.1),
-    );
-    // Deckhouse and bridge
-    m.cuboid(v(-0.1, 0.1, -0.22), v(0.1, 0.2, 0.18), white, white);
-    m.windows(v(-0.1, 0.1, -0.22), v(0.1, 0.2, 0.18), 1, 4, 0, WINDOW);
-    m.cuboid(
-        v(-0.08, 0.2, 0.06),
-        v(0.08, 0.27, 0.16),
-        white,
-        rgb(0.5, 0.5, 0.5),
-    );
-    // Funnel
-    m.cylinder(
-        0.0,
-        -0.06,
-        0.2,
-        0.42,
-        0.045,
-        10,
-        rgb(0.78, 0.30, 0.12),
-        IRON,
-    );
-    m.cylinder(0.0, -0.06, 0.38, 0.42, 0.047, 10, IRON, IRON);
-    // Masts and cargo hatches
-    for z in [-0.45, 0.38] {
-        m.cylinder(0.0, z, 0.1, 0.6, 0.012, 6, DARK_WOOD, DARK_WOOD);
-        m.block(
-            v(-0.08, 0.45, z - 0.006),
-            v(0.08, 0.46, z + 0.006),
-            DARK_WOOD,
-        );
-    }
-    for z in [-0.36, 0.3] {
-        m.cuboid(
-            v(-0.08, 0.1, z - 0.06),
-            v(0.08, 0.13, z + 0.06),
-            WOOD,
-            rgb(0.3, 0.28, 0.25),
-        );
     }
 }
 
@@ -5032,12 +4909,12 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship | Model::Plane(..) | Model::EngineShed(_)) {
+            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_)) {
                 continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {
-                Model::Port => 0.8, // the crane's jib over the quay
-                Model::Jetty => 1.05,
+                Model::Port(_) => 0.8, // the crane's jib over the quay
+                Model::Jetty(_) => 1.05,
                 _ => 0.5,
             };
             // A merged building spans two lots along X.
@@ -5052,7 +4929,7 @@ mod tests {
             );
             // A jetty's piles and a quay's wall stand in the water.
             let floor = match model {
-                Model::Jetty => -1.01,
+                Model::Jetty(_) => -1.01,
                 Model::Grounds(GROUNDS_QUAY) | Model::DockBerth(_) => -0.61,
                 _ => -0.31,
             };

@@ -19,7 +19,7 @@ use crate::water::wet;
 
 /// Radius within which an annex attaches to its parent facility.
 pub const RAIL_ANNEX_REACH: f32 = 10.0;
-pub const PORT_ANNEX_REACH: f32 = 10.0;
+pub const PORT_ANNEX_REACH: f32 = 15.0;
 pub const AIR_ANNEX_REACH: f32 = 14.0;
 
 /// Maximum annexes of each facility type attached to one parent.
@@ -540,7 +540,7 @@ impl Game {
         };
 
         if waterfront {
-            for step in [0.08f32, 2.2, 4.4, 6.6] {
+            for step in [0.45f32, 3.90, 7.35, 10.80] {
                 for in_off in [-0.3f32, 0.0, 0.3] {
                     let f0_r = add(add(c1, mul(along, step)), mul(back, in_off));
                     try_rect(f0_r, along, back, parent.face);
@@ -550,7 +550,7 @@ impl Game {
             }
         } else {
             // Warehouse: beside the port on dry land, or across the waterfront street.
-            for step in [0.08f32, 2.2, 4.4] {
+            for step in [0.08f32, 2.2, 4.4, 6.6] {
                 for b_off in [0.0f32, -1.2, -2.4] {
                     try_rect(add(add(c1, mul(along, step)), mul(back, b_off)), along, back, parent.face);
                     try_rect(add(sub(c0, mul(along, step + w)), mul(back, b_off)), along, back, parent.face);

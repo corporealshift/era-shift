@@ -306,12 +306,12 @@ impl Service {
     /// Units along the front.
     pub fn width(self) -> f32 {
         match self {
-            Service::School | Service::Hospital | Service::College | Service::Port | Service::Power | Service::Courthouse | Service::OperaHouse | Service::Museum => 2.0,
-            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation => 3.0,
+            Service::School | Service::Hospital | Service::College | Service::Power | Service::Courthouse | Service::OperaHouse | Service::Museum => 2.0,
+            Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation | Service::Port => 3.0,
             Service::CountyFair | Service::DriveIn | Service::Stadium => 3.0,
             Service::Sanatorium | Service::Garage => 2.0,
-            Service::RailPlatform | Service::FreightSiding | Service::DockBerth | Service::DockWarehouse => 2.0,
-            Service::AirportWing => 3.0,
+            Service::RailPlatform | Service::FreightSiding | Service::DockWarehouse => 2.0,
+            Service::DockBerth | Service::AirportWing => 3.0,
             Service::AirportRunway => 5.0,
             Service::Asylum => 2.0,
             Service::Airport => 8.0,

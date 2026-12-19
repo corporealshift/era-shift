@@ -381,6 +381,49 @@ impl Water {
             }
         });
     }
+
+    /// Natural regional water carving: deep concave riverbeds beneath rivers,
+    /// smoothly shelving ocean/lake seabeds, distinct natural riverbanks, and
+    /// terrain that slopes gently upward away from every river, lake, and shore.
+    pub fn carve_regional(&self, g: &mut Ground) {
+        let _ = self.edge_distance([0.0, 0.0]); // warm spatial index once before parallel reads
+        let (nx, ny, step) = (g.height.nx, g.height.ny, g.height.step);
+        let smooth = |e0: f32, e1: f32, x: f32| {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let src = g.height.v.clone();
+        let rows = crate::par::map(ny, 8, |j| {
+            let y = j as f32 * step;
+            let mut row = Vec::with_capacity(nx);
+            for i in 0..nx {
+                let p = [i as f32 * step, y];
+                let h0 = src[j * nx + i];
+                let (open_d, riv_d) = self.edge_distances(p);
+                let h = if open_d < 0.0 && open_d <= riv_d {
+                    // Sea or lake bed: smooth exponential coastal shelf down to -1.25u.
+                    (-1.25 * (1.0 - (open_d * 0.45).exp())).max(-1.25)
+                } else if riv_d < 0.0 {
+                    // Concave recessed riverbed: deeper channel floor down to -0.95u.
+                    let depth = ((-riv_d / 1.35).min(1.0)).powf(0.65);
+                    -0.95 * depth
+                } else {
+                    // Dry land: natural riverbank crest + gentle continuous upward valley/coastal slope!
+                    let riv_rise = 0.34 * smooth(0.0, 2.4, riv_d) + 0.48 * smooth(2.4, 20.0, riv_d);
+                    let open_rise = 0.28 * smooth(0.0, 3.2, open_d) + 0.42 * smooth(3.2, 20.0, open_d);
+                    let shore_rise = riv_rise.min(open_rise);
+                    let d_min = open_d.min(riv_d);
+                    let bt = smooth(0.0, 3.5, d_min);
+                    shore_rise + (h0 - shore_rise).max(0.0) * bt
+                };
+                row.push(h);
+            }
+            row
+        });
+        for (j, row) in rows.into_iter().enumerate() {
+            g.height.v[j * nx..(j + 1) * nx].copy_from_slice(&row);
+        }
+    }
 }
 
 /// Distance from p to the segment a..b (as `line_distance` and

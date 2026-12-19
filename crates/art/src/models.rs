@@ -96,8 +96,16 @@ pub enum Model {
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
+    /// Modern red-and-white pumper fire engine (1955+).
+    FireEngineModern,
     /// Horse-drawn steam pumper (rail era).
     FireWagon,
+    /// Road-going police patrol cruiser (0 classic prowl car, 1 modern black-and-white).
+    PoliceCar(u8),
+    /// Parabolic firefighting water hose stream arching along +Z.
+    WaterJet,
+    /// Bright glowing emergency lightbar flash (0 crimson red, 1 electric blue).
+    SirenFlash(u8),
     /// Cargo vessel by class (0 steamer, 1 timber barge, 2 liberty freighter, 3 oil tanker, 4 bulk carrier, 5 container ship, 6 harbor tug), bow toward +Z.
     Ship(u8),
     /// A park: its era's look and its layout (`parks`).
@@ -501,7 +509,13 @@ impl Model {
             Model::Ruin(1),
             Model::Ruin(2),
             Model::FireEngine,
+            Model::FireEngineModern,
             Model::FireWagon,
+            Model::PoliceCar(0),
+            Model::PoliceCar(1),
+            Model::WaterJet,
+            Model::SirenFlash(0),
+            Model::SirenFlash(1),
             Model::Ship(0),
             Model::Ship(1),
             Model::Ship(2),
@@ -792,7 +806,11 @@ impl Model {
             }
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
+            Model::FireEngineModern => motor::modern_fire_engine(&mut m),
             Model::FireWagon => fire_wagon(&mut m),
+            Model::PoliceCar(era) => motor::police_cruiser(&mut m, era),
+            Model::WaterJet => water_jet(&mut m),
+            Model::SirenFlash(kind) => siren_flash(&mut m, kind),
             Model::Ship(kind) => ships::ship(&mut m, kind),
             Model::Smoke => {
                 // Three puffs with smooth, radial normals (the smoke shader
@@ -4813,9 +4831,93 @@ fn farm_team(m: &mut Mesh, k: u8) {
 }
 
 fn flame(m: &mut Mesh) {
-    m.blob([0.0, 0.12, 0.0], [0.14, 0.14, 0.14], rgb(0.95, 0.35, 0.08));
-    m.blob([0.05, 0.22, -0.03], [0.08, 0.12, 0.08], rgb(1.0, 0.6, 0.12));
-    m.blob([-0.04, 0.18, 0.05], [0.07, 0.1, 0.07], rgb(1.0, 0.85, 0.3));
+    // Organic multi-tongued 3D fire cluster: smooth-normal teardrop flames
+    // curved into licking tongues (animated with Fresnel edge-softening & 3D
+    // turbulence by `flame.gdshader`).
+    let start = m.positions.len();
+    let mut tongue = |ox: f32, oz: f32, rad: f32, height: f32, lean_x: f32, lean_z: f32| {
+        const SEGS: usize = 12;
+        let rings: [(f32, f32, Rgba); 7] = [
+            (0.00, 0.52, rgb(1.00, 0.86, 0.34)),
+            (0.14, 0.96, rgb(1.00, 0.72, 0.18)),
+            (0.32, 1.00, rgb(1.00, 0.48, 0.06)),
+            (0.52, 0.78, rgb(0.98, 0.28, 0.02)),
+            (0.72, 0.48, rgb(0.88, 0.12, 0.01)),
+            (0.88, 0.20, rgb(0.74, 0.05, 0.01)),
+            (1.00, 0.02, rgb(0.55, 0.02, 0.00)),
+        ];
+        let mut prev_ring: Option<Vec<V3>> = None;
+        let mut prev_col = rings[0].2;
+        for &(fy, fr, col) in &rings {
+            let y = fy * height;
+            let r = rad * fr;
+            // Gentle S-curve sway along height so each tongue looks fluid and organic.
+            let curl = (fy * std::f32::consts::PI).sin() * 0.35;
+            let cx = ox + lean_x * (fy * fy + curl * 0.25);
+            let cz = oz + lean_z * (fy * fy - curl * 0.20);
+            let mut ring = Vec::with_capacity(SEGS);
+            for s in 0..SEGS {
+                let a = s as f32 / SEGS as f32 * std::f32::consts::TAU;
+                let ripple = 1.0 + 0.12 * (a * 3.0 + fy * 5.0).sin() + 0.06 * (a * 5.0 - fy * 3.0).cos();
+                ring.push(v(cx + a.cos() * r * ripple, y, cz + a.sin() * r * ripple));
+            }
+            if let Some(pr) = prev_ring {
+                let center = v(cx, y - 0.04, cz);
+                for s in 0..SEGS {
+                    let s2 = (s + 1) % SEGS;
+                    let mid_col = mix(prev_col, col, 0.5);
+                    m.quad_out(pr[s], pr[s2], ring[s2], ring[s], mid_col, center);
+                }
+            }
+            prev_ring = Some(ring);
+            prev_col = col;
+        }
+    };
+    // Tall central roaring tongue + three curling flanking licks.
+    tongue(0.0, 0.0, 0.135, 0.44, 0.025, -0.02);
+    tongue(0.062, 0.032, 0.088, 0.34, 0.055, 0.032);
+    tongue(-0.058, 0.038, 0.084, 0.30, -0.048, 0.038);
+    tongue(0.008, -0.060, 0.080, 0.27, -0.022, -0.052);
+    m.smooth_normals_range(start, 0.05);
+}
+
+/// Parabolic firefighting water stream arching from `(0, 0, 0)` out to `(0, 0.25, 1.0)` along `+Z`.
+fn water_jet(m: &mut Mesh) {
+    let start = m.positions.len();
+    const STEPS: usize = 12;
+    const SEGS: usize = 8;
+    let mut prev: Option<Vec<V3>> = None;
+    for k in 0..=STEPS {
+        let t = k as f32 / STEPS as f32;
+        let z = t;
+        // High-pressure parabolic hose arc rising smoothly to the target!
+        let y = 0.42 * t - 0.18 * t * t;
+        // Sleek pressurized stream near nozzle, fanning gently into foamy mist spray near impact.
+        let r = 0.008 + 0.017 * t * t;
+        let col = mix(rgb(0.68, 0.88, 1.0), rgb(0.95, 0.98, 1.0), t);
+        let mut ring = Vec::with_capacity(SEGS);
+        for s in 0..SEGS {
+            let a = s as f32 / SEGS as f32 * std::f32::consts::TAU;
+            ring.push(v(a.cos() * r, y + a.sin() * r, z));
+        }
+        if let Some(pr) = prev {
+            let center = v(0.0, y, z - 0.05);
+            for s in 0..SEGS {
+                let s2 = (s + 1) % SEGS;
+                m.quad_out(pr[s], pr[s2], ring[s2], ring[s], col, center);
+            }
+        }
+        prev = Some(ring);
+    }
+    m.smooth_normals_range(start, 0.05);
+}
+
+/// Glowing HDR emergency beacon halo (`0 = crimson red`, `1 = electric blue`).
+fn siren_flash(m: &mut Mesh, kind: u8) {
+    let col = if kind == 0 { rgb(1.0, 0.14, 0.10) } else { rgb(0.14, 0.54, 1.0) };
+    let core = if kind == 0 { rgb(1.0, 0.65, 0.55) } else { rgb(0.68, 0.88, 1.0) };
+    m.blob(v(0.0, 0.0, 0.0), v(0.032, 0.024, 0.032), col);
+    m.blob(v(0.0, 0.0, 0.0), v(0.016, 0.014, 0.016), core);
 }
 
 #[cfg(test)]
@@ -4909,7 +5011,7 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_)) {
+            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_)) {
                 continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {

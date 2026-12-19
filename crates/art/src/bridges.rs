@@ -518,7 +518,8 @@ fn draw_steel_arch(m: &mut Mesh, run: &[Sec], cum: &[f32], span: f32, half: f32)
         let s_mid = sample_run(run, cum, 0.5 * (x0 + x1));
         let max_clear = (s_mid.y - depth - s_mid.ground).max(0.5);
         // Dramatic parabolic rise from deep down on the valley slopes up to kiss the crown.
-        let rise = (max_clear * 0.80).clamp(0.55, (x1 - x0) * 0.34).min(3.4);
+        let max_rise = ((x1 - x0) * 0.34).max(0.12);
+        let rise = (max_clear * 0.80).clamp(0.12, max_rise).min(3.4);
         let pts: Vec<(Sec, f32)> = (0..=STEPS)
             .map(|k| {
                 let u = k as f32 / STEPS as f32;
@@ -671,7 +672,7 @@ fn draw_cable_stayed(m: &mut Mesh, run: &[Sec], cum: &[f32], span: f32, half: f3
         for dir_sign in [-1.0f32, 1.0] {
             for c_idx in 1..=cables_per_side {
                 let f = c_idx as f32 / cables_per_side as f32;
-                let anchor_x = (tx + dir_sign * fan_reach * f).clamp(0.15, span - 0.15);
+                let anchor_x = (tx + dir_sign * fan_reach * f).clamp(0.15, (span - 0.15).max(0.15));
                 let ds = sample_run(run, cum, anchor_x);
                 let pylon_frac = 0.42 + 0.50 * f;
                 let py = deck_y + tower_h * pylon_frac;

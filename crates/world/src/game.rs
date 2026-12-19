@@ -174,15 +174,50 @@ impl Game {
         let rail = g.map.rail.clone();
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
-            for w in line.windows(2) {
+            let n = line.len();
+            if n < 2 {
+                continue;
+            }
+            // Compute smooth Catmull-Rom tangents at interior waypoints so terrain-following
+            // county railways and roads sweep gently through valleys instead of kinking sharply.
+            // (2-point classic lines reduce identically to `straight(a, b)`.)
+            let tang = |i: usize| -> P {
+                if n == 2 {
+                    norm(sub(line[1], line[0]))
+                } else if i == 0 {
+                    norm(sub(line[1], line[0]))
+                } else if i + 1 == n {
+                    norm(sub(line[n - 1], line[n - 2]))
+                } else {
+                    let t0 = norm(sub(line[i], line[i - 1]));
+                    let t1 = norm(sub(line[i + 1], line[i]));
+                    let s = add(t0, t1);
+                    if len(s) > 1e-4 { norm(s) } else { t1 }
+                }
+            };
+            for i in 0..n - 1 {
+                let (a, b) = (line[i], line[i + 1]);
+                let d = dist(a, b);
+                let bez = if n == 2 {
+                    straight(a, b)
+                } else {
+                    let ta = tang(i);
+                    let tb = tang(i + 1);
+                    let h = d * 0.30;
+                    [a, add(a, mul(ta, h)), sub(b, mul(tb, h)), b]
+                };
                 let laid = g.net.clone();
-                let segs = g.net.add_way(straight(w[0], w[1]), way, (0.0, 0.0), START_YEAR);
+                let segs = g.net.add_way(bez, way, (0.0, 0.0), START_YEAR);
+                for &s in &segs {
+                    g.net.segs[s].county = true;
+                    // Allow county rail/road segments crossing sharp mountain ridges to bore tunnels cleanly.
+                    if g.map.beyond.as_ref().is_some_and(|b| b.is_regional()) {
+                        g.net.segs[s].tunnel = true;
+                    }
+                }
                 g.net.lay_nodes(&g.map, &segs, &laid);
                 g.settle(&segs);
             }
-        }
-        for s in g.net.segs.iter_mut() {
-            s.county = true;
         }
         g.refresh_plots();
         g.history.last_money = Some(g.money);
@@ -612,7 +647,8 @@ impl Game {
                 // banked deeper than `WALL` there (`Net::walls`), a wall at
                 // its verge holds the land beyond at its own height.
                 let walls = walls(&self.map, &self.net, s, &pr[k..=e], h);
-                self.map.ground.lay_bed_by(&line, h, BED_FLAT, BANK - BED_FLAT, |i, left| !walls[i][left as usize]);
+                let cut_ends = [k > 0, e + 1 < pr.len()];
+                self.map.ground.lay_bed_cut(&line, h, BED_FLAT, BANK - BED_FLAT, cut_ends, |i, left| !walls[i][left as usize]);
                 k = e;
             }
             let woods = &mut self.map.ground.woods;
@@ -694,7 +730,8 @@ pub fn walls(map: &Map, net: &Net, s: usize, pr: &[Sample], h: f32) -> Vec<[bool
             let mut w = [false; 2];
             for (side, sign) in [(0, -1.0), (1, 1.0)] {
                 let q = add(pr[k].p, mul(left(d), sign * (h + BED_FLAT)));
-                w[side] = map.ground.inside(q) && !wet(&map.ground, q) && (map.height(q) - pr[k].y).abs() > WALL && !other(q);
+                let qh = map.height(q);
+                w[side] = map.ground.inside(q) && (qh - pr[k].y).abs() > WALL && (!wet(&map.ground, q) || pr[k].y > qh + WALL) && !other(q);
             }
             w
         })
@@ -1290,5 +1327,39 @@ mod tests {
         // The west half has none of it.
         let west = g.tram_seg_at([x + 2.0, y]).unwrap();
         assert!(!g.net.segs[west].tram && !g.net.segs[west].sewer);
+    }
+
+    #[test]
+    fn bridges_do_not_push_banks_into_water() {
+        use crate::water::WATER_LEVEL;
+        // Build a flat map with a clean river channel running N-S at x = 32 (width 4).
+        let mut map = Map::flat(5, [64.0, 64.0]);
+        let f = &mut map.ground.height;
+        for j in 0..f.ny {
+            for i in 0..f.nx {
+                let p = f.pos(i, j);
+                let dx = (p[0] - 32.0).abs();
+                if dx < 2.2 {
+                    f.v[j * f.nx + i] = WATER_LEVEL - 0.6 * (1.0 - dx / 2.2);
+                }
+            }
+        }
+        let mut g = Game::on(map);
+        g.own_all();
+        g.money = 1e6;
+        g.year_set(1935);
+        // Snapshot every underwater vertex before building an avenue bridge across the channel.
+        let wet_before: Vec<usize> = (0..g.map.ground.height.v.len())
+            .filter(|&k| g.map.ground.height.v[k] < WATER_LEVEL)
+            .collect();
+        let p = g.build_way(&straight([20.0, 32.0], [44.0, 32.0]), Way::Avenue, false);
+        assert!(p.problem.is_none() && p.bridge > 2.5, "{p:?}");
+        // Neither `settle` (`ground.height`) nor `redraw_ground` (`ground.drawn()`) may lift
+        // any underwater riverbed vertex above `WATER_LEVEL`!
+        let lifted_raw = wet_before.iter().filter(|&&k| g.map.ground.height.v[k] >= WATER_LEVEL).count();
+        let drawn = g.map.ground.drawn();
+        let lifted_drawn = wet_before.iter().filter(|&&k| drawn.v[k] >= WATER_LEVEL).count();
+        assert_eq!(lifted_raw, 0, "settle lifted {lifted_raw} riverbed vertices out of water");
+        assert_eq!(lifted_drawn, 0, "redraw_ground lifted {lifted_drawn} riverbed vertices out of water");
     }
 }

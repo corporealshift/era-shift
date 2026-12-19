@@ -1048,9 +1048,198 @@ fn choose_start_pocket(
     (best_p, [sx, sy])
 }
 
-/// Pick the best edge-to-edge railway line and approach road passing through `town_center`
-/// with the lowest elevation cost and minimal water crossings (bridging cleanly over sounds
-/// on islands/archipelagos!).
+/// Trace a terrain-following lowest-cost path on the `128×128` regional grid from `start`
+/// out to the map edge in preferred general direction `pref_dir`, winding around mountains,
+/// following gentle valleys, and seeking narrow bridge crossings over rivers & island sounds.
+fn trace_corridor_to_edge(
+    kind: ValleyKind,
+    beyond: &RegionalBeyond,
+    water: &Water,
+    start: P,
+    pref_dir: P,
+    forbid_back: P,
+) -> Vec<P> {
+    let n = GRID_N;
+    let total = n * n;
+    let to_cell = |p: P| -> (usize, usize) {
+        (
+            ((p[0] / GRID_STEP).floor() as i32).clamp(0, n as i32 - 1) as usize,
+            ((p[1] / GRID_STEP).floor() as i32).clamp(0, n as i32 - 1) as usize,
+        )
+    };
+    let cell_p = |i: usize, j: usize| -> P { [(i as f32 + 0.5) * GRID_STEP, (j as f32 + 0.5) * GRID_STEP] };
+
+    // Precompute cell elevation & water penalties once for this Dijkstra search.
+    let mut h_grid = vec![0.0f32; total];
+    let mut sea_grid = vec![false; total];
+    let mut water_grid = vec![false; total];
+    for j in 0..n {
+        for i in 0..n {
+            let idx = j * n + i;
+            let p = cell_p(i, j);
+            let (od, rd) = water.edge_distances(p);
+            if od < 0.0 || rd < 0.0 {
+                water_grid[idx] = true;
+                sea_grid[idx] = od < 0.0 && water.sea_distance(p) < 0.0;
+                h_grid[idx] = SHORE;
+            } else {
+                let near_o = smoothstep(0.0, 5.0, od);
+                let near_r = (rd / 18.0).clamp(0.0, 1.0).powf(0.85);
+                h_grid[idx] = SHORE + beyond.raw_hill(p) * near_o.min(near_r);
+            }
+        }
+    }
+
+    let (si, sj) = to_cell(start);
+    let start_idx = sj * n + si;
+    let mut dist_g = vec![f32::MAX; total];
+    let mut parent = vec![usize::MAX; total];
+    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    dist_g[start_idx] = 0.0;
+    heap.push(Reverse((0, start_idx)));
+
+    let is_island = matches!(kind, ValleyKind::Island | ValleyKind::Archipelago);
+    const DIRS: [(i32, i32, f32); 8] = [
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (1, -1, std::f32::consts::SQRT_2),
+        (-1, 1, std::f32::consts::SQRT_2),
+        (1, 1, std::f32::consts::SQRT_2),
+    ];
+
+    let mut goal_idx = usize::MAX;
+    while let Some(Reverse((c_u32, idx))) = heap.pop() {
+        let cur_cost = c_u32 as f32 * 0.01;
+        if cur_cost > dist_g[idx] + 0.05 {
+            continue;
+        }
+        let (ci, cj) = (idx % n, idx / n);
+        let cp = cell_p(ci, cj);
+        let at_edge = ci == 0 || cj == 0 || ci == n - 1 || cj == n - 1;
+        // Stop once we reach a map edge in the forward hemisphere (preferring dry edge!).
+        if at_edge && dot(sub(cp, start), pref_dir) > 25.0 {
+            if !sea_grid[idx] || is_island {
+                goal_idx = idx;
+                break;
+            }
+        }
+        let ch = h_grid[idx];
+        for (di, dj, step_mul) in DIRS {
+            let (ni, nj) = (ci as i32 + di, cj as i32 + dj);
+            if ni < 0 || nj < 0 || ni >= n as i32 || nj >= n as i32 {
+                continue;
+            }
+            let nidx = nj as usize * n + ni as usize;
+            let np = cell_p(ni as usize, nj as usize);
+            // Don't loop back through the opposite half of the start spine!
+            if dist(np, forbid_back) < 18.0 {
+                continue;
+            }
+            let nh = h_grid[nidx];
+            let dh = (nh - ch).abs();
+            // Base distance + gentle forward heading bias + heavy climb/mountain avoidance + bridge cost.
+            let step_dir = norm([di as f32, dj as f32]);
+            let align = (1.0 - dot(step_dir, pref_dir)).max(0.0);
+            let mut cost = step_mul * (1.0 + 0.55 * align);
+            if water_grid[nidx] {
+                cost += if sea_grid[nidx] {
+                    if is_island { 3.2 * step_mul } else { 32.0 * step_mul }
+                } else {
+                    // Rivers & lakes: bridgeable at narrow crossings, avoided lengthwise!
+                    4.8 * step_mul
+                };
+            } else {
+                // Strongly prefer gentle terrain and valley floors; avoid cliffs and high peaks!
+                cost += (nh * 1.45 + nh * nh * 0.35 + dh * 24.0) * step_mul;
+            }
+            let nc = cur_cost + cost;
+            if nc < dist_g[nidx] {
+                dist_g[nidx] = nc;
+                parent[nidx] = idx;
+                heap.push(Reverse(((nc * 100.0).min(u32::MAX as f32 - 1.0) as u32, nidx)));
+            }
+        }
+    }
+
+    if goal_idx == usize::MAX {
+        return vec![start, to_edge(start, pref_dir, [REGION, REGION])];
+    }
+
+    // Reconstruct cell path start -> edge.
+    let mut raw = Vec::new();
+    let mut cur = goal_idx;
+    while cur != usize::MAX {
+        raw.push(cell_p(cur % n, cur / n));
+        cur = parent[cur];
+    }
+    raw.reverse();
+    if let Some(first) = raw.first_mut() {
+        *first = start;
+    }
+    // Snap last point cleanly onto the exact region boundary [0..REGION].
+    if let Some(last) = raw.last_mut() {
+        let p = *last;
+        let d_left = p[0];
+        let d_right = REGION - p[0];
+        let d_top = p[1];
+        let d_bot = REGION - p[1];
+        let m = d_left.min(d_right).min(d_top).min(d_bot);
+        if (m - d_left).abs() < 1e-3 {
+            last[0] = 0.0;
+        } else if (m - d_right).abs() < 1e-3 {
+            last[0] = REGION;
+        } else if (m - d_top).abs() < 1e-3 {
+            last[1] = 0.0;
+        } else {
+            last[1] = REGION;
+        }
+    }
+
+    // Smooth dry portions gently, then sample clean terrain-following waypoints (~22u apart)
+    // while keeping EVERY waypoint strictly on dry land so water crossings are clean bridges!
+    let smooth = smooth_line(&raw, 2);
+    let mut out = vec![smooth[0]];
+    let mut last_dry = smooth[0];
+    let mut in_water = false;
+    for k in 1..smooth.len() {
+        let p = smooth[k];
+        let is_last = k + 1 == smooth.len();
+        let dry = water.edge_distance(p) >= 2.2;
+        if is_last {
+            if dist(*out.last().unwrap(), p) > 2.0 {
+                out.push(p);
+            }
+            break;
+        }
+        if !dry {
+            if !in_water {
+                // Anchor dry bank waypoint just before entering the water!
+                if dist(*out.last().unwrap(), last_dry) > 5.0 {
+                    out.push(last_dry);
+                }
+                in_water = true;
+            }
+        } else {
+            if in_water {
+                // Anchor dry bank waypoint right upon emerging from the water -> clean single bridge span!
+                if dist(*out.last().unwrap(), p) > 5.0 {
+                    out.push(p);
+                }
+                in_water = false;
+            } else if dist(*out.last().unwrap(), p) >= 24.0 {
+                out.push(p);
+            }
+            last_dry = p;
+        }
+    }
+    out
+}
+
+/// Route terrain-following county railway (edge-to-edge) and parallel approach road
+/// through `town_center`, following gentle valleys and creating clean bridges over water!
 fn route_rail_and_road(
     kind: ValleyKind,
     beyond: &RegionalBeyond,
@@ -1058,34 +1247,20 @@ fn route_rail_and_road(
     town_center: P,
     orient: u8,
 ) -> (Vec<P>, Vec<P>) {
+    // Pick the gentlest local valley axis across the starter town (`±16u` straight spine).
     let mut best_cost = f32::MAX;
     let mut best_angle = (orient as f32) * std::f32::consts::FRAC_PI_2;
-
-    // Test 12 compass directions through the town center to pick the cleanest valley/bridge corridor!
     for k in 0..12 {
         let ang = k as f32 * (std::f32::consts::PI / 12.0);
         let dir = [ang.cos(), ang.sin()];
-        let a = to_edge(town_center, mul(dir, -1.0), [REGION, REGION]);
-        let b = to_edge(town_center, dir, [REGION, REGION]);
         let mut cost = 0.0f32;
-        let mut sea_hits = 0usize;
-        for s in 0..=64 {
-            let p = lerp(a, b, s as f32 / 64.0);
-            let sd = water.sea_distance(p);
-            if sd < 0.0 {
-                sea_hits += 1;
-                cost += if matches!(kind, ValleyKind::Island | ValleyKind::Archipelago) { 1.4 } else { 18.0 };
+        for s in -8..=8 {
+            let p = add(town_center, mul(dir, s as f32 * 4.0));
+            if water.edge_distance(p) < 2.0 {
+                cost += 6.0;
             } else {
-                let h = beyond.raw_hill(p);
-                cost += h * 0.55;
+                cost += beyond.raw_hill(p);
             }
-            if water.edge_distances(p).1 < 0.0 {
-                cost += 0.9;
-            }
-        }
-        // Strongly avoid running the whole rail through open ocean on non-island coastal maps.
-        if !matches!(kind, ValleyKind::Island | ValleyKind::Archipelago) && sea_hits > 6 {
-            cost += 500.0;
         }
         if cost < best_cost {
             best_cost = cost;
@@ -1095,34 +1270,103 @@ fn route_rail_and_road(
 
     let dir = [best_angle.cos(), best_angle.sin()];
     let perp = left(dir);
+    let mut rail_mid = add(town_center, mul(perp, -ROAD_OFF));
+    if water.edge_distance(rail_mid) < 2.5 {
+        rail_mid = add(town_center, mul(perp, ROAD_OFF));
+    }
 
-    // Offset rail slightly beside town center so the road-in terminates cleanly at `town_center`.
-    let rail_mid = add(town_center, mul(perp, -ROAD_OFF));
-    let mut rail_a = to_edge(rail_mid, mul(dir, -1.0), [REGION, REGION]);
-    let mut rail_b = to_edge(rail_mid, dir, [REGION, REGION]);
+    // Keep a straight ~24u spine right through the starting town so stations & grids align cleanly.
+    let spine_a = add(rail_mid, mul(dir, -12.0));
+    let spine_b = add(rail_mid, mul(dir, 12.0));
+    let start_a = if water.edge_distance(spine_a) >= 2.2 { spine_a } else { rail_mid };
+    let start_b = if water.edge_distance(spine_b) >= 2.2 { spine_b } else { rail_mid };
 
-    // Pick which end of the rail is drier / closer to mainland for the road-in entrance!
-    let dry_cost = |end: P| -> f32 {
-        (0..=32)
-            .map(|i| {
-                let p = lerp(end, town_center, i as f32 / 32.0);
-                let sea = if water.sea_distance(p) < 0.0 { 4.0 } else { 0.0 };
-                sea + beyond.raw_hill(p) * 0.3
-            })
-            .sum()
+    let leg_a = trace_corridor_to_edge(kind, beyond, water, start_a, mul(dir, -1.0), start_b);
+    let leg_b = trace_corridor_to_edge(kind, beyond, water, start_b, dir, start_a);
+
+    // Pick which half (A or B) is gentler / closer to dry land for the county road entrance!
+    let leg_cost = |pts: &[P]| -> f32 {
+        pts.iter()
+            .map(|&p| if water.sea_distance(p) < 0.0 { 4.5 } else { beyond.raw_hill(p) * 0.5 })
+            .sum::<f32>()
+            / pts.len().max(1) as f32
     };
-    if dry_cost(rail_b) < dry_cost(rail_a) {
-        std::mem::swap(&mut rail_a, &mut rail_b);
-    }
-    let rail_dir = norm(sub(rail_b, rail_a));
-    let side = left(rail_dir);
-    let mut road_end = add(rail_mid, mul(side, ROAD_OFF));
-    if water.edge_distance(road_end) < 2.5 {
-        road_end = add(rail_mid, mul(side, -ROAD_OFF));
-    }
-    let road_start = to_edge(road_end, mul(rail_dir, -1.0), [REGION, REGION]);
+    let (in_leg, out_leg) = if leg_cost(&leg_a) <= leg_cost(&leg_b) {
+        (leg_a, leg_b)
+    } else {
+        (leg_b, leg_a)
+    };
 
-    (vec![rail_a, rail_b], vec![road_start, road_end])
+    // Combine into full edge-to-edge railway polyline: edge -> in_leg -> town spine -> out_leg -> edge.
+    let mut rail: Vec<P> = in_leg.iter().rev().copied().collect();
+    for &p in &out_leg {
+        if dist(*rail.last().unwrap(), p) > 2.5 {
+            rail.push(p);
+        }
+    }
+
+    // Build parallel terrain-following county road beside the incoming half of the railway!
+    let in_pts: Vec<P> = in_leg.iter().rev().copied().collect();
+    let mut road_side = 1.0f32;
+    let end_dir = if in_pts.len() >= 2 {
+        norm(sub(*in_pts.last().unwrap(), in_pts[in_pts.len() - 2]))
+    } else {
+        dir
+    };
+    let cand_pos = add(*in_pts.last().unwrap(), mul(left(end_dir), ROAD_OFF));
+    let cand_neg = add(*in_pts.last().unwrap(), mul(left(end_dir), -ROAD_OFF));
+    if dist(cand_neg, town_center) < dist(cand_pos, town_center) && water.edge_distance(cand_neg) >= 2.2 {
+        road_side = -1.0;
+    } else if water.edge_distance(cand_pos) < 2.2 && water.edge_distance(cand_neg) >= 2.2 {
+        road_side = -1.0;
+    }
+
+    let mut road = Vec::with_capacity(in_pts.len());
+    for (k, &p) in in_pts.iter().enumerate() {
+        let tang = if k == 0 && in_pts.len() > 1 {
+            norm(sub(in_pts[1], p))
+        } else if k + 1 == in_pts.len() && k > 0 {
+            norm(sub(p, in_pts[k - 1]))
+        } else if in_pts.len() > 2 {
+            norm(add(norm(sub(p, in_pts[k - 1])), norm(sub(in_pts[k + 1], p))))
+        } else {
+            dir
+        };
+        let mut rp = add(p, mul(left(tang), road_side * ROAD_OFF));
+        if k == 0 {
+            // Pin the road's entrance cleanly to the exact map boundary!
+            let d_l = rp[0].abs();
+            let d_r = (REGION - rp[0]).abs();
+            let d_t = rp[1].abs();
+            let d_b = (REGION - rp[1]).abs();
+            let m = d_l.min(d_r).min(d_t).min(d_b);
+            if (m - d_l).abs() < 1e-3 {
+                rp[0] = 0.0;
+            } else if (m - d_r).abs() < 1e-3 {
+                rp[0] = REGION;
+            } else if (m - d_t).abs() < 1e-3 {
+                rp[1] = 0.0;
+            } else {
+                rp[1] = REGION;
+            }
+            rp = [rp[0].clamp(0.0, REGION), rp[1].clamp(0.0, REGION)];
+        } else {
+            rp = [rp[0].clamp(2.0, REGION - 2.0), rp[1].clamp(2.0, REGION - 2.0)];
+            // Avoid putting an interior road waypoint inside water; snap to dry bank if needed.
+            if water.edge_distance(rp) < 1.8 && k + 1 < in_pts.len() {
+                continue;
+            }
+        }
+        if road.last().is_none_or(|&prev| dist(prev, rp) > 3.0) {
+            road.push(rp);
+        }
+    }
+    if road.len() < 2 {
+        let end = add(rail_mid, mul(left(end_dir), road_side * ROAD_OFF));
+        road = vec![to_edge(end, mul(end_dir, -1.0), [REGION, REGION]), end];
+    }
+
+    (rail, road)
 }
 
 /// Build the full `RegionPlan` for `(seed, opts, attempt)`.
@@ -1268,15 +1512,16 @@ fn plan_region(seed: u64, opts: MapGenOptions, attempt: u64) -> RegionPlan {
 }
 
 /// Sculpt the full `512×512` `Ground` heightfield & woods from a `RegionPlan`.
+/// Leaves the terrain completely natural (no artificial flat trenches carved under county rail/road!)
+/// and carves realistic concave riverbeds with banks that slope smoothly upward away from water.
 fn sculpt_regional_ground(plan: &RegionPlan) -> Ground {
     let size = [REGION, REGION];
     let mut g = Ground::flat(size);
     let lines = [&plan.rail, &plan.road];
-    let rail = &plan.rail;
 
     // 1. Evaluate macro heights across the entire 512×512 region in parallel,
-    //    carving sweeping V-shaped river valleys and natural mountain passes (never knife slots!).
-    let shore_ease = if plan.kind == ValleyKind::Fjord { 6.5 } else { 4.0 };
+    //    allowing terrain to rise naturally and smoothly away from rivers, lakes, and coasts.
+    let shore_ease = if plan.kind == ValleyKind::Fjord { 7.5 } else { 5.0 };
     let _ = plan.water.edge_distance([0.0, 0.0]); // warm spatial index once before parallel reads
     let (nx, ny, step) = (g.height.nx, g.height.ny, g.height.step);
     let rows = crate::par::map(ny, 8, |j| {
@@ -1284,13 +1529,11 @@ fn sculpt_regional_ground(plan: &RegionPlan) -> Ground {
         let mut row = Vec::with_capacity(nx);
         for i in 0..nx {
             let p = [i as f32 * step, y];
-            let d_rail = line_distance(rail, p);
-            let rail_ease = smoothstep(ROAD_OFF, ROAD_OFF + 18.0, d_rail);
-            let hill = plan.beyond.raw_hill(p) * (0.14 + 0.86 * rail_ease);
+            let hill = plan.beyond.raw_hill(p);
             let (open_d, riv_d) = plan.water.edge_distances(p);
             let near_open = smoothstep(0.0, shore_ease, open_d);
-            // Wide natural V-valley around rivers so mountain rivers erode sweeping gorges instead of vertical walls!
-            let near_riv = (riv_d / 16.0).clamp(0.0, 1.0).powf(0.85);
+            // Wide natural V-valley around rivers so terrain slopes smoothly upward from every riverbank!
+            let near_riv = (riv_d / 18.0).clamp(0.0, 1.0).powf(0.85);
             let near_w = near_open.min(near_riv);
             row.push(SHORE + hill * near_w);
         }
@@ -1300,42 +1543,13 @@ fn sculpt_regional_ground(plan: &RegionPlan) -> Ground {
         g.height.v[j * nx..(j + 1) * nx].copy_from_slice(&row);
     }
 
-    // 2. Light spike-limiting pass (`plan.slope_cap`, high enough to preserve real cliffs & impassable slopes!).
+    // 2. Light spike-limiting pass (`plan.slope_cap`, preserving steep impassable cliffs & gorges).
     limit_slope_regional(&mut g, plan.slope_cap);
 
-    // 3. Carve seas, islands, merging rivers, and lakes into the ground heightfield.
-    plan.water.carve(&mut g, 1.5);
+    // 3. Carve realistic concave riverbeds, shelving seabeds, natural riverbanks, and upward-sloping shores.
+    plan.water.carve_regional(&mut g);
 
-    // 4. Grade dry railway & road-in corridors smoothly (leaving water crossings intact for bridges!).
-    for l in lines {
-        let y = SHORE;
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for q in l {
-            min_x = min_x.min(q[0]);
-            min_y = min_y.min(q[1]);
-            max_x = max_x.max(q[0]);
-            max_y = max_y.max(q[1]);
-        }
-        g.height.each_near(
-            [(min_x - 3.5).max(0.0), (min_y - 3.5).max(0.0)],
-            [(max_x + 3.5).min(size[0]), (max_y + 3.5).min(size[1])],
-            0.0,
-            |p, h| {
-                if plan.water.edge_distance(p) < 1.5 {
-                    return;
-                }
-                let d = line_distance(l, p);
-                if d < 0.85 {
-                    *h = y;
-                } else if d < 2.6 {
-                    let t = smoothstep(0.85, 2.6, d);
-                    *h = y + (*h - y) * t;
-                }
-            },
-        );
-    }
-
-    // 5. Populate woods field in parallel (respecting treeline, cliff slopes, and rail/road clearance).
+    // 4. Populate woods field in parallel (respecting treeline, cliff slopes, and rail/road clearance).
     let hg = g.height.clone();
     let (wnx, wny, wstep) = (g.woods.nx, g.woods.ny, g.woods.step);
     let wrows = crate::par::map(wny, 8, |j| {
@@ -1484,7 +1698,7 @@ pub fn preview_rgba(seed: u64, opts: MapGenOptions, px: usize) -> (Vec<u8>, Prev
     let mut riv_d = vec![0.0f32; n * n];
     let mut max_h = 0.0f32;
 
-    let shore_ease = if plan.kind == ValleyKind::Fjord { 6.5 } else { 4.0 };
+    let shore_ease = if plan.kind == ValleyKind::Fjord { 7.5 } else { 5.0 };
     for j in 0..n {
         for i in 0..n {
             let p = [(i as f32 + 0.5) * step, (j as f32 + 0.5) * step];
@@ -1496,12 +1710,14 @@ pub fn preview_rgba(seed: u64, opts: MapGenOptions, px: usize) -> (Vec<u8>, Prev
             if wd < 0.0 {
                 heights[idx] = (WATER_LEVEL + wd * 0.6).max(BED);
             } else {
-                let d_rail = line_distance(&plan.rail, p);
-                let rail_ease = smoothstep(ROAD_OFF, ROAD_OFF + 18.0, d_rail);
-                let hill = plan.beyond.raw_hill(p) * (0.14 + 0.86 * rail_ease);
+                let hill = plan.beyond.raw_hill(p);
                 let near_open = smoothstep(0.0, shore_ease, od);
-                let near_riv = (rd / 16.0).clamp(0.0, 1.0).powf(0.85);
-                let h = SHORE + hill * near_open.min(near_riv);
+                let near_riv = (rd / 18.0).clamp(0.0, 1.0).powf(0.85);
+                let riv_rise = 0.34 * smoothstep(0.0, 2.4, rd) + 0.48 * smoothstep(2.4, 20.0, rd);
+                let open_rise = 0.28 * smoothstep(0.0, 3.2, od) + 0.42 * smoothstep(3.2, 20.0, od);
+                let shore_rise = riv_rise.min(open_rise);
+                let bt = smoothstep(0.0, 3.5, wd);
+                let h = shore_rise + (SHORE + hill * near_open.min(near_riv) - shore_rise).max(0.0) * bt;
                 heights[idx] = h;
                 max_h = max_h.max(h);
             }
@@ -1798,5 +2014,35 @@ mod tests {
         assert_eq!(g2.map.water.islands.len(), m.water.islands.len());
         assert_eq!(g2.map.summary.kind, ValleyKind::Archipelago);
         assert_eq!(g2.map.beyond, m.beyond);
+    }
+
+    #[test]
+    fn county_ways_follow_terrain_bridge_water_and_rivers_carve_natural_beds() {
+        // Archipelago: county rail & road must create real elevated bridges over the sound!
+        let g_arch = crate::game::Game::new_with(8888, MapGenOptions { kind: Some(ValleyKind::Archipelago), ..Default::default() });
+        let bridged_len: f32 = (0..g_arch.net.segs.len()).map(|s| g_arch.net.bridged(&g_arch.map, s)).sum();
+        assert!(bridged_len > 20.0, "county rail/road on Archipelago must bridge the straits, got {bridged_len:.1}u");
+
+        // Mountain/Fjord: county rail should follow rolling terrain (not flattened to SHORE) AND rivers carve concave beds!
+        let g_fjord = crate::game::Game::new_with(4242, MapGenOptions { kind: Some(ValleyKind::Fjord), terrain: 0.75, ..Default::default() });
+        assert!(g_fjord.map.rail.len() >= 4, "terrain-following county rail should curve with multiple waypoints, got {}", g_fjord.map.rail.len());
+        let max_rail_h = g_fjord
+            .net
+            .nodes
+            .iter()
+            .filter_map(|n| n.ground)
+            .fold(0.0f32, f32::max);
+        assert!(max_rail_h > SHORE + 0.35, "county ways should climb gentle terrain rather than cutting flat to SHORE: max node h={max_rail_h:.2}");
+
+        // Check a river's cross-section: recessed riverbed (< -0.45u) and terrain sloping upward away from banks!
+        let rv = g_fjord.map.water.rivers.iter().max_by(|a, b| a.width.total_cmp(&b.width)).expect("fjord river");
+        let mid = rv.line[rv.line.len() / 2];
+        let dir = norm(sub(rv.line[rv.line.len() / 2 + 1], rv.line[rv.line.len() / 2 - 1]));
+        let nrm = left(dir);
+        let bed_h = g_fjord.map.ground.height(mid);
+        assert!(bed_h < -0.40, "river should carve a deep concave riverbed (< -0.40u), got {bed_h:.2}");
+        let bank_near = g_fjord.map.ground.height(add(mid, mul(nrm, rv.width * 0.5 + 1.5)));
+        let bank_far = g_fjord.map.ground.height(add(mid, mul(nrm, rv.width * 0.5 + 12.0)));
+        assert!(bank_near > 0.05 && bank_far > bank_near, "terrain must slope upward from the river: bed={bed_h:.2}, near={bank_near:.2}, far={bank_far:.2}");
     }
 }

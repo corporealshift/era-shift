@@ -1438,30 +1438,43 @@ fn share(a: f32, b: f32, gap: f32) -> f32 {
 fn fit(poly: &[P], e0: P, e1: P, back: P) -> Option<(P, [P; 4])> {
     let front = norm(sub(e1, e0));
     let fm = lerp(e0, e1, 0.5);
-    let a0 = add(fm, mul(front, -0.5 * FOOT));
-    let a1 = add(fm, mul(front, 0.5 * FOOT));
-    let base = [a0, a1, add(a1, mul(back, FOOT)), add(a0, mul(back, FOOT))];
-    let (mut lo, mut hi) = (-10.0f32, 10.0f32);
-    for (o, nn) in edges_in(poly) {
-        let k = dot(front, nn);
-        for c in base {
-            let v = dot(sub(c, o), nn) + FIT_EPS * 0.5;
-            if k.abs() < 1e-6 {
-                if v < 0.0 {
-                    return None;
+    let edges = edges_in(poly);
+    // Try placing the building flush at the street edge first, then step slightly back
+    // along `back` so inside-of-curve and inside-corner plots (whose front corners were
+    // clipped to clear the curving road or meeting cross-street) still fit a building cleanly!
+    for &setback in &[0.0f32, 0.12, 0.25, 0.42, 0.62, 0.85] {
+        let f_pos = add(fm, mul(back, setback));
+        let a0 = add(f_pos, mul(front, -0.5 * FOOT));
+        let a1 = add(f_pos, mul(front, 0.5 * FOOT));
+        let base = [a0, a1, add(a1, mul(back, FOOT)), add(a0, mul(back, FOOT))];
+        let (mut lo, mut hi) = (-10.0f32, 10.0f32);
+        let mut ok = true;
+        for &(o, nn) in &edges {
+            let k = dot(front, nn);
+            for c in base {
+                let v = dot(sub(c, o), nn) + FIT_EPS * 0.5;
+                if k.abs() < 1e-6 {
+                    if v < 0.0 {
+                        ok = false;
+                        break;
+                    }
+                } else if k > 0.0 {
+                    lo = lo.max(-v / k);
+                } else {
+                    hi = hi.min(-v / k);
                 }
-            } else if k > 0.0 {
-                lo = lo.max(-v / k);
-            } else {
-                hi = hi.min(-v / k);
+            }
+            if !ok {
+                break;
             }
         }
+        if ok && lo <= hi {
+            let off = 0.0f32.clamp(lo, hi);
+            let sh = mul(front, off);
+            return Some((add(add(f_pos, sh), mul(back, 0.5 * FOOT)), base.map(|c| add(c, sh))));
+        }
     }
-    (lo <= hi).then(|| {
-        let off = 0.0f32.clamp(lo, hi);
-        let sh = mul(front, off);
-        (add(add(fm, sh), mul(back, 0.5 * FOOT)), base.map(|c| add(c, sh)))
-    })
+    None
 }
 
 /// A turn in a street sharper than this between two of its segments is a
@@ -1908,8 +1921,9 @@ impl LaidFrom<'_> {
                 let b1 = add(p1, mul(n1, half + depth));
                 let bm = add(pm, mul(nm, half + depth));
                 let mut poly = vec![e0, e1, b1, bm, b0];
-                if depth > PLOT_DEPTH {
-                    // (On the inside of a bend the back would dent in.)
+                // Always take the convex hull when the back pinches/dents inward on the inside of a curve!
+                let bending_in = dot(d1, n0) > 0.01 || depth > PLOT_DEPTH;
+                if bending_in {
                     poly = hull(&poly);
                 }
                 if area(&poly) < 0.0 {

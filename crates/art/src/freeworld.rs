@@ -16,8 +16,11 @@ use std::sync::Arc;
 type P = era_world::geom::P;
 
 const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
+const GRASS_VALLEY: Rgba = with([0.35, 0.55, 0.25, 1.0], mat::GRASS);
 const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
 const BED: Rgba = with([0.55, 0.50, 0.38, 1.0], mat::SAND);
+const RIVER_BED: Rgba = with([0.28, 0.26, 0.21, 1.0], mat::BALLAST);
+const BANK_EARTH: Rgba = with([0.46, 0.41, 0.30, 1.0], mat::DIRT);
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
 const ROCK: Rgba = with([0.48, 0.46, 0.42, 1.0], mat::STONE);
 const ROCK_DARK: Rgba = with([0.33, 0.32, 0.31, 1.0], mat::STONE);
@@ -27,16 +30,30 @@ const PEAK_SNOW: Rgba = with([0.90, 0.92, 0.95, 1.0], mat::PLAIN);
 const FLOODWATER: Rgba = with([0.40, 0.36, 0.27, 1.0], mat::FLOOD);
 
 /// Surface colour for a terrain vertex (shared between `freeworld` chunks and `beyond` horizon tiles).
-/// Keeps classic lowlands & beaches unchanged while giving steep impassable cliffs layered rock faces
-/// and high alpine peaks (> 9.2u) natural rocky ridges and snow caps.
-pub(crate) fn ground_colour(h: f32, slope: f32, shore_d: f32, woods: f32, speckle: f32) -> Rgba {
-    let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], speckle * 0.15);
+/// Distinguishes carved pebble riverbeds & earthy riverbanks from coastal sand beaches,
+/// renders stratified granite cliff faces on steep slopes, and dusts alpine peaks (> 10.4u).
+pub(crate) fn ground_colour(h: f32, slope: f32, open_d: f32, riv_d: f32, woods: f32, speckle: f32) -> Rgba {
+    let valley_t = (1.0 - (riv_d / 12.0).clamp(0.0, 1.0)) * 0.55;
+    let grass_base = mix(GRASS, GRASS_VALLEY, valley_t);
+    let grass = mix(grass_base, [0.50, 0.62, 0.32, 1.0], speckle * 0.15);
     let steep = ((slope - 0.38) / 0.40).clamp(0.0, 1.0);
+    let is_river_side = riv_d < open_d;
     if h < WATER_LEVEL {
-        mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
-    } else if shore_d < 0.7 && steep < 0.45 {
-        let sand_t = 0.75 * (1.0 - shore_d / 0.7).clamp(0.0, 1.0) * (1.0 - steep / 0.45);
+        let depth = ((WATER_LEVEL - h) / 0.55).clamp(0.0, 1.0);
+        if is_river_side {
+            mix(BANK_EARTH, RIVER_BED, depth)
+        } else {
+            mix(SAND, BED, depth)
+        }
+    } else if !is_river_side && open_d < 1.1 && steep < 0.48 {
+        // Sandy coastal / lake beach transitioning into grass.
+        let sand_t = 0.78 * (1.0 - open_d / 1.1).clamp(0.0, 1.0) * (1.0 - steep / 0.48);
         mix(grass, SAND, sand_t)
+    } else if is_river_side && riv_d < 2.2 {
+        // Natural earthy/pebble riverbank rising smoothly into lush valley meadow.
+        let bank_t = 0.80 * (1.0 - riv_d / 2.2).clamp(0.0, 1.0);
+        let c = mix(darken(grass, 1.0 - 0.16 * woods), BANK_EARTH, bank_t);
+        mix(c, ROCK, (steep * 0.7).clamp(0.0, 1.0))
     } else {
         let alpine = ((h - 6.0) / 3.8).clamp(0.0, 1.0);
         let base_turf = mix(darken(grass, 1.0 - 0.18 * woods), ALPINE_TURF, alpine * 0.75);
@@ -159,7 +176,7 @@ pub fn terrain_chunk(map: &Map, chunk: (i32, i32), lod: usize) -> Mesh {
     let (lo, hi) = chunk_samples(map, chunk);
     let w = &map.water;
     let f = map.ground.drawn();
-    ground_patch(map, lo, hi, STRIDES[lod.min(STRIDES.len() - 1)], true, &|i, j| w.edge_distance(f.pos(i, j)))
+    ground_patch(map, lo, hi, STRIDES[lod.min(STRIDES.len() - 1)], true, &|i, j| w.edge_distances(f.pos(i, j)))
 }
 
 /// How far a chunk's skirt hangs below its edge.
@@ -168,7 +185,7 @@ const SKIRT: f32 = 0.6;
 /// The ground over samples lo..=hi (inclusive), every `stride` samples
 /// (and always the last), with `shore(i, j)` the distance from sample
 /// (i, j) to the water's edge; with a skirt round its edges if asked.
-fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt: bool, shore: &dyn Fn(usize, usize) -> f32) -> Mesh {
+fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt: bool, shore: &dyn Fn(usize, usize) -> (f32, f32)) -> Mesh {
     let mut m = Mesh::new();
     let f = map.ground.drawn();
     let along = |a: usize, b: usize| -> Vec<usize> {
@@ -187,10 +204,10 @@ fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt:
             let g = f.gradient(p);
             let n = era_art_norm([-g[0], 1.0, -g[1]]);
             let k = j * f.nx + i;
-            let d = shore(i, j);
+            let (open_d, riv_d) = shore(i, j);
             let slope = (g[0] * g[0] + g[1] * g[1]).sqrt();
             let woods = if h >= WATER_LEVEL { map.ground.woods.sample(p) } else { 0.0 };
-            let c = ground_colour(h, slope, d, woods, hash01(k, 1));
+            let c = ground_colour(h, slope, open_d, riv_d, woods, hash01(k, 1));
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(n);
             m.colors.push(c);
@@ -335,11 +352,11 @@ pub fn flood_key(g: &era_world::game::Game) -> u64 {
 /// shapes are fixed when the map is made, so this is worked out once per
 /// map and kept: it was two thirds of the ground's redraw, which comes
 /// round with every road built.
-fn shore_distances(map: &Map) -> std::rc::Rc<Vec<f32>> {
+fn shore_distances(map: &Map) -> std::rc::Rc<Vec<(f32, f32)>> {
     use std::cell::RefCell;
     use std::rc::Rc;
     thread_local! {
-        static KEPT: RefCell<Option<(u64, Rc<Vec<f32>>)>> = const { RefCell::new(None) };
+        static KEPT: RefCell<Option<(u64, Rc<Vec<(f32, f32)>>)>> = const { RefCell::new(None) };
     }
     let f = &map.ground.height;
     let mut h: u64 = 1469598103934665603;
@@ -372,7 +389,7 @@ fn shore_distances(map: &Map) -> std::rc::Rc<Vec<f32>> {
         let mut d = Vec::with_capacity(f.nx * f.ny);
         for j in 0..f.ny {
             for i in 0..f.nx {
-                d.push(w.edge_distance(f.pos(i, j)));
+                d.push(w.edge_distances(f.pos(i, j)));
             }
         }
         let d = Rc::new(d);

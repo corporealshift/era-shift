@@ -353,11 +353,18 @@ impl Game {
         let near = Near::new(self, 2.6);
         let mut catch = Vec::new();
         for c in burning {
+            // If a fire station was built or staffed after the fire began, dispatch a crew now!
+            if self.plots[c].building.is_some_and(|b| b.crew.is_none()) {
+                let crew = self.dispatch_by(c, crews.get_or_insert_with(|| self.crews()));
+                if let Some(b) = self.plots[c].building.as_mut() {
+                    b.crew = crew;
+                }
+            }
             let here = self.plots[c].st.fire;
             let b = self.plots[c].building.as_mut().unwrap();
             // The crew fights it once it has arrived; until then only volunteers.
             let arrived = b.crew.is_some_and(|(_, eta)| b.fire > eta);
-            let cov = if arrived { here } else { 0.0 };
+            let cov = if arrived { here.max(0.55) } else { 0.0 };
             let kind = b.kind;
             if kind.zone() == Zone::Res && !b.abandoned {
                 r.displaced += b.occ as u32;

@@ -910,6 +910,10 @@ pub struct Beyond {
 }
 
 impl Beyond {
+    pub fn is_regional(&self) -> bool {
+        self.regional.is_some()
+    }
+
     pub(crate) fn from_regional(past: f32, rb: RegionalBeyond, o: P, corner: P, water: Water, lines: [Vec<P>; 2]) -> Self {
         let shape = Shape {
             s: rb.seed,
@@ -934,25 +938,34 @@ impl Beyond {
     /// carved: they are drawn over the land.
     pub fn ground(&self, p: P, step: f32) -> (f32, f32, f32) {
         let w = &self.water;
-        let hill = if let Some(rb) = &self.regional {
-            let d_rail = line_distance(&self.lines[0], p);
-            let t = ((d_rail - ROAD_OFF) / 18.0).clamp(0.0, 1.0);
-            let rail_ease = t * t * (3.0 - 2.0 * t);
-            rb.raw_hill(p) * (0.14 + 0.86 * rail_ease)
-        } else {
-            hills(&self.shape, &self.lines[0], self.o, Some(self.corner), p)
-        };
         let (open, river) = w.edge_distances(p);
+        if let Some(rb) = &self.regional {
+            let level = step.min(crate::water::WATER_REACH * 0.6);
+            let rise = (0.5 * step).clamp(3.0, crate::water::WATER_REACH - level);
+            let nt = (open / 5.0).clamp(0.0, 1.0);
+            let near_open = nt * nt * (3.0 - 2.0 * nt);
+            let near_riv = (river / 18.0).clamp(0.0, 1.0).powf(0.85).min(((river - level) / rise).clamp(0.0, 1.0));
+            let hill = rb.raw_hill(p) * near_open.min(near_riv);
+            let mut h = if open < 0.0 {
+                -1.25 * (1.0 - (open * 0.45).exp())
+            } else {
+                let b_open = 0.28 * ((open / 3.2).clamp(0.0, 1.0)) + 0.42 * ((open - 3.2).max(0.0) / 18.0).clamp(0.0, 1.0);
+                let b_riv = 0.34 * ((river / 2.4).clamp(0.0, 1.0)) + 0.48 * ((river - 2.4).max(0.0) / 18.0).clamp(0.0, 1.0);
+                let shore_rise = b_open.min(b_riv);
+                let d_min = open.min(river);
+                let bt = (d_min / 3.5).clamp(0.0, 1.0);
+                let bt = bt * bt * (3.0 - 2.0 * bt);
+                shore_rise + (SHORE + hill - shore_rise).max(0.0) * bt
+            };
+            if open < 0.0 {
+                h = h.max(-1.25);
+            }
+            return (h, open, river);
+        }
+        let hill = hills(&self.shape, &self.lines[0], self.o, Some(self.corner), p);
         let level = step.min(crate::water::WATER_REACH * 0.6);
         let rise = (0.5 * step).clamp(3.0, crate::water::WATER_REACH - level);
-        let near = if self.regional.is_some() {
-            let nt = (open / 4.0).clamp(0.0, 1.0);
-            let near_open = nt * nt * (3.0 - 2.0 * nt);
-            let near_riv = (river / 16.0).clamp(0.0, 1.0).powf(0.85).min(((river - level) / rise).clamp(0.0, 1.0));
-            near_open.min(near_riv)
-        } else {
-            (open.min(river) / 3.0).clamp(0.0, 1.0).min(((river - level) / rise).clamp(0.0, 1.0))
-        };
+        let near = (open.min(river) / 3.0).clamp(0.0, 1.0).min(((river - level) / rise).clamp(0.0, 1.0));
         let mut h = SHORE + hill * near;
         // The sea's and lakes' beds (as `Water::carve`, bank 1.5).
         if open < 0.0 {

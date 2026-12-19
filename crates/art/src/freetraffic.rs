@@ -26,9 +26,9 @@ use std::collections::HashMap;
 
 /// A segment's lanes, ready to drive: its curve, the stretch between the
 /// junctions at its ends, distance along it, and heights.
-struct Track {
+pub(crate) struct Track {
     bez: Bez,
-    way: Way,
+    pub(crate) way: Way,
     tram: bool,
     bus: bool,
     /// How far street parking reaches out from the kerb on the right of
@@ -38,7 +38,7 @@ struct Track {
     table: Vec<(f32, f32, f32)>,
     /// The box round its curve (min, max), for keeping traffic near the
     /// camera.
-    bbox: (P, P),
+    pub(crate) bbox: (P, P),
     /// A railway: its ends of the line (`track::line_ends`), where its two
     /// tracks come together.
     ends: [(f32, f32); 2],
@@ -47,12 +47,12 @@ struct Track {
 impl Track {
     /// Lanes going the way `fwd` says: an avenue's kerb lane is taken by
     /// cars parked along it.
-    fn lanes(&self, fwd: bool) -> usize {
+    pub(crate) fn lanes(&self, fwd: bool) -> usize {
         let n = self.way.lanes();
         if n >= 2 && self.park[fwd as usize] > 0.0 { n - 1 } else { n }
     }
 
-    fn len(&self) -> f32 {
+    pub(crate) fn len(&self) -> f32 {
         self.table.last().map(|q| q.1).unwrap_or(0.0)
     }
 
@@ -79,14 +79,14 @@ impl Track {
 
     /// The middle of the way at distance r from its start: point and
     /// heading (start to end).
-    fn centre(&self, r: f32) -> (P, P) {
+    pub(crate) fn centre(&self, r: f32) -> (P, P) {
         let (t, _) = self.at(r.clamp(0.0, self.len()));
         (eval(&self.bez, t), norm(tangent(&self.bez, t)))
     }
 
     /// How steeply the way climbs at distance s along it, counted in the
     /// direction of travel: rise over run across a car's length.
-    fn climb(&self, fwd: bool, s: f32) -> f32 {
+    pub(crate) fn climb(&self, fwd: bool, s: f32) -> f32 {
         let l = self.len();
         let s = if fwd { s } else { l - s };
         let (a, b) = ((s - HALF_CAR).clamp(0.0, l), (s + HALF_CAR).clamp(0.0, l));
@@ -129,7 +129,7 @@ impl Track {
     /// Where lane `lane` of the direction `fwd` is at distance s along
     /// the stretch (counted in the direction of travel): point, heading,
     /// height.
-    fn pose(&self, fwd: bool, lane: usize, s: f32) -> (P, P, f32) {
+    pub(crate) fn pose(&self, fwd: bool, lane: usize, s: f32) -> (P, P, f32) {
         let l = self.len();
         let s = if fwd { s } else { l - s };
         let (t, y) = self.at(s.clamp(0.0, l));
@@ -249,8 +249,10 @@ const FOUL: f32 = 0.34;
 const TURN_ROOM: f32 = CROSS + 1.0;
 /// A train slows to stop within this of where it must.
 const TRAIN_BRAKE: f32 = 1.5;
-/// Seconds a train waits on others before it goes on regardless.
-const TRAIN_STUCK: f32 = 30.0;
+/// Seconds a train waits on others before it enters its unsticking grace window.
+const TRAIN_STUCK: f32 = 15.0;
+/// Seconds an unstuck train ignores blocking so it drives completely clear of a deadlock.
+const TRAIN_CLEAR_TIME: f32 = 5.0;
 /// How much of where a train's engine has been it keeps (a little more
 /// than its cars), and how far apart the points are.
 const TRAIL: f32 = 3.4;
@@ -468,7 +470,7 @@ const GIVE_UP: f32 = 40.0;
 /// queue behind it there).
 const TRAM_LANE: usize = 0;
 /// The sidewalks a walker keeps to: on the right of their way, or the left.
-const WALK_LANE: usize = usize::MAX - 1;
+pub(crate) const WALK_LANE: usize = usize::MAX - 1;
 const WALK_LANE_LEFT: usize = usize::MAX - 2;
 /// Where a bicycle rides: by the kerb on the right.
 const BIKE_LANE: usize = usize::MAX - 3;
@@ -825,6 +827,8 @@ pub struct FreeTraffic {
     /// Underground tunnel stretches `(a, b, half_width)` where vehicles and
     /// train cars are hidden inside the hill.
     tunnel_zones: Vec<(P, P, f32)>,
+    /// Active fire response trucks and patrolling police cruisers.
+    emergency: crate::emergency::Emergency,
 }
 
 /// One approaching corner of a road-rail level crossing.
@@ -989,7 +993,7 @@ impl Trips {
     fn stop(&self, trip: Trip, seg: usize, fwd: bool, len: f32) -> Option<f32> {
         let Trip::To(k) = trip else { return None };
         let &(_, _, at, _) = self.stations.iter().find(|q| q.0 == k && q.1 == seg)?;
-        Some(((if fwd { at } else { len - at }) + STOP_PAST).min(len - 0.05))
+        Some(((if fwd { at } else { len - at }) + STOP_PAST).clamp(0.0, (len - 0.05).max(0.0)))
     }
 }
 
@@ -1009,7 +1013,11 @@ fn box_dist((lo, hi): (P, P), p: P) -> f32 {
 
 impl FreeTraffic {
     pub fn new(seed: u64) -> Self {
-        FreeTraffic { seed: seed | 1, ..Default::default() }
+        FreeTraffic {
+            seed: seed | 1,
+            emergency: crate::emergency::Emergency::new(seed ^ 0x517c_c1b7_2722_0a95),
+            ..Default::default()
+        }
     }
 
     /// Keep the cars, carts, lorries and people on foot about the camera:
@@ -1222,6 +1230,7 @@ impl FreeTraffic {
         self.advance(g, dt);
         self.update_crossings(g, dt);
         self.exhaust(dt);
+        self.emergency.update(g, &self.tracks, dt);
     }
 
     /// Move everything on by dt seconds, keeping gaps and giving way.
@@ -1242,7 +1251,19 @@ impl FreeTraffic {
                 continue;
             }
             if matches!(v.kind, Kind::Train(_)) {
-                v.stuck = if room[k] <= 0.0 && v.station_pause <= 0.0 { v.stuck + dt } else { 0.0 };
+                // Stagger each train's unstick threshold so in a mutual deadlock one
+                // train pulls completely clear while the other holds, breaking symmetry!
+                let thresh = TRAIN_STUCK + (k % 6) as f32 * 1.5;
+                if v.stuck >= thresh {
+                    v.stuck += dt;
+                    if v.stuck >= thresh + TRAIN_CLEAR_TIME {
+                        v.stuck = 0.0;
+                    }
+                } else if room[k] <= 0.0 && v.station_pause <= 0.0 {
+                    v.stuck += dt;
+                } else {
+                    v.stuck = 0.0;
+                }
             }
             if gated[k] || room[k] <= 0.0 {
                 if gated[k] {
@@ -1250,6 +1271,9 @@ impl FreeTraffic {
                     if blocked[k] && v.wait > GIVE_UP {
                         gone.push(k);
                     }
+                } else if matches!(v.kind, Kind::Train(_)) && v.turning.is_none() && v.s >= self.tracks[v.seg].len() - 0.08 {
+                    // A train waiting at the end of a line still counts its dwell so it can reverse.
+                    v.wait += dt;
                 }
                 // Stopped: the brakes held on.
                 v.vel = 0.0;
@@ -1325,9 +1349,13 @@ impl FreeTraffic {
             let gap = |j: usize| self.vehicles[j].kind.reach().0 + front + CLEAR;
             let at = v.along();
             let mut r = f32::INFINITY;
-            for &(s, j) in lanes.get(&(v.seg, v.fwd, v.lane)).into_iter().flatten() {
-                if j != k && (s > at || (s == at && j < k)) {
-                    r = r.min(s - at - gap(j));
+            // A train in its unsticking grace window ignores same-lane blocks so stacked/deadlocked trains separate cleanly.
+            let train_unsticking = matches!(v.kind, Kind::Train(_)) && v.stuck >= TRAIN_STUCK + (k % 6) as f32 * 1.5;
+            if !train_unsticking {
+                for &(s, j) in lanes.get(&(v.seg, v.fwd, v.lane)).into_iter().flatten() {
+                    if j != k && (s > at || (s == at && j < k)) {
+                        r = r.min(s - at - gap(j));
+                    }
                 }
             }
             if v.turning.is_none() && !matches!(v.kind, Kind::Train(_)) {
@@ -1667,7 +1695,12 @@ impl FreeTraffic {
         let mut s = if v.turning.is_some() { 0.0 } else { v.s } + front;
         let mut gone = 0.0;
         let mut first = true;
+        let mut hops = 0usize;
         loop {
+            hops += 1;
+            if hops > 64 {
+                break;
+            }
             let tr = &self.tracks[seg];
             let len = tr.len();
             while s <= len && gone <= LOOK {
@@ -1762,7 +1795,7 @@ impl FreeTraffic {
         let ahead: Vec<Vec<P>> = trains.iter().map(|&k| self.way_ahead(k)).collect();
         let body: Vec<Vec<P>> = trains.iter().map(|&k| self.body(k)).collect();
         let keep: Vec<f32> = trains.iter().map(|&k| if self.turns_back(k) { TURN_ROOM } else { 0.0 }).collect();
-        let held: Vec<bool> = trains.iter().map(|&k| self.vehicles[k].stuck < TRAIN_STUCK).collect();
+        let held: Vec<bool> = trains.iter().map(|&k| self.vehicles[k].stuck < TRAIN_STUCK + (k % 6) as f32 * 1.5).collect();
         // For each train (a), for each other (b): the first of its points
         // within `FOUL` of the other's, and the first of the other's there
         // (looking only where runs of `RUN` points come near each other).
@@ -2120,11 +2153,27 @@ impl FreeTraffic {
     }
 
     fn rebuild(&mut self, g: &Game) {
+        // Snapshot each active train's true world pose BEFORE replacing `self.tracks`
+        // so building a road across a track (which splits the rail segment) keeps every
+        // train right where it is in world space instead of clamping/stacking them at the crossing!
+        let old_trains: Vec<Option<(P, P, bool)>> = self
+            .vehicles
+            .iter()
+            .map(|v| {
+                if matches!(v.kind, Kind::Train(_)) && v.seg < self.tracks.len() {
+                    let (p, d, _, _) = self.place(v);
+                    Some((p, d, v.out))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let net = &g.net;
         let (_, spans) = crate::ways::drawn_spans(net);
         self.tilts = (0..net.nodes.len()).map(|n| net.tilt(n)).collect();
         let line_ends = era_world::track::line_ends(net, g.map.size());
         self.tunnel_zones.clear();
+        self.emergency.reset();
         self.tracks = (0..net.segs.len())
             .map(|s| {
                 let bez = net.bez(s);
@@ -2154,10 +2203,70 @@ impl FreeTraffic {
                 Track { bez, way: net.segs[s].way, tram: net.segs[s].tram, bus: net.segs[s].bus, table, park: [depth(k.left), depth(k.right)], bbox, ends: line_ends[s] }
             })
             .collect();
-        // Vehicles on segments that are gone, or have changed, start again.
+        // Re-anchor existing trains to the new rail segments by their real world position,
+        // and drop non-train vehicles whose segment disappeared or changed kind.
         let n = self.tracks.len();
-        self.vehicles.retain(|v| v.seg < n && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_)) && (v.kind != Kind::Tram || self.tracks[v.seg].tram) && (!matches!(v.kind, Kind::Bus(_)) || self.tracks[v.seg].bus) && (!v.kind.afoot() || walkable(self.tracks[v.seg].way)));
-        for v in self.vehicles.iter_mut() {
+        let mut keep = Vec::with_capacity(self.vehicles.len());
+        for (mut v, old_train) in self.vehicles.drain(..).zip(old_trains) {
+            if let Some((p, d, was_out)) = old_train {
+                if was_out {
+                    continue;
+                }
+                // Find the closest rail stretch to where this train actually was in world space.
+                let mut best: Option<(f32, usize, f32)> = None;
+                for (s, tr) in self.tracks.iter().enumerate() {
+                    if tr.way != Way::Rail {
+                        continue;
+                    }
+                    if box_dist(tr.bbox, p) > 1.2 {
+                        continue;
+                    }
+                    let l = tr.len();
+                    let steps = ((l / 0.25).ceil() as usize).clamp(1, 200);
+                    for i in 0..=steps {
+                        let r = l * i as f32 / steps as f32;
+                        let (q, _) = tr.centre(r);
+                        let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                        if best.is_none_or(|b| d2 < b.0) {
+                            best = Some((d2, s, r));
+                        }
+                    }
+                }
+                let Some((_, seg, r)) = best.filter(|b| b.0 <= 0.65 * 0.65) else {
+                    continue;
+                };
+                let tr = &self.tracks[seg];
+                let (_, along) = tr.centre(r);
+                let fwd = dot(along, d) >= 0.0;
+                let new_s = if fwd { r } else { tr.len() - r };
+                v.seg = seg;
+                v.fwd = fwd;
+                v.lane = 0;
+                v.s = new_s;
+                v.turning = None;
+                v.via = None;
+                v.next = None;
+                v.signal = 0;
+                v.wait = 0.0;
+                v.stuck = 0.0;
+                v.came.clear();
+                v.runround = None;
+                v.in_shed = None;
+                let trail_broken = v.trail.last().is_none_or(|t| dist([t[0], t[2]], p) > 0.8);
+                if trail_broken {
+                    v.trail = laid_trail(tr, fwd, new_s);
+                }
+                keep.push(v);
+                continue;
+            }
+            if !(v.seg < n
+                && (self.tracks[v.seg].way == Way::Rail) == matches!(v.kind, Kind::Train(_))
+                && (v.kind != Kind::Tram || self.tracks[v.seg].tram)
+                && (!matches!(v.kind, Kind::Bus(_)) || self.tracks[v.seg].bus)
+                && (!v.kind.afoot() || walkable(self.tracks[v.seg].way)))
+            {
+                continue;
+            }
             v.turning = None;
             v.via = None;
             v.next = None;
@@ -2166,17 +2275,9 @@ impl FreeTraffic {
                 v.lane = v.lane.min(self.tracks[v.seg].lanes(v.fwd) - 1);
             }
             v.s = v.s.min(self.tracks[v.seg].len());
-            // (A train keeps where it has been: the line it came along is
-            // still there.)
-            if matches!(v.kind, Kind::Train(_)) && v.trail.is_empty() {
-                v.trail = laid_trail(&self.tracks[v.seg], v.fwd, v.s);
-            }
-            // (The stretches are numbered afresh; an engine running round
-            // is back on its train.)
-            v.came.clear();
-            v.runround = None;
-            v.in_shed = None;
+            keep.push(v);
         }
+        self.vehicles = keep;
         self.find_loops(g);
         self.find_sheds(g);
         self.find_crossings(g);
@@ -3018,6 +3119,7 @@ impl FreeTraffic {
             i.tint = [p.grey, p.grey, p.grey, p.alpha * (1.0 - t).powf(1.3) * (p.age * 10.0).min(1.0)];
             out.push(i);
         }
+        out.extend(self.emergency.instances(&self.tracks, |p| self.in_tunnel(p)));
         out
     }
 }
@@ -3844,5 +3946,66 @@ mod tests {
             }
         }
         assert!(saw_pass > 0 && saw_freight > 0, "should spawn both passenger ({saw_pass}) and freight ({saw_freight}) station trips");
+    }
+
+    #[test]
+    fn building_a_road_over_a_track_keeps_trains_moving() {
+        let mut g = Game::flat(13, [128.0, 128.0]);
+        g.money = 1e6;
+        g.own_all();
+        let z = 64.0;
+        assert!(g.build_way(&straight([0.5, z], [127.5, z]), Way::Rail, false).problem.is_none());
+        let mut t = FreeTraffic::new(7);
+        t.update(&g, 0.05);
+        // Place two eastbound trains well past x = 40 (where we're about to build a road crossing).
+        t.vehicles.clear();
+        for s in [65.0f32, 95.0] {
+            let mut v = Vehicle::new(Kind::Train(1), 0, true, 0, s, 1.0);
+            v.trail = laid_trail(&t.tracks[0], true, s);
+            v.trip = Trip::Out;
+            t.vehicles.push(v);
+        }
+        let before: Vec<f32> = t.vehicles.iter().map(|v| t.place(v).0[0]).collect();
+        // Build a street straight across the railway at x = 40, splitting the rail segment.
+        assert!(g.build_way(&straight([40.0, z - 12.0], [40.0, z + 12.0]), Way::Street, false).problem.is_none());
+        t.update(&g, 0.05);
+        let after: Vec<f32> = t.vehicles.iter().filter(|v| matches!(v.kind, Kind::Train(_))).map(|v| t.place(v).0[0]).collect();
+        assert_eq!(after.len(), 2, "both trains should survive track split");
+        for (b, a) in before.iter().zip(&after) {
+            assert!((a - b).abs() < 1.0, "train should stay at its world position instead of clamping to crossing ({b:.1} -> {a:.1})");
+        }
+        // Step forward 5 seconds and confirm both trains keep advancing smoothly.
+        for _ in 0..100 {
+            t.update(&g, 0.05);
+        }
+        let moved: Vec<f32> = t.vehicles.iter().filter(|v| matches!(v.kind, Kind::Train(_))).map(|v| t.place(v).0[0]).collect();
+        assert!(moved.iter().all(|&x| x > 70.0), "trains should keep rolling after crossing built: {moved:?}");
+    }
+
+    #[test]
+    fn deadlocked_trains_unstick_and_clear_completely() {
+        let mut g = Game::flat(17, [128.0, 128.0]);
+        g.money = 1e6;
+        g.own_all();
+        let z = 64.0;
+        assert!(g.build_way(&straight([0.5, z], [127.5, z]), Way::Rail, false).problem.is_none());
+        let mut t = FreeTraffic::new(9);
+        t.update(&g, 0.05);
+        // Deliberately stack two trains on the same spot facing each other / overlapping!
+        t.vehicles.clear();
+        for (fwd, s) in [(true, 60.0f32), (true, 60.0f32)] {
+            let mut v = Vehicle::new(Kind::Train(1), 0, fwd, 0, s, 1.0);
+            v.trail = laid_trail(&t.tracks[0], fwd, s);
+            v.trip = Trip::Out;
+            t.vehicles.push(v);
+        }
+        // Step past `TRAIN_STUCK + stagger + 8s`: both trains must unstick, separate cleanly, and roll far past x = 70.
+        for _ in 0..560 {
+            t.update(&g, 0.05);
+        }
+        let trains: Vec<f32> = t.vehicles.iter().filter(|v| matches!(v.kind, Kind::Train(_))).map(|v| t.place(v).0[0]).collect();
+        assert_eq!(trains.len(), 2);
+        assert!((trains[0] - trains[1]).abs() > 2.0, "deadlocked trains should separate cleanly, got {trains:?}");
+        assert!(trains.iter().all(|&x| x > 70.0), "deadlocked trains should clear out completely, got {trains:?}");
     }
 }

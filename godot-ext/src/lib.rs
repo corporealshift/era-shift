@@ -1804,9 +1804,26 @@ impl EraCity {
                 node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
             }
             Model::Flame => {
-                let mut fm = vertex_color_material();
-                fm.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+                let mut shader = godot::classes::Shader::new_gd();
+                shader.set_code(include_str!("flame.gdshader"));
+                let mut fm = godot::classes::ShaderMaterial::new_gd();
+                fm.set_shader(&shader);
                 node.set_material_override(&fm);
+                node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+            }
+            Model::WaterJet => {
+                let mut shader = godot::classes::Shader::new_gd();
+                shader.set_code(include_str!("water_jet.gdshader"));
+                let mut wm = godot::classes::ShaderMaterial::new_gd();
+                wm.set_shader(&shader);
+                node.set_material_override(&wm);
+                node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
+            }
+            Model::SirenFlash(_) => {
+                let mut sm = vertex_color_material();
+                sm.set_shading_mode(godot::classes::base_material_3d::ShadingMode::UNSHADED);
+                sm.set_albedo(godot::builtin::Color::from_rgba(2.4, 2.4, 2.4, 1.0));
+                node.set_material_override(&sm);
                 node.set_cast_shadows_setting(godot::classes::geometry_instance_3d::ShadowCastingSetting::OFF);
             }
             _ => {
@@ -3884,7 +3901,8 @@ impl EraCity {
                 // (where the light falls, radius, colour), ahead and behind.
                 let lights: [Option<([f32; 3], f32, [f32; 4])>; 2] = match inst.model {
                     Model::Car(_) => [Some((at(0.0, 0.06, 0.34), 0.24, HEAD)), Some((at(0.0, 0.05, -0.16), 0.1, TAIL))],
-                    Model::Truck(_) | Model::FireEngine => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
+                    Model::Truck(_) | Model::FireEngine | Model::FireEngineModern => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
+                    Model::PoliceCar(_) => [Some((at(0.0, 0.06, 0.34), 0.22, HEAD)), Some((at(0.0, 0.05, -0.22), 0.08, TAIL))],
                     Model::Streetcar => [Some((at(0.0, 0.07, 0.56), 0.26, HEAD)), None],
                     Model::Locomotive(_) => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
                     _ => continue,
@@ -5606,7 +5624,8 @@ impl EraCity {
                         None => match era_world::services::place_as(g, era_world::services::Service::Power, kind, p) {
                             Ok((_, cost)) => {
                                 let smoke = if pk.smoke > 0.3 { "; smoky" } else if pk.smoke > 0.0 { "; a little smoke" } else { "" };
-                                format!("${cost:.0}; makes {:.0} units (the town draws {:.0} now); ${:.0} a month and fuel, paid back in power sold{smoke}", pk.capacity, g.power.load, pk.fixed)
+                                let reach = era_world::power::plant_reach(g.year_f(), kind);
+                                format!("${cost:.0}; makes {:.0} units (the town draws {:.0} now), reaches {:.0}u along roads; ${:.0} a month and fuel, paid back in power sold{smoke}", pk.capacity, g.power.load, reach, pk.fixed)
                             }
                             Err(why) => why,
                         },

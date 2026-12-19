@@ -2963,6 +2963,28 @@ pub(crate) fn parked_car(style: u8, paint: Rgba) -> Mesh {
     m
 }
 
+/// Live road-going police cruiser (0 classic dark prowl car, 1 iconic modern black-and-white)
+/// with active headlamps & taillights.
+pub(crate) fn police_cruiser(m: &mut Mesh, era: u8) {
+    let base = parked_police(era == 0);
+    m.append(&base, 0.0, [0.0, 0.0, 0.0]);
+    // Lit headlamps & taillights for live road duty.
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.036 - 0.009, 0.048, 0.132), v(sx * 0.036 + 0.009, 0.060, 0.137), with([1.0, 0.96, 0.78, 1.0], mat::LAMP));
+        m.block(v(sx * 0.040 - 0.009, 0.052, -0.143), v(sx * 0.040 + 0.009, 0.064, -0.138), with([0.85, 0.08, 0.06, 1.0], mat::TAIL));
+    }
+}
+
+/// Live road-going modern pumper fire engine (1955+) with lit headlamps & taillights.
+pub(crate) fn modern_fire_engine(m: &mut Mesh) {
+    let base = parked_fire_engine();
+    m.append(&base, 0.0, [0.0, 0.0, 0.0]);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.048 - 0.011, 0.059, 0.185), v(sx * 0.048 + 0.011, 0.079, 0.191), with([1.0, 0.96, 0.78, 1.0], mat::LAMP));
+        m.block(v(sx * 0.050 - 0.010, 0.055, -0.190), v(sx * 0.050 + 0.010, 0.083, -0.184), with([0.85, 0.08, 0.06, 1.0], mat::TAIL));
+    }
+}
+
 /// A true-scale parked police cruiser (black-and-white with roof lightbar for
 /// modern eras; dark classic prowl car for early era).
 pub(crate) fn parked_police(classic: bool) -> Mesh {

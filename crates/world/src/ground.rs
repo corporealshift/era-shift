@@ -215,6 +215,13 @@ impl Ground {
     /// elsewhere it keeps its own height (a wall at the bed's edge holds
     /// it).
     pub fn lay_bed_by(&mut self, line: &[(P, f32)], half: f32, flat: f32, blend: f32, eases: impl Fn(usize, bool) -> bool) {
+        self.lay_bed_cut(line, half, flat, blend, [false, false], eases);
+    }
+
+    /// As `lay_bed_by`, cutting off cleanly square at `line`'s start/end when
+    /// `cut_ends` is set (where a road meets a bridge, deck, or tunnel) and
+    /// never lifting already-underwater riverbed vertices out of the water.
+    pub fn lay_bed_cut(&mut self, line: &[(P, f32)], half: f32, flat: f32, blend: f32, cut_ends: [bool; 2], eases: impl Fn(usize, bool) -> bool) {
         if line.len() < 2 {
             return;
         }
@@ -223,7 +230,20 @@ impl Ground {
             lo = [lo[0].min(q[0]), lo[1].min(q[1])];
             hi = [hi[0].max(q[0]), hi[1].max(q[1])];
         }
+        let n = line.len();
+        let start_out = crate::geom::norm(sub(line[0].0, line[1].0));
+        let end_out = crate::geom::norm(sub(line[n - 1].0, line[n - 2].0));
         self.height.each_near(lo, hi, half + flat + blend, |p, h| {
+            // Never fill in riverbeds, lakes, or sea along a shoreline or bridge abutment.
+            if *h < crate::water::WATER_LEVEL {
+                return;
+            }
+            if cut_ends[0] && dot(sub(p, line[0].0), start_out) > 0.0 {
+                return;
+            }
+            if cut_ends[1] && dot(sub(p, line[n - 1].0), end_out) > 0.0 {
+                return;
+            }
             let (mut d, mut y, mut at, mut left) = (f32::MAX, 0.0, 0, false);
             for (k, w) in line.windows(2).enumerate() {
                 let ((a, ya), (b, yb)) = (w[0], w[1]);

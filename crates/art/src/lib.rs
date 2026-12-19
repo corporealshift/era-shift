@@ -6,6 +6,7 @@ pub mod beyond;
 mod bigparks;
 mod bridges;
 pub mod chunks;
+mod emergency;
 pub mod freeoverlay;
 pub mod freetown;
 pub mod freetraffic;

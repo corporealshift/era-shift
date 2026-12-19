@@ -15,7 +15,7 @@
 use crate::game::Game;
 use crate::geom::*;
 use crate::plots::Zone;
-use crate::route::{Graph, Search, Spot, WALK, WALK_MIN};
+use crate::route::{Graph, Search, Spot, WALK};
 use crate::services::{Service, Site};
 
 /// One kind of plant.
@@ -48,12 +48,12 @@ pub const GAS: u8 = 4;
 pub const WIND: u8 = 5;
 
 pub const PLANTS: [PlantKind; 6] = [
-    PlantKind { name: "Coal-fired power station", short: "Coal", year: 1895, cost: 1800.0, fixed: 14.0, fuel: 0.012, capacity: 1500.0, staff: 18, smoke: 0.45 },
-    PlantKind { name: "Hydroelectric plant", short: "Hydro", year: 1910, cost: 3000.0, fixed: 18.0, fuel: 0.0, capacity: 2500.0, staff: 6, smoke: 0.0 },
-    PlantKind { name: "Oil-fired power station", short: "Oil", year: 1950, cost: 3500.0, fixed: 28.0, fuel: 0.015, capacity: 5000.0, staff: 20, smoke: 0.35 },
-    PlantKind { name: "Nuclear power station", short: "Nuclear", year: 1970, cost: 9000.0, fixed: 110.0, fuel: 0.004, capacity: 15000.0, staff: 45, smoke: 0.0 },
-    PlantKind { name: "Gas turbine plant", short: "Gas", year: 1985, cost: 3500.0, fixed: 22.0, fuel: 0.012, capacity: 5000.0, staff: 8, smoke: 0.1 },
-    PlantKind { name: "Wind and solar farm", short: "Wind and solar", year: 2000, cost: 4000.0, fixed: 18.0, fuel: 0.0, capacity: 2500.0, staff: 3, smoke: 0.0 },
+    PlantKind { name: "Coal-fired power station", short: "Coal", year: 1895, cost: 1800.0, fixed: 14.0, fuel: 0.012, capacity: 2500.0, staff: 18, smoke: 0.45 },
+    PlantKind { name: "Hydroelectric plant", short: "Hydro", year: 1910, cost: 3000.0, fixed: 18.0, fuel: 0.0, capacity: 3500.0, staff: 6, smoke: 0.0 },
+    PlantKind { name: "Oil-fired power station", short: "Oil", year: 1950, cost: 3500.0, fixed: 28.0, fuel: 0.015, capacity: 7000.0, staff: 20, smoke: 0.35 },
+    PlantKind { name: "Nuclear power station", short: "Nuclear", year: 1970, cost: 9000.0, fixed: 110.0, fuel: 0.004, capacity: 20000.0, staff: 45, smoke: 0.0 },
+    PlantKind { name: "Gas turbine plant", short: "Gas", year: 1985, cost: 3500.0, fixed: 22.0, fuel: 0.012, capacity: 7000.0, staff: 8, smoke: 0.1 },
+    PlantKind { name: "Wind and solar farm", short: "Wind and solar", year: 2000, cost: 4000.0, fixed: 18.0, fuel: 0.0, capacity: 3500.0, staff: 3, smoke: 0.0 },
 ];
 
 /// What the town charges a month for each unit of power a building draws.
@@ -83,10 +83,21 @@ pub fn power_use(yf: f32) -> f32 {
     piecewise(&AT, yf)
 }
 
-/// How far along the roads the era's lines carry power from a plant.
+/// How far along the roads the era's lines carry power from a plant (world units).
+/// Sized for regional towns so smoky plants can be built well clear of housing.
 pub fn power_reach(yf: f32) -> f32 {
-    const AT: [(f32, f32); 4] = [(1895.0, 24.0), (1910.0, 30.0), (1925.0, 40.0), (1945.0, 60.0)];
+    const AT: [(f32, f32); 5] = [(1895.0, 90.0), (1910.0, 130.0), (1925.0, 190.0), (1945.0, 300.0), (1970.0, 480.0)];
     piecewise(&AT, yf)
+}
+
+/// How far a plant of kind `tech` carries power along roads in year `yf`.
+pub fn plant_reach(yf: f32, tech: u8) -> f32 {
+    let mult = match tech {
+        HYDRO => 2.0,
+        NUCLEAR => 1.5,
+        _ => 1.0,
+    };
+    power_reach(yf) * mult
 }
 
 fn piecewise(at: &[(f32, f32)], x: f32) -> f32 {
@@ -284,7 +295,13 @@ impl Game {
         }
         let yf = self.year_f();
         let used = power_use(yf);
-        let g = Graph::new(&self.net, 1.0, false);
+        let mut g = Graph::new(&self.net, 1.0, false);
+        // Power lines follow every road by exact length (including expressways).
+        for (s, seg) in self.net.segs.iter().enumerate() {
+            if seg.way.is_road() {
+                g.cost[s][WALK] = g.len[s];
+            }
+        }
         // Each plant's buildings; a building goes to the first plant that
         // reaches it, and plants that share one are one grid.
         let mut first = vec![usize::MAX; self.plots.len()];
@@ -309,7 +326,7 @@ impl Game {
             let site = &self.services[w];
             let mut lots = Vec::new();
             let Some(sp) = site_spots[w] else { return lots };
-            let reach = power_reach(yf) * if site.tech == HYDRO { 2.0 } else { 1.0 } * WALK_MIN;
+            let reach = plant_reach(yf, site.tech);
             let mut seeds = Vec::new();
             crate::route::seeds_from(&g, sp, &[WALK], &mut seeds);
             let s = Search::run(&g, &seeds, reach);
@@ -468,11 +485,12 @@ impl Game {
         let s = &self.services[k];
         let kind = PLANTS[s.tech.min(WIND) as usize];
         let out = self.power.out.get(k).copied().unwrap_or(0.0);
+        let reach = plant_reach(self.year_f(), s.tech);
         let mut t = if (s.private || s.crew_kept) && s.staff < s.staff_needed() {
             let by = if s.private { "brought in by the company" } else { "the company's crew, kept on" };
-            format!("{}: {} of its {} staff from the town and the rest {by}, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
+            format!("{}: {} of its {} staff from the town and the rest {by}, making {:.0} of {:.0} (lines reach {:.0}u)", kind.name, s.staff, s.staff_needed(), out, kind.capacity, reach)
         } else {
-            format!("{}: {}/{} staff, making {:.0} of {:.0}", kind.name, s.staff, s.staff_needed(), out, kind.capacity)
+            format!("{}: {}/{} staff, making {:.0} of {:.0} (lines reach {:.0}u)", kind.name, s.staff, s.staff_needed(), out, kind.capacity, reach)
         };
         if s.private {
             match self.plan_buyout(k) {
@@ -589,7 +607,20 @@ mod tests {
 
     #[test]
     fn a_plant_powers_what_its_lines_reach_and_browns_out_when_outgrown() {
-        let (mut g, [x, y]) = street(1896);
+        let mut map = crate::Map::flat(9, [256.0, 256.0]);
+        map.road = vec![[0.0, 128.0], [20.0, 128.0]];
+        let mut g = Game::on(map);
+        g.own_all();
+        g.money = 1e7;
+        g.year_set(1896);
+        let (x, y) = (20.0f32, 128.0f32);
+        g.build_way(&straight([x, y], [x + 115.0, y]), Way::Street, false);
+        for p in g.plots.iter_mut() {
+            p.zone = Some(Zone::Res);
+            let mut b = Building::new(BKind::Cottage, 0);
+            b.occ = 10;
+            p.building = Some(b);
+        }
         assert_eq!(g.plant_kinds(), vec![COAL]);
         // Before 1895 there's nothing to build.
         let mut early = g.clone();
@@ -604,17 +635,16 @@ mod tests {
         assert!(g.plots.iter().all(|p| p.st.power == 0.0));
         staff_all(&mut g);
         tick(&mut g);
-        // Near it, powered; past the 1896 lines' reach, not.
-        let near = g.plots.iter().filter(|p| p.building.is_some() && dist(p.centre, [x + 2.0, y]) < 4.0).count();
-        let lit: Vec<f32> = g.plots.iter().filter(|p| p.building.is_some() && dist(p.centre, [x + 2.0, y]) < 4.0).map(|p| p.st.power).collect();
-        assert!(near > 0 && lit.iter().all(|&v| v > 0.99), "{lit:?}");
-        assert!(g.plots.iter().filter(|p| dist(p.centre, [x + 29.0, y]) < 2.0).all(|p| p.st.power == 0.0));
-        assert!(g.power.sales > 0.0 && g.power.costs > g.power.sales, "a coal plant for a few houses loses money");
-        // By 1940 the lines carry the length of the street, and the
+        // Reaches well across a whole town (e.g. 60 units clear of housing),
+        // but stops past the 1896 line reach (~93 units).
+        let mid: Vec<f32> = g.plots.iter().filter(|p| p.building.is_some() && dist(p.centre, [x + 60.0, y]) < 4.0).map(|p| p.st.power).collect();
+        assert!(!mid.is_empty() && mid.iter().all(|&v| v > 0.99), "should reach across town: {mid:?}");
+        assert!(g.plots.iter().filter(|p| dist(p.centre, [x + 110.0, y]) < 2.0).all(|p| p.st.power == 0.0));
+        // By 1940 the lines carry the entire 115-unit corridor, and dense
         // houses draw more than one coal plant makes: they brown out.
         g.year_set(1940);
         for b in g.plots.iter_mut().filter_map(|p| p.building.as_mut()) {
-            b.occ = 40;
+            b.occ = 20;
         }
         tick(&mut g);
         let lit: Vec<f32> = g.plots.iter().filter(|p| p.building.is_some()).map(|p| p.st.power).collect();
@@ -623,7 +653,7 @@ mod tests {
         g.power_week();
         assert!(g.log.last().unwrap().starts_with("Brownouts"));
         // A second plant joins the grid: the two share the load.
-        plant(&mut g, COAL, [x + 20.0, y + 1.0]).unwrap();
+        plant(&mut g, COAL, [x + 60.0, y + 1.0]).unwrap();
         staff_all(&mut g);
         tick(&mut g);
         let more: Vec<f32> = g.plots.iter().filter(|p| p.building.is_some()).map(|p| p.st.power).collect();

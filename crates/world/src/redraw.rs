@@ -178,6 +178,8 @@ fn raster_seg<G: Grid<Beside>>(it: &SegItem, who: usize, r: [usize; 4], step: f3
         if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
             continue;
         }
+        let cut_start = wk > 0 && pr[wk - 1].bed != Bed::Ground;
+        let cut_end = wk + 2 < n && pr[wk + 2].bed != Bed::Ground;
         let (a, b, ya, yb) = (w[0].p, w[1].p, w[0].y, w[1].y);
         let [i0, j0, i1, j1] = clip(lattice_range([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])], h + BANK, step, nx, ny), r);
         let ab = sub(b, a);
@@ -188,6 +190,9 @@ fn raster_seg<G: Grid<Beside>>(it: &SegItem, who: usize, r: [usize; 4], step: f3
                     continue;
                 }
                 let raw = dot(sub(p, a), ab) / dot(ab, ab).max(1e-12);
+                if (cut_start && raw < 0.0) || (cut_end && raw > 1.0) {
+                    continue;
+                }
                 let t = raw.clamp(0.0, 1.0);
                 let e = dist(p, lerp(a, b, t)) - h;
                 if e >= BANK {
@@ -253,6 +258,10 @@ fn raster_node<G: Grid<Beside>>(it: &NodeItem, who: usize, r: [usize; 4], step: 
 /// The ground at a lattice point (`v`, its own height) drawn toward the
 /// ways near it.
 fn apply(pt: &Beside, v: &mut f32) {
+    // Never pull underwater riverbed/seabed vertices out of the water around bridges or shoreline roads.
+    if *v < crate::water::WATER_LEVEL {
+        return;
+    }
     let (e, y) = pt.best;
     if e < BANK {
         let ((e1, y1, _), (e2, y2, _)) = (pt.first, pt.second);

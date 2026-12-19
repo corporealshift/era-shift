@@ -106,10 +106,10 @@ fn ground(b: &Beyond, map: &Map, p: P) -> (f32, f32, f32) {
 }
 
 /// The colour of the ground at p: matches `freeworld::ground_colour` so
-/// mountains, cliffs, alpine snow caps, beaches and woods blend invisibly at the region edge.
-fn colour(b: &Beyond, p: P, h: f32, slope: f32, water: f32, k: usize) -> Rgba {
+/// mountains, cliffs, riverbanks, beaches and woods blend invisibly at the region edge.
+fn colour(b: &Beyond, p: P, h: f32, slope: f32, open: f32, river: f32, k: usize) -> Rgba {
     let woods = if h >= WATER_LEVEL { b.woods(p, h) } else { 0.0 };
-    ground_colour(h, slope, water, woods, hash01(k, 1))
+    ground_colour(h, slope, open, river, woods, hash01(k, 1))
 }
 
 /// One tile: `quads` across, its corner at `lo`, `side` across.
@@ -137,10 +137,7 @@ fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
             let k = ((p[0] * 4.0) as i64 as u64).wrapping_mul(0x9E37_79B9) ^ ((p[1] * 4.0) as i64 as u64).wrapping_mul(0x85EB_CA6B);
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(nrm);
-            // Sand by the sea and lakes (a river's banks are under its
-            // strip, or too fine to sample out here).
-            let _ = river;
-            m.colors.push(colour(b, p, h, slope, open, k as usize));
+            m.colors.push(colour(b, p, h, slope, open, river, k as usize));
         }
     }
     for j in 0..n - 1 {

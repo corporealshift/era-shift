@@ -1066,40 +1066,7 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
         }
         let c = [at[0], y, at[2]];
         if burning {
-            let h = y + model_box(m)[4] * sy;
-            let [x0, x1, z0, z1, _] = model_box(m);
-            let (sn, cs) = inst_yaw.sin_cos();
-            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz * sz, c[2] - sn * lx + cs * lz * sz];
-            let n = 4 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
-            for q in 0..n {
-                let a = q as f32 * 2.399 + k as f32;
-                let u = (((k * 31 + q * 17) % 11) as f32 + 0.5) / 11.0;
-                let (at, fy) = if q % 3 == 2 {
-                    (world(x0 + (x1 - x0) * u, z0 + (z1 - z0) * (1.0 - u)), h)
-                } else {
-                    let (lx, lz) = match q % 4 {
-                        0 => (x0 - 0.03, z0 + (z1 - z0) * u),
-                        1 => (x1 + 0.03, z0 + (z1 - z0) * u),
-                        2 => (x0 + (x1 - x0) * u, z0 - 0.03),
-                        _ => (x0 + (x1 - x0) * u, z1 + 0.03),
-                    };
-                    (world(lx, lz), y + (h - y) * (0.2 + 0.6 * u))
-                };
-                let f = 0.8 + 0.3 * (time * (8.0 + q as f32) + a).sin();
-                let mut fl = Instance::new(Model::Flame, [at[0], fy - 0.08, at[1]], time * 0.9 + a);
-                let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32) * if b.wide > 1 { 1.3 } else { 1.0 };
-                fl.scale = [sz, sz * 1.3, sz];
-                out.push(fl);
-            }
-            for q in 0..6 {
-                let ph = (time * 0.35 + q as f32 / 6.0 + (k % 7) as f32 * 0.13).fract();
-                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
-                let sz = 1.2 + ph * 3.5;
-                s.scale = [sz, sz, sz];
-                let gr = 0.12 + 0.2 * ph;
-                s.tint = [gr, gr, gr, 0.95 * (1.0 - ph)];
-                out.push(s);
-            }
+            emit_fire_blaze(k, m, &b, c, y, sy, sz, inst_yaw, time, &mut out);
         } else if b.ruin && burn > 18 {
             for q in 0..3 {
                 let ph = (time * 0.25 + q as f32 / 3.0 + (k % 7) as f32 * 0.13).fract();
@@ -1116,6 +1083,93 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
     rise.was_burning = now_burning;
     rise.last = time;
     DynamicSplit { instances: out, changing, newly_settled }
+}
+
+/// Emit organic multi-tongued flames, spiraling glowing embers, dark billowing
+/// thermal smoke, and (when fire crews are spraying water) rising white steam.
+#[allow(clippy::too_many_arguments)]
+fn emit_fire_blaze(k: usize, m: Model, b: &era_world::plots::Building, c: [f32; 3], y: f32, sy: f32, sz_depth: f32, inst_yaw: f32, time: f32, out: &mut Vec<Instance>) {
+    let top_h = model_box(m)[4] * sy;
+    // `model_box(m)[4]` includes chimneys & spires on low houses, so seat roof
+    // flames cleanly inside the actual roof body rather than floating at chimney height.
+    let roof_y = y + (top_h * 0.56).max(0.08);
+    let h = y + top_h;
+    let [x0, x1, z0, z1, _] = model_box(m);
+    let bw = (x1 - x0).max(0.25);
+    let bd = ((z1 - z0) * sz_depth).max(0.25);
+    let footprint = (bw * bd).sqrt().clamp(0.35, 1.25);
+    let (sn, cs) = inst_yaw.sin_cos();
+    let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz * sz_depth, c[2] - sn * lx + cs * lz * sz_depth];
+    let intensity = (0.85 + 0.14 * b.fire.min(3) as f32) * (0.68 + 0.42 * footprint);
+
+    // 1. Layered organic flame clusters roaring out of the roof ridge, eaves, and upper windows.
+    let n = 7 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
+    for q in 0..n {
+        let a = q as f32 * 2.399 + k as f32 * 0.7;
+        let u = (((k * 31 + q * 17) % 13) as f32 + 0.5) / 13.0;
+        let v = (((k * 19 + q * 29) % 11) as f32 + 0.5) / 11.0;
+        let (at, fy, roof) = if q % 3 != 0 {
+            // Clustered tightly across the roof & ridge.
+            let lx = (x0 + (x1 - x0) * (0.18 + 0.64 * u)) * 0.85;
+            let lz = (z0 + (z1 - z0) * (0.18 + 0.64 * v)) * 0.85;
+            (world(lx, lz), roof_y - 0.02 + 0.04 * v, true)
+        } else {
+            // Licking out from upper-storey windows along the walls (kept snug to the building!).
+            let (lx, lz) = match q % 4 {
+                0 => (x0 * 0.86, z0 * 0.70 + (z1 - z0) * 0.70 * u),
+                1 => (x1 * 0.86, z0 * 0.70 + (z1 - z0) * 0.70 * u),
+                2 => (x0 * 0.70 + (x1 - x0) * 0.70 * u, z0 * 0.86),
+                _ => (x0 * 0.70 + (x1 - x0) * 0.70 * u, z1 * 0.86),
+            };
+            (world(lx, lz), y + (roof_y - y) * (0.35 + 0.45 * v), false)
+        };
+        let pulse = 0.86 + 0.18 * (time * (6.2 + (q % 5) as f32 * 1.1) + a).sin();
+        let mut fl = Instance::new(Model::Flame, [at[0], fy, at[1]], a + (time * 0.35 + a).sin() * 0.45);
+        // Proportioned to the structure so flames wrap the roof & windows cleanly without spilling into the street.
+        let w_sc = pulse * intensity * if roof { 0.48 } else { 0.34 };
+        let h_sc = w_sc * (1.10 + 0.42 * ((q as f32 * 1.7).sin() * 0.5 + 0.5));
+        fl.scale = [w_sc, h_sc, w_sc];
+        out.push(fl);
+    }
+
+    // 2. Tiny spiraling incandescent embers & sparks carried upward in the heat draft.
+    for q in 0..8 {
+        let ph = (time * (0.58 + (q % 3) as f32 * 0.14) + q as f32 / 8.0 + (k % 11) as f32 * 0.09).fract();
+        let ang = ph * 5.6 + q as f32 * 1.1 + k as f32;
+        let rad = 0.08 + 0.22 * ph;
+        let ex = c[0] + rad * ang.cos() + ph * 0.26;
+        let ey = h + 0.04 + ph * 1.15;
+        let ez = c[2] + rad * ang.sin() + ph * 0.10;
+        let mut emb = Instance::new(Model::Flame, [ex, ey, ez], ang);
+        let es = (0.055 + 0.025 * (1.0 - ph)) * (1.0 - ph * 0.55);
+        emb.scale = [es, es * 1.15, es];
+        emb.tint = [1.0, 0.78, 0.25, (1.0 - ph).clamp(0.0, 1.0)];
+        out.push(emb);
+    }
+
+    // 3. Thick rolling dark charcoal thermal smoke column.
+    for q in 0..8 {
+        let ph = (time * 0.34 + q as f32 / 8.0 + (k % 7) as f32 * 0.13).fract();
+        let swirl = (ph * 3.8 + q as f32 * 1.7).sin() * 0.14 * ph;
+        let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.52 + swirl, h + 0.06 + ph * 2.1, c[2] + ph * 0.18 - swirl * 0.6], 0.0);
+        let sc = 0.52 + ph * 2.25;
+        s.scale = [sc, sc * 0.92, sc];
+        let gr = 0.08 + 0.20 * ph;
+        s.tint = [gr, gr, gr, 0.88 * (1.0 - ph)];
+        out.push(s);
+    }
+
+    // 4. White billowing steam puffs rising off the structure while fire crews fight the blaze.
+    if b.crew.is_some() {
+        for q in 0..4 {
+            let ph = (time * 0.52 + q as f32 / 4.0 + (k % 5) as f32 * 0.19).fract();
+            let mut st = Instance::new(Model::Smoke, [c[0] + ph * 0.30 - 0.10, h - 0.02 + ph * 1.15, c[2] + ph * 0.14], 0.0);
+            let sc = 0.42 + ph * 1.35;
+            st.scale = [sc, sc, sc];
+            st.tint = [0.94, 0.96, 1.0, 0.78 * (1.0 - ph)];
+            out.push(st);
+        }
+    }
 }
 
 /// Whether nothing is going on at a building this long after it went up:
@@ -1272,45 +1326,9 @@ pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &m
             out.push(sign);
             out.extend(emblem);
         }
-        // A fire: flames from the roof and windows, a column of black
-        // smoke (the tile game's).
         let c = [at[0], y, at[2]];
         if b.fire > 0 {
-            let h = y + model_box(m)[4] * sy;
-            // Out of the windows round the walls, and up through the roof.
-            let [x0, x1, z0, z1, _] = model_box(m);
-            let (sn, cs) = inst_yaw.sin_cos();
-            let world = |lx: f32, lz: f32| [c[0] + cs * lx + sn * lz * sz, c[2] - sn * lx + cs * lz * sz];
-            let n = 4 + b.fire.min(3) as usize + if b.wide > 1 { 3 } else { 0 };
-            for q in 0..n {
-                let a = q as f32 * 2.399 + k as f32;
-                let u = (((k * 31 + q * 17) % 11) as f32 + 0.5) / 11.0;
-                let (at, fy) = if q % 3 == 2 {
-                    (world(x0 + (x1 - x0) * u, z0 + (z1 - z0) * (1.0 - u)), h)
-                } else {
-                    let (lx, lz) = match q % 4 {
-                        0 => (x0 - 0.03, z0 + (z1 - z0) * u),
-                        1 => (x1 + 0.03, z0 + (z1 - z0) * u),
-                        2 => (x0 + (x1 - x0) * u, z0 - 0.03),
-                        _ => (x0 + (x1 - x0) * u, z1 + 0.03),
-                    };
-                    (world(lx, lz), y + (h - y) * (0.2 + 0.6 * u))
-                };
-                let f = 0.8 + 0.3 * (time * (8.0 + q as f32) + a).sin();
-                let mut fl = Instance::new(Model::Flame, [at[0], fy - 0.08, at[1]], time * 0.9 + a);
-                let sz = f * (1.4 + 0.3 * b.fire.min(3) as f32) * if b.wide > 1 { 1.3 } else { 1.0 };
-                fl.scale = [sz, sz * 1.3, sz];
-                out.push(fl);
-            }
-            for q in 0..6 {
-                let ph = (time * 0.35 + q as f32 / 6.0 + (k % 7) as f32 * 0.13).fract();
-                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.5, h + 0.1 + ph * 2.2, c[2] + ph * 0.2], 0.0);
-                let sz = 1.2 + ph * 3.5;
-                s.scale = [sz, sz, sz];
-                let gr = 0.12 + 0.2 * ph;
-                s.tint = [gr, gr, gr, 0.95 * (1.0 - ph)];
-                out.push(s);
-            }
+            emit_fire_blaze(k, m, &b, c, y, sy, sz, inst_yaw, time, &mut out);
         } else if b.ruin && burn > 18 {
             // A smouldering shell for a few months.
             for q in 0..3 {

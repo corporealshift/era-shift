@@ -396,7 +396,10 @@ pub struct Still {
 /// Whether a thing lights a pool of ground ahead of it at night
 /// (`EraCity::light_pools`).
 pub fn has_headlamps(m: Model) -> bool {
-    matches!(m, Model::Car(_) | Model::Truck(_) | Model::FireEngine | Model::Streetcar | Model::Locomotive(_))
+    matches!(
+        m,
+        Model::Car(_) | Model::Truck(_) | Model::FireEngine | Model::FireEngineModern | Model::PoliceCar(_) | Model::Streetcar | Model::Locomotive(_)
+    )
 }
 
 impl Still {

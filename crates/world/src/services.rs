@@ -528,14 +528,65 @@ pub fn site_sized(net: &Net, kind: Service, size: u8, p: P, ways: Option<&crate:
         n = mul(n, -1.0);
     }
     let w = wide;
-    let front = add(q, mul(n, half));
-    let f0 = add(front, mul(dir, -0.5 * w));
-    let f1 = add(front, mul(dir, 0.5 * w));
     let dp = deep;
-    let mut corners = [f0, f1, add(f1, mul(n, dp)), add(f0, mul(n, dp))];
-    if crate::plots::area(&corners) < 0.0 {
-        corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
+    let make_corners = |base_front: P| {
+        let f0 = add(base_front, mul(dir, -0.5 * w));
+        let f1 = add(base_front, mul(dir, 0.5 * w));
+        let mut corners = [f0, f1, add(f1, mul(n, dp)), add(f0, mul(n, dp))];
+        if crate::plots::area(&corners) < 0.0 {
+            corners = [f1, f0, add(f0, mul(n, dp)), add(f1, mul(n, dp))];
+        }
+        corners
+    };
+    let way_hit = |x: P| -> Option<f32> {
+        let hit = match ways {
+            Some(ix) => ix.nearest_on(net, x, 1.5, |_| true),
+            None => net.nearest_on(x, 1.5, |_| true),
+        };
+        hit.and_then(|(s, _, _, d)| {
+            let need = net.segs[s].way.half() + 0.02;
+            (d < need).then_some(need - d)
+        })
+    };
+    // On the inside of a curved road or inside corner, the straight tangent front edge
+    // [f0, f1] bows into the road surface by the curve's sagitta. Set the site cleanly
+    // back along `n` (and nudge sideways if an inside corner cross-street clips one side)
+    // so buildings can be placed naturally on the inside of curves and corners!
+    let base_front = add(q, mul(n, half));
+    let mut best_front = base_front;
+    let mut found_clear = false;
+    let max_back = (1.6f32).min(dp * 0.75 + 0.8);
+    'search: for step_back in 0..=16 {
+        let back_off = step_back as f32 * (max_back / 16.0);
+        for &side_off in &[0.0f32, 0.25, -0.25, 0.55, -0.55, 0.90, -0.90] {
+            if step_back == 0 && side_off != 0.0 {
+                continue;
+            }
+            let cand_front = add(add(base_front, mul(n, back_off)), mul(dir, side_off));
+            let c = make_corners(cand_front);
+            let mut clear = true;
+            // Check front edge and interior rows for any way overlap.
+            let cols = (4.0 * w).ceil().max(2.0) as usize;
+            let rows = (4.0 * dp.max(1.0)).ceil().max(2.0) as usize;
+            'pts: for i in 0..=rows {
+                let v = 0.06 + 0.88 * i as f32 / rows as f32;
+                for j in 0..=cols {
+                    let u = 0.06 + 0.88 * j as f32 / cols as f32;
+                    let x = lerp(lerp(c[0], c[1], u), lerp(c[3], c[2], u), v);
+                    if way_hit(x).is_some() {
+                        clear = false;
+                        break 'pts;
+                    }
+                }
+            }
+            if clear {
+                best_front = cand_front;
+                found_clear = true;
+                break 'search;
+            }
+        }
     }
+    let corners = make_corners(if found_clear { best_front } else { base_front });
     Ok((Site { kind, corners, face: mul(n, -1.0), staff: 0, tech: 0, size, fouled: 0, wear: 0.0, private: false, crew_kept: false, sanatorium: false, access: 0.0 }, n))
 }
 
@@ -969,5 +1020,35 @@ mod tests {
         let y_front = g.street_y(front_mid).unwrap_or_else(|| g.map.height(front_mid));
         let y_site_back = g.map.height(lerp(s.centre(), back_mid, 0.5));
         assert!((y_front - y_site_back).abs() < 0.08, "site was not terraced near street level: front={y_front:.3}, back={y_site_back:.3}");
+    }
+
+    #[test]
+    fn buildings_and_plots_place_on_inside_of_curves_and_corners() {
+        let mut g = Game::flat(77, [64.0, 64.0]);
+        g.money = 1e6;
+        g.own_all();
+        g.year_set(1920);
+        g.town.fire_unlocked = true;
+
+        // 1. A tight curved 90-degree street bending toward the inside pocket around (26, 26).
+        let curve = [[20.0, 20.0], [20.0, 27.0], [23.0, 30.0], [30.0, 30.0]];
+        assert_eq!(g.build_way(&curve, Way::Street, false).problem, None);
+
+        // Plots must be generated on the INSIDE of the curve (x > 21, y < 29)!
+        let inside_plots = g
+            .plots
+            .iter()
+            .filter(|p| p.centre[0] > 20.5 && p.centre[0] < 29.0 && p.centre[1] > 20.5 && p.centre[1] < 29.5)
+            .count();
+        assert!(inside_plots >= 2, "expected plots on the inside of the curved street, got {inside_plots}");
+
+        // Place a 2×1 School AND a 1×1 Fire station right on the INSIDE of the curved street!
+        g.build_service(Service::School, [24.2, 26.8]).expect("place 2x1 school on inside of curved road");
+        g.build_service(Service::Fire, [21.8, 22.8]).expect("place 1x1 fire station on inside of curved road");
+
+        // 2. A sharp 90-degree L-corner street intersection: place Police right inside the corner!
+        assert_eq!(g.build_way(&straight([40.0, 20.0], [52.0, 20.0]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([40.0, 20.0], [40.0, 32.0]), Way::Street, false).problem, None);
+        g.build_service(Service::Police, [41.1, 21.1]).expect("place police on inside of 90-deg corner");
     }
 }

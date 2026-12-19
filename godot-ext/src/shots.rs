@@ -354,6 +354,19 @@ impl EraCity {
             });
             godot_print!("[free] flood: {:?}", map.log.last());
         }
+        // Staff services before igniting so fire stations & police stations can
+        // dispatch immediately in staged screenshots.
+        let staff_all = args.iter().any(|a| a == "--staff");
+        if arg("--plants").is_some() || staff_all {
+            use era_world::services::Service;
+            for s in map.services.iter_mut() {
+                if staff_all || matches!(s.kind, Service::Power | Service::Airport | Service::Airfield) {
+                    s.staff = s.staff_needed();
+                }
+            }
+            map.refresh_power();
+            map.air_week();
+        }
         for (flag, whole) in [("--ignite", false), ("--burnout", true)] {
             let Some(spec) = arg(flag) else { continue };
             for part in spec.split(';') {
@@ -371,16 +384,6 @@ impl EraCity {
                 }
             }
         }
-        // The plants staffed and the grid worked out, airports flying,
-        // for the picture.
-        if arg("--plants").is_some() || args.iter().any(|a| a == "--staff") {
-            use era_world::services::Service;
-            for s in map.services.iter_mut().filter(|s| matches!(s.kind, Service::Power | Service::Airport | Service::Airfield)) {
-                s.staff = s.staff_needed();
-            }
-            map.refresh_power();
-            map.air_week();
-        }
         if let Some(path) = arg("--save-free") {
             match std::fs::write(&path, map.encode()) {
                 Ok(()) => godot_print!("[free] saved to {path}"),
@@ -395,7 +398,9 @@ impl EraCity {
             map.date_set(map.year(), m.clamp(1, 12) - 1);
         }
         if map.map.rail.len() >= 2 && map.map.road.len() >= 2 {
-            godot_print!("[free] seed {} ({}): {:?}; rail {:?}..{:?}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary.kind.name(), map.map.summary, map.map.rail[0], map.map.rail[1], map.map.road[1][0] - ox, map.map.road[1][1] - oy);
+            let r_end = *map.map.road.last().unwrap();
+            let rl_end = *map.map.rail.last().unwrap();
+            godot_print!("[free] seed {} ({}): {:?}; rail {:?}..{:?}, road ends at {:.1},{:.1} (valley)", map.map.seed, map.map.summary.kind.name(), map.map.summary, map.map.rail[0], rl_end, r_end[0] - ox, r_end[1] - oy);
         }
         map
     }

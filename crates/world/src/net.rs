@@ -1583,8 +1583,19 @@ impl Net {
         if g.bridge != BridgeKind::Auto {
             return g.bridge;
         }
+        // County rail & roads coming into town over rivers, lakes and island sounds
+        // get proper masonry arch and iron/steel truss spans scaled to the crossing.
+        if g.county {
+            return if span > 13.0 {
+                if g.way == Way::Rail { BridgeKind::SteelTruss } else { BridgeKind::SteelArch }
+            } else {
+                BridgeKind::StoneArch
+            };
+        }
         g.bridge.resolve(span, clear, g.built, g.way).unwrap_or_else(|| {
-            if g.built < 1895 {
+            if span > 12.0 {
+                BridgeKind::SteelTruss
+            } else if g.built < 1895 {
                 BridgeKind::TimberTrestle
             } else if g.built < 1930 {
                 BridgeKind::SteelTruss
@@ -1697,6 +1708,51 @@ impl Net {
             } else {
                 Bed::Ground
             };
+        }
+        // Give wider water crossings (rivers, lakes, island straits) clean arch/truss
+        // clearance above the water surface rather than hugging the waterline at 0.22u.
+        if !raised {
+            let m = out.len();
+            let mut i = 0;
+            while i < m {
+                if out[i].bed == Bed::Bridge {
+                    let b0 = i;
+                    while i < m && out[i].bed == Bed::Bridge {
+                        i += 1;
+                    }
+                    let b1 = i;
+                    let span = out[b1.min(m - 1)].s - out[b0.saturating_sub(1)].s;
+                    let extra = ((span - 3.5) * 0.025).clamp(0.0, 0.42);
+                    if extra > 0.02 && b0 > 0 && b1 < m {
+                        let lift_y = WATER_LEVEL + CLEARANCE + extra;
+                        for smp in &mut out[b0..b1] {
+                            smp.y = smp.y.max(lift_y);
+                        }
+                        // Ease smoothly down onto the dry banks respecting grade.
+                        let gr = if g.graded { g.way.grade().max(0.06) } else { MAX_GRADE };
+                        for k in (0..b0).rev() {
+                            let ds = out[k + 1].s - out[k].s;
+                            let want = out[k + 1].y - gr * ds;
+                            if want > out[k].y {
+                                out[k].y = want;
+                            } else {
+                                break;
+                            }
+                        }
+                        for k in b1..m {
+                            let ds = out[k].s - out[k - 1].s;
+                            let want = out[k - 1].y - gr * ds;
+                            if want > out[k].y {
+                                out[k].y = want;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
         }
         if !raised && g.graded && need.is_none() {
             let m = out.len();

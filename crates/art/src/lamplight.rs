@@ -103,7 +103,10 @@ pub fn street_lamps(g: &Game) -> Vec<Instance> {
 /// oil and gas light than by electric.
 fn spill(g: &Game, p: &era_world::plots::Plot) -> f32 {
     let Some(b) = p.building else { return 0.0 };
-    if b.ruin || b.abandoned || b.fire > 0 {
+    if b.fire > 0 {
+        return 1.0;
+    }
+    if b.ruin || b.abandoned {
         return 0.0;
     }
     let occ = b.occupancy();

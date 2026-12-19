@@ -416,6 +416,7 @@ struct Work {
 /// joined by road to the way in, the times, and how much freight goes by lorry.
 pub(crate) struct Trade<'a> {
     pub depots: &'a [(P, f32, f32)],
+    pub pass_stations: &'a [(P, f32)],
     pub ports: &'a [P],
     pub by_road: &'a [bool],
     pub econ: f32,
@@ -678,7 +679,7 @@ impl Game {
         let mut starts: Vec<usize> = self.ways_out().into_iter().filter_map(|p| net.nearest_on(p, 1.0, |g| g.way.is_road()).map(|x| x.0)).collect();
         if depots {
             let rail = Rail::new(self);
-            for (k, _, _) in rail.depots(self) {
+            for (k, _, _) in rail.passenger_depots(self) {
                 let s = &self.services[k];
                 if let Some(sp) = route::spot_near(net, lerp(s.corners[0], s.corners[1], 0.5), 1.6) {
                     starts.push(sp.seg);
@@ -940,15 +941,25 @@ impl Game {
         let econ = era::economy(yf);
         let ts = era::truck_share(yf);
         let rail = Rail::new(self);
-        let depots: Vec<(P, f32, f32)> = rail
-            .station_loads(self)
-            .into_iter()
-            .map(|(k, l)| (self.services[k].centre(), l.reach, l.freight_eff()))
+        let loads = rail.station_loads(self);
+        let depots: Vec<(P, f32, f32)> = loads
+            .iter()
+            .filter(|(_, l)| l.is_freight)
+            .map(|&(k, l)| (self.services[k].centre(), l.reach, l.freight_eff()))
+            .collect();
+        let pass_stations: Vec<(P, f32)> = loads
+            .iter()
+            .filter(|(_, l)| l.is_passenger && l.has_street)
+            .map(|&(k, _)| {
+                let s = &self.services[k];
+                let scale = if s.kind == Service::GrandStation { 2.0 } else { s.further() };
+                (s.centre(), scale)
+            })
             .collect();
         let ports = self.ports();
         let by_road = self.reach_from(false);
         let near8 = crate::hazards::Near::new(self, 8.0);
-        let trade = Trade { depots: &depots, ports: &ports, by_road: &by_road, econ, ts };
+        let trade = Trade { depots: &depots, pass_stations: &pass_stations, ports: &ports, by_road: &by_road, econ, ts };
         let offers = crate::par::map(self.plots.len(), 256, |k| {
             let b = self.plots[k].building?;
             if matches!(b.zone(), Zone::Res | Zone::Farm) || b.abandoned {
@@ -1022,6 +1033,13 @@ impl Game {
         } else {
             o.shops = b.cap as f32;
             o.people += self.farm_shoppers(p.centre);
+            // Commuters & visitors stepping out of a nearby passenger station lift shop trade.
+            for &(sc, scale) in t.pass_stations {
+                let d = dist(sc, p.centre);
+                if d < 6.0 {
+                    o.people += 28.0 * scale * (1.0 - d / 6.0);
+                }
+            }
             for &(j, _) in near {
                 if let Some(bj) = self.plots[j].building {
                     match bj.zone() {
@@ -1047,6 +1065,7 @@ impl Game {
         }
         let rail = Rail::new(self);
         let depots = rail.depots(self);
+        let freight_depots = rail.freight_depots(self);
         let loads = rail.station_loads(self);
         let ports = self.ports();
         let mut add = vec![0.0f32; self.net.segs.len()];
@@ -1060,7 +1079,7 @@ impl Game {
                 continue;
             }
             let tons = b.occ as f32 * (1.0 - ts) * 0.5;
-            let Some(&(_, n, on)) = depots
+            let Some(&(_, n, on)) = freight_depots
                 .iter()
                 .filter(|(k, _, _)| dist(self.services[*k].centre(), p.centre) <= crate::rail::station_reach(&self.services[*k]))
                 .min_by(|a, b| {
@@ -1072,9 +1091,10 @@ impl Game {
             add[on] += tons * 0.5;
             rail.path_out(self, n, |s| add[s] += tons * 0.5);
         }
-        // Passenger rail traffic along the track to road-connected stations.
+        // Passenger rail traffic along the track to road-connected passenger stations.
         for &(k, n, on) in &depots {
             if let Some((_, load)) = loads.iter().find(|&&(i, _)| i == k)
+                && load.is_passenger
                 && load.passengers > 0.0
             {
                 let vol = load.passengers * 0.35;
@@ -1682,6 +1702,21 @@ impl Game {
         let res_tax_pen = tax_drag(self.res_tax_felt());
         let biz_tax_pen = tax_drag(self.biz_tax_felt());
         let backward = self.backwardness();
+        let rail_desir = Rail::new(self);
+        let pass_near: Vec<P> = rail_desir
+            .passenger_depots(self)
+            .into_iter()
+            .filter_map(|(k, _, _)| {
+                let s = &self.services[k];
+                route::spot_near(&self.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).map(|_| s.centre())
+            })
+            .collect();
+        let freight_noise: Vec<(P, f32)> = self
+            .services
+            .iter()
+            .filter(|s| s.kind.is_freight_station())
+            .map(|s| (s.centre(), (4.0 * s.further()).min(6.0)))
+            .collect();
         self.update_crime();
         let fresh = crate::par::map(self.plots.len(), 128, |k| {
             let mut near = Vec::new();
@@ -1816,9 +1851,26 @@ impl Game {
             d += mall;
             why[Drag::Mall as usize] += (-mall).max(0.0);
             let (landmark, civic) = (self.landmark_desir(p.centre), self.civic_desir(p.centre, zone));
+            // Passenger stations lift nearby shops; freight depots are noisy for homes right beside them.
+            let mut rail_adj = 0.0f32;
+            if zone == Zone::Com
+                && let Some(near_d) = pass_near.iter().map(|&c| dist(c, p.centre)).min_by(f32::total_cmp)
+                && near_d < 6.0
+            {
+                rail_adj += 0.10 * (1.0 - near_d / 6.0);
+            }
+            if zone == Zone::Res {
+                for &(fc, r) in &freight_noise {
+                    let df = dist(fc, p.centre);
+                    if df < r {
+                        rail_adj -= 0.14 * (1.0 - df / r);
+                    }
+                }
+            }
             d += landmark;
             d += civic;
-            why[Drag::Nearby as usize] += (-(landmark + civic)).max(0.0);
+            d += rail_adj;
+            why[Drag::Nearby as usize] += (-(landmark + civic + rail_adj)).max(0.0);
             // A town that has fallen behind the times loses families and trade.
             if matches!(zone, Zone::Res | Zone::Com) {
                 d -= crate::modern::BACKWARD_DESIR * backward;
@@ -1887,7 +1939,7 @@ impl Game {
         let shortage = (((s.jobs as f32 - s.employed as f32) - (pop - s.employed as f32)) / 150.0).clamp(0.0, 1.0);
         let pressure = 0.25 * (self.town.housing_demand / (0.1 * pop).max(20.0)).clamp(0.0, 1.0);
         let rail = Rail::new(self);
-        let depots: Vec<P> = rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect();
+        let depots: Vec<P> = rail.passenger_depots(self).iter().map(|d| self.services[d.0].centre()).collect();
         let values = crate::par::map(self.plots.len(), 256, |k| {
             let mut near = Vec::new();
             let p = &self.plots[k];
@@ -1977,7 +2029,7 @@ impl Game {
             return None;
         }
         let rail = Rail::new(self);
-        let mut out: Vec<(P, f32)> = rail.depots(self).iter().map(|&(k, _, _)| (self.services[k].centre(), crate::rail::station_reach(&self.services[k]))).collect();
+        let mut out: Vec<(P, f32)> = rail.freight_depots(self).iter().map(|&(k, _, _)| (self.services[k].centre(), crate::rail::station_reach(&self.services[k]))).collect();
         out.extend(self.ports().into_iter().map(|p| (p, DEPOT_REACH)));
         Some(out)
     }
@@ -3561,7 +3613,7 @@ mod tests {
         let near = [(g.plots[k].centre, 6.0, 1.0)];
         let ships = |year: f32, rail: bool, road: bool| {
             let by_road = vec![road; g.net.segs.len()];
-            let t = Trade { depots: if rail { &near } else { &[] }, ports: &[], by_road: &by_road, econ: 1.0, ts: era::truck_share(year) };
+            let t = Trade { depots: if rail { &near } else { &[] }, pass_stations: &[], ports: &[], by_road: &by_road, econ: 1.0, ts: era::truck_share(year) };
             g.offer(k, spot, &t, &[]).freight
         };
         // With both, no slump as the lorries take over.
@@ -3654,7 +3706,7 @@ mod tests {
         g.plots[shop_i].building = Some(Building::new(BKind::Shop, 0));
         let sp = route::spot_near(&g.net, lerp(g.plots[shop_i].front[0], g.plots[shop_i].front[1], 0.5), 2.0).unwrap();
         let near = vec![(loft_i, 2.0)];
-        let tr = Trade { depots: &[], ports: &[], by_road: &[], econ: 1.0, ts: 0.0 };
+        let tr = Trade { depots: &[], pass_stations: &[], ports: &[], by_road: &[], econ: 1.0, ts: 0.0 };
         let o = g.offer(shop_i, sp, &tr, &near);
         assert!(o.people >= 18.0, "brick loft residents should count as customers: {}", o.people);
     }
@@ -3886,10 +3938,10 @@ impl Game {
         depots.iter().any(|&d| dist(d, c) < 8.0) || self.net.nearest_on(c, 2.5, |s| s.tram || s.bus).is_some()
     }
 
-    /// Where the railway's depots stand.
+    /// Where the railway's passenger stations stand (for transit & downtown access).
     pub(crate) fn depot_spots(&self) -> Vec<P> {
         let rail = Rail::new(self);
-        rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect()
+        rail.passenger_depots(self).iter().map(|d| self.services[d.0].centre()).collect()
     }
 
     /// The kind of way plot k fronts.
@@ -4392,7 +4444,7 @@ mod density_tests {
         (b.style, b.wide, b.floors) = (3, 2, 20);
         b.cap = b.level_cap();
         g.plots[o].building = Some(b);
-        let t = Trade { depots: &[], ports: &[], by_road: &[], econ: 1.0, ts: 1.0 };
+        let t = Trade { depots: &[], pass_stations: &[], ports: &[], by_road: &[], econ: 1.0, ts: 1.0 };
         let sp = route::spot_near(&g.net, lerp(g.plots[o].front[0], g.plots[o].front[1], 0.5), 1.6).unwrap();
         assert_eq!(g.offer(o, sp, &t, &[]).jobs, b.cap as f32, "no one near, and every desk taken");
         // Hard times and a poor address leave some empty.

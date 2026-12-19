@@ -66,10 +66,10 @@ const STEPS: &[Step] = &[
         done: |c, s| roads(c) >= s.base_roads + 3,
     },
     Step {
-        title: "A depot",
-        text: "Goods leave by rail. Open 3 Transit on the dock, pick Depot, and click right beside the railway on the town's land near your streets.",
-        tool: Some(FreeAct::Service(Service::Depot)),
-        done: |c, _| c.free.as_ref().is_some_and(|g| !Rail::new(g).depots(g).is_empty()),
+        title: "A freight depot",
+        text: "Goods leave by rail. Open 3 Transit on the dock, pick Freight, and click right beside the railway on the town's land near your streets. (Later, drop a Passenger depot by Main Street to bring commuters and boost nearby shops.)",
+        tool: Some(FreeAct::Service(Service::FreightDepot)),
+        done: |c, _| c.free.as_ref().is_some_and(|g| !Rail::new(g).freight_depots(g).is_empty()),
     },
     Step {
         title: "Homes",
@@ -264,14 +264,14 @@ impl EraCity {
             32 => match self.depot_spot(pt(10.0, -5.0)) {
                 Some(p) => {
                     self.free_zone = None;
-                    self.free_service = Some(Service::Depot);
+                    self.free_service = Some(Service::FreightDepot);
                     self.free_click(p, false);
                 }
                 None => godot_print!("[tutorial-run] no spot for a depot"),
             },
             40 => at(self, 2),
             42 => {
-                let d = self.free.as_ref().and_then(|g| g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre())).unwrap_or(pt(10.0, -5.0));
+                let d = self.free.as_ref().and_then(|g| g.services.iter().find(|s| s.kind == Service::FreightDepot).map(|s| s.centre())).unwrap_or(pt(10.0, -5.0));
                 self.tut.depot_at = Some(d);
                 self.run_zone(Zone::Res, 9, d, true);
             }
@@ -367,6 +367,6 @@ pub(crate) fn depot_spot(g: &Game, near: [f32; 2]) -> Option<[f32; 2]> {
     spots.sort_by(|x, y| d(x).total_cmp(&d(y)));
     spots.into_iter().take(400).find(|&q| {
         let mut c = g.clone();
-        c.build_service(Service::Depot, q).is_ok() && !Rail::new(&c).depots(&c).is_empty()
+        c.build_service(Service::FreightDepot, q).is_ok() && !Rail::new(&c).freight_depots(&c).is_empty()
     })
 }

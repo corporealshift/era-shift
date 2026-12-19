@@ -114,7 +114,7 @@ fn service_spot(g: &Game, s: Service, p: P) -> Option<P> {
 }
 
 fn depot_of(g: &Game) -> P {
-    g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre()).unwrap_or(v(&g, MID))
+    g.services.iter().find(|s| s.kind == Service::FreightDepot).map(|s| s.centre()).unwrap_or(v(&g, MID))
 }
 
 impl EraCity {
@@ -134,8 +134,8 @@ impl EraCity {
         let spot = tutorial::depot_spot(&g, v(&g, MID));
         godot_print!("[play-video] depot spot {spot:?}");
         if let Some(d) = spot {
-            g.build_service(Service::Depot, d).ok();
-            acts.push(Act::Service(Service::Depot, d));
+            g.build_service(Service::FreightDepot, d).ok();
+            acts.push(Act::Service(Service::FreightDepot, d));
         }
         let depot = depot_of(&g);
         let mills: Vec<usize> = open_plots(&g, depot).into_iter().take(6).collect();
@@ -293,7 +293,7 @@ impl EraCity {
                     // Find the spot again on the town as it now stands (the
                     // streets were snapped as they were drawn).
                     let g = self.free.as_ref().unwrap();
-                    let q = if *s == Service::Depot { tutorial::depot_spot(g, *p) } else { service_spot(g, *s, *p) };
+                    let q = if matches!(*s, Service::Depot | Service::FreightDepot) { tutorial::depot_spot(g, *p) } else { service_spot(g, *s, *p) };
                     let n = g.services.len();
                     self.free_click(q.unwrap_or(*p), false);
                     if let Some(q) = q {

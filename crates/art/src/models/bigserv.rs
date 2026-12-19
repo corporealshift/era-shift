@@ -43,7 +43,7 @@ pub fn look(s: &era_world::services::Site, year: i32) -> u8 {
 }
 
 /// The kinds, for `Model::Big`.
-pub const KINDS: [Service; 7] = [Service::Police, Service::Fire, Service::School, Service::Hospital, Service::Waterworks, Service::SewageWorks, Service::Depot];
+pub const KINDS: [Service; 8] = [Service::Police, Service::Fire, Service::School, Service::Hospital, Service::Waterworks, Service::SewageWorks, Service::Depot, Service::FreightDepot];
 
 /// A wing over (x0, z0)..(x1, z1), so many floors high, in a look: walls
 /// in `brick` at first. Gives its top.
@@ -465,9 +465,119 @@ fn sewage(m: &mut Mesh, big: bool, look: u8) {
     }
 }
 
-/// Along the railway behind it (the back, at -d/2): sheds with a platform
-/// to the track and doors to the street.
-fn depot(m: &mut Mesh, big: bool, look: u8) {
+/// Medium (3×1) and large (4×2) passenger railway stations, backing onto the
+/// track at `-d/2` and opening to the street at `+d/2`.
+fn passenger_station(m: &mut Mesh, big: bool, look: u8) {
+    let (w, d) = if big { (4.0f32, 2.0f32) } else { (3.0, 1.0) };
+    let (hw, zb, zf) = (0.5 * w - 0.04, -0.5 * d + 0.02, 0.5 * d - 0.02);
+    let brick = BRICKS[2];
+    let roof = [SLATE, with([0.36, 0.40, 0.44, 1.0], mat::METAL), with([0.24, 0.28, 0.34, 1.0], mat::METAL)][look as usize];
+    let steel = with([0.22, 0.26, 0.32, 1.0], mat::METAL);
+    let canopy_c = [SLATE, TIN, steel][look as usize];
+    let safe_yellow = with([0.92, 0.76, 0.18, 1.0], mat::ROADMARK);
+    let sign = with([0.96, 0.88, 0.62, 1.0], mat::BACKLIT);
+
+    // Paved station forecourt & full-length raised boarding platform along the track.
+    m.block(v(-hw, 0.0, zb), v(hw, 0.014, zf), PAVED);
+    let plat_d = if big { 0.42 } else { 0.24 };
+    m.block(v(-hw, 0.0, zb), v(hw, 0.052, zb + plat_d), CONCRETE);
+    if look >= 2 {
+        m.block(v(-hw, 0.052, zb), v(hw, 0.056, zb + 0.04), safe_yellow);
+    }
+
+    // Platform benches facing the railway.
+    let benches = if big { 6 } else { 4 };
+    for k in 0..benches {
+        let bx = -hw + 0.35 + (w - 0.78) * (k as f32 + 0.5) / benches as f32;
+        let bz = zb + plat_d * 0.52;
+        m.block(v(bx - 0.09, 0.052, bz - 0.025), v(bx + 0.09, 0.088, bz + 0.025), DARK_WOOD);
+        if look >= 2 {
+            m.block(v(bx - 0.09, 0.088, bz + 0.02), v(bx + 0.09, 0.165, bz + 0.03), DEEP_GLASS);
+        }
+    }
+
+    if big {
+        // Large Central Station (4×2): vaulted glass-and-iron train shed along the
+        // track + monumental concourse headhouse facing the street.
+        let shed_x = hw - 0.12;
+        let (sz0, sz1) = (zb + 0.04, -0.04);
+        let rib_n = 7usize;
+        let shed_h = 0.44;
+        // Arched train shed roof & iron ribs over the platforms.
+        m.block(v(-shed_x, shed_h, sz0 + 0.04), v(shed_x, shed_h + 0.028, sz1 - 0.04), if look == 0 { SLATE } else { canopy_c });
+        m.block(v(-shed_x + 0.14, shed_h + 0.028, sz0 + 0.16), v(shed_x - 0.14, shed_h + 0.072, sz1 - 0.16), DEEP_GLASS);
+        for k in 0..rib_n {
+            let rx = -shed_x + (2.0 * shed_x) * k as f32 / (rib_n - 1) as f32;
+            m.block(v(rx - 0.016, 0.05, sz0 + 0.04), v(rx + 0.016, shed_h, sz0 + 0.08), steel);
+            m.block(v(rx - 0.016, 0.05, sz1 - 0.08), v(rx + 0.016, shed_h, sz1 - 0.04), steel);
+            m.beam(v(rx, shed_h, sz0 + 0.04), v(rx, shed_h + 0.076, (sz0 + sz1) * 0.5), 0.016, steel);
+            m.beam(v(rx, shed_h + 0.076, (sz0 + sz1) * 0.5), v(rx, shed_h, sz1 - 0.04), 0.016, steel);
+        }
+        // Central grand concourse headhouse + flanking pavilions.
+        let c_top = wing(m, [-0.88, -0.02, 0.88, 0.64], if look == 2 { 3 } else { 4 }, look, brick);
+        let l_top = wing(m, [-1.72, 0.04, -0.88, 0.56], 2, look, brick);
+        let r_top = wing(m, [0.88, 0.04, 1.72, 0.56], 2, look, brick);
+        if look == 0 {
+            m.hip(-0.92, -0.06, 0.92, 0.68, c_top, 0.20, roof);
+            m.hip(-1.76, 0.0, -0.86, 0.60, l_top, 0.12, roof);
+            m.hip(0.86, 0.0, 1.76, 0.60, r_top, 0.12, roof);
+            // Clock tower rising above the central hall.
+            m.cuboid(v(-0.18, c_top + 0.06, 0.14), v(0.18, c_top + 0.44, 0.50), brick, roof);
+            m.block(v(-0.12, c_top + 0.24, 0.502), v(0.12, c_top + 0.38, 0.514), sign);
+            m.block(v(-0.12, c_top + 0.24, 0.126), v(0.12, c_top + 0.38, 0.138), sign);
+            m.hip(-0.22, 0.10, 0.22, 0.54, c_top + 0.44, 0.18, roof);
+        } else if look == 1 {
+            // Art Deco stepped central crown with illuminated clock fascia.
+            m.cuboid(v(-0.56, c_top, 0.08), v(0.56, c_top + 0.18, 0.56), CREAM, TAR);
+            m.block(v(-0.42, c_top + 0.05, 0.562), v(0.42, c_top + 0.14, 0.574), sign);
+        } else {
+            // Modern cantilevered glass-and-steel entrance roof & illuminated fascia.
+            m.block(v(-1.12, c_top + 0.01, -0.08), v(1.12, c_top + 0.06, 0.80), steel);
+            m.block(v(-0.55, c_top - 0.04, 0.648), v(0.55, c_top + 0.02, 0.664), sign);
+        }
+        // Grand street entrance portico + wide steps + drop-off taxis/cars.
+        entrance(m, 0.0, 0.64, look, RAIL_GREEN);
+        m.block(v(-0.46, 0.014, 0.64), v(0.46, 0.052, 0.78), STONE);
+        m.block(v(-0.52, 0.22, 0.64), v(0.52, 0.25, 0.84), canopy_c);
+        parked(m, 4, -1.25, 0.78, None);
+        parked(m, 4, 1.25, 0.78, None);
+    } else {
+        // Medium Passenger Station (3×1): full-length covered platform + central
+        // brick/limestone/glazed waiting hall + clock cupola + street drop-off.
+        let posts = 7usize;
+        for k in 0..posts {
+            let x = -hw + 0.12 + (w - 0.32) * k as f32 / (posts - 1) as f32;
+            m.block(v(x - 0.01, 0.05, zb + 0.05), v(x + 0.01, 0.25, zb + 0.07), steel);
+        }
+        m.block(v(-hw + 0.04, 0.25, zb + 0.02), v(hw - 0.04, 0.275, zb + 0.26), canopy_c);
+        if look >= 2 {
+            m.block(v(-hw + 0.18, 0.275, zb + 0.08), v(hw - 0.18, 0.285, zb + 0.20), DEEP_GLASS);
+        }
+        // Central station hall + side waiting wings.
+        let c_top = wing(m, [-0.56, zb + 0.24, 0.56, zf - 0.14], 2, look, brick);
+        let l_top = wing(m, [-1.24, zb + 0.26, -0.56, zf - 0.18], 1, look, brick);
+        let r_top = wing(m, [0.56, zb + 0.26, 1.24, zf - 0.18], 1, look, brick);
+        if look == 0 {
+            m.hip(-0.60, zb + 0.20, 0.60, zf - 0.10, c_top, 0.14, roof);
+            m.hip(-1.28, zb + 0.22, -0.54, zf - 0.14, l_top, 0.09, roof);
+            m.hip(0.54, zb + 0.22, 1.28, zf - 0.14, r_top, 0.09, roof);
+            // Clock cupola.
+            m.cuboid(v(-0.10, c_top + 0.05, -0.02), v(0.10, c_top + 0.26, 0.18), brick, roof);
+            m.block(v(-0.07, c_top + 0.14, 0.182), v(0.07, c_top + 0.22, 0.192), sign);
+            m.hip(-0.13, -0.05, 0.13, 0.21, c_top + 0.26, 0.10, roof);
+        } else if look == 2 {
+            m.block(v(-0.62, c_top + 0.01, zb + 0.20), v(0.62, c_top + 0.045, zf - 0.04), steel);
+            m.block(v(-0.34, c_top - 0.03, zf - 0.138), v(0.34, c_top + 0.01, zf - 0.125), sign);
+        }
+        door(m, 0.0, zf - 0.14, 0.14, 0.17, if look == 2 { steel } else { RAIL_GREEN });
+        m.block(v(-0.24, 0.19, zf - 0.14), v(0.24, 0.215, zf - 0.02), canopy_c);
+        m.block(v(-0.20, 0.014, zf - 0.14), v(0.20, 0.045, zf - 0.03), STONE);
+    }
+}
+
+/// Along the railway behind it (the back, at -d/2): freight sheds with a
+/// loading dock to the track, goods yard crane (large), and trucks to the street.
+fn freight_depot(m: &mut Mesh, big: bool, look: u8) {
     let (w, d) = if big { (5.0f32, 2.0f32) } else { (3.0, 1.0) };
     let (hw, zb, zf) = (0.5 * w - 0.06, -0.5 * d + 0.02, 0.5 * d);
     m.block(v(-hw, 0.0, zb), v(hw, 0.015, zf - 0.02), YARD);
@@ -553,7 +663,7 @@ pub(super) fn big(m: &mut Mesh, kind: u8, size: u8, look: u8) {
     let k = KINDS[kind as usize % KINDS.len()];
     let (w, d) = k.footprint(size);
     let large = size >= 2;
-    if !matches!(k, Service::Depot) {
+    if !matches!(k, Service::Depot | Service::FreightDepot) {
         let (hw, hd) = (0.5 * w - 0.02, 0.5 * d - 0.02);
         let ground = if matches!(k, Service::Waterworks | Service::SewageWorks | Service::School | Service::Hospital) { LAWN } else { PAVED };
         m.block(v(-hw, 0.0, -hd), v(hw, 0.004, hd), ground);
@@ -565,7 +675,8 @@ pub(super) fn big(m: &mut Mesh, kind: u8, size: u8, look: u8) {
         Service::Hospital => hospital(m, large, look),
         Service::Waterworks => waterworks(m, large, look),
         Service::SewageWorks => sewage(m, large, look),
-        _ => depot(m, large, look),
+        Service::Depot => passenger_station(m, large, look),
+        _ => freight_depot(m, large, look),
     }
     fit(m, from, w, d);
 }

@@ -627,6 +627,7 @@ fn draws_people(k: era_world::services::Service) -> f32 {
     match k {
         k if k.is_landmark() => 24.0,
         Service::Park | Service::School | Service::College | Service::Mall | Service::TownCentre | Service::Depot | Service::Hospital => 10.0,
+        Service::FreightDepot => 2.0,
         Service::Police | Service::Fire => 1.0,
         _ => 0.0,
     }
@@ -848,10 +849,10 @@ struct RunCrossing {
 /// soonest, turning back at the end of a line if it must.
 #[derive(Default)]
 struct Trips {
-    /// The stations on the live railway (depots, grand stations and
-    /// freight yards): the service's index, the stretch it stands by, and
-    /// how far along that (from its a end) the point by it is.
-    stations: Vec<(usize, usize, f32)>,
+    /// The stations on the live railway (passenger stations and freight
+    /// depots/yards): service index, segment, along distance from `a`, and
+    /// whether it is a passenger station (`true`) or freight (`false`).
+    stations: Vec<(usize, usize, f32, bool)>,
     /// How far each station is, and the map's edge.
     to_station: Vec<Vec<f32>>,
     to_edge: Vec<f32>,
@@ -861,6 +862,11 @@ struct Trips {
     ways: Vec<Vec<Link>>,
     /// What they were found from (the stations).
     key: u64,
+}
+
+/// Whether a train consist is a passenger train (coaches 9 or 10) rather than freight wagons.
+fn is_passenger_consist(consist: [u8; 4]) -> bool {
+    matches!(consist[0], 9 | 10)
 }
 
 /// Turning back at the end of a line, as far as running on this much.
@@ -942,25 +948,24 @@ impl Trips {
             }
             d
         };
-        let stations: Vec<(usize, usize, f32)> = era_world::rail::Rail::new(g)
+        let stations: Vec<(usize, usize, f32, bool)> = era_world::rail::Rail::new(g)
             .depots(g)
             .into_iter()
             .filter(|&(_, _, seg)| seg < tracks.len())
             .map(|(k, _, seg)| {
                 let t = net.nearest_on(g.services[k].centre(), era_world::rail::DEPOT_TRACK, |x| x.way == Way::Rail).filter(|q| q.0 == seg).map_or(0.5, |q| q.1);
-                (k, seg, tracks[seg].s_at(t))
+                (k, seg, tracks[seg].s_at(t), g.services[k].kind.is_passenger_station())
             })
             .collect();
-        let to_station = stations.iter().map(|&(_, seg, _)| far(&[state(seg, false), state(seg, true)])).collect();
+        let to_station = stations.iter().map(|&(_, seg, _, _)| far(&[state(seg, false), state(seg, true)])).collect();
         Trips { to_edge: far(&exits), stations, to_station, portals, ways, key: Trips::key(g) }
     }
 
     /// What the stations were found from.
     fn key(g: &Game) -> u64 {
-        use era_world::services::Service;
-        g.services.iter().enumerate().filter(|(_, s)| matches!(s.kind, Service::Depot | Service::RailYard | Service::GrandStation)).fold(g.services.len() as u64, |h, (k, s)| {
+        g.services.iter().enumerate().filter(|(_, s)| s.kind.is_rail_station()).fold(g.services.len() as u64, |h, (k, s)| {
             let c = s.centre();
-            h.wrapping_mul(0x100_0000_01b3) ^ (k as u64) ^ ((c[0].to_bits() as u64) << 20) ^ (c[1].to_bits() as u64)
+            h.wrapping_mul(0x100_0000_01b3) ^ (k as u64) ^ ((s.kind as u64) << 40) ^ ((c[0].to_bits() as u64) << 20) ^ (c[1].to_bits() as u64)
         })
     }
 
@@ -978,7 +983,7 @@ impl Trips {
     /// stretch it's on going the way it is; None on any other.
     fn stop(&self, trip: Trip, seg: usize, fwd: bool, len: f32) -> Option<f32> {
         let Trip::To(k) = trip else { return None };
-        let &(_, _, at) = self.stations.iter().find(|q| q.0 == k && q.1 == seg)?;
+        let &(_, _, at, _) = self.stations.iter().find(|q| q.0 == k && q.1 == seg)?;
         Some(((if fwd { at } else { len - at }) + STOP_PAST).min(len - 0.05))
     }
 }
@@ -1054,11 +1059,7 @@ impl FreeTraffic {
         let want_cars = ((road_len / 12.0 + busy / 30.0) as usize).min(600);
         // Scale train traffic with track length, active stations, rail freight/passenger
         // volume and town population so larger cities see lively rail activity.
-        let stations = g
-            .services
-            .iter()
-            .filter(|s| matches!(s.kind, era_world::services::Service::Depot | era_world::services::Service::GrandStation | era_world::services::Service::RailYard))
-            .count();
+        let stations = g.services.iter().filter(|s| s.kind.is_rail_station()).count();
         let rail_vol: f32 = g.net.segs.iter().filter(|s| s.way == Way::Rail).map(|s| s.vol).sum();
         let pop_trains = (g.population() as f32 / 900.0) as usize;
         let freight_trains = (rail_vol / 80.0) as usize;
@@ -1571,15 +1572,18 @@ impl FreeTraffic {
         v.blink = (self.rand() * 16.0) as u8 % 16;
         v.puff = self.rand();
         let at = state(seg, fwd);
-        let reach: Vec<usize> = (0..self.trips.stations.len()).filter(|&i| self.trips.to_station[i][at].is_finite()).collect();
+        let pass = is_passenger_consist(v.consist);
+        let reach: Vec<usize> = (0..self.trips.stations.len())
+            .filter(|&i| self.trips.stations[i].3 == pass && self.trips.to_station[i][at].is_finite())
+            .collect();
         let (r, i) = (self.rand(), (self.rand() * reach.len() as f32) as usize);
-        v.trip = if !reach.is_empty() && r < 0.7 { Trip::To(self.trips.stations[reach[i % reach.len()]].0) } else { Trip::Out };
+        v.trip = if !reach.is_empty() && r < 0.72 { Trip::To(self.trips.stations[reach[i % reach.len()]].0) } else { Trip::Out };
         self.vehicles.push(v);
     }
 
     /// Where train k makes for once it has called at its station: off the
-    /// map, where it can get there; else another station (or back to this
-    /// one, on a line that runs nowhere else).
+    /// map, where it can get there; else another matching station (or back to
+    /// this one, on a line that runs nowhere else).
     fn next_trip(&mut self, k: usize) -> Trip {
         let v = &self.vehicles[k];
         let at = state(v.seg, v.fwd);
@@ -1587,7 +1591,10 @@ impl FreeTraffic {
             return Trip::Out;
         }
         let here = v.trip;
-        let reach: Vec<usize> = (0..self.trips.stations.len()).filter(|&i| self.trips.to_station[i][at].is_finite() && Trip::To(self.trips.stations[i].0) != here).collect();
+        let pass = is_passenger_consist(v.consist);
+        let reach: Vec<usize> = (0..self.trips.stations.len())
+            .filter(|&i| self.trips.stations[i].3 == pass && self.trips.to_station[i][at].is_finite() && Trip::To(self.trips.stations[i].0) != here)
+            .collect();
         if reach.is_empty() {
             return here;
         }
@@ -1815,14 +1822,14 @@ impl FreeTraffic {
 
     fn pick_consist(&mut self, g: &Game, year: i32) -> [u8; 4] {
         use era_world::services::Service;
-        let has_grand = g.services.iter().any(|s| s.kind == Service::GrandStation);
-        let has_depot = g.services.iter().any(|s| matches!(s.kind, Service::Depot | Service::GrandStation));
-        let pass_chance = if has_grand {
-            0.48
-        } else if has_depot && g.population() >= 150 {
-            0.34
-        } else {
-            0.18
+        let has_grand = g.services.iter().any(|s| s.kind == Service::GrandStation || (s.kind == Service::Depot && s.size >= 2));
+        let has_pass = g.services.iter().any(|s| s.kind.is_passenger_station());
+        let has_freight = g.services.iter().any(|s| s.kind.is_freight_station());
+        let pass_chance = match (has_pass, has_freight) {
+            (true, true) => if has_grand { 0.52 } else { 0.45 },
+            (true, false) => 0.72,
+            (false, true) => 0.14,
+            (false, false) => 0.25,
         };
         if self.rand() < pass_chance {
             let coach = if year < 1950 { 9 } else { 10 };
@@ -3767,5 +3774,40 @@ mod tests {
         let raised_inst = t.instances();
         let raised_gates: Vec<_> = raised_inst.iter().filter(|i| i.model == Model::CrossingGate).collect();
         assert!(raised_gates.iter().all(|i| i.pitch > 1.2 && i.lamps == 0), "gates raised and lamps off after train clears");
+    }
+
+    #[test]
+    fn passenger_and_freight_trains_call_at_matching_stations() {
+        let mut g = Game::flat(11, [128.0, 128.0]);
+        g.money = 1e6;
+        g.own_all();
+        let z = 64.0;
+        assert!(g.build_way(&straight([0.5, z], [127.5, z]), Way::Rail, false).problem.is_none());
+        assert!(g.build_service(era_world::services::Service::Depot, [40.0, z + 1.0]).is_ok());
+        let pass_k = g.services.len() - 1;
+        assert!(g.build_service(era_world::services::Service::FreightDepot, [88.0, z + 1.0]).is_ok());
+        let freight_k = g.services.len() - 1;
+
+        let mut t = FreeTraffic::new(42);
+        t.update(&g, 0.05);
+        assert_eq!(t.trips.stations.len(), 2);
+        // Spawn a batch of trains and verify every station-bound train targets a matching station kind.
+        let (mut saw_pass, mut saw_freight) = (0usize, 0usize);
+        for _ in 0..40 {
+            t.vehicles.clear();
+            t.add_train(&g, 1960);
+            if let Some(v) = t.vehicles.first() {
+                if let Trip::To(k) = v.trip {
+                    if is_passenger_consist(v.consist) {
+                        assert_eq!(k, pass_k, "passenger consist must call at passenger depot");
+                        saw_pass += 1;
+                    } else {
+                        assert_eq!(k, freight_k, "freight consist must call at freight depot");
+                        saw_freight += 1;
+                    }
+                }
+            }
+        }
+        assert!(saw_pass > 0 && saw_freight > 0, "should spawn both passenger ({saw_pass}) and freight ({saw_freight}) station trips");
     }
 }

@@ -33,7 +33,7 @@ pub const PUPILS: f32 = 0.2;
 impl Service {
     /// Whether it comes in three sizes.
     pub fn sized(self) -> bool {
-        matches!(self, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Waterworks | Service::SewageWorks | Service::Depot)
+        matches!(self, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Waterworks | Service::SewageWorks | Service::Depot | Service::FreightDepot)
     }
 
     /// What it's called in `size`.
@@ -45,7 +45,8 @@ impl Service {
             Service::Hospital => ["Hospital", "General hospital", "Medical centre"],
             Service::Waterworks => ["Waterworks", "City waterworks", "Regional waterworks"],
             Service::SewageWorks => ["Sewage works", "City sewage works", "Regional sewage works"],
-            Service::Depot => ["Railway depot", "Goods station", "Freight terminal"],
+            Service::Depot => ["Passenger depot", "Passenger station", "Central station"],
+            Service::FreightDepot => ["Freight depot", "Goods station", "Freight terminal"],
             _ => return self.name(),
         };
         if size == 0 { self.name() } else { names[size.min(SIZES - 1) as usize] }
@@ -62,7 +63,9 @@ impl Service {
             (Service::Waterworks | Service::SewageWorks, 1) => (2.0, 2.0),
             (Service::Waterworks | Service::SewageWorks, _) => (4.0, 2.0),
             (Service::Depot, 1) => (3.0, 1.0),
-            (Service::Depot, _) => (5.0, 2.0),
+            (Service::Depot, _) => (4.0, 2.0),
+            (Service::FreightDepot, 1) => (3.0, 1.0),
+            (Service::FreightDepot, _) => (5.0, 2.0),
             _ => (self.width(), self.depth()),
         }
     }
@@ -89,7 +92,7 @@ impl Site {
         if crate::parks::is_area(self.kind) {
             return self.area() / crate::parks::AREA_ROOM;
         }
-        if self.kind == Service::Depot { FREIGHT_ROOM[self.size()] } else { ROOM[self.size()] }
+        if self.kind == Service::FreightDepot { FREIGHT_ROOM[self.size()] } else { ROOM[self.size()] }
     }
 
     /// How much further than a small one it reaches.
@@ -118,7 +121,8 @@ impl Site {
         let room = match (self.kind, self.people()) {
             (Service::School, Some(n)) => format!("; room for {n:.0} pupils"),
             (_, Some(n)) => format!("; looks after {n:.0} people"),
-            (Service::Depot, _) => format!("; handles {:.0} a week in goods and passengers", crate::rail::station_capacity(self)),
+            (Service::Depot, _) => format!("; handles {:.0} passengers a week", crate::rail::station_capacity(self)),
+            (Service::FreightDepot, _) => format!("; handles {:.0} freight a week (reach {:.0})", crate::rail::station_capacity(self), crate::rail::station_reach(self)),
             _ if self.kind.sized() && self.size > 0 => format!("; does the work of {:.0} small ones", self.room()),
             _ => String::new(),
         };

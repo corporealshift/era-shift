@@ -17,8 +17,13 @@ pub enum Service {
     School,
     Park,
     Hospital,
-    /// A railway depot: goods leave by it, and it is a way into town.
+    /// A passenger railway depot: a way into town for newcomers and commuters,
+    /// lifting nearby shops and land value. (Existing saves' `Depot` becomes a
+    /// passenger station.)
     Depot,
+    /// A freight railway depot: mills and farms ship goods through it; noisy
+    /// for homes right beside it.
+    FreightDepot,
     Waterworks,
     SewageWorks,
     /// Stores farms' grain by the railway to sell when prices are better.
@@ -73,7 +78,7 @@ pub enum Service {
 }
 
 impl Service {
-    pub const ALL: [Service; 16] = [
+    pub const ALL: [Service; 17] = [
         Service::Police,
         Service::Fire,
         Service::School,
@@ -81,6 +86,7 @@ impl Service {
         Service::Park,
         Service::Hospital,
         Service::Depot,
+        Service::FreightDepot,
         Service::Port,
         Service::Airport,
         Service::Airfield,
@@ -91,6 +97,21 @@ impl Service {
         Service::Mall,
         Service::Garage,
     ];
+
+    /// Whether this service is a passenger railway station.
+    pub fn is_passenger_station(self) -> bool {
+        matches!(self, Service::Depot | Service::GrandStation)
+    }
+
+    /// Whether this service is a freight railway station.
+    pub fn is_freight_station(self) -> bool {
+        matches!(self, Service::FreightDepot | Service::RailYard)
+    }
+
+    /// Whether this service is any railway station (passenger or freight).
+    pub fn is_rail_station(self) -> bool {
+        self.is_passenger_station() || self.is_freight_station()
+    }
     /// The town's public services and utilities: they hire before
     /// anyone else each week (Kyle: "Services hire first"), so one out
     /// past the town's other jobs isn't left with whoever's over. Shops,
@@ -128,7 +149,8 @@ impl Service {
             Service::Playground => "Playground",
             Service::BallFields => "Ball fields",
             Service::Hospital => "Hospital",
-            Service::Depot => "Railway depot",
+            Service::Depot => "Passenger depot",
+            Service::FreightDepot => "Freight depot",
             Service::Waterworks => "Waterworks",
             Service::SewageWorks => "Sewage works",
             Service::GrainElevator => "Grain elevator",
@@ -166,7 +188,8 @@ impl Service {
             Service::School => 700.0,
             Service::Park => 250.0,
             Service::Hospital => 2200.0,
-            Service::Depot => 800.0,
+            Service::Depot => 500.0,
+            Service::FreightDepot => 600.0,
             Service::Waterworks => 1600.0,
             Service::SewageWorks => 1800.0,
             Service::GrainElevator => 1100.0,
@@ -207,7 +230,8 @@ impl Service {
             Service::School => 16.0,
             Service::Park => 4.0,
             Service::Hospital => 35.0,
-            Service::Depot => 20.0,
+            Service::Depot => 12.0,
+            Service::FreightDepot => 15.0,
             Service::Waterworks => 20.0,
             Service::SewageWorks => 18.0,
             Service::GrainElevator => 6.0,
@@ -314,7 +338,7 @@ impl Service {
             Service::School => 10,
             Service::Park => 2,
             Service::Hospital => 25,
-            Service::Depot => 0,
+            Service::Depot | Service::FreightDepot => 0,
             Service::Waterworks => 10,
             Service::SewageWorks => 8,
             Service::GrainElevator => 4,
@@ -413,7 +437,7 @@ pub const STATION_OFF: f32 = crate::net::Way::Rail.half() + 0.02;
 /// road (Kyle: "the train station should be placed on the train tracks
 /// or connect to them in some way, not by roads").
 pub fn by_rail(kind: Service) -> bool {
-    matches!(kind, Service::Depot | Service::GrandStation)
+    matches!(kind, Service::Depot | Service::FreightDepot | Service::GrandStation)
 }
 
 /// The footprint a service would have fronting the road nearest p (a

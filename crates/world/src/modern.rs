@@ -56,7 +56,7 @@ pub const BACKWARD_DESIR: f32 = 0.10;
 
 /// Services that modernise (the waterworks does, by its own rules).
 pub fn modernises(s: Service) -> bool {
-    matches!(s, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Park | Service::College | Service::Port | Service::Airport | Service::Depot)
+    matches!(s, Service::Police | Service::Fire | Service::School | Service::Hospital | Service::Park | Service::College | Service::Port | Service::Airport | Service::Depot | Service::FreightDepot)
 }
 
 /// The least technology a service counts as having: parks and colleges
@@ -77,7 +77,8 @@ pub fn tech_name(s: Service, tech: u8) -> &'static str {
         Service::College => ["college hall", "college hall", "college quadrangle", "state college with dormitories", "concrete campus and research labs", "computer centre and business school", "online courses and a tech incubator"][t],
         Service::Port => ["timber wharf", "steam cranes", "concrete quay and electric cranes", "diesel tugs and forklifts", "container cranes", "intermodal rail terminal", "automated container terminal"][t],
         Service::Airport => ["grass field", "grass field", "grass field and hangars", "paved runways and a terminal", "jet runway and terminal", "regional airport and parking garage", "regional airport with jet bridges"][t],
-        Service::Depot => ["wayside depot", "expanded depot and goods shed", "brick junction station", "suburban commuter depot", "regional passenger and freight hub", "commuter rail station", "modern intermodal station"][t],
+        Service::Depot => ["wayside passenger depot", "brick junction station", "interurban passenger station", "suburban commuter station", "regional passenger hub", "commuter rail terminal", "modern transit station"][t],
+        Service::FreightDepot => ["timber goods shed", "expanded freight house", "brick goods station", "motor-rail transfer depot", "regional freight yard", "intermodal rail depot", "automated container hub"][t],
         Service::Waterworks => crate::utilities::WATER_TECH_NAMES[t.min(crate::utilities::WATER_TOP as usize)],
         Service::Power => crate::power::PLANTS[(tech as usize).min(crate::power::PLANTS.len() - 1)].name,
         _ => "",
@@ -147,8 +148,8 @@ impl Game {
         match s {
             Service::Waterworks => self.water_tech(),
             Service::Power => self.plant_now(),
-            // A wayside depot can always be expanded at least one tier if the town outgrows it.
-            Service::Depot => self.tech_now().max(1),
+            // A small depot can always be expanded at least one tier if the town outgrows it.
+            Service::Depot | Service::FreightDepot => self.tech_now().max(1),
             _ => self.tech_now(),
         }
     }
@@ -338,7 +339,7 @@ impl Game {
         for k in 0..self.services.len() {
             let s = self.services[k].kind;
             // Depots feel real crowding from station traffic rather than calendar backwardness.
-            if (modernises(s) && s != Service::Depot) || s == Service::Waterworks {
+            if (modernises(s) && !matches!(s, Service::Depot | Service::FreightDepot)) || s == Service::Waterworks {
                 svc += 1.0;
                 behind += (self.behind(k) as f32 / 2.0).min(1.0);
             }

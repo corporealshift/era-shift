@@ -362,9 +362,9 @@ impl Game {
                 if let Some(load) = rail.station_load(self, k) {
                     let pct = (load.ratio() * 100.0).round();
                     if load.ratio() > 1.0 {
-                        t += &format!("; Crowded: {:.0} / {:.0} rail capacity ({pct:.0}%) — build another station along the line", load.total(), load.capacity);
+                        t += &format!("; Crowded: {:.0} / {:.0} passenger capacity ({pct:.0}%) — build another passenger station along the line", load.passengers, load.capacity);
                     } else {
-                        t += &format!("; Traffic: {:.0} / {:.0} rail capacity ({pct:.0}%), freight reach {:.1}", load.total(), load.capacity, load.reach);
+                        t += &format!("; Passengers: {:.0} / {:.0} capacity ({pct:.0}%)", load.passengers, load.capacity);
                     }
                 }
             }
@@ -377,19 +377,42 @@ impl Game {
             let tier = crate::modern::tech_name(Service::Depot, s.tech);
             let mut t = format!(
                 "{}: {} ({tier})",
-                s.kind.name(),
+                s.name(),
                 match (live, street) {
-                    (true, true) => "goods ship from here, and it's a way into town",
-                    (true, false) => "goods ship from here; no street reaches its front yet, so no one comes into town by it",
+                    (true, true) => "brings newcomers and commuters into town, and boosts nearby shops",
+                    (true, false) => "on live track, but no street reaches its front yet — connect a street for passengers",
                     (false, _) => "the track here doesn't reach the map's edge",
                 }
             );
             if let Some(load) = load {
                 let pct = (load.ratio() * 100.0).round();
                 if load.ratio() > 1.0 {
-                    t += &format!("; Crowded: {:.0} / {:.0} capacity ({pct:.0}%) — expand this station or build another along the line", load.total(), load.capacity);
+                    t += &format!("; Crowded: {:.0} / {:.0} passenger capacity ({pct:.0}%) — upgrade or build another passenger station", load.passengers, load.capacity);
                 } else {
-                    t += &format!("; Traffic: {:.0} / {:.0} capacity ({pct:.0}%), freight reach {:.1}", load.total(), load.capacity, load.reach);
+                    t += &format!("; Passengers: {:.0} / {:.0} capacity ({pct:.0}%)", load.passengers, load.capacity);
+                }
+            }
+            t
+        } else if s.kind == Service::FreightDepot {
+            let rail = crate::rail::Rail::new(self);
+            let load = rail.station_load(self, k);
+            let live = load.is_some();
+            let tier = crate::modern::tech_name(Service::FreightDepot, s.tech);
+            let mut t = format!(
+                "{}: {} ({tier})",
+                s.name(),
+                if live {
+                    "ships goods from nearby mills and farms (noisy for homes right beside it)"
+                } else {
+                    "the track here doesn't reach the map's edge"
+                }
+            );
+            if let Some(load) = load {
+                let pct = (load.ratio() * 100.0).round();
+                if load.ratio() > 1.0 {
+                    t += &format!("; Crowded: {:.0} / {:.0} freight capacity ({pct:.0}%) — upgrade or build another freight depot", load.freight, load.capacity);
+                } else {
+                    t += &format!("; Freight: {:.0} / {:.0} capacity ({pct:.0}%), reach {:.1}", load.freight, load.capacity, load.reach);
                 }
             }
             t
@@ -533,17 +556,27 @@ impl Game {
         let spot = route::spot_near(&self.net, lerp(p.front[0], p.front[1], 0.5), 1.6)?;
         let yf = self.year_f();
         let rail = crate::rail::Rail::new(self);
-        let depots: Vec<(P, f32, f32)> = rail
-            .station_loads(self)
-            .into_iter()
-            .map(|(j, l)| (self.services[j].centre(), l.reach, l.freight_eff()))
+        let loads = rail.station_loads(self);
+        let depots: Vec<(P, f32, f32)> = loads
+            .iter()
+            .filter(|(_, l)| l.is_freight)
+            .map(|&(j, l)| (self.services[j].centre(), l.reach, l.freight_eff()))
+            .collect();
+        let pass_stations: Vec<(P, f32)> = loads
+            .iter()
+            .filter(|(_, l)| l.is_passenger && l.has_street)
+            .map(|&(j, _)| {
+                let s = &self.services[j];
+                let scale = if s.kind == Service::GrandStation { 2.0 } else { s.further() };
+                (s.centre(), scale)
+            })
             .collect();
         let near: Vec<(usize, f32)> = (0..self.plots.len())
             .filter(|&j| j != k && self.plots[j].building.is_some())
             .map(|j| (j, dist(p.centre, self.plots[j].centre)))
             .filter(|&(_, d)| d <= 8.0)
             .collect();
-        let t = crate::sim::Trade { depots: &depots, ports: &self.ports(), by_road: &self.reach_from(false), econ: crate::era::economy(yf), ts: crate::era::truck_share(yf) };
+        let t = crate::sim::Trade { depots: &depots, pass_stations: &pass_stations, ports: &self.ports(), by_road: &self.reach_from(false), econ: crate::era::economy(yf), ts: crate::era::truck_share(yf) };
         Some(self.offer(k, spot, &t, &near))
     }
 

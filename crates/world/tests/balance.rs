@@ -169,7 +169,7 @@ fn open_plots(g: &Game, p: P) -> Vec<usize> {
 }
 
 fn depot(g: &Game) -> Option<P> {
-    g.services.iter().find(|s| s.kind == Service::Depot).map(|s| s.centre())
+    g.services.iter().find(|s| s.kind == Service::FreightDepot).map(|s| s.centre())
 }
 
 /// Put a service on the free plot nearest p that takes it.
@@ -453,9 +453,10 @@ fn balance_1885_to_2020() {
                 }
                 spots.sort_by(|a, b| d2(*a, origin).total_cmp(&d2(*b, origin)));
                 if let Some(&near) = spots.first() {
-                    if place(&mut g, Service::Depot, near).is_some() {
-                        pl.events.push("depot".into());
+                    if place(&mut g, Service::FreightDepot, near).is_some() {
+                        pl.events.push("freight depot".into());
                     }
+                    let _ = place(&mut g, Service::Depot, near);
                 }
             }
             let st = g.town.stats.clone();
@@ -700,7 +701,7 @@ fn balance_1885_to_2020() {
             // take their goods until the lorries come.
             let dep = depot(&g).unwrap_or(origin);
             let rail_only = era_world::era::truck_share(g.year_f()) < 0.3;
-            let depots: Vec<P> = g.services.iter().filter(|s| s.kind == Service::Depot).map(|s| s.centre()).collect();
+            let depots: Vec<P> = g.services.iter().filter(|s| s.kind == Service::FreightDepot).map(|s| s.centre()).collect();
             let reach = era_world::rail::DEPOT_REACH - 0.5;
             for (i, z, n) in [(0, Zone::Res, 8), (1, Zone::Com, 3), (2, Zone::Ind, 3)] {
                 if st.demand[i] <= 0.2 {
@@ -726,8 +727,8 @@ fn balance_1885_to_2020() {
                     spots.retain(|&p| g.owns(p) && depots.iter().all(|&d| d2(d, p) > (1.6 * reach).powi(2)) && built.iter().any(|&q| d2(q, p) <= reach * reach));
                     spots.sort_by(|a, b| d2(*a, mid).total_cmp(&d2(*b, mid)));
                     if let Some(&p) = spots.first() {
-                        if place(&mut g, Service::Depot, p).is_some() {
-                            pl.events.push("another depot".into());
+                        if place(&mut g, Service::FreightDepot, p).is_some() {
+                            pl.events.push("another freight depot".into());
                         }
                     }
                 }

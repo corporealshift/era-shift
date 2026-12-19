@@ -69,8 +69,10 @@ pub enum Model {
     /// (0..2), level. Two tiles
     /// wide, centred between them, front toward +Z.
     Wide(u8, u8, u8),
-    /// Railway depot across expansion tiers: 0 wayside, 1 expanded with goods shed, 2 modern regional hub.
+    /// Passenger railway depot across era tiers: 0 wayside brick/timber, 1 expanded brick junction, 2 modern glazed commuter.
     Depot(u8),
+    /// Freight railway depot across era tiers: 0 timber goods shed, 1 brick freight house, 2 corrugated intermodal transload shed.
+    FreightDepot(u8),
     Police,
     FireStation,
     School,
@@ -284,6 +286,7 @@ impl Model {
                 | Model::Retail(..)
                 | Model::Works(..)
                 | Model::Depot(_)
+                | Model::FreightDepot(_)
                 | Model::Police
                 | Model::FireStation
                 | Model::School
@@ -408,6 +411,9 @@ impl Model {
             Model::Depot(0),
             Model::Depot(1),
             Model::Depot(2),
+            Model::FreightDepot(0),
+            Model::FreightDepot(1),
+            Model::FreightDepot(2),
             Model::Police,
             Model::FireStation,
             Model::School,
@@ -620,6 +626,7 @@ impl Model {
             Model::Skyscraper(spec) => return spec.build(),
             Model::Proc(spec) => return spec.build(),
             Model::Depot(tier) => depot(&mut m, tier),
+            Model::FreightDepot(tier) => freight_depot_small(&mut m, tier),
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),
             Model::School => school(&mut m),
@@ -3149,117 +3156,183 @@ fn depot_semaphore(m: &mut Mesh, x: f32, z: f32, dual: bool) {
     }
 }
 
-/// Tier 0 wayside depot facing its platform (+z).
+/// Tier 0 wayside passenger depot facing its platform (+z).
 fn depot_facing_platform(m: &mut Mesh) {
     let wall = with(rgb(0.72, 0.55, 0.38), mat::BRICK);
     let roof = rgb(0.25, 0.38, 0.30);
-    let crate_c = with(rgb(0.64, 0.50, 0.30), mat::PLANKS);
-    m.cuboid(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), wall, wall);
-    m.windows(v(-0.32, 0.0, -0.3), v(0.32, 0.22, 0.02), 1, 5, 2, WINDOW);
-    door(m, -0.06, 0.02, 0.08, 0.15, DARK_WOOD);
-    // Freight room bay door & crates on the right end of the wayside station
-    m.block(v(0.14, 0.04, 0.018), v(0.26, 0.16, 0.032), DARK_WOOD);
-    m.cuboid(v(0.18, 0.04, 0.07), v(0.24, 0.095, 0.13), crate_c, crate_c);
-    m.cuboid(v(0.25, 0.04, 0.08), v(0.30, 0.085, 0.13), darken(crate_c, 0.85), crate_c);
-    // Operator's projecting bay window overlooking the track
-    m.cuboid(v(-0.22, 0.05, 0.02), v(-0.12, 0.16, 0.06), wall, roof);
-    m.block(v(-0.20, 0.08, 0.058), v(-0.14, 0.14, 0.064), WINDOW);
-    m.hip(-0.42, -0.38, 0.42, 0.2, 0.22, 0.12, roof); // deep eaves over the platform
-    m.block(v(-0.46, 0.0, 0.02), v(0.46, 0.04, 0.48), STONE); // platform
+    m.cuboid(v(-0.34, 0.0, -0.30), v(0.34, 0.22, 0.02), wall, wall);
+    m.windows(v(-0.34, 0.0, -0.30), v(0.34, 0.22, 0.02), 1, 5, 2, WINDOW);
+    door(m, 0.0, 0.02, 0.08, 0.15, DARK_WOOD);
+    // Ticket agent's projecting bay window overlooking the track
+    m.cuboid(v(-0.24, 0.05, 0.02), v(-0.12, 0.16, 0.065), wall, roof);
+    m.block(v(-0.22, 0.08, 0.062), v(-0.14, 0.14, 0.068), WINDOW);
+    m.hip(-0.42, -0.38, 0.42, 0.20, 0.22, 0.12, roof); // deep eaves over the platform
+    m.block(v(-0.46, 0.0, 0.02), v(0.46, 0.04, 0.48), STONE); // boarding platform
     for x in [-0.38, -0.12, 0.12, 0.38] {
-        m.block(v(x - 0.01, 0.04, 0.36), v(x + 0.01, 0.2, 0.38), DARK_WOOD);
+        m.block(v(x - 0.01, 0.04, 0.36), v(x + 0.01, 0.20, 0.38), DARK_WOOD);
     }
-    m.block(v(-0.44, 0.2, 0.18), v(0.44, 0.215, 0.42), roof); // platform canopy
-    // Wooden baggage cart with luggage trunks on the platform
+    m.block(v(-0.44, 0.20, 0.18), v(0.44, 0.215, 0.42), roof); // platform canopy
+    // Wooden platform waiting bench & baggage cart with luggage trunks
+    m.block(v(0.14, 0.04, 0.18), v(0.34, 0.075, 0.23), DARK_WOOD);
     m.block(v(-0.34, 0.055, 0.14), v(-0.22, 0.070, 0.22), DARK_WOOD);
     m.cuboid(v(-0.32, 0.070, 0.15), v(-0.26, 0.115, 0.21), with(rgb(0.46, 0.24, 0.14), mat::PLANKS), DARK_WOOD);
     // Train-order semaphore mast at platform corner
     depot_semaphore(m, -0.42, 0.42, false);
     // Clock tower
-    m.cuboid(v(-0.05, 0.3, -0.12), v(0.05, 0.45, -0.02), wall, wall);
+    m.cuboid(v(-0.05, 0.30, -0.12), v(0.05, 0.45, -0.02), wall, wall);
     m.block(v(-0.03, 0.38, -0.018), v(0.03, 0.43, -0.012), TRIM);
     m.hip(-0.07, -0.14, 0.07, 0.0, 0.45, 0.08, roof);
 }
 
-/// Tier 1 expanded junction depot: two-storey brick headhouse + attached timber
-/// freight goods shed, raised loading dock with crates, trackside water tank,
-/// dual semaphore signal, and full-width canopy.
+/// Tier 1 expanded passenger junction station: stately two-storey brick waiting
+/// hall with clock cupola, ticket wing, benches, dual semaphore, and full-width canopy.
 fn depot_expanded(m: &mut Mesh) {
     let brick = with(rgb(0.66, 0.36, 0.24), mat::BRICK);
-    let shed_wood = with(rgb(0.48, 0.36, 0.24), mat::PLANKS);
+    let trim = with(rgb(0.86, 0.83, 0.76), mat::STONE);
     let roof = with(rgb(0.22, 0.34, 0.28), mat::SLATE);
-    let crate_c = with(rgb(0.66, 0.52, 0.30), mat::PLANKS);
-    // Main two-storey brick station wing (left/center)
-    m.cuboid(v(-0.44, 0.0, -0.30), v(0.14, 0.30, 0.04), brick, brick);
-    m.windows(v(-0.44, 0.0, -0.30), v(0.14, 0.30, 0.04), 2, 4, 2, WINDOW);
-    door(m, -0.15, 0.04, 0.09, 0.16, DARK_WOOD);
-    m.hip(-0.48, -0.35, 0.18, 0.12, 0.30, 0.12, roof);
-    // Tall clock cupola over headhouse
-    m.cuboid(v(-0.22, 0.38, -0.18), v(-0.08, 0.56, -0.06), brick, brick);
-    m.block(v(-0.19, 0.46, -0.056), v(-0.11, 0.53, -0.050), TRIM);
-    m.hip(-0.24, -0.20, -0.06, -0.04, 0.56, 0.10, roof);
-    // Attached freight goods shed & loading dock (right wing)
-    m.cuboid(v(0.14, 0.04, -0.28), v(0.46, 0.22, 0.08), shed_wood, shed_wood);
-    m.gable(0.12, -0.30, 0.48, 0.12, 0.22, 0.09, false, roof, shed_wood);
-    m.block(v(0.24, 0.05, 0.075), v(0.38, 0.18, 0.092), DARK_WOOD); // freight bay door
-    // Stacked freight crates on the loading dock
-    m.cuboid(v(0.18, 0.045, 0.14), v(0.25, 0.105, 0.21), crate_c, crate_c);
-    m.cuboid(v(0.26, 0.045, 0.15), v(0.32, 0.095, 0.20), darken(crate_c, 0.85), crate_c);
-    m.cuboid(v(0.21, 0.105, 0.15), v(0.27, 0.155, 0.20), crate_c, crate_c);
-    // Compact trackside wooden water tank beside the freight end
-    let (wx, wz) = (0.41f32, 0.28f32);
-    for dx in [-0.035f32, 0.035] {
-        for dz in [-0.035f32, 0.035] {
-            m.block(v(wx + dx - 0.008, 0.045, wz + dz - 0.008), v(wx + dx + 0.008, 0.19, wz + dz + 0.008), DARK_WOOD);
-        }
+    // Main two-storey brick headhouse centered along the platform
+    m.cuboid(v(-0.32, 0.0, -0.30), v(0.32, 0.30, 0.04), brick, brick);
+    m.windows(v(-0.32, 0.0, -0.30), v(0.32, 0.30, 0.04), 2, 5, 2, WINDOW);
+    door(m, 0.0, 0.04, 0.10, 0.16, DARK_WOOD);
+    m.block(v(-0.33, 0.285, -0.31), v(0.33, 0.305, 0.05), trim);
+    m.hip(-0.36, -0.35, 0.36, 0.12, 0.30, 0.12, roof);
+    // Side single-storey waiting pavilions
+    for (x0, x1) in [(-0.46f32, -0.32), (0.32, 0.46)] {
+        m.cuboid(v(x0, 0.0, -0.26), v(x1, 0.19, 0.02), brick, brick);
+        m.windows(v(x0, 0.0, -0.26), v(x1, 0.19, 0.02), 1, 1, 2, WINDOW);
+        m.hip(x0 - 0.02, -0.28, x1 + 0.02, 0.05, 0.19, 0.07, roof);
     }
-    m.cylinder(wx, wz, 0.19, 0.31, 0.065, 12, shed_wood, shed_wood);
-    m.cone(wx, wz, 0.31, 0.36, 0.074, 12, roof);
-    // Dual semaphore signal mast at the opposite platform end
-    depot_semaphore(m, -0.41, 0.43, true);
-    // Extended full-width stone platform & iron-post canopy
+    // Tall clock cupola over headhouse
+    m.cuboid(v(-0.08, 0.38, -0.18), v(0.08, 0.56, -0.04), brick, brick);
+    m.block(v(-0.05, 0.46, -0.036), v(0.05, 0.53, -0.030), TRIM);
+    m.hip(-0.10, -0.20, 0.10, -0.02, 0.56, 0.10, roof);
+    // Dual semaphore signal mast at the platform end
+    depot_semaphore(m, -0.42, 0.43, true);
+    // Extended full-width stone platform, benches & iron-post canopy
     m.block(v(-0.49, 0.0, 0.04), v(0.49, 0.045, 0.49), STONE);
+    for bx in [-0.28f32, 0.22] {
+        m.block(v(bx - 0.10, 0.045, 0.18), v(bx + 0.10, 0.082, 0.23), DARK_WOOD);
+    }
     for x in [-0.44f32, -0.22, 0.0, 0.22, 0.44] {
         m.block(v(x - 0.01, 0.045, 0.38), v(x + 0.01, 0.23, 0.40), IRON);
     }
     m.block(v(-0.48, 0.23, 0.12), v(0.48, 0.248, 0.45), roof);
 }
 
-/// Tier 2 modern regional commuter & freight hub: limestone & steel glazed
-/// concourse, twin cantilevered glass-and-steel awnings, lit fascia sign,
-/// platform waiting shelter/bench & freight bay.
+/// Tier 2 modern passenger commuter station: concrete & steel glazed waiting
+/// concourse, lit fascia sign, skylight platform canopy, yellow safety strip & benches.
 fn depot_modern(m: &mut Mesh) {
     let conc = with(rgb(0.76, 0.75, 0.72), mat::CONCRETE);
     let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
     let accent = with(rgb(0.16, 0.38, 0.56), mat::PAINT);
     let sign = with(rgb(0.96, 0.88, 0.62), mat::BACKLIT);
-    // Wide modern glazed waiting concourse + elevated clock/signal box
-    m.cuboid(v(-0.46, 0.0, -0.30), v(0.18, 0.34, 0.08), conc, steel);
-    m.windows(v(-0.46, 0.04, -0.30), v(0.18, 0.32, 0.08), 2, 5, 2, WINDOW);
-    m.block(v(-0.48, 0.34, -0.32), v(0.20, 0.38, 0.12), steel); // cantilevered flat roof
-    m.block(v(-0.34, 0.30, 0.082), v(0.06, 0.34, 0.095), sign); // illuminated station fascia
-    // Signal & dispatch tower on roof
-    m.cuboid(v(-0.36, 0.38, -0.20), v(-0.14, 0.52, -0.04), steel, steel);
-    m.windows(v(-0.36, 0.40, -0.20), v(-0.14, 0.50, -0.04), 1, 2, 1, WINDOW);
-    // Corrugated metal freight & parcel wing (right) with roll-up doors & clerestory strip
-    m.cuboid(v(0.18, 0.04, -0.28), v(0.48, 0.26, 0.08), accent, steel);
-    m.block(v(0.17, 0.26, -0.29), v(0.49, 0.28, 0.09), steel);
-    let door_m = with(rgb(0.68, 0.70, 0.72), mat::METAL);
-    m.block(v(0.24, 0.05, 0.078), v(0.42, 0.20, 0.092), door_m);
-    m.block(v(0.24, 0.05, -0.292), v(0.42, 0.19, -0.278), door_m);
-    m.block(v(0.20, 0.21, -0.286), v(0.46, 0.245, -0.278), WINDOW);
-    m.block(v(0.476, 0.21, -0.25), v(0.486, 0.245, 0.05), WINDOW);
-    // Full-width concrete platform & cantilevered steel-and-glass canopy
+    // Full-width modern glazed waiting concourse + dispatch/signal box
+    m.cuboid(v(-0.44, 0.0, -0.30), v(0.44, 0.32, 0.08), conc, steel);
+    m.windows(v(-0.44, 0.04, -0.30), v(0.44, 0.30, 0.08), 2, 7, 2, WINDOW);
+    m.block(v(-0.46, 0.32, -0.32), v(0.46, 0.36, 0.12), steel);
+    m.block(v(-0.26, 0.28, 0.082), v(0.26, 0.32, 0.095), sign);
+    m.block(v(-0.46, 0.32, -0.326), v(0.46, 0.35, -0.316), accent);
+    // Signal & dispatch box on roof
+    m.cuboid(v(-0.34, 0.36, -0.20), v(-0.12, 0.49, -0.04), steel, steel);
+    m.windows(v(-0.34, 0.38, -0.20), v(-0.12, 0.47, -0.04), 1, 2, 1, WINDOW);
+    // Full-width concrete platform, yellow safety edge, benches & glass windbreaks
     m.block(v(-0.495, 0.0, 0.08), v(0.495, 0.05, 0.495), conc);
-    m.block(v(-0.495, 0.05, 0.455), v(0.495, 0.054, 0.490), with(rgb(0.92, 0.76, 0.18), mat::ROADMARK)); // yellow safety strip
-    // Commuter bench & glazed windbreak screen on the platform
-    m.block(v(-0.36, 0.05, 0.22), v(-0.12, 0.085, 0.26), DARK_WOOD);
-    m.block(v(-0.36, 0.085, 0.21), v(-0.12, 0.18, 0.22), CAR_GLASS);
+    m.block(v(-0.495, 0.05, 0.455), v(0.495, 0.054, 0.490), with(rgb(0.92, 0.76, 0.18), mat::ROADMARK));
+    for bx in [-0.24f32, 0.24] {
+        m.block(v(bx - 0.11, 0.05, 0.22), v(bx + 0.11, 0.085, 0.26), DARK_WOOD);
+        m.block(v(bx - 0.11, 0.085, 0.21), v(bx + 0.11, 0.18, 0.22), CAR_GLASS);
+    }
     for x in [-0.42f32, -0.14, 0.14, 0.42] {
         m.block(v(x - 0.012, 0.05, 0.32), v(x + 0.012, 0.26, 0.345), steel);
     }
     m.block(v(-0.49, 0.26, 0.14), v(0.49, 0.28, 0.47), steel);
-    m.block(v(-0.44, 0.28, 0.22), v(0.44, 0.288, 0.39), CAR_GLASS); // skylight strip
+    m.block(v(-0.44, 0.28, 0.22), v(0.44, 0.288, 0.39), CAR_GLASS);
+}
+
+/// Small (1×1) dedicated Freight Depot across 3 eras, rotated so its loading
+/// dock faces the track (`-z`) and truck bay faces the street (`+z`).
+fn freight_depot_small(m: &mut Mesh, tier: u8) {
+    let mut d = Mesh::new();
+    let gravel = with(rgb(0.48, 0.45, 0.40), mat::BALLAST);
+    let conc = with(rgb(0.68, 0.67, 0.64), mat::CONCRETE);
+    let steel = with(rgb(0.24, 0.28, 0.34), mat::METAL);
+    let crate_c = with(rgb(0.66, 0.52, 0.30), mat::PLANKS);
+    let yard_col = if tier >= 2 { conc } else { gravel };
+    // Gravel / concrete yard base across the whole 1×1 footprint
+    d.block(v(-0.49, 0.0, -0.49), v(0.49, 0.012, 0.49), yard_col);
+    // Raised loading dock along the track side (+z before PI rotation)
+    let dock_c = if tier == 0 { with(rgb(0.50, 0.38, 0.25), mat::PLANKS) } else { conc };
+    d.block(v(-0.48, 0.0, 0.12), v(0.48, 0.075, 0.48), dock_c);
+    // Goods shed body + era roof + sliding/roll-up cargo doors
+    match tier {
+        0 => {
+            // Timber goods shed with weathered planks, gable slate roof, crates & hand jib crane
+            let wood = with(rgb(0.52, 0.38, 0.24), mat::PLANKS);
+            let roof = with(rgb(0.26, 0.28, 0.30), mat::SLATE);
+            d.cuboid(v(-0.42, 0.06, -0.26), v(0.24, 0.28, 0.14), wood, wood);
+            d.gable(-0.45, -0.30, 0.27, 0.20, 0.28, 0.12, false, roof, wood);
+            // Wide sliding wooden freight doors (track & street sides)
+            for bx in [-0.26f32, 0.04] {
+                d.block(v(bx - 0.08, 0.075, 0.138), v(bx + 0.08, 0.22, 0.152), DARK_WOOD);
+                d.block(v(bx - 0.08, 0.065, -0.272), v(bx + 0.08, 0.21, -0.258), DARK_WOOD);
+            }
+            // Stacked wooden crates & barrels on dock
+            d.cuboid(v(0.26, 0.075, 0.16), v(0.35, 0.155, 0.25), crate_c, crate_c);
+            d.cuboid(v(0.36, 0.075, 0.18), v(0.44, 0.14, 0.26), darken(crate_c, 0.85), crate_c);
+            d.cuboid(v(0.29, 0.155, 0.17), v(0.37, 0.22, 0.25), crate_c, crate_c);
+            d.cylinder(-0.38, 0.32, 0.075, 0.15, 0.032, 8, DARK_WOOD, DARK_WOOD);
+            d.cylinder(-0.31, 0.35, 0.075, 0.15, 0.032, 8, DARK_WOOD, DARK_WOOD);
+            // Trackside iron jib crane on the right dock corner
+            d.cylinder(0.38, 0.36, 0.075, 0.34, 0.016, 8, IRON, IRON);
+            d.beam(v(0.38, 0.30, 0.36), v(0.24, 0.42, 0.44), 0.012, IRON);
+            d.beam(v(0.38, 0.18, 0.36), v(0.29, 0.37, 0.41), 0.008, IRON);
+        }
+        1 => {
+            // Brick freight house with tin gable roof, loading canopy, pallets & era truck
+            let brick = with(rgb(0.64, 0.34, 0.24), mat::BRICK);
+            let tin = with(rgb(0.46, 0.50, 0.52), mat::METAL);
+            let green = with(rgb(0.18, 0.34, 0.26), mat::PAINT);
+            d.cuboid(v(-0.44, 0.06, -0.24), v(0.28, 0.30, 0.14), brick, brick);
+            d.gable(-0.46, -0.28, 0.30, 0.22, 0.30, 0.11, false, tin, brick);
+            for bx in [-0.28f32, -0.06, 0.14] {
+                d.block(v(bx - 0.07, 0.075, 0.138), v(bx + 0.07, 0.22, 0.152), green);
+                d.block(v(bx - 0.07, 0.065, -0.252), v(bx + 0.07, 0.21, -0.238), green);
+            }
+            // Dock overhang canopy
+            d.block(v(-0.44, 0.24, 0.14), v(0.28, 0.256, 0.36), tin);
+            // Crates & steel jib crane
+            d.cuboid(v(0.30, 0.075, 0.15), v(0.42, 0.16, 0.26), crate_c, crate_c);
+            d.cuboid(v(0.32, 0.16, 0.16), v(0.41, 0.23, 0.25), darken(crate_c, 0.85), crate_c);
+            d.cylinder(0.40, 0.36, 0.075, 0.36, 0.016, 8, steel, steel);
+            d.beam(v(0.40, 0.32, 0.36), v(0.24, 0.44, 0.44), 0.013, with(rgb(0.86, 0.66, 0.16), mat::PAINT));
+            // Parked delivery truck alongside the street loading bay (-z before rotation)
+            d.append(&motor::parked_truck(1, with(rgb(0.26, 0.38, 0.48), mat::PAINT)), std::f32::consts::FRAC_PI_2, v(-0.10, 0.012, -0.36));
+        }
+        _ => {
+            // Modern corrugated steel transload depot with roll-up doors, containers & freight truck
+            let metal = with(rgb(0.50, 0.56, 0.62), mat::METAL);
+            let door_m = with(rgb(0.84, 0.86, 0.88), mat::METAL);
+            let gold = with(rgb(0.86, 0.66, 0.16), mat::PAINT);
+            let box_red = with(rgb(0.72, 0.22, 0.18), mat::PAINT);
+            let box_blue = with(rgb(0.18, 0.40, 0.64), mat::PAINT);
+            d.cuboid(v(-0.45, 0.06, -0.22), v(0.18, 0.32, 0.14), metal, steel);
+            d.block(v(-0.46, 0.32, -0.23), v(0.19, 0.345, 0.16), steel);
+            d.block(v(-0.45, 0.25, 0.14), v(0.18, 0.268, 0.36), steel);
+            for bx in [-0.30f32, -0.10, 0.08] {
+                d.block(v(bx - 0.065, 0.075, 0.138), v(bx + 0.065, 0.22, 0.152), door_m);
+                d.block(v(bx - 0.065, 0.065, -0.232), v(bx + 0.065, 0.21, -0.218), door_m);
+            }
+            // Stacked intermodal shipping containers on the right pad
+            d.cuboid(v(0.22, 0.075, 0.14), v(0.46, 0.165, 0.34), box_blue, box_blue);
+            d.cuboid(v(0.22, 0.165, 0.14), v(0.46, 0.255, 0.34), box_red, box_red);
+            // Yellow yard floodlight mast
+            d.cylinder(0.42, 0.42, 0.075, 0.46, 0.012, 6, gold, gold);
+            d.block(v(0.38, 0.45, 0.39), v(0.45, 0.48, 0.44), LAMP_GLOW);
+            // Parked modern freight box truck alongside street loading dock
+            d.append(&motor::parked_truck(2, with(rgb(0.86, 0.86, 0.84), mat::PAINT)), std::f32::consts::FRAC_PI_2, v(-0.10, 0.012, -0.36));
+        }
+    }
+    m.append(&d, std::f32::consts::PI, [0.0, 0.0, 0.0]);
 }
 
 fn police(m: &mut Mesh) {

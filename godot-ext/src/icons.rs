@@ -196,8 +196,9 @@ pub const SHED: usize = 53;
 pub const BUS: usize = 54;
 pub const KERB: usize = 55;
 pub const GARAGE: usize = 56;
+pub const FREIGHT_DEPOT: usize = 57;
 #[cfg(test)]
-pub const COUNT: usize = 57;
+pub const COUNT: usize = 58;
 
 /// Draw icon `k` in the palette's ink and accent.
 pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
@@ -775,6 +776,23 @@ pub fn draw(k: usize, ink: Col, accent: Col) -> Vec<u8> {
             for (x, y) in [(0.22, 0.16), (0.5, 0.44), (0.22, 0.72)] {
                 c.rect(x, y + 0.04, x + 0.28, y + 0.12, accent);
                 c.rect(x + 0.06, y - 0.02, x + 0.21, y + 0.05, accent);
+            }
+        }
+        FREIGHT_DEPOT => {
+            // Goods shed with cargo bay doors, stacked freight crates & jib crane over rail line.
+            c.poly(&[(0.06, 0.42), (0.36, 0.22), (0.66, 0.42)], ink);
+            c.rect(0.10, 0.40, 0.62, 0.78, ink);
+            c.rect(0.16, 0.52, 0.34, 0.78, accent);
+            c.rect(0.40, 0.52, 0.56, 0.78, accent);
+            // Stacked cargo boxes + crane mast on right dock
+            c.rect(0.68, 0.62, 0.82, 0.78, accent);
+            c.rect(0.84, 0.66, 0.95, 0.78, soft);
+            c.rect(0.71, 0.48, 0.83, 0.60, soft);
+            c.line((0.88, 0.66), (0.88, 0.18), 0.05, ink);
+            c.line((0.88, 0.22), (0.66, 0.10), 0.045, ink);
+            c.line((0.04, 0.84), (0.96, 0.84), 0.07, ink);
+            for x in [0.16, 0.36, 0.56, 0.76] {
+                c.rect(x, 0.86, x + 0.07, 0.94, soft);
             }
         }
         _ => c.circle(0.5, 0.5, 0.3, ink),

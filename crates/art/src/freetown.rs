@@ -1825,11 +1825,13 @@ fn service_frontage(m: &mut Mesh, g: &Game, services: &[usize]) {
                 }
             }
             Service::Depot => {
-                // Stone/concrete walk to street door, gravel freight loading apron on the
-                // goods-shed side (-x), and paved carriage/parking forecourt on the passenger side (+x).
-                quad_in(m, sq[0], -0.14, 0.30, 0.14, 0.515, 0.0150, walk_col);
-                quad_in(m, sq[0], -0.48, 0.22, -0.16, 0.515, 0.0130, PAVE_GRAVEL);
-                quad_in(m, sq[0], 0.16, 0.28, 0.48, 0.515, 0.0130, apron_col);
+                // Passenger station forecourt: stone/concrete walk & paved drop-off apron.
+                quad_in(m, sq[0], -0.20, 0.28, 0.20, 0.515, 0.0150, walk_col);
+                quad_in(m, sq[0], -0.46, 0.28, 0.46, 0.515, 0.0130, apron_col);
+            }
+            Service::FreightDepot => {
+                // Gravel/asphalt freight truck loading apron across the street front.
+                quad_in(m, sq[0], -0.48, 0.18, 0.48, 0.515, 0.0130, PAVE_GRAVEL);
             }
             Service::Waterworks | Service::SewageWorks | Service::GrainElevator => {
                 quad_in(m, sq[0], -0.26, 0.14, 0.26, 0.515, 0.0125, PAVE_GRAVEL);
@@ -2301,6 +2303,11 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
         Service::Hospital => Model::Hospital,
         Service::Depot => Model::Depot(match s.tech {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        }),
+        Service::FreightDepot => Model::FreightDepot(match s.tech {
             0 => 0,
             1..=3 => 1,
             _ => 2,

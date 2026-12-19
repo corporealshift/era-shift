@@ -26,7 +26,6 @@ use crate::net::{closest_on, Way};
 use crate::plots::{shared, Plot, MAX_SLOPE};
 use crate::preview::Loss;
 use crate::rail::DEPOT_TRACK;
-use crate::services::Service;
 
 /// The surface the county lays the road in with, from each year.
 pub const PAVE: [(i32, u8); 2] = [(1915, SETTS), (1925, ASPHALT)];
@@ -370,7 +369,7 @@ impl Game {
                     && site.corners.iter().all(|&q| self.map.ground.inside(q) && !self.map.wet(q))
                     && sites.iter().enumerate().all(|(j, o)| j == k || shared(&o.corners, &site.corners) <= 0.05)
                     && self.plots.iter().enumerate().all(|(j, p)| !stood[j] || dist(p.centre, c) > 8.0 || shared(&p.poly, &site.corners) < 0.02)
-                    && (!matches!(site.kind, Service::Depot | Service::RailYard | Service::GrandStation) || net.nearest_on(c, DEPOT_TRACK, |x| x.way == Way::Rail).is_some());
+                    && (!site.kind.is_rail_station() || net.nearest_on(c, DEPOT_TRACK, |x| x.way == Way::Rail).is_some());
                 if !ok {
                     return None;
                 }

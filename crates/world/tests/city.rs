@@ -439,9 +439,9 @@ impl City {
         self.g.plots[k].zone.is_none() && self.cells.get(&self.cell_of(self.g.plots[k].centre)) == Some(&Use::Civic)
     }
 
-    /// A depot by the track near p, unless there's one within r of it.
+    /// A freight depot by the track near p, unless there's one within r of it.
     fn depot_near(&mut self, p: P, r: f32) -> bool {
-        if self.g.services.iter().any(|s| s.kind == Service::Depot && dist(s.centre(), p) <= r) {
+        if self.g.services.iter().any(|s| s.kind == Service::FreightDepot && dist(s.centre(), p) <= r) {
             return false;
         }
         let mut spots: Vec<(f32, P, P)> = Vec::new();
@@ -460,9 +460,9 @@ impl City {
             for &(_, q, side) in spots.iter().take(40) {
                 for off in [1.0f32, -1.0, 1.4, -1.4, 2.0, -2.0] {
                     let c = add(q, mul(side, off));
-                    say(&self.g, &format!("depot {size} at {c:?}"));
-                    if self.g.owns(c) && self.g.build_sized(Service::Depot, size, c).is_ok() {
-                        *self.built.entry(format!("depot {size}")).or_default() += 1;
+                    say(&self.g, &format!("freight depot {size} at {c:?}"));
+                    if self.g.owns(c) && self.g.build_sized(Service::FreightDepot, size, c).is_ok() {
+                        *self.built.entry(format!("freight depot {size}")).or_default() += 1;
                         self.settle();
                         return true;
                     }
@@ -599,7 +599,7 @@ impl City {
         }
         say(&self.g, "depots");
         // Depots where mills' goods don't get away.
-        let carried: f32 = self.g.services.iter().filter(|s| s.kind == Service::Depot).map(era_world::rail::station_capacity).sum();
+        let carried: f32 = self.g.services.iter().filter(|s| s.kind == Service::FreightDepot).map(era_world::rail::station_capacity).sum();
         let goods: f32 = self.g.plots.iter().filter_map(|p| p.building).filter(|b| b.zone() == Zone::Ind).map(|b| b.cap as f32).sum::<f32>() + 0.14 * st.pop as f32;
         if year < 1925 && carried < 1.3 * goods {
             let worst = self.g.plots.iter().filter(|p| p.building.is_some_and(|b| b.zone() == Zone::Ind) && p.st.freight < 0.7).max_by(|a, b| a.building.unwrap().cap.cmp(&b.building.unwrap().cap)).map(|p| p.centre);
@@ -854,7 +854,7 @@ impl City {
         // a line or depot by it, land worth it.
         let g = &self.g;
         let (mut all, mut free, mut wide, mut line, mut dear, mut fit, mut best) = (0, 0, 0, 0, 0, 0, 0.0f32);
-        let depots: Vec<P> = g.services.iter().filter(|s| s.kind == Service::Depot).map(|s| s.centre()).collect();
+        let depots: Vec<P> = g.services.iter().filter(|s| s.kind == Service::FreightDepot).map(|s| s.centre()).collect();
         for (k, p) in g.plots.iter().enumerate().filter(|(_, p)| p.zone == Some(Zone::Com)) {
             let c = p.centre;
             let w = g.net.nearest_on(lerp(p.front[0], p.front[1], 0.5), 1.6, |s| s.way.is_road()).is_some_and(|x| matches!(g.net.segs[x.0].way, Way::Avenue | Way::Boulevard));

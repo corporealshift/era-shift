@@ -84,6 +84,7 @@ pub fn service_dept(s: crate::services::Service) -> Dept {
         | Service::Fairground
         | Service::Asylum => Dept::Civic,
         Service::Depot
+        | Service::FreightDepot
         | Service::Waterworks
         | Service::SewageWorks
         | Service::GrainElevator

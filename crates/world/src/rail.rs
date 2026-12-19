@@ -18,24 +18,26 @@ pub const DEPOT_REACH: f32 = 6.0;
 /// runs back to the line).
 pub const DEPOT_TRACK: f32 = 2.5;
 
-/// Weekly rail traffic capacity (freight jobs + passenger share) of a station.
-/// Expanding a depot or building a grand station / additional depots increases
-/// how much rail traffic a town can handle without bottlenecks.
+/// Weekly rail traffic capacity of a station: passengers for passenger
+/// stations (`Depot`, `GrandStation`) and freight for freight stations
+/// (`FreightDepot`, `RailYard`).
 pub fn station_capacity(s: &Site) -> f32 {
     match s.kind {
-        Service::Depot => [120.0, 220.0, 300.0, 380.0, 460.0, 540.0, 620.0][s.tech.min(6) as usize] * s.room(),
+        Service::Depot => [90.0, 160.0, 220.0, 280.0, 340.0, 400.0, 460.0][s.tech.min(6) as usize] * s.room(),
+        Service::GrandStation => 600.0,
+        Service::FreightDepot => [120.0, 220.0, 300.0, 380.0, 460.0, 540.0, 620.0][s.tech.min(6) as usize] * s.room(),
         Service::RailYard => 480.0,
-        Service::GrandStation => 720.0,
         _ => 0.0,
     }
 }
 
-/// Freight collection radius around a station: expanded depots, rail yards,
-/// and grand stations draw goods from a wider district.
+/// Service collection radius around a station: freight draw radius for freight
+/// stations, or catchment radius for passenger stations.
 pub fn station_reach(s: &Site) -> f32 {
     match s.kind {
-        Service::Depot => [6.0, 6.8, 7.2, 7.6, 8.0, 8.3, 8.6][s.tech.min(6) as usize] * s.further(),
+        Service::FreightDepot => [6.0, 6.8, 7.2, 7.6, 8.0, 8.3, 8.6][s.tech.min(6) as usize] * s.further(),
         Service::RailYard => 7.5,
+        Service::Depot => [6.0, 6.5, 7.0, 7.4, 7.8, 8.2, 8.6][s.tech.min(6) as usize] * s.further(),
         Service::GrandStation => 8.0,
         _ => DEPOT_REACH,
     }
@@ -49,6 +51,8 @@ pub struct StationLoad {
     pub capacity: f32,
     pub reach: f32,
     pub has_street: bool,
+    pub is_passenger: bool,
+    pub is_freight: bool,
 }
 
 impl StationLoad {
@@ -129,13 +133,13 @@ impl Rail {
         }
     }
 
-    /// Depots on live track: (site index, the track node goods leave by,
-    /// the segment the depot stands on).
+    /// All railway stations (passenger and freight) on live track:
+    /// (site index, the track node trains leave by, the segment it stands on).
     pub fn depots(&self, g: &Game) -> Vec<(usize, usize, usize)> {
         g.services
             .iter()
             .enumerate()
-            .filter(|(_, s)| matches!(s.kind, Service::Depot | Service::RailYard | Service::GrandStation))
+            .filter(|(_, s)| s.kind.is_rail_station())
             .filter_map(|(k, s)| {
                 let (seg, t, _, _) = g.net.nearest_on(s.centre(), DEPOT_TRACK, |x| x.way == Way::Rail)?;
                 if !self.live(g, seg) {
@@ -159,7 +163,19 @@ impl Rail {
             .collect()
     }
 
-    /// Current freight and passenger load on every live railway station.
+    /// Passenger railway stations (`Depot`, `GrandStation`) on live track.
+    pub fn passenger_depots(&self, g: &Game) -> Vec<(usize, usize, usize)> {
+        self.depots(g).into_iter().filter(|&(k, _, _)| g.services[k].kind.is_passenger_station()).collect()
+    }
+
+    /// Freight railway stations (`FreightDepot`, `RailYard`) on live track.
+    pub fn freight_depots(&self, g: &Game) -> Vec<(usize, usize, usize)> {
+        self.depots(g).into_iter().filter(|&(k, _, _)| g.services[k].kind.is_freight_station()).collect()
+    }
+
+    /// Current freight and passenger load on every live railway station:
+    /// passengers are counted only at passenger stations, freight only at
+    /// freight stations.
     pub fn station_loads(&self, g: &Game) -> Vec<(usize, StationLoad)> {
         let live = self.depots(g);
         if live.is_empty() {
@@ -173,8 +189,9 @@ impl Rail {
             .iter()
             .map(|&(k, _, _)| {
                 let s = &g.services[k];
-                let has_street = matches!(s.kind, Service::Depot | Service::GrandStation)
-                    && route::spot_near(&g.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
+                let is_passenger = s.kind.is_passenger_station();
+                let is_freight = s.kind.is_freight_station();
+                let has_street = is_passenger && route::spot_near(&g.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
                 (
                     k,
                     StationLoad {
@@ -183,12 +200,14 @@ impl Rail {
                         capacity: station_capacity(s),
                         reach: station_reach(s),
                         has_street,
+                        is_passenger,
+                        is_freight,
                     },
                 )
             })
             .collect();
 
-        // Assign each active mill's rail freight to its nearest live station within reach.
+        // Assign each active mill's rail freight to its nearest live FREIGHT station within reach.
         for p in &g.plots {
             let Some(b) = p.building else { continue };
             if b.zone() != Zone::Ind || b.abandoned || b.occ == 0 {
@@ -200,7 +219,7 @@ impl Rail {
             let tons = b.occ as f32 * (1.0 - ts);
             if let Some((_, load)) = out
                 .iter_mut()
-                .filter(|(k, l)| dist(g.services[*k].centre(), p.centre) <= l.reach)
+                .filter(|(k, l)| l.is_freight && dist(g.services[*k].centre(), p.centre) <= l.reach)
                 .min_by(|(ka, la), (kb, lb)| {
                     let sa = la.ratio() + dist(g.services[*ka].centre(), p.centre) * 0.03;
                     let sb = lb.ratio() + dist(g.services[*kb].centre(), p.centre) * 0.03;
@@ -211,14 +230,14 @@ impl Rail {
             }
         }
 
-        // Split the town's passenger rail demand across road-connected stations
-        // in proportion to their capacity.
+        // Split the town's passenger rail demand across road-connected PASSENGER
+        // stations in proportion to their capacity.
         let pop = g.population() as f32;
         let pass_demand = pop * (1.0 - cs * 0.65) * 0.14;
-        let pass_cap: f32 = out.iter().filter(|(_, l)| l.has_street).map(|(_, l)| l.capacity).sum();
+        let pass_cap: f32 = out.iter().filter(|(_, l)| l.is_passenger && l.has_street).map(|(_, l)| l.capacity).sum();
         if pass_cap > 0.0 {
             for (_, l) in &mut out {
-                if l.has_street {
+                if l.is_passenger && l.has_street {
                     l.passengers = pass_demand * (l.capacity / pass_cap);
                 }
             }
@@ -235,11 +254,11 @@ impl Rail {
     /// passenger stations are overcrowded, encouraging expansion or extra stations).
     pub fn rail_passenger_eff(&self, g: &Game) -> f32 {
         let loads = self.station_loads(g);
-        let pass: Vec<&StationLoad> = loads.iter().map(|(_, l)| l).filter(|l| l.has_street).collect();
+        let pass: Vec<&StationLoad> = loads.iter().map(|(_, l)| l).filter(|l| l.is_passenger && l.has_street).collect();
         if pass.is_empty() {
             return 1.0;
         }
-        let total_load: f32 = pass.iter().map(|l| l.total()).sum();
+        let total_load: f32 = pass.iter().map(|l| l.passengers).sum();
         let total_cap: f32 = pass.iter().map(|l| l.capacity).sum();
         let r = total_load / total_cap.max(1.0);
         if r <= 1.0 { 1.0 } else { (1.0 / r).clamp(0.65, 1.0) }
@@ -269,7 +288,7 @@ mod tests {
         g.map.ground.height.v.iter_mut().for_each(|h| *h = crate::water::SHORE);
         assert!(g.build_way(&straight([0.5, z], [g.map.size()[0] - 0.5, z]), Way::Rail, false).problem.is_none());
         let x = g.map.size()[0] * 0.5;
-        for (kind, at) in [(Service::Depot, [x, z + 1.0]), (Service::GrandStation, [x + 6.0, z - 1.5])] {
+        for (kind, at) in [(Service::Depot, [x, z + 1.0]), (Service::FreightDepot, [x - 4.0, z + 1.0]), (Service::GrandStation, [x + 6.0, z - 1.5])] {
             assert!(g.build_service(kind, at).is_ok(), "{kind:?}: {:?}", crate::services::place(&g, kind, at).err());
             let s = g.services.last().unwrap();
             let side = (at[1] - z).signum();
@@ -279,8 +298,11 @@ mod tests {
             assert!(s.face[1] * side > 0.99, "{kind:?} faces away from the track: {:?}", s.face);
             assert!(((s.corners[0][1] - z).abs() - crate::services::STATION_OFF - kind.depth()).abs() < 0.01);
         }
-        // It's live: on track that reaches the map's edge.
-        assert_eq!(Rail::new(&g).depots(&g).len(), 2);
+        // All three are live on track that reaches the map's edge: 2 passenger, 1 freight.
+        let rail = Rail::new(&g);
+        assert_eq!(rail.depots(&g).len(), 3);
+        assert_eq!(rail.passenger_depots(&g).len(), 2);
+        assert_eq!(rail.freight_depots(&g).len(), 1);
         // On the track, or away from it: not there.
         assert!(crate::services::place(&g, Service::Depot, [x - 6.0, z + 0.1]).is_err());
         assert!(crate::services::place(&g, Service::Depot, [x - 6.0, z + DEPOT_TRACK + 0.5]).is_err());
@@ -304,7 +326,7 @@ mod tests {
         g.build_way(&straight(p0, p1), Way::Street, false);
         let side = add(lerp(p0, p1, 0.5), mul(n, -off.signum() * 0.9));
         if depot {
-            g.build_service(Service::Depot, add(lerp(p0, p1, 0.2), mul(n, -off.signum() * 1.2))).unwrap();
+            g.build_service(Service::FreightDepot, add(lerp(p0, p1, 0.2), mul(n, -off.signum() * 1.2))).unwrap();
         }
         let k = g.plot_at(side).unwrap();
         g.zone_side(k, Some(Zone::Ind));
@@ -366,9 +388,9 @@ mod tests {
         assert!(g.build_way(&straight([0.5, z], [g.map.size()[0] - 0.5, z]), Way::Rail, false).problem.is_none());
         let x = g.map.size()[0] * 0.5;
         assert!(g.build_way(&straight([x - 6.0, z + 2.2], [x + 8.0, z + 2.2]), Way::Street, false).problem.is_none());
-        assert!(g.build_service(Service::Depot, [x, z + 1.0]).is_ok());
+        assert!(g.build_service(Service::FreightDepot, [x, z + 1.0]).is_ok());
         let d0 = g.services.len() - 1;
-        // Pack mills near the depot so freight exceeds a wayside depot's 120 capacity.
+        // Pack mills near the freight depot so freight exceeds its 120 capacity.
         for p in g.plots.iter_mut().take(8) {
             p.zone = Some(Zone::Ind);
             let mut b = crate::plots::Building::new(crate::plots::BKind::Mill, 0);
@@ -376,21 +398,102 @@ mod tests {
             p.building = Some(b);
         }
         let rail = Rail::new(&g);
-        let l0 = rail.station_load(&g, d0).expect("live depot");
-        assert!(l0.ratio() > 1.0, "single wayside depot should be crowded: {l0:?}");
-        assert!(l0.freight_eff() < 1.0, "crowded depot should throttle freight");
+        let l0 = rail.station_load(&g, d0).expect("live freight depot");
+        assert!(l0.ratio() > 1.0, "single freight depot should be crowded: {l0:?}");
+        assert!(l0.freight_eff() < 1.0, "crowded freight depot should throttle freight");
 
         // Expanding the depot via modernise increases capacity and reach and relieves crowding.
         g.year_set(1915);
-        assert!(g.upgrade_offer(d0).and_then(|u| u.refused).is_none(), "depot should offer upgrade");
+        assert!(g.upgrade_offer(d0).and_then(|u| u.refused).is_none(), "freight depot should offer upgrade");
         g.modernise(d0).unwrap();
         let l1 = Rail::new(&g).station_load(&g, d0).unwrap();
         assert!(l1.capacity > l0.capacity && l1.reach > l0.reach, "expanded depot should have higher capacity & reach");
         assert!(l1.ratio() < l0.ratio(), "expansion should ease station crowding: {l0:?} -> {l1:?}");
 
-        // Adding a second station along the line shares the load further.
-        assert!(g.build_service(Service::Depot, [x + 4.5, z + 1.0]).is_ok());
+        // Adding a second freight station along the line shares the load further.
+        assert!(g.build_service(Service::FreightDepot, [x + 4.5, z + 1.0]).is_ok());
         let l2 = Rail::new(&g).station_load(&g, d0).unwrap();
-        assert!(l2.ratio() < l1.ratio(), "second depot should further share traffic load: {l1:?} -> {l2:?}");
+        assert!(l2.ratio() < l1.ratio(), "second freight depot should further share traffic load: {l1:?} -> {l2:?}");
+    }
+
+    #[test]
+    fn passenger_and_freight_depots_are_separate() {
+        let mut g = Game::flat(9, [64.0, 64.0]);
+        g.money = 1e6;
+        g.own_all();
+        let z = 32.0;
+        assert!(g.build_way(&straight([0.5, z], [63.5, z]), Way::Rail, false).problem.is_none());
+        // Street along the railway (south side) for both stations, shops, mills, and homes.
+        assert!(g.build_way(&straight([10.0, z + 2.2], [54.0, z + 2.2]), Way::Street, false).problem.is_none());
+        assert!(g.build_service(Service::Depot, [18.0, z + 1.0]).is_ok());
+        let pass_k = g.services.len() - 1;
+        assert!(g.build_service(Service::FreightDepot, [44.0, z + 1.0]).is_ok());
+        let freight_k = g.services.len() - 1;
+
+        // Place mills near both stations; only the ones near FreightDepot should load freight.
+        // Place homes near FreightDepot vs far away, and shops near Passenger Depot vs far away.
+        let mut near_pass_shop = None;
+        let mut far_shop = None;
+        let mut near_freight_home = None;
+        let mut far_home = None;
+        for (k, p) in g.plots.iter_mut().enumerate() {
+            let x = p.centre[0];
+            if (15.0..=21.0).contains(&x) && p.centre[1] > z + 2.2 && near_pass_shop.is_none() {
+                p.zone = Some(Zone::Com);
+                let mut b = crate::plots::Building::new(crate::plots::BKind::Shop, 0);
+                b.occ = 10;
+                p.building = Some(b);
+                near_pass_shop = Some(k);
+            } else if (30.0..=33.0).contains(&x) && p.centre[1] > z + 2.2 && far_shop.is_none() {
+                p.zone = Some(Zone::Com);
+                let mut b = crate::plots::Building::new(crate::plots::BKind::Shop, 0);
+                b.occ = 10;
+                p.building = Some(b);
+                far_shop = Some(k);
+            } else if (42.5..=45.5).contains(&x) && p.centre[1] > z + 2.2 && near_freight_home.is_none() {
+                p.zone = Some(Zone::Res);
+                let mut b = crate::plots::Building::new(crate::plots::BKind::Cottage, 0);
+                b.occ = 20;
+                p.building = Some(b);
+                near_freight_home = Some(k);
+            } else if (28.0..=31.0).contains(&x) && p.centre[1] < z + 2.2 && far_home.is_none() {
+                p.zone = Some(Zone::Res);
+                let mut b = crate::plots::Building::new(crate::plots::BKind::Cottage, 0);
+                b.occ = 20;
+                p.building = Some(b);
+                far_home = Some(k);
+            } else if (41.0..=48.0).contains(&x) && p.centre[1] > z + 2.2 {
+                p.zone = Some(Zone::Ind);
+                let mut b = crate::plots::Building::new(crate::plots::BKind::Mill, 0);
+                b.occ = 30;
+                p.building = Some(b);
+            }
+        }
+        // Seed town population so passenger station has non-zero load.
+        let rail = Rail::new(&g);
+        let lp = rail.station_load(&g, pass_k).expect("passenger station");
+        let lf = rail.station_load(&g, freight_k).expect("freight depot");
+        assert!(lp.is_passenger && !lp.is_freight);
+        assert!(lf.is_freight && !lf.is_passenger);
+        assert_eq!(lp.freight, 0.0, "passenger station carries no freight: {lp:?}");
+        assert!(lp.passengers > 0.0, "passenger station carries passengers: {lp:?}");
+        assert_eq!(lf.passengers, 0.0, "freight depot carries no passengers: {lf:?}");
+        assert!(lf.freight > 0.0, "freight depot carries mill freight: {lf:?}");
+
+        g.week_tick();
+        let (ns, fs) = (near_pass_shop.unwrap(), far_shop.unwrap());
+        assert!(
+            g.plots[ns].st.desir > g.plots[fs].st.desir,
+            "shops near passenger station should have higher desirability ({:.3} vs {:.3})",
+            g.plots[ns].st.desir,
+            g.plots[fs].st.desir
+        );
+        let (nh, fh) = (near_freight_home.unwrap(), far_home.unwrap());
+        assert!(
+            g.plots[nh].st.desir < g.plots[fh].st.desir,
+            "homes beside freight depot should lose appeal ({:.3} vs {:.3})",
+            g.plots[nh].st.desir,
+            g.plots[fh].st.desir
+        );
     }
 }

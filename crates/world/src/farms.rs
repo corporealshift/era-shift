@@ -225,7 +225,7 @@ impl Game {
         let pop = self.census().0 as f32;
         let local = grown.min(pop);
         let rail = crate::rail::Rail::new(self);
-        let depots: Vec<P> = rail.depots(self).iter().map(|d| self.services[d.0].centre()).collect();
+        let depots: Vec<P> = rail.freight_depots(self).iter().map(|d| self.services[d.0].centre()).collect();
         let truck = crate::era::truck_share(self.year_f());
         let elevators = self.elevators();
         let (mut can_ship, mut value) = (0.0f32, 0.0f64);

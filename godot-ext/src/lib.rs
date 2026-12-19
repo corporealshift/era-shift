@@ -2205,7 +2205,7 @@ impl EraCity {
         let pop = g.town.stats.pop as f32;
         let motor = year >= era_world::era::SHIFT_YEAR;
         let cars = if motor { era_world::era::car_share(g.year_f()).min(1.0) } else { 0.0 };
-        let depot = g.services.iter().any(|s| s.kind == era_world::services::Service::Depot);
+        let depot = g.services.iter().any(|s| s.kind.is_rail_station());
         let trains = if depot { if motor { 0.4 } else { 1.0 } } else { 0.0 };
         let fires = self.fresh.as_ref().map_or(0, |f| f.fires) as f32;
         let cam_xz = [self.target.x, self.target.z];

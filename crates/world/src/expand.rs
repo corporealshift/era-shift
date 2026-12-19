@@ -38,7 +38,7 @@ pub struct Expansion {
 /// Whether a kind expands in place: those in three sizes, but the railway
 /// depot (which grows across the map, #13).
 pub fn expands(kind: Service) -> bool {
-    kind.sized() && kind != Service::Depot
+    kind.sized() && !matches!(kind, Service::Depot | Service::FreightDepot)
 }
 
 /// How finely the ways it could sit along its front are tried.
@@ -286,6 +286,6 @@ mod tests {
         assert!(g.plan_expand(k).unwrap_err().contains("Another service"));
         // A depot doesn't expand in place at all (it grows across the map,
         // #13); nor a park.
-        assert!(!expands(Service::Depot) && !expands(Service::Park) && expands(Service::Hospital));
+        assert!(!expands(Service::Depot) && !expands(Service::FreightDepot) && !expands(Service::Park) && expands(Service::Hospital));
     }
 }

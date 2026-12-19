@@ -172,9 +172,15 @@ impl EraCity {
         // the left if there's no room), in the view between the top bar,
         // the side panel and the toolbar.
         let screen = self.base().get_viewport().map(|v| v.get_visible_rect().size).unwrap_or(Vector2::new(1600.0, 960.0));
-        let top = self.hud.as_ref().and_then(|l| l.get_parent()).and_then(|p| p.try_cast::<Control>().ok()).map_or(50.0, |t| t.get_size().y + 8.0);
+        let top = self.top_bar.as_ref().map_or(50.0, |t| t.get_size().y + 8.0);
         let right = self.side.as_ref().filter(|s| s.is_visible()).map_or(screen.x, |s| s.get_global_position().x) - 8.0;
-        let bottom = self.free_bar.as_ref().filter(|b| b.is_visible()).map_or(screen.y, |b| b.get_global_position().y) - 8.0;
+        let bottom = self
+            .free_drawer
+            .as_ref()
+            .filter(|d| d.is_visible())
+            .or_else(|| self.free_bar.as_ref().filter(|b| b.is_visible()))
+            .map_or(screen.y, |b| b.get_global_position().y)
+            - 8.0;
         let behind = |p: [f32; 2]| {
             let y = era_art::freeworld::surface_y(&self.free.as_ref().unwrap().map, p[0], p[1]);
             self.camera.as_ref().is_none_or(|cam| cam.is_position_behind(Vector3::new(p[0], y, p[1])))

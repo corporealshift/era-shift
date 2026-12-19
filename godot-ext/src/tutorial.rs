@@ -61,67 +61,67 @@ fn zoned(c: &EraCity, z: Zone) -> usize {
 const STEPS: &[Step] = &[
     Step {
         title: "Streets",
-        text: "The county road ends in the middle of the valley, on the town's own land (inside the red-brown line; K buys more). Press 2 for Street, click at the road's end, then click again to finish the street. Shift-click puts a bend in. Lay three or four streets joined to the road. Right drag looks round; the wheel zooms.",
+        text: "The county road ends in the middle of the valley, on the town's own land (inside the red-brown line; 7 Land buys more). Press 1 (or click Roads) and pick Street, click at the road's end, then click again to finish. Shift-click bends a road; right-click puts the tool down. Use WASD to move the map, Q/E or right-drag to rotate, and the wheel to zoom. Lay three or four streets joined to the road.",
         tool: Some(FreeAct::Way(era_world::net::Way::Street)),
         done: |c, s| roads(c) >= s.base_roads + 3,
     },
     Step {
         title: "A depot",
-        text: "Goods leave by rail. Press D for the Depot (or click Depot on the toolbar) and click right beside the railway, on the town's land, near your streets.",
+        text: "Goods leave by rail. Open 3 Transit on the dock, pick Depot, and click right beside the railway on the town's land near your streets.",
         tool: Some(FreeAct::Service(Service::Depot)),
         done: |c, _| c.free.as_ref().is_some_and(|g| !Rail::new(g).depots(g).is_empty()),
     },
     Step {
         title: "Homes",
-        text: "Along each side of a street the land is cut into plots. Press 7 for Homes and click plots to zone them, or shift-click to zone a whole side. Zoning only marks the land: families build their own houses when they come. Zone at least eight.",
+        text: "Along each side of a street the land is cut into plots. Open 2 Zones and pick Homes, then click plots to zone them (or drag to paint, Shift-click for a whole side). Families build their own houses once they arrive. Zone at least eight.",
         tool: Some(FreeAct::Zone(Some(Zone::Res))),
         done: |c, _| zoned(c, Zone::Res) >= 8,
     },
     Step {
         title: "Work",
-        text: "People come for jobs. Press 9 for Mills and zone three plots near the depot: mills ship by rail, so they need a depot within six units (until trucks, after 1915). Homes don't like the smoke, so keep them a little apart.",
+        text: "People come for jobs. In 2 Zones, pick Mills and zone three plots near the depot: mills ship by rail, so they need a depot within six units (until trucks arrive in 1915). Keep them a little apart from homes because of smoke.",
         tool: Some(FreeAct::Zone(Some(Zone::Ind))),
         done: |c, _| zoned(c, Zone::Ind) >= 3,
     },
     Step {
         title: "Shops",
-        text: "Press 8 for Shops and zone two plots on a street between the homes and the mills, where people pass.",
+        text: "In 2 Zones, pick Shops and zone two plots on a street between the homes and the mills, where people pass.",
         tool: Some(FreeAct::Zone(Some(Zone::Com))),
         done: |c, _| zoned(c, Zone::Com) >= 2,
     },
     Step {
         title: "Start the clock",
-        text: "Press Space to start time ([ for 1x, ] for 3x, or the buttons at the right of the toolbar). Half a month passes every four and a half seconds at 1x.",
+        text: "Press Space to start time (or click 1x / 3x at the top left, or press [ / ]). Half a month passes every four and a half seconds at 1x.",
         tool: None,
         done: |c, _| c.speed > 0,
     },
     Step {
         title: "The first families",
-        text: "Watch the plots fill in. The top bar shows the date, people, money and what the town is short of (Wanted). Wait until 40 people live in town; if nothing comes, check the plots are on streets joined to the road in.",
+        text: "Watch the plots fill in. The top bar shows the date, treasury, population and jobs; the Demand bars on the dock show what the town wants zoned next. Wait until 40 people live in town.",
         tool: None,
         done: |c, _| c.free.as_ref().is_some_and(|g| g.population() >= 40),
     },
     Step {
         title: "Seeing the town",
-        text: "Overlays show how the town is doing. Press O for the next one (Shift+O for the last), or pick one from the buttons over the minimap: desirability, traffic, crime, water and more. Press O until the plain view comes back to turn it off.",
+        text: "Overlays show how the town is doing. Press O for the next one (Shift+O for the last), or pick one from the buttons above the minimap: desirability, traffic, crime, water and more. Click Off above the minimap to return to the plain view.",
         tool: None,
         done: |c, _| c.free_overlay != Overlay::None,
     },
     Step {
         title: "The books",
-        text: "Money is the town's limit. Streets, rail and services cost upkeep every month; taxes bring it in. Press F1 for the town reports: what's going well, what needs seeing to, the budget, and the town decade by decade. The Budget button on the top bar has the books, taxes and bonds; F6 and F7 lower and raise the tax.",
+        text: "Money is the town's limit. Streets, rail and services cost upkeep every month; taxes bring it in. Press F1 (or click Reports) for town reports and history, or press B (or click Budget / the treasury) for taxes and bonds.",
         tool: None,
         done: |c, _| c.reports_open(),
     },
     Step {
         title: "Save it",
-        text: "Press F5 to save the town into a slot. F9 lists your saves, and Continue on the menu brings back the latest. The game also autosaves every five minutes of play, in separate slots that take turns.",
+        text: "Press F5 (or click Save) to save your town. F9 lists your saves, and Continue on the menu brings back the latest. The game also autosaves every five minutes of play.",
         tool: None,
         done: |_, s| s.saves > s.base_saves,
     },
 ];
 
-const FINISHED: &str = "That's the town started. From here: buy land (K) as it fills, add police (Z), fire (F), schools (C) and water (G) as it grows, and keep an eye on the money. The motor age comes in 1915. F2 lists every key.";
+const FINISHED: &str = "That's the town started. From here: buy land (7 Land) as it fills, add police, fire, schools (5 Services) and water (4 Utilities) as it grows, and keep an eye on the budget (B). The motor age comes in 1915. Press F2 (or ?) anytime for controls.";
 
 impl EraCity {
     pub(crate) fn build_tutorial_ui(&mut self, root: &mut Gd<Control>) {
@@ -196,9 +196,15 @@ impl EraCity {
         }
         let k = self.tut.step.unwrap_or(0);
         let lit = STEPS.get(k).and_then(|s| s.tool);
+        let lit_cat = lit.and_then(|a| a.category());
         let pulse = 0.5 + 0.5 * (self.clock * 5.0).sin();
+        let glow = rgba(1.0, 0.45 + 0.35 * pulse, 0.1 + 0.3 * pulse, 1.0);
+        let plain = rgba(1.0, 1.0, 1.0, 1.0);
+        for (b, cat) in self.dock_cats.iter_mut() {
+            b.set_self_modulate(if Some(*cat) == lit_cat { glow } else { plain });
+        }
         for (b, act) in self.free_buttons.iter_mut() {
-            b.set_self_modulate(if Some(*act) == lit { rgba(1.0, 0.45 + 0.35 * pulse, 0.1 + 0.3 * pulse, 1.0) } else { rgba(1.0, 1.0, 1.0, 1.0) });
+            b.set_self_modulate(if Some(*act) == lit { glow } else { plain });
         }
     }
 
@@ -249,7 +255,7 @@ impl EraCity {
         };
         match f {
             10 => at(self, 0),
-            12 => self.push_key(Key::KEY_2),
+            12 => self.push_key(Key::KEY_1),
             14 => self.free_click(pt(0.0, 0.0), false),
             16 => self.free_click(pt(10.0, 0.0), false),
             20 => self.free_click(pt(13.0, -4.0), true),
@@ -319,6 +325,9 @@ impl EraCity {
         self.tut.step = None;
         if let Some(p) = self.tut.panel.as_mut() {
             p.set_visible(false);
+        }
+        for (b, _) in self.dock_cats.iter_mut() {
+            b.set_self_modulate(rgba(1.0, 1.0, 1.0, 1.0));
         }
         for (b, _) in self.free_buttons.iter_mut() {
             b.set_self_modulate(rgba(1.0, 1.0, 1.0, 1.0));

@@ -6,31 +6,26 @@ use godot::classes::{CheckButton, HSlider, LineEdit};
 
 /// The controls sheet (F2).
 const HELP: &str = "\
-BUILD (click, then click to end;             VIEW
-  shift-click puts a bend in)                Right drag: orbit    Middle drag / arrows: pan
-1 Lane  2 Street  3 Avenue  4 Boulevard      , / .: turn    Mouse at the edge: scroll
-5 Expressway  6 Railway   R raised           Wheel: zoom    Home: reset
-Shift+D deep plots (a yard behind each)      Tab: the alerts        H: the whole HUD
-ZONE (click a plot; drag to paint;           Minimap: click to look there
-  shift-click: a whole side of the street)   O / Shift+O: next / last overlay
-7 Homes  8 Shops  9 Mills  0 Farms           Alt+letter: one overlay (Alt+T traffic;
-U Unzone  P Parking (motor age)                each overlay's button gives its letter)
+CAMERA                                       TOOLS (1–7 open submenus; press again to cycle)
+W A S D / Arrows: pan (Shift: faster)        1 Roads     Lane..Expressway, Widen, Pave, Parking
+Q / E  or  , / .: rotate view                2 Zones     Homes, Shops, Mills, Farms, Unzone (U)
+Right drag: orbit   Middle drag: pan         3 Transit   Rail, Loop, Shed, Depot, Tram, Bus, Port, Air
+Mouse wheel / PgUp / PgDn: zoom              4 Utilities Power, Water, Sewage, Sewer Pipe, Levee
+Home: reset camera   Minimap: click/drag     5 Services  Police, Fire, School, Hospital, Park, Trade
+                                             6 Landmarks Civic landmarks & historic districts
+QUICK ACTIONS                                7 Land      Buy land & level terrain
+I: Inspect (default neutral cursor)
+X: Bulldoze (town land only)                 TOOL OPTIONS
+Right-click (tap): cancel / put tool down    R: Raised deck (roads/rail) or next Size / Plant / Parking
+Esc: step back / close / main menu           G: Deep plots (lanes & streets)  ·  M: Parking meters
+Ctrl+Z: Undo last build (up to 6 months)     Shift-click: bend road, paint street side, park both sides
 
-SERVICES (click beside a road; again on      TIME AND MONEY
-  one: bring it up to date)   B: the next    Space: pause    [ 1x    ] 3x
-Z Police  F Fire  C School  V College        F6 / F7: tax down / up
-N Park  M Hospital  G Water  ' Sewage        F3 / F4: the services' budget
-D Depot  Q Port  / Elevator  S Mall          F10 / F11: sell / repay a bond
-E Power (again: another kind of plant)       F1: reports    F8: sound  Shift F8: music
-A Airport  I Airfield                        F5: save    F9: saves   F12: photo
-                                             Ctrl+Z: undo the last build (six months)
-LINES AND LAND                               Enter / Backspace: accept / decline an offer
-T Streetcar  Shift+T Bus  Y Sewer  L Levee
-K Buy land (a whole square)                  Shift+K: day and night (or always day)
-J Pave a street  W Widen a road              Shift+W: weather (or always fair)
-= Level the ground: drag from the height     Esc: menu    F2: this sheet
-  to keep (the town's own land only)
-X Bulldoze (the town's own land only)";
+TIME, MONEY & OVERLAYS                       SYSTEM & DISPLAY
+Space: pause / resume   [ 1x   ] 3x  (-/+)   F1: Reports   B: Budget   Tab: Alerts   H: Hide HUD
+O / Shift+O: cycle overlays (Alt+key picks)  F5: Save   F9: Saves   F2: Controls   F12: Photo
+F6 / F7: tax down / up                       F8: Sound   Shift+F8: Music
+F3 / F4: department budgets down / up        Shift+N: Day & night   Shift+V: Weather
+F10 / F11: issue / repay bond                Enter / Backspace / G: accept / decline / view offer";
 
 impl EraCity {
     pub(crate) fn build_menu_ui(&mut self, root: &mut Gd<Control>) {
@@ -134,6 +129,15 @@ impl EraCity {
         gfx.add_child(&b_shad);
         col.add_child(&gfx);
         self.gfx_widgets = Some((b_ssr, b_ssil, b_shad));
+        // World atmosphere toggles (day/night & weather).
+        let mut world_row = HBoxContainer::new_alloc();
+        world_row.add_theme_constant_override("separation", 6);
+        let b_day = gbtn("Day & night (Shift+N)", self.day_cycle, "menu_day_cycle");
+        let b_weather = gbtn("Weather (Shift+V)", st.weather, "menu_weather");
+        world_row.add_child(&b_day);
+        world_row.add_child(&b_weather);
+        col.add_child(&world_row);
+        self.world_widgets = Some((b_day, b_weather));
         col.add_child(&big("Quit", "menu_quit"));
         panel.add_child(&col);
         panel.set_visible(false);
@@ -231,6 +235,15 @@ impl EraCity {
             b_ssr.set_pressed_no_signal(st.ssr);
             b_ssil.set_pressed_no_signal(st.ssil);
             b_shad.set_pressed_no_signal(st.high_shadows);
+        }
+    }
+
+    pub(crate) fn sync_world_widgets(&mut self) {
+        let day = self.day_cycle;
+        let weather = self.settings.weather;
+        if let Some((b_day, b_weather)) = self.world_widgets.as_mut() {
+            b_day.set_pressed_no_signal(day);
+            b_weather.set_pressed_no_signal(weather);
         }
     }
 
@@ -348,6 +361,20 @@ impl EraCity {
         self.settings.high_shadows = on;
         self.settings.save();
         self.apply_graphics_settings();
+    }
+
+    #[func]
+    pub fn menu_day_cycle(&mut self, on: bool) {
+        self.day_cycle = on;
+        if !on {
+            self.tod = 12.0;
+        }
+    }
+
+    #[func]
+    pub fn menu_weather(&mut self, on: bool) {
+        self.settings.weather = on;
+        self.settings.save();
     }
 
     #[func]

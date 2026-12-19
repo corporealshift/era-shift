@@ -1,18 +1,118 @@
-//! The toolbar (ways, raised, zones, services, lines, land, bulldoze,
-//! speed) and the top bar's line. Saving is in `saves_ui.rs`.
+//! Consolidated bottom dock, category submenu drawers, contextual tool
+//! options, demand meter, and structured top-bar formatting. Saving is in
+//! `saves_ui.rs`.
 
 use super::*;
 use era_world::net::Way;
 use era_world::plots::Zone;
 use era_world::services::Service;
 
-#[derive(Clone, Copy, PartialEq)]
+/// Top-level categories on the bottom dock (keys 1–7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DockCat {
+    Roads,
+    Zones,
+    Transit,
+    Utilities,
+    Services,
+    Landmarks,
+    Land,
+}
+
+impl DockCat {
+    pub(crate) const ALL: [DockCat; 7] = [
+        DockCat::Roads,
+        DockCat::Zones,
+        DockCat::Transit,
+        DockCat::Utilities,
+        DockCat::Services,
+        DockCat::Landmarks,
+        DockCat::Land,
+    ];
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            DockCat::Roads => 0,
+            DockCat::Zones => 1,
+            DockCat::Transit => 2,
+            DockCat::Utilities => 3,
+            DockCat::Services => 4,
+            DockCat::Landmarks => 5,
+            DockCat::Land => 6,
+        }
+    }
+
+    pub(crate) fn key_label(self) -> &'static str {
+        match self {
+            DockCat::Roads => "1",
+            DockCat::Zones => "2",
+            DockCat::Transit => "3",
+            DockCat::Utilities => "4",
+            DockCat::Services => "5",
+            DockCat::Landmarks => "6",
+            DockCat::Land => "7",
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            DockCat::Roads => "Roads",
+            DockCat::Zones => "Zones",
+            DockCat::Transit => "Transit",
+            DockCat::Utilities => "Utilities",
+            DockCat::Services => "Services",
+            DockCat::Landmarks => "Landmarks",
+            DockCat::Land => "Land",
+        }
+    }
+
+    pub(crate) fn icon(self) -> usize {
+        use crate::icons::*;
+        match self {
+            DockCat::Roads => ROAD,
+            DockCat::Zones => HOMES,
+            DockCat::Transit => RAIL,
+            DockCat::Utilities => POWER,
+            DockCat::Services => POLICE,
+            DockCat::Landmarks => LANDMARK,
+            DockCat::Land => LAND,
+        }
+    }
+
+    pub(crate) fn default_act(self) -> FreeAct {
+        match self {
+            DockCat::Roads => FreeAct::Way(Way::Street),
+            DockCat::Zones => FreeAct::Zone(Some(Zone::Res)),
+            DockCat::Transit => FreeAct::Way(Way::Rail),
+            DockCat::Utilities => FreeAct::Service(Service::Waterworks),
+            DockCat::Services => FreeAct::Service(Service::Police),
+            DockCat::Landmarks => FreeAct::Service(Service::GrandStation),
+            DockCat::Land => FreeAct::Land,
+        }
+    }
+
+    pub(crate) fn tip(self) -> &'static str {
+        match self {
+            DockCat::Roads => "Roads, upgrades & parking (1) — press 1 again to cycle tools",
+            DockCat::Zones => "Zone plots for homes, shops, mills & farms (2) — press 2 again to cycle",
+            DockCat::Transit => "Rail, streetcars, buses, port & airports (3) — press 3 again to cycle",
+            DockCat::Utilities => "Power, water, sewage, sewer pipes & levees (4) — press 4 again to cycle",
+            DockCat::Services => "Police, fire, schools, hospitals, parks & trade (5) — press 5 again to cycle",
+            DockCat::Landmarks => "Civic landmarks & historic districts (6) — press 6 again to cycle",
+            DockCat::Land => "Buy town land & level terrain (7) — press 7 again to cycle",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FreeAct {
     Way(Way),
+    /// Run-round loop beside a railway end.
+    Loop,
+    /// Engine shed over a railway end.
+    Shed,
     Zone(Option<Zone>),
     Service(Service),
-    /// The landmarks' picker (the tool is then `Service(landmark)`).
-    Landmark,
     Tram,
     Bus,
     Sewer,
@@ -27,37 +127,69 @@ pub(crate) enum FreeAct {
     Kerb,
     Level,
     Dozer,
-    /// What a building is and how it's doing (a card, not a change).
+    /// Neutral inspect/select tool (default).
     Info,
 }
 
-/// The toolbar, in groups: (caption, [(label, act, tooltip)]).
-fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
-    let short = |w: Way| match w {
-        Way::Lane => "Lane",
-        Way::Boulevard => "Blvd.",
-        Way::Rail => "Rail",
-        w => w.name(),
-    };
-    let ways = Way::ALL
-        .iter()
-        .enumerate()
-        .map(|(k, &w)| (format!("{} {}", k + 1, short(w)), FreeAct::Way(w), format!("{} ({}): click to start, click again to end; shift-click puts a bend in", w.name(), k + 1)))
-        .collect();
-    let zone = |key: &str, name: &str, z: Option<Zone>| (format!("{key} {name}"), FreeAct::Zone(z), format!("{name} ({key}): click a plot, drag to paint plots, shift-click a whole side of the street"));
-    let zones = vec![
-        zone("7", "Homes", Some(Zone::Res)),
-        zone("8", "Shops", Some(Zone::Com)),
-        zone("9", "Mills", Some(Zone::Ind)),
-        zone("0", "Farms", Some(Zone::Farm)),
-        zone("U", "Unzone", None),
-        ("P Parking".to_string(), FreeAct::Parking, "Parking (P): make a plot a parking lot for the workplaces near it (the motor age)".to_string()),
-    ];
-    let services = Service::ALL
-        .iter()
-        .map(|&s| {
-            let label = match s {
+impl FreeAct {
+    /// Which bottom-dock category owns this tool, if any.
+    pub(crate) fn category(self) -> Option<DockCat> {
+        match self {
+            FreeAct::Way(Way::Rail) | FreeAct::Loop | FreeAct::Shed | FreeAct::Tram | FreeAct::Bus => Some(DockCat::Transit),
+            FreeAct::Way(_) | FreeAct::Widen | FreeAct::Pave | FreeAct::RoadIn | FreeAct::Kerb | FreeAct::Parking => Some(DockCat::Roads),
+            FreeAct::Zone(_) => Some(DockCat::Zones),
+            FreeAct::Sewer | FreeAct::Levee => Some(DockCat::Utilities),
+            FreeAct::Land | FreeAct::Level => Some(DockCat::Land),
+            FreeAct::Service(s) if s.is_landmark() => Some(DockCat::Landmarks),
+            FreeAct::Service(Service::Garage) => Some(DockCat::Roads),
+            FreeAct::Service(Service::Depot | Service::Port | Service::Airport | Service::Airfield) => Some(DockCat::Transit),
+            FreeAct::Service(Service::Power | Service::Waterworks | Service::SewageWorks) => Some(DockCat::Utilities),
+            FreeAct::Service(_) => Some(DockCat::Services),
+            FreeAct::Dozer | FreeAct::Info => None,
+        }
+    }
+
+    pub(crate) fn short_name(self) -> &'static str {
+        match self {
+            FreeAct::Way(Way::Lane) => "Lane",
+            FreeAct::Way(Way::Street) => "Street",
+            FreeAct::Way(Way::Avenue) => "Avenue",
+            FreeAct::Way(Way::Boulevard) => "Blvd.",
+            FreeAct::Way(Way::Expressway) => "Express",
+            FreeAct::Way(Way::Rail) => "Railway",
+            FreeAct::Loop => "Loop",
+            FreeAct::Shed => "Shed",
+            FreeAct::Zone(Some(Zone::Res)) => "Homes",
+            FreeAct::Zone(Some(Zone::Com)) => "Shops",
+            FreeAct::Zone(Some(Zone::Ind)) => "Mills",
+            FreeAct::Zone(Some(Zone::Farm)) => "Farms",
+            FreeAct::Zone(None) => "Unzone",
+            FreeAct::Tram => "Streetcar",
+            FreeAct::Bus => "Bus Line",
+            FreeAct::Sewer => "Sewer Pipe",
+            FreeAct::Levee => "Levee",
+            FreeAct::Parking => "Lot",
+            FreeAct::Land => "Buy Land",
+            FreeAct::RoadIn => "Road In",
+            FreeAct::Pave => "Pave",
+            FreeAct::Widen => "Widen",
+            FreeAct::Kerb => "Street Park",
+            FreeAct::Level => "Level",
+            FreeAct::Dozer => "Bulldoze",
+            FreeAct::Info => "Inspect",
+            FreeAct::Service(s) => match s {
+                Service::Police => "Police",
+                Service::Fire => "Fire",
+                Service::School => "School",
+                Service::College => "College",
+                Service::Park => "Parks",
+                Service::CityPark => "City Park",
+                Service::Plaza => "Plaza",
+                Service::Playground => "Playground",
+                Service::BallFields => "Ball Fields",
+                Service::Hospital => "Hospital",
                 Service::Depot => "Depot",
+                Service::Port => "Port",
                 Service::Waterworks => "Water",
                 Service::SewageWorks => "Sewage",
                 Service::GrainElevator => "Elevator",
@@ -66,109 +198,191 @@ fn groups() -> Vec<(&'static str, Vec<(String, FreeAct, String)>)> {
                 Service::Airport => "Airport",
                 Service::Airfield => "Airfield",
                 Service::Garage => "Garage",
-                Service::Park => "Parks",
-                s => s.name().trim_end_matches(" station"),
-            };
-            let key = service_key(s).map(|k| k.1).unwrap_or("");
+                Service::GrandStation => "Grand Stn",
+                Service::Courthouse => "Courthouse",
+                Service::WaterTower => "Water Twr",
+                Service::OperaHouse => "Opera",
+                Service::Museum => "Museum",
+                Service::MoviePalace => "Movies",
+                Service::CountyFair => "Fair",
+                Service::Sanatorium => "Sanatorium",
+                Service::DriveIn => "Drive-In",
+                Service::Stadium => "Stadium",
+                Service::Lighthouse => "Lighthouse",
+                Service::HistoricDistrict => "Historic",
+                s => s.name(),
+            },
+        }
+    }
+
+    pub(crate) fn full_name(self) -> &'static str {
+        match self {
+            FreeAct::Way(w) => w.name(),
+            FreeAct::Loop => "Run-round Loop",
+            FreeAct::Shed => "Engine Shed",
+            FreeAct::Zone(Some(z)) => z.name(),
+            FreeAct::Zone(None) => "Unzone",
+            FreeAct::Tram => "Streetcar Track",
+            FreeAct::Bus => "Bus Line",
+            FreeAct::Sewer => "Sewer Pipe",
+            FreeAct::Levee => "Levee",
+            FreeAct::Parking => "Parking Lot",
+            FreeAct::Land => "Buy Land",
+            FreeAct::RoadIn => "County Road In",
+            FreeAct::Pave => "Pave Road",
+            FreeAct::Widen => "Widen Road",
+            FreeAct::Kerb => "Street Parking",
+            FreeAct::Level => "Level Ground",
+            FreeAct::Dozer => "Bulldoze",
+            FreeAct::Info => "Inspect",
+            FreeAct::Service(s) => s.name(),
+        }
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            FreeAct::Way(Way::Rail) => "Click start, click end · Shift-click bends · R raised · Right-click cancels",
+            FreeAct::Way(Way::Expressway) => "Click start, click end · Shift-click bends · R raised · Right-click cancels",
+            FreeAct::Way(_) => "Click start, click end · Shift-click bends · R raised · G deep plots",
+            FreeAct::Loop => "Click near a railway end to add a run-round loop",
+            FreeAct::Shed => "Click near a railway end to build an engine shed",
+            FreeAct::Zone(_) => "Click a plot, drag to paint, or Shift-click a whole street side",
+            FreeAct::Tram => "Click a road to lay or remove streetcar tracks",
+            FreeAct::Bus => "Click a paved road to start or end a bus route",
+            FreeAct::Sewer => "Click a road to lay or remove a sewer pipe underneath",
+            FreeAct::Levee => "Click river bank to start, then click where the levee ends",
+            FreeAct::Parking => "Click an empty plot to build a surface parking lot",
+            FreeAct::Land => "Drag from town land outward to buy a new parcel",
+            FreeAct::RoadIn => "Click the town boundary (15+ units from existing roads in)",
+            FreeAct::Pave => "Click a street to pave it to the era's surface",
+            FreeAct::Widen => "Click a road to widen it to the next class",
+            FreeAct::Kerb => "Click a kerb side (Shift-click both) · R style · M meters",
+            FreeAct::Level => "Drag across town land to flatten it to the starting elevation",
+            FreeAct::Dozer => "Click on town land to demolish a road, plot or building",
+            FreeAct::Info => "Click any building, service, plot or road to inspect it",
+            FreeAct::Service(Service::Power) => "Click beside a road to place a plant · R switches plant type",
+            FreeAct::Service(Service::Depot) => "Click beside the railway to place (or on an existing one to upgrade) · R changes size",
+            FreeAct::Service(Service::GrandStation) => "Click beside the railway (3×2) to place the grand station",
+            FreeAct::Service(Service::Port) => "Click beside a waterfront street to place a port",
+            FreeAct::Service(Service::Park) => "Click or drag over plots (Shift-click a side) · R switches park kind",
+            FreeAct::Service(s) if era_world::parks::is_area(s) => "Drag out from beside a road over open ground or blocks · R switches park kind",
+            FreeAct::Service(Service::HistoricDistrict) => "Click or drag over plots to protect old buildings",
+            FreeAct::Service(s) if s.sized() => "Click beside a road to place (or on an existing one to upgrade) · R changes size",
+            FreeAct::Service(_) => "Click beside a road to place (or on an existing one to upgrade)",
+        }
+    }
+}
+
+/// Sub-groups displayed inside a category drawer: (optional group header, items).
+fn drawer_groups(cat: DockCat) -> Vec<(Option<&'static str>, Vec<FreeAct>)> {
+    match cat {
+        DockCat::Roads => vec![
+            (
+                Some("Build"),
+                vec![
+                    FreeAct::Way(Way::Lane),
+                    FreeAct::Way(Way::Street),
+                    FreeAct::Way(Way::Avenue),
+                    FreeAct::Way(Way::Boulevard),
+                    FreeAct::Way(Way::Expressway),
+                ],
+            ),
+            (Some("Upgrade"), vec![FreeAct::Widen, FreeAct::Pave, FreeAct::RoadIn]),
+            (Some("Parking"), vec![FreeAct::Kerb, FreeAct::Parking, FreeAct::Service(Service::Garage)]),
+        ],
+        DockCat::Zones => vec![(
+            None,
+            vec![
+                FreeAct::Zone(Some(Zone::Res)),
+                FreeAct::Zone(Some(Zone::Com)),
+                FreeAct::Zone(Some(Zone::Ind)),
+                FreeAct::Zone(Some(Zone::Farm)),
+                FreeAct::Zone(None),
+            ],
+        )],
+        DockCat::Transit => vec![
+            (Some("Rail"), vec![FreeAct::Way(Way::Rail), FreeAct::Loop, FreeAct::Shed, FreeAct::Service(Service::Depot)]),
+            (Some("Street"), vec![FreeAct::Tram, FreeAct::Bus]),
+            (Some("Sea & Air"), vec![FreeAct::Service(Service::Port), FreeAct::Service(Service::Airfield), FreeAct::Service(Service::Airport)]),
+        ],
+        DockCat::Utilities => vec![(
+            None,
+            vec![
+                FreeAct::Service(Service::Power),
+                FreeAct::Service(Service::Waterworks),
+                FreeAct::Service(Service::SewageWorks),
+                FreeAct::Sewer,
+                FreeAct::Levee,
+            ],
+        )],
+        DockCat::Services => vec![
+            (
+                Some("Civic"),
+                vec![
+                    FreeAct::Service(Service::Police),
+                    FreeAct::Service(Service::Fire),
+                    FreeAct::Service(Service::School),
+                    FreeAct::Service(Service::College),
+                    FreeAct::Service(Service::Hospital),
+                    FreeAct::Service(Service::Park),
+                ],
+            ),
+            (Some("Trade"), vec![FreeAct::Service(Service::GrainElevator), FreeAct::Service(Service::Mall)]),
+        ],
+        DockCat::Landmarks => vec![(None, era_world::civic::LANDMARKS.iter().copied().map(FreeAct::Service).collect())],
+        DockCat::Land => vec![(None, vec![FreeAct::Land, FreeAct::Level])],
+    }
+}
+
+/// Ordered flat list of all tools inside a category (used for key cycling).
+pub(crate) fn category_acts(cat: DockCat) -> Vec<FreeAct> {
+    drawer_groups(cat).into_iter().flat_map(|(_, acts)| acts).collect()
+}
+
+/// Tooltip text for a tool button.
+fn tool_tip(act: FreeAct) -> String {
+    match act {
+        FreeAct::Way(w) => format!("{}: click to start, click again to end; Shift-click puts a bend in. R toggles raised deck.", w.name()),
+        FreeAct::Loop => format!(
+            "Run-round loop: click near a railway end on the side the loop should go ({:.0} units). Trains uncouple and run around to pull back out.",
+            era_world::loops::loop_length()
+        ),
+        FreeAct::Shed => format!(
+            "Engine shed: click near a railway end to build over its last {:.0} units. Trains enter, turn inside, and emerge engine-first.",
+            era_world::loops::SHED_LEN
+        ),
+        FreeAct::Zone(Some(z)) => format!("{}: click a plot, drag to paint plots, or Shift-click a whole street side.", z.name()),
+        FreeAct::Zone(None) => "Unzone (U): clear zoning from plots (click, drag, or Shift-click a street side).".into(),
+        FreeAct::Tram => "Streetcar track: lay or remove tracks along a road.".into(),
+        FreeAct::Bus => "Bus line: start or end a bus route along a paved road (from 1925).".into(),
+        FreeAct::Sewer => "Sewer pipe: lay or dig up a sewer main under a road.".into(),
+        FreeAct::Levee => "Levee: click a bank to start, then click where the flood wall ends.".into(),
+        FreeAct::Parking => "Parking lot: turn an empty plot into surface parking for nearby workplaces (motor age).".into(),
+        FreeAct::Land => "Buy land: drag a rectangle outward from the town's existing land.".into(),
+        FreeAct::RoadIn => "Road in: ask the county for another highway connection from the map edge (15+ units from existing ones).".into(),
+        FreeAct::Pave => "Pave: upgrade a street to the current era's road surface.".into(),
+        FreeAct::Widen => "Widen: upgrade a lane to street, street to avenue, or avenue to boulevard.".into(),
+        FreeAct::Kerb => "Street parking (from 1915): click a side of a street, Shift-click for both. R changes layout; M toggles meters (from 1935).".into(),
+        FreeAct::Level => "Level ground: drag to flatten town land to the height where the drag began.".into(),
+        FreeAct::Dozer => "Bulldoze (X): demolish roads, buildings, or services on town land.".into(),
+        FreeAct::Info => "Inspect (I): click any building, service, plot, or road to see its details and problems.".into(),
+        FreeAct::Service(s) if s.is_landmark() => format!("{}: {}", s.name(), era_world::civic::blurb(s)),
+        FreeAct::Service(s) => {
             let what = match s {
-                Service::Port => "click beside a street along the shore: ships carry the goods of mills near it, and bring the town in",
-                Service::College => "click beside a road: it draws newcomers and lifts the streets around it",
-                Service::Depot => "click beside the railway: it stands along the track, its platform on the line; goods ship from it, and a street to its front lets people into town",
-                Service::GrandStation => "click beside the railway (3 by 2): its train shed opens onto the line; a street to its front brings the people in",
-                Service::Park => "pick it again (or N again) for the next kind, Shift+N back: a park on plots (click an empty plot, drag to paint, shift-click a whole side of the street); then dragged out from beside a road over open ground or whole blocks, roads inside closing at its edge, a city park (lawns, paths, groves, a pond when big, up to a kilometre a side), a plaza (draws shoppers to the shops round it), a playground (lifts the homes near it), ball fields (lift homes further off)",
-                Service::Airport => "click beside a road with room for its runway (8 by 2, levelled): planes bring visitors and business, who want shops and pay landing fees; the runway's noise puts homes off. It pays its way in a big town once air travel grows; its tool again brings it up to date",
-                Service::Airfield => "click beside a road (4 by 1): light planes, and homes near it like the fly-in life",
-                Service::Power => "click beside a road: its lines carry power to the buildings they reach, and the town sells it. E again chooses another kind of plant; on the electric company's plant, buy it out",
-                Service::Garage => "click beside a road (2 by 2): from 1918 a tall building's people need somewhere to park, and builders stop at 6 floors without it. It holds 400 cars for the buildings within 6 units, and full, its fees pay most of its upkeep",
-                _ => "click beside a road",
+                Service::Port => "click beside a shore street: ships carry mill goods and bring newcomers",
+                Service::College => "click beside a road: draws newcomers and lifts nearby streets",
+                Service::Depot => "click beside the railway: ships goods and brings people into town",
+                Service::Park => "click or drag over plots, or pick City Park / Plaza / Playground / Ball Fields below (R cycles)",
+                Service::Airport => "click beside a road (8×2 levelled): brings visitors and business; noisy for homes",
+                Service::Airfield => "click beside a road (4×1): light planes and fly-in appeal for homes",
+                Service::Power => "click beside a road: powers the town. R or options below pick plant kind; click private plant to buy out",
+                Service::Garage => "click beside a road (2×2): from 1918, tall buildings past 6 floors need parking (400 spaces)",
+                _ => "click beside a road to build; click an existing one to upgrade it",
             };
-            let mend = if era_world::parks::is_area(s) { "" } else { " On one of its own kind, bring it up to date" };
-            (format!("{} {label}", key.replace("Shift+", "^")), FreeAct::Service(s), format!("{} ({key}; B goes through the services): {what}.{}{mend}", s.name(), if s.sized() { " Pick it again for a bigger size." } else { "" }))
-        })
-        .collect();
-    let one = |label: &str, act: FreeAct, tip: &str| (label.to_string(), act, tip.to_string());
-    vec![
-        ("Build", ways),
-        ("Zone", zones),
-        ("Services (B)", services),
-        (
-            "Landmarks",
-            vec![one(
-                "Landmarks",
-                FreeAct::Landmark,
-                "Landmarks (Shift+B goes through them): a grand station, a courthouse, a water tower, an opera house, a museum, a movie palace, a county fairground, a sanatorium, a drive-in, a stadium, a lighthouse, a historic district. Click to choose one. Each draws people and lifts the streets around it, more in some eras than others",
-            )],
-        ),
-        (
-            "Lines",
-            vec![
-                one("T Tram", FreeAct::Tram, "Streetcar track (T) along a road; again on it, take it up"),
-                one("^T Bus", FreeAct::Bus, "Bus line (Shift+T) along a paved road from 1925; again on it, end it"),
-                one("Y Sewer", FreeAct::Sewer, "Sewer (Y) under a road; on one with a sewer, digs it up"),
-                one("L Levee", FreeAct::Levee, "Levee (L) along a bank: click, then click where it ends"),
-            ],
-        ),
-        (
-            "Roads and land",
-            vec![
-                one("W Widen", FreeAct::Widen, "Widen (W) a road: a lane to a street, a street to an avenue, an avenue to a boulevard"),
-                one("J Pave", FreeAct::Pave, "Pave (J) a street to the era's surface"),
-                one(
-                    "^P Kerb",
-                    FreeAct::Kerb,
-                    "Street parking (Shift+P), from 1915: click a side of a street to park it, shift-click for both sides; click it again to take it up. Shift+P again chooses parallel, diagonal or perpendicular (the last two on avenues and wider); M puts meters on it from 1935. Parked cars ease \"no room for cars\" for the homes and shops along it, but take road space: the road carries fewer cars before it slows",
-                ),
-                one("K Land", FreeAct::Land, "Buy land (K): drag out a rectangle touching the town's land"),
-                one(
-                    "Road in",
-                    FreeAct::RoadIn,
-                    "Road in: ask the county for another road in from the map's edge, a second from 1915 once the town has 1,500 people, a third from 1950 at 4,000. Click on the edge of the town's land, 15 units or more from the other roads in: the county lays a lane straight in to it, the town pays a quarter, and it opens a year on (longer with a bridge). Join your streets to it; lorries leave by whichever road in is quicker",
-                ),
-                one(
-                    "= Level",
-                    FreeAct::Level,
-                    "Level (=) the ground: drag over it to flatten it to the height where the drag starts, on the town's own land. Not under buildings, services or ways, nor in the water. The earth moved is paid for, dearer in later eras",
-                ),
-            ],
-        ),
-        ("Clear", vec![one("X Bulldoze", FreeAct::Dozer, "Bulldoze (X), on the town's own land")]),
-        (
-            "Look",
-            vec![one(
-                "- Info",
-                FreeAct::Info,
-                "Info (-): click a building, a service or a plot to see how it's doing and what's wrong with it: its staff and why it's short of them, its jobs or residents, power, upkeep. Click a road for its traffic, speed and what's queuing on it",
-            )],
-        ),
-    ]
-}
-
-/// Each service's own key, and how it's written.
-pub(crate) fn service_key(s: Service) -> Option<(Key, &'static str)> {
-    Some(match s {
-        Service::Police => (Key::Z, "Z"),
-        Service::Fire => (Key::F, "F"),
-        Service::School => (Key::C, "C"),
-        Service::College => (Key::V, "V"),
-        Service::Park => (Key::N, "N"),
-        // (With Shift; `service_of_key` finds the plot park first.)
-        Service::Hospital => (Key::M, "M"),
-        Service::Depot => (Key::D, "D"),
-        Service::Port => (Key::Q, "Q"),
-        Service::Waterworks => (Key::G, "G"),
-        Service::SewageWorks => (Key::APOSTROPHE, "'"),
-        Service::GrainElevator => (Key::SLASH, "/"),
-        Service::Mall => (Key::S, "S"),
-        Service::Power => (Key::E, "E"),
-        Service::Airport => (Key::A, "A"),
-        Service::Airfield => (Key::I, "I"),
-        _ => return None,
-    })
-}
-
-/// The service a key picks.
-pub(crate) fn service_of_key(key: Key) -> Option<Service> {
-    Service::ALL.into_iter().find(|&s| service_key(s).is_some_and(|k| k.0 == key))
+            let sized = if s.sized() { " Choose Small / Medium / Large below or press R." } else { "" };
+            format!("{}: {what}.{sized}", s.name())
+        }
+    }
 }
 
 /// A tool's icon.
@@ -183,6 +397,8 @@ fn icon_of(act: FreeAct) -> usize {
             Way::Expressway => EXPRESSWAY,
             Way::Rail => RAIL,
         },
+        FreeAct::Loop => LOOP,
+        FreeAct::Shed => SHED,
         FreeAct::Zone(z) => match z {
             Some(Zone::Res) => HOMES,
             Some(Zone::Com) => SHOPS,
@@ -219,10 +435,8 @@ fn icon_of(act: FreeAct) -> usize {
             Service::Lighthouse => LIGHTHOUSE,
             Service::HistoricDistrict => HISTORIC,
             Service::Garage => GARAGE,
-            // Landmarks that come by offer, never from the toolbar.
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },
-        FreeAct::Landmark => LANDMARK,
         FreeAct::Tram => STREETCAR,
         FreeAct::Bus => BUS,
         FreeAct::Sewer => SEWER,
@@ -239,13 +453,8 @@ fn icon_of(act: FreeAct) -> usize {
     }
 }
 
-/// A service's icon (for the landmarks' menu).
-pub(crate) fn service_icon(s: Service) -> usize {
-    icon_of(FreeAct::Service(s))
-}
-
 /// Why a tool can't be used yet, if it can't.
-fn lock_of(g: &era_world::game::Game, act: FreeAct) -> Option<String> {
+pub(crate) fn lock_of(g: &era_world::game::Game, act: FreeAct) -> Option<String> {
     match act {
         FreeAct::Way(w) if w.from_year() > g.year() => Some(format!("{}s arrive in {}", w.name(), w.from_year())),
         FreeAct::Service(s) => g.service_locked(s),
@@ -257,187 +466,515 @@ fn lock_of(g: &era_world::game::Game, act: FreeAct) -> Option<String> {
     }
 }
 
-/// Width of a demand meter's track.
-const DEMAND_W: f32 = 30.0;
+/// Format an integer with comma thousands separators.
+pub(crate) fn fmt_int(n: i64) -> String {
+    let neg = n < 0;
+    let s = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    let rem = s.len() % 3;
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (i + 3 - rem) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Format a dollar figure like `$12,450` or `-$850`.
+pub(crate) fn fmt_money(v: f64) -> String {
+    let n = v.round() as i64;
+    if n < 0 {
+        format!("-${}", fmt_int(-n))
+    } else {
+        format!("${}", fmt_int(n))
+    }
+}
+
+/// Format a signed monthly cashflow like `+$320/mo` or `-$140/mo`.
+pub(crate) fn fmt_signed_money(v: f64) -> String {
+    let n = v.round() as i64;
+    if n < 0 {
+        format!("-${}/mo", fmt_int(-n))
+    } else {
+        format!("+${}/mo", fmt_int(n))
+    }
+}
+
+/// Height of a vertical demand bar track.
+const DEMAND_H: f32 = 34.0;
+const DEMAND_W: f32 = 12.0;
+
+fn make_tool_button(text: &str, icon: usize, tip: &str, min_w: f32, min_h: f32) -> Gd<Button> {
+    let mut b = toggle(text, None);
+    b.add_theme_font_size_override("font_size", 12);
+    b.set_button_icon(&tool_icon(icon));
+    b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
+    b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
+    b.set_custom_minimum_size(Vector2::new(min_w, min_h));
+    b.set_tooltip_text(tip);
+    b
+}
 
 impl EraCity {
     pub(crate) fn build_free_ui(&mut self, root: &mut Gd<Control>) {
+        let me = self.to_gd();
+
+        // ------------------------------------------------------------
+        // 1. Main single-row bottom dock (centered at bottom)
+        // ------------------------------------------------------------
         let mut bar = PanelContainer::new_alloc();
-        bar.set_anchors_preset(LayoutPreset::BOTTOM_WIDE);
+        bar.set_anchors_preset(LayoutPreset::CENTER_BOTTOM);
+        bar.set_h_grow_direction(GrowDirection::BOTH);
         bar.set_v_grow_direction(GrowDirection::BEGIN);
-        // Groups wrap onto a second row in a window too narrow for them.
-        let mut row = godot::classes::HFlowContainer::new_alloc();
-        row.add_theme_constant_override("h_separation", 3);
-        let group = ButtonGroup::new_gd();
-        for (g, (title, members)) in groups().into_iter().enumerate() {
-            if g > 0 {
-                row.add_child(&godot::classes::VSeparator::new_alloc());
-            }
+        bar.set_offset(godot::builtin::Side::BOTTOM, -6.0);
+
+        let mut row = HBoxContainer::new_alloc();
+        row.add_theme_constant_override("separation", 6);
+        row.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+
+        // Compact vertical R / C / I demand bars on the left of the dock.
+        let mut dem_box = VBoxContainer::new_alloc();
+        dem_box.add_theme_constant_override("separation", 2);
+        dem_box.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        let mut dem_cap = label("Demand", 10);
+        dem_cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+        dem_box.add_child(&dem_cap);
+        let mut dem_bars = HBoxContainer::new_alloc();
+        dem_bars.add_theme_constant_override("separation", 5);
+        dem_bars.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        for (short, name) in [("H", "Homes"), ("S", "Shops"), ("M", "Mills")] {
             let mut col = VBoxContainer::new_alloc();
             col.add_theme_constant_override("separation", 1);
-            let mut cap = label(title, 11);
-            cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
-            if title == "Zone" {
-                // The demand meter: what the town wants zoned next.
-                let mut head = HBoxContainer::new_alloc();
-                head.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
-                head.add_theme_constant_override("separation", 4);
-                cap.set_text("Wanted:");
-                head.add_child(&cap);
-                for name in ["Homes", "Shops", "Mills"] {
-                    head.add_child(&label(name, 10));
-                    let mut track = godot::classes::ColorRect::new_alloc();
-                    track.set_custom_minimum_size(Vector2::new(DEMAND_W, 9.0));
-                    track.set_color(rgba(0.0, 0.0, 0.0, 0.18));
-                    track.set_v_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
-                    track.set_tooltip_text(&format!("{name}: green, the town wants more plots zoned; red, enough are waiting"));
-                    let mut fill = godot::classes::ColorRect::new_alloc();
-                    fill.set_mouse_filter(MouseFilter::IGNORE);
-                    track.add_child(&fill);
-                    let mut mid = godot::classes::ColorRect::new_alloc();
-                    mid.set_mouse_filter(MouseFilter::IGNORE);
-                    mid.set_color(rgba(0.0, 0.0, 0.0, 0.5));
-                    mid.set_position(Vector2::new(DEMAND_W / 2.0 - 0.5, 0.0));
-                    mid.set_size(Vector2::new(1.0, 9.0));
-                    track.add_child(&mid);
-                    head.add_child(&track);
-                    self.demand_tracks.push(track);
-                    self.demand_fills.push(fill);
-                }
-                col.add_child(&head);
-            } else {
-                col.add_child(&cap);
-            }
-            let mut r = HBoxContainer::new_alloc();
-            r.add_theme_constant_override("separation", 2);
-            for (text, act, tip) in members {
-                let mut b = toggle(&text, Some(&group));
-                b.add_theme_font_size_override("font_size", 12);
-                b.set_button_icon(&tool_icon(icon_of(act)));
-                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
-                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
-                b.set_tooltip_text(&tip);
-                r.add_child(&b);
-                self.free_button_tips.push(tip);
-                self.free_button_texts.push(text);
-                self.free_buttons.push((b, act));
-            }
-            if g == 0 {
-                let mut b = toggle("R Raised", None);
-                b.add_theme_font_size_override("font_size", 12);
-                b.set_button_icon(&tool_icon(crate::icons::RAISED));
-                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
-                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
-                b.set_tooltip_text("Raised (R): the next ways go up on a deck, over what's below");
-                r.add_child(&b);
-                self.free_raised_button = Some(b);
-                let mut b = toggle("Deep plots", None);
-                b.add_theme_font_size_override("font_size", 12);
-                b.set_button_icon(&tool_icon(crate::icons::DEEP));
-                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
-                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
-                b.set_tooltip_text("Deep plots (Shift+D): the next roads' plots run twice as deep, a yard behind each building, for a suburban lane. Off: a building deep, for a downtown street");
-                r.add_child(&b);
-                self.free_deep_button = Some(b);
-                let mut b = toggle("Loop", None);
-                b.add_theme_font_size_override("font_size", 12);
-                b.set_button_icon(&tool_icon(crate::icons::LOOP));
-                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
-                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
-                b.set_tooltip_text(&format!("Run-round loop (Shift+L): click near the end of a railway line, on the side it should go, to lay a second track beside its last {:.0} units. A train stops with its cars clear of it, and its engine runs round them on the loop and pulls them back out", era_world::loops::loop_length()));
-                r.add_child(&b);
-                self.free_loop_button = Some(b);
-                let mut b = toggle("Shed", None);
-                b.add_theme_font_size_override("font_size", 12);
-                b.set_button_icon(&tool_icon(crate::icons::SHED));
-                b.set_icon_alignment(godot::global::HorizontalAlignment::CENTER);
-                b.set_vertical_icon_alignment(godot::global::VerticalAlignment::TOP);
-                b.set_tooltip_text(&format!("Engine shed (Shift+E): click near the end of a railway line to build one over its last {:.0} units. A train runs in and the doors shut behind it; inside, its engine is turned and put on the other end, and it comes out engine first", era_world::loops::SHED_LEN));
-                r.add_child(&b);
-                self.free_shed_button = Some(b);
-            }
-            col.add_child(&r);
-            row.add_child(&col);
+            col.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+            let mut track = godot::classes::ColorRect::new_alloc();
+            track.set_custom_minimum_size(Vector2::new(DEMAND_W, DEMAND_H));
+            track.set_color(rgba(0.0, 0.0, 0.0, 0.22));
+            track.set_h_size_flags(godot::classes::control::SizeFlags::SHRINK_CENTER);
+            track.set_tooltip_text(&format!("{name}: green means the town wants more zoned; red means enough are waiting"));
+            let mut fill = godot::classes::ColorRect::new_alloc();
+            fill.set_mouse_filter(MouseFilter::IGNORE);
+            track.add_child(&fill);
+            let mut mid = godot::classes::ColorRect::new_alloc();
+            mid.set_mouse_filter(MouseFilter::IGNORE);
+            mid.set_color(rgba(1.0, 1.0, 1.0, 0.45));
+            mid.set_position(Vector2::new(0.0, DEMAND_H / 2.0 - 0.5));
+            mid.set_size(Vector2::new(DEMAND_W, 1.0));
+            track.add_child(&mid);
+            col.add_child(&track);
+            let mut lbl = label(short, 10);
+            lbl.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+            lbl.set_tooltip_text(name);
+            col.add_child(&lbl);
+            dem_bars.add_child(&col);
+            self.demand_tracks.push(track);
+            self.demand_fills.push(fill);
         }
+        dem_box.add_child(&dem_bars);
+        row.add_child(&dem_box);
         row.add_child(&godot::classes::VSeparator::new_alloc());
-        let mut col = VBoxContainer::new_alloc();
-        col.add_theme_constant_override("separation", 1);
-        let mut cap = label("Time", 11);
-        cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
-        col.add_child(&cap);
-        let mut r = HBoxContainer::new_alloc();
-        let sg = ButtonGroup::new_gd();
-        for (t, tip) in [("Pause", "Pause (Space)"), ("1x", "Half a month in 4.5 seconds ([)"), ("3x", "Three times as fast (])")] {
-            let mut b = toggle(t, Some(&sg));
-            b.set_tooltip_text(tip);
-            r.add_child(&b);
-            self.free_speed_buttons.push(b);
+
+        // 7 Category buttons (1..7)
+        for cat in DockCat::ALL {
+            let text = format!("{} {}", cat.key_label(), cat.name());
+            let mut b = make_tool_button(&text, cat.icon(), cat.tip(), 72.0, 54.0);
+            let call = Callable::from_object_method(&me, "on_dock_cat").bind(&[Variant::from(cat.index() as i32)]);
+            b.connect("pressed", &call);
+            row.add_child(&b);
+            self.dock_cats.push((b, cat));
         }
-        col.add_child(&r);
-        row.add_child(&col);
+
+        row.add_child(&godot::classes::VSeparator::new_alloc());
+
+        // 2 Direct utility buttons: Inspect (I) and Bulldoze (X)
+        for (text, act, min_w) in [("I Inspect", FreeAct::Info, 68.0), ("X Bulldoze", FreeAct::Dozer, 72.0)] {
+            let tip = tool_tip(act);
+            let idx = self.free_buttons.len() as i32;
+            let mut b = make_tool_button(text, icon_of(act), &tip, min_w, 54.0);
+            let call = Callable::from_object_method(&me, "on_tool_btn").bind(&[Variant::from(idx)]);
+            b.connect("pressed", &call);
+            row.add_child(&b);
+            self.free_button_tips.push(tip);
+            self.free_buttons.push((b, act));
+        }
+
         bar.add_child(&row);
         root.add_child(&bar);
         self.free_bar = Some(bar);
-        let mut menu = godot::classes::PopupMenu::new_alloc();
-        menu.add_theme_font_size_override("font_size", 14);
-        let me = self.to_gd();
-        menu.connect("id_pressed", &Callable::from_object_method(&me, "pick_landmark"));
-        root.add_child(&menu);
-        self.landmark_menu = Some(menu);
+
+        // ------------------------------------------------------------
+        // 2. Floating submenu drawer (anchored directly above the dock)
+        // ------------------------------------------------------------
+        let mut drawer = PanelContainer::new_alloc();
+        drawer.set_anchors_preset(LayoutPreset::CENTER_BOTTOM);
+        drawer.set_h_grow_direction(GrowDirection::BOTH);
+        drawer.set_v_grow_direction(GrowDirection::BEGIN);
+        drawer.set_visible(false);
+
+        let mut dcol = VBoxContainer::new_alloc();
+        dcol.add_theme_constant_override("separation", 3);
+
+        // Header bar: active category + tool hint + close button
+        let mut dhead = HBoxContainer::new_alloc();
+        dhead.add_theme_constant_override("separation", 8);
+        let mut dtitle = label("", 13);
+        dtitle.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        dhead.add_child(&dtitle);
+        let mut close = Button::new_alloc();
+        close.set_text("×");
+        close.set_tooltip_text("Close submenu (Esc or right-click puts the tool down)");
+        close.add_theme_font_size_override("font_size", 13);
+        close.set_custom_minimum_size(Vector2::new(24.0, 20.0));
+        close.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        close.connect("pressed", &Callable::from_object_method(&me, "on_close_drawer"));
+        dhead.add_child(&close);
+        dcol.add_child(&dhead);
+        self.free_drawer_title = Some(dtitle);
+
+        // One pre-built page per category (switched via visibility)
+        for cat in DockCat::ALL {
+            if cat == DockCat::Landmarks {
+                let mut grid = GridContainer::new_alloc();
+                grid.set_columns(6);
+                grid.add_theme_constant_override("h_separation", 4);
+                grid.add_theme_constant_override("v_separation", 4);
+                grid.set_visible(false);
+                for &s in era_world::civic::LANDMARKS.iter() {
+                    let act = FreeAct::Service(s);
+                    let tip = tool_tip(act);
+                    let idx = self.free_buttons.len() as i32;
+                    let mut b = make_tool_button(act.short_name(), icon_of(act), &tip, 84.0, 50.0);
+                    let call = Callable::from_object_method(&me, "on_tool_btn").bind(&[Variant::from(idx)]);
+                    b.connect("pressed", &call);
+                    grid.add_child(&b);
+                    self.free_button_tips.push(tip);
+                    self.free_buttons.push((b, act));
+                }
+                dcol.add_child(&grid);
+                self.free_drawer_pages.push((cat, grid.upcast()));
+            } else {
+                let mut page = HBoxContainer::new_alloc();
+                page.add_theme_constant_override("separation", 6);
+                page.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+                page.set_visible(false);
+                for (gi, (caption, acts)) in drawer_groups(cat).into_iter().enumerate() {
+                    if gi > 0 {
+                        page.add_child(&godot::classes::VSeparator::new_alloc());
+                    }
+                    let mut gcol = VBoxContainer::new_alloc();
+                    gcol.add_theme_constant_override("separation", 2);
+                    if let Some(title) = caption {
+                        let mut cap = label(title, 10);
+                        cap.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+                        gcol.add_child(&cap);
+                    }
+                    let mut grow = HBoxContainer::new_alloc();
+                    grow.add_theme_constant_override("separation", 3);
+                    for act in acts {
+                        let tip = tool_tip(act);
+                        let idx = self.free_buttons.len() as i32;
+                        let mut b = make_tool_button(act.short_name(), icon_of(act), &tip, 64.0, 50.0);
+                        let call = Callable::from_object_method(&me, "on_tool_btn").bind(&[Variant::from(idx)]);
+                        b.connect("pressed", &call);
+                        grow.add_child(&b);
+                        self.free_button_tips.push(tip);
+                        self.free_buttons.push((b, act));
+                    }
+                    gcol.add_child(&grow);
+                    page.add_child(&gcol);
+                }
+                dcol.add_child(&page);
+                self.free_drawer_pages.push((cat, page.upcast()));
+            }
+        }
+
+        // Contextual tool options bar (Raised / Deep plots / Building size / Power plant kind / Kerb style & meters)
+        let mut opt_sep = godot::classes::HSeparator::new_alloc();
+        opt_sep.set_visible(false);
+        dcol.add_child(&opt_sep);
+        self.free_opt_sep = Some(opt_sep);
+
+        let mut opt_row = HBoxContainer::new_alloc();
+        opt_row.add_theme_constant_override("separation", 5);
+        opt_row.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        opt_row.set_visible(false);
+
+        let opt_label = label("", 12);
+        opt_row.add_child(&opt_label);
+        self.free_opt_label = Some(opt_label);
+
+        let mut b_raised = toggle("Raised (R)", None);
+        b_raised.add_theme_font_size_override("font_size", 12);
+        b_raised.set_tooltip_text("Raised deck (R): elevate the next road or railway over what lies below");
+        b_raised.connect("pressed", &Callable::from_object_method(&me, "on_toggle_raised"));
+        opt_row.add_child(&b_raised);
+        self.free_raised_button = Some(b_raised);
+
+        let mut b_deep = toggle("Deep plots (G)", None);
+        b_deep.add_theme_font_size_override("font_size", 12);
+        b_deep.set_tooltip_text("Deep plots (G): make plots along new lanes/streets twice as deep with back yards");
+        b_deep.connect("pressed", &Callable::from_object_method(&me, "on_toggle_deep"));
+        opt_row.add_child(&b_deep);
+        self.free_deep_button = Some(b_deep);
+
+        for sz in 0..era_world::sizes::SIZES {
+            let mut b = toggle(["Small", "Medium", "Large"][sz as usize], None);
+            b.add_theme_font_size_override("font_size", 12);
+            let call = Callable::from_object_method(&me, "on_pick_size").bind(&[Variant::from(sz as i32)]);
+            b.connect("pressed", &call);
+            opt_row.add_child(&b);
+            self.free_size_buttons.push(b);
+        }
+
+        for (k, pk) in era_world::power::PLANTS.iter().enumerate() {
+            let mut b = toggle(pk.short, None);
+            b.add_theme_font_size_override("font_size", 12);
+            b.set_tooltip_text(&format!("{}: generates {:.0} units of power (${:.0}/mo upkeep)", pk.name, pk.capacity, pk.fixed));
+            let call = Callable::from_object_method(&me, "on_pick_plant").bind(&[Variant::from(k as i32)]);
+            b.connect("pressed", &call);
+            opt_row.add_child(&b);
+            self.free_plant_buttons.push(b);
+        }
+
+        for (k, style) in [era_world::kerb::Style::Parallel, era_world::kerb::Style::Diagonal, era_world::kerb::Style::Perpendicular].into_iter().enumerate() {
+            let mut b = toggle(style.name(), None);
+            b.add_theme_font_size_override("font_size", 12);
+            let fits = if style == era_world::kerb::Style::Parallel { "streets and wider" } else { "avenues and wider" };
+            b.set_tooltip_text(&format!("{} kerb parking ({fits}): {:.0} spaces per unit", style.name(), (1.0 / style.spacing()).round()));
+            let call = Callable::from_object_method(&me, "on_pick_kerb").bind(&[Variant::from(k as i32)]);
+            b.connect("pressed", &call);
+            opt_row.add_child(&b);
+            self.free_kerb_buttons.push(b);
+        }
+
+        for (k, &pk) in era_world::parks::PARK_KINDS.iter().enumerate() {
+            let short = match pk {
+                Service::Park => "Plot Park",
+                Service::CityPark => "City Park",
+                Service::Plaza => "Plaza",
+                Service::Playground => "Playground",
+                Service::BallFields => "Ball Fields",
+                s => s.name(),
+            };
+            let tip = match pk {
+                Service::Park => "Plot park: click an empty plot, drag to paint, or Shift-click a whole street side".to_string(),
+                k => format!("{}: {}", k.name(), era_world::parks::about(k)),
+            };
+            let mut b = toggle(short, None);
+            b.add_theme_font_size_override("font_size", 12);
+            b.set_tooltip_text(&tip);
+            let call = Callable::from_object_method(&me, "on_pick_park").bind(&[Variant::from(k as i32)]);
+            b.connect("pressed", &call);
+            opt_row.add_child(&b);
+            self.free_park_buttons.push(b);
+        }
+
+        let mut b_meters = toggle("Meters (M)", None);
+        b_meters.add_theme_font_size_override("font_size", 12);
+        b_meters.set_tooltip_text("Parking meters (M, from 1935): collect small revenue per occupied kerb space");
+        b_meters.connect("pressed", &Callable::from_object_method(&me, "on_toggle_meters"));
+        opt_row.add_child(&b_meters);
+        self.free_meters_button = Some(b_meters);
+
+        dcol.add_child(&opt_row);
+        self.free_opt_row = Some(opt_row);
+
+        drawer.add_child(&dcol);
+        root.add_child(&drawer);
+        self.free_drawer = Some(drawer);
     }
 
-    fn free_act_now(&self) -> Option<FreeAct> {
+    /// Which tool is currently active.
+    pub(crate) fn free_act_now(&self) -> FreeAct {
         if self.free_dozer {
-            Some(FreeAct::Dozer)
+            FreeAct::Dozer
         } else if self.free_tram {
-            Some(FreeAct::Tram)
-        } else if matches!(self.free_line, Some(FreeAct::Bus | FreeAct::Sewer | FreeAct::Levee)) {
-            self.free_line
+            FreeAct::Tram
+        } else if let Some(act) = self.free_line {
+            act
         } else if self.free_parking {
-            Some(FreeAct::Parking)
-        } else if matches!(self.free_line, Some(FreeAct::Land | FreeAct::RoadIn | FreeAct::Pave | FreeAct::Widen | FreeAct::Kerb | FreeAct::Level | FreeAct::Info)) {
-            self.free_line
+            FreeAct::Parking
         } else if let Some(s) = self.free_service {
-            Some(FreeAct::Service(s))
+            FreeAct::Service(s)
         } else if let Some(z) = self.free_zone {
-            Some(FreeAct::Zone(z))
+            FreeAct::Zone(z)
+        } else if self.laying_loop() {
+            FreeAct::Loop
+        } else if self.laying_shed() {
+            FreeAct::Shed
         } else {
-            Some(FreeAct::Way(self.free_way))
+            FreeAct::Way(self.free_way)
+        }
+    }
+
+    /// Select any tool cleanly, resetting mutually exclusive tool flags.
+    pub(crate) fn select_act(&mut self, act: FreeAct) {
+        if let Some(g) = self.free.as_ref()
+            && let Some(why) = lock_of(g, act)
+        {
+            self.synth.play(sound::Sfx::Denied);
+            self.show_toast(&why);
+            return;
+        }
+        let same_service = matches!(act, FreeAct::Service(s) if self.free_service == Some(s));
+        self.free_dozer = false;
+        self.free_tram = false;
+        self.free_line = None;
+        self.free_parking = false;
+        self.free_zone = None;
+        self.free_service = None;
+        self.free_loop = false;
+        self.free_shed = false;
+        self.free_pts.clear();
+        self.free_land_from = None;
+        self.free_park_from = None;
+        if !same_service {
+            self.free_plant = None;
+            self.free_size = 0;
+        }
+        match act {
+            FreeAct::Way(w) => {
+                self.free_way = w;
+            }
+            FreeAct::Loop => {
+                self.free_way = Way::Rail;
+                self.free_loop = true;
+            }
+            FreeAct::Shed => {
+                self.free_way = Way::Rail;
+                self.free_shed = true;
+            }
+            FreeAct::Zone(z) => {
+                self.free_zone = Some(z);
+            }
+            FreeAct::Service(s) => {
+                if s.is_landmark() {
+                    self.free_landmark = s;
+                }
+                self.free_service = Some(s);
+            }
+            FreeAct::Tram => {
+                self.free_tram = true;
+            }
+            FreeAct::Parking => {
+                self.free_parking = true;
+            }
+            FreeAct::Dozer => {
+                self.free_dozer = true;
+            }
+            FreeAct::Bus | FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::RoadIn | FreeAct::Pave | FreeAct::Widen | FreeAct::Kerb | FreeAct::Level | FreeAct::Info => {
+                self.free_line = Some(act);
+            }
+        }
+        if let Some(cat) = act.category() {
+            self.free_last_in_cat[cat.index()] = act;
+        }
+    }
+
+    /// Return to neutral Inspect mode and close any open submenu drawer.
+    pub(crate) fn select_inspect(&mut self) {
+        self.free_open_cat = None;
+        self.select_act(FreeAct::Info);
+    }
+
+    /// Open a category drawer (or cycle unlocked tools within it if already open).
+    pub(crate) fn press_category_key(&mut self, cat: DockCat, reverse: bool) {
+        let acts = category_acts(cat);
+        let unlocked = |a: FreeAct| self.free.as_ref().is_none_or(|g| lock_of(g, a).is_none());
+        if self.free_open_cat == Some(cat) {
+            let cur = self.free_act_now();
+            let pos = acts.iter().position(|&a| a == cur).unwrap_or(0);
+            let n = acts.len();
+            let next = (1..=n)
+                .map(|step| {
+                    let idx = if reverse { (pos + n - step % n) % n } else { (pos + step) % n };
+                    acts[idx]
+                })
+                .find(|&a| unlocked(a));
+            if let Some(a) = next {
+                self.select_act(a);
+            }
+        } else {
+            self.free_open_cat = Some(cat);
+            let pref = self.free_last_in_cat[cat.index()];
+            let pick = if unlocked(pref) { Some(pref) } else { acts.into_iter().find(|&a| unlocked(a)) };
+            if let Some(a) = pick {
+                self.select_act(a);
+            }
+        }
+    }
+
+    /// Contextual `R` key: Raised for ways, Size for sized services, Plant kind for Power, Layout for Kerb.
+    pub(crate) fn press_variant_key(&mut self) {
+        match self.free_act_now() {
+            FreeAct::Way(_) => {
+                self.free_raised = !self.free_raised;
+                self.show_toast(if self.free_raised {
+                    "Raised deck on (R): next road or railway builds elevated"
+                } else {
+                    "Raised deck off (R): back to ground level"
+                });
+            }
+            FreeAct::Service(Service::Power) => {
+                let Some(g) = self.free.as_ref() else { return };
+                let kinds = g.plant_kinds();
+                if kinds.len() <= 1 {
+                    self.show_toast("Only one power plant type is available in this era");
+                    return;
+                }
+                let now = self.plant_kind();
+                let i = kinds.iter().position(|&k| k == now).unwrap_or(0);
+                let next = kinds[(i + 1) % kinds.len()];
+                self.free_plant = Some(next);
+                let p = era_world::power::PLANTS[next as usize];
+                self.show_toast(&format!("{}: generates {:.0} units of power (R for next)", p.name, p.capacity));
+            }
+            FreeAct::Service(s) if era_world::parks::is_park(s) => {
+                self.next_park(1);
+            }
+            FreeAct::Service(s) if s.sized() => {
+                self.free_size = (self.free_size + 1) % era_world::sizes::SIZES;
+                let (w, d) = s.footprint(self.free_size);
+                self.show_toast(&format!("{}, {w:.0}×{d:.0} (R for next size)", s.name_of(self.free_size)));
+            }
+            FreeAct::Kerb => {
+                self.free_kerb_style = self.free_kerb_style.next();
+                let fits = if self.free_kerb_style == era_world::kerb::Style::Parallel { "streets and wider" } else { "avenues and wider" };
+                self.show_toast(&format!(
+                    "{} parking ({fits}): {:.0} spaces per unit (R for next)",
+                    self.free_kerb_style.name(),
+                    (1.0 / self.free_kerb_style.spacing()).round()
+                ));
+            }
+            _ => {}
         }
     }
 
     /// What the tool in hand builds, for the Undo button and its message.
     pub(crate) fn tool_label(&self) -> String {
-        if let Some(s) = self.free_service {
-            return s.name().to_string();
-        }
-        if let Some(z) = self.free_zone {
-            return match z {
-                Some(z) => format!("{} zoning", z.name()),
-                None => "unzoning".into(),
-            };
-        }
-        match self.free_line {
-            Some(FreeAct::Bus) => return "the bus line".into(),
-            Some(FreeAct::Sewer) => return "the sewer".into(),
-            Some(FreeAct::Levee) => return "the levee".into(),
-            Some(FreeAct::Land) => return "buying land".into(),
-            Some(FreeAct::RoadIn) => return "the road in".into(),
-            Some(FreeAct::Pave) => return "paving".into(),
-            Some(FreeAct::Widen) => return "widening".into(),
-            Some(FreeAct::Kerb) => return "the street parking".into(),
-            Some(FreeAct::Level) => return "levelling".into(),
-            Some(FreeAct::Info) => return "info".into(),
-            _ => {}
-        }
-        if self.free_parking {
-            "the parking lot".into()
-        } else if self.free_tram {
-            "the streetcar track".into()
-        } else if self.free_dozer {
-            "bulldozing".into()
-        } else {
-            format!("the {}{}", if self.free_raised { "raised " } else { "" }, self.free_way.name().to_lowercase())
+        match self.free_act_now() {
+            FreeAct::Service(s) => s.name().to_string(),
+            FreeAct::Zone(Some(z)) => format!("{} zoning", z.name()),
+            FreeAct::Zone(None) => "unzoning".into(),
+            FreeAct::Bus => "the bus line".into(),
+            FreeAct::Sewer => "the sewer".into(),
+            FreeAct::Levee => "the levee".into(),
+            FreeAct::Land => "buying land".into(),
+            FreeAct::RoadIn => "the road in".into(),
+            FreeAct::Pave => "paving".into(),
+            FreeAct::Widen => "widening".into(),
+            FreeAct::Kerb => "the street parking".into(),
+            FreeAct::Level => "levelling".into(),
+            FreeAct::Info => "info".into(),
+            FreeAct::Parking => "the parking lot".into(),
+            FreeAct::Tram => "the streetcar track".into(),
+            FreeAct::Dozer => "bulldozing".into(),
+            FreeAct::Loop => "the run-round loop".into(),
+            FreeAct::Shed => "the engine shed".into(),
+            FreeAct::Way(w) => format!("the {}{}", if self.free_raised { "raised " } else { "" }, w.name().to_lowercase()),
         }
     }
 
@@ -452,26 +989,37 @@ impl EraCity {
         self.undo_t = 0.0;
     }
 
-    /// Tools that can't be used yet are greyed out, the reason in their
-    /// tooltips (their keys still pick them, and a click says why).
+    /// Tools that can't be used yet are greyed out, the reason in their tooltips.
+    /// Landmark buttons also show their live inflation-adjusted price in their tooltips.
     fn show_locks(&mut self) {
         let Some(g) = self.free.as_ref() else { return };
+        let year = g.year();
         for (k, (b, act)) in self.free_buttons.iter_mut().enumerate() {
             let why = lock_of(g, *act);
-            if b.is_disabled() != why.is_some() {
-                b.set_disabled(why.is_some());
-                let tip = &self.free_button_tips[k];
-                b.set_tooltip_text(&match why {
-                    Some(w) => format!("{tip}\n{w}"),
-                    None => tip.clone(),
-                });
+            let disabled = why.is_some();
+            if b.is_disabled() != disabled {
+                b.set_disabled(disabled);
+            }
+            let base = &self.free_button_tips[k];
+            let price_note = match *act {
+                FreeAct::Service(s) if s.is_landmark() => {
+                    let price = (s.cost() * era_world::net::price_index(year)).round();
+                    let each = if s == Service::HistoricDistrict { " / plot" } else { "" };
+                    format!("\nCost: {}{each}", fmt_money(price))
+                }
+                _ => String::new(),
+            };
+            let tip = match why {
+                Some(w) => format!("{base}{price_note}\nLocked: {w}"),
+                None => format!("{base}{price_note}"),
+            };
+            if b.get_tooltip_text().to_string() != tip {
+                b.set_tooltip_text(&tip);
             }
         }
     }
 
-    /// The demand meter: what the town wants zoned next, from last week,
-    /// and in each bar's tooltip what it comes from and what holds the
-    /// town back.
+    /// The vertical R / C / I demand bars on the bottom dock.
     fn show_demand(&mut self) {
         let d = self.free.as_ref().map(|g| g.town.stats.demand).unwrap_or_default();
         if let Some(g) = self.free.as_ref()
@@ -483,81 +1031,150 @@ impl EraCity {
             }
         }
         for (fill, v) in self.demand_fills.iter_mut().zip(d) {
-            let half = DEMAND_W / 2.0;
-            let w = (v.abs() * half).max(1.0);
-            fill.set_position(Vector2::new(if v >= 0.0 { half } else { half - w }, 0.0));
-            fill.set_size(Vector2::new(w, 9.0));
-            fill.set_color(if v >= 0.0 { rgba(0.25, 0.62, 0.3, 1.0) } else { rgba(0.78, 0.3, 0.25, 1.0) });
+            let half = DEMAND_H / 2.0;
+            let h = (v.abs() * half).max(1.5);
+            // Positive demand rises upward from center; negative drops downward.
+            fill.set_position(Vector2::new(0.0, if v >= 0.0 { half - h } else { half }));
+            fill.set_size(Vector2::new(DEMAND_W, h));
+            fill.set_color(if v >= 0.0 { rgba(0.24, 0.72, 0.34, 1.0) } else { rgba(0.84, 0.30, 0.25, 1.0) });
         }
     }
 
-    /// A toolbar too wide for the window shows only each tool's key under
-    /// its icon (the names are in the tooltips), and takes the names back
-    /// when there's room again. Narrower still, its groups wrap.
-    fn fit_toolbar(&mut self) {
-        let Some(bar) = self.free_bar.as_ref() else { return };
-        let Some(vp) = self.base().get_viewport() else { return };
-        let room = vp.get_visible_rect().size.x;
-        // Its width on one row: the groups side by side.
-        let need = bar
-            .get_child(0)
-            .map(|row| {
-                let kids: Vec<f32> = row.get_children().iter_shared().filter_map(|c| c.try_cast::<Control>().ok()).map(|c| c.get_combined_minimum_size().x).collect();
-                kids.iter().sum::<f32>() + 3.0 * kids.len().saturating_sub(1) as f32 + 16.0
-            })
-            .unwrap_or(0.0);
-        let compact = match self.free_bar_full {
-            // Labelled: drop them when it no longer fits.
-            None if need > room => {
-                self.free_bar_full = Some(need);
-                true
-            }
-            None => false,
-            // Compact: labels back once the labelled width fits.
-            Some(full) if full <= room => {
-                self.free_bar_full = None;
-                false
-            }
-            Some(_) => true,
-        };
-        // Compact: the key under each icon (the services have none).
-        for (k, (b, _)) in self.free_buttons.iter_mut().enumerate() {
-            let full = self.free_button_texts[k].as_str();
-            let want = if !compact {
-                full
+    /// Update the contextual options strip inside the open drawer.
+    fn sync_drawer_options(&mut self, now: FreeAct) {
+        let year = self.free.as_ref().map(|g| g.year()).unwrap_or(1885);
+        let plant_kinds = self.free.as_ref().map(|g| g.plant_kinds()).unwrap_or_default();
+        let active_plant = self.plant_kind();
+        let active_size = self.free_size;
+        let active_kerb = self.free_kerb_style;
+        let show_way = matches!(now, FreeAct::Way(_));
+        let show_deep = matches!(now, FreeAct::Way(w) if w.is_road() && w != Way::Expressway);
+        let show_sized = matches!(now, FreeAct::Service(s) if s.sized());
+        let show_power = now == FreeAct::Service(Service::Power) && plant_kinds.len() > 1;
+        let show_park = matches!(now, FreeAct::Service(s) if era_world::parks::is_park(s));
+        let show_kerb = now == FreeAct::Kerb;
+        let any = show_way || show_sized || show_power || show_park || show_kerb;
+
+        if let Some(sep) = self.free_opt_sep.as_mut() {
+            sep.set_visible(any);
+        }
+        if let Some(row) = self.free_opt_row.as_mut() {
+            row.set_visible(any);
+        }
+        if let Some(lbl) = self.free_opt_label.as_mut() {
+            let txt = if show_way {
+                "Options:"
+            } else if show_sized {
+                "Size (R):"
+            } else if show_power {
+                "Plant (R):"
+            } else if show_park {
+                "Park (R):"
+            } else if show_kerb {
+                "Layout (R):"
             } else {
-                match full.split_once(' ') {
-                    Some((key, _)) if key.chars().count() <= 2 => key,
-                    _ => "",
-                }
+                ""
             };
-            if b.get_text().to_string() != want {
-                b.set_text(want);
+            if lbl.get_text().to_string() != txt {
+                lbl.set_text(txt);
             }
         }
         if let Some(b) = self.free_raised_button.as_mut() {
-            let want = if compact { "R" } else { "R Raised" };
-            if b.get_text().to_string() != want {
-                b.set_text(want);
-            }
+            b.set_visible(show_way);
+            b.set_pressed_no_signal(self.free_raised);
         }
         if let Some(b) = self.free_deep_button.as_mut() {
-            let want = if compact { "Deep" } else { "Deep plots" };
-            if b.get_text().to_string() != want {
-                b.set_text(want);
+            b.set_visible(show_deep);
+            b.set_pressed_no_signal(self.free_deep);
+        }
+        for (sz, b) in self.free_size_buttons.iter_mut().enumerate() {
+            b.set_visible(show_sized);
+            if show_sized
+                && let FreeAct::Service(s) = now
+            {
+                let (w, d) = s.footprint(sz as u8);
+                let label = format!("{} ({w:.0}×{d:.0})", ["Small", "Medium", "Large"][sz]);
+                if b.get_text().to_string() != label {
+                    b.set_text(&label);
+                }
+                let tip = format!("{}, {w:.0} by {d:.0}", s.name_of(sz as u8));
+                if b.get_tooltip_text().to_string() != tip {
+                    b.set_tooltip_text(&tip);
+                }
+                b.set_pressed_no_signal(active_size == sz as u8);
+            }
+        }
+        for (k, b) in self.free_plant_buttons.iter_mut().enumerate() {
+            let vis = show_power && plant_kinds.contains(&(k as u8));
+            b.set_visible(vis);
+            if vis {
+                b.set_pressed_no_signal(active_plant == k as u8);
+            }
+        }
+        for (k, b) in self.free_kerb_buttons.iter_mut().enumerate() {
+            b.set_visible(show_kerb);
+            if show_kerb {
+                let st = [era_world::kerb::Style::Parallel, era_world::kerb::Style::Diagonal, era_world::kerb::Style::Perpendicular][k];
+                b.set_pressed_no_signal(active_kerb == st);
+            }
+        }
+        for (k, b) in self.free_park_buttons.iter_mut().enumerate() {
+            b.set_visible(show_park);
+            if show_park {
+                let pk = era_world::parks::PARK_KINDS[k];
+                let locked = self.free.as_ref().and_then(|g| g.service_locked(pk));
+                b.set_disabled(locked.is_some());
+                b.set_pressed_no_signal(now == FreeAct::Service(pk));
+                if let Some(why) = locked {
+                    b.set_tooltip_text(&format!("{}: locked — {why}", pk.name()));
+                }
+            }
+        }
+        if let Some(b) = self.free_meters_button.as_mut() {
+            let meters_ok = year >= era_world::kerb::METER_YEAR;
+            b.set_visible(show_kerb);
+            b.set_disabled(!meters_ok);
+            b.set_pressed_no_signal(self.free_kerb_meters && meters_ok);
+            if !meters_ok {
+                b.set_tooltip_text(&format!("Parking meters arrive in {}", era_world::kerb::METER_YEAR));
             }
         }
     }
 
-    /// The Undo button: what it would take back, a few times a second.
+    /// Position the floating drawer cleanly right above the bottom dock and clear of the minimap.
+    fn layout_drawer(&mut self) {
+        let Some(mut drawer) = self.free_drawer.clone() else { return };
+        if !drawer.is_visible() {
+            return;
+        }
+        let bar_h = self.free_bar.as_ref().map(|b| b.get_size().y).unwrap_or(72.0);
+        drawer.reset_size();
+        drawer.set_offset(godot::builtin::Side::BOTTOM, -(bar_h + 12.0));
+        // Keep clear of the minimap on narrower windows if needed.
+        if let Some(vp) = self.base().get_viewport() {
+            let vw = vp.get_visible_rect().size.x;
+            let dw = drawer.get_size().x;
+            let min_left = if vw < 1180.0 { 8.0 } else { MINIMAP_PX as f32 + 28.0 };
+            let centered_left = (vw - dw) * 0.5;
+            if centered_left < min_left && min_left + dw + 8.0 <= vw {
+                let shift = min_left - centered_left;
+                drawer.set_offset(godot::builtin::Side::LEFT, -dw * 0.5 + shift);
+                drawer.set_offset(godot::builtin::Side::RIGHT, dw * 0.5 + shift);
+            } else {
+                drawer.set_offset(godot::builtin::Side::LEFT, -dw * 0.5);
+                drawer.set_offset(godot::builtin::Side::RIGHT, dw * 0.5);
+            }
+        }
+    }
+
+    /// The Undo button, demand bars, and lock states (refreshed periodically).
     pub(crate) fn poll_undo_button(&mut self) {
         self.undo_t -= 0.016;
         if self.undo_t > 0.0 {
             return;
         }
-        self.undo_t = 0.4;
+        self.undo_t = 0.25;
         self.show_demand();
-        self.fit_toolbar();
         self.show_locks();
         let ready = match (self.free.as_ref(), self.undo.last()) {
             (Some(g), Some(s)) if g.undo_ready(s) => Some(s.what.clone()),
@@ -566,158 +1183,83 @@ impl EraCity {
         if let Some(b) = self.undo_button.as_mut() {
             b.set_disabled(ready.is_none());
             b.set_tooltip_text(&match ready {
-                Some(w) => format!("Undo {w}"),
+                Some(w) => format!("Undo {w} (Ctrl+Z)"),
                 None => format!("Nothing to undo (builds can be undone for {})", era_world::calendar::months_text(era_world::undo::UNDO_WEEKS)),
             });
         }
     }
 
-    /// The Parks tool: the next kind of park (`step` 1), or the one before
-    /// (-1), round and round; kinds not yet open are passed over. Out of
-    /// the tool, N takes the park on plots and Shift+N the last kind.
-    pub(crate) fn next_park(&mut self, step: i32) {
-        use era_world::parks::PARK_KINDS;
-        let n = PARK_KINDS.len() as i32;
-        let now = self.free_service.and_then(|s| PARK_KINDS.iter().position(|&k| k == s));
-        let start = match now {
-            Some(i) => i as i32 + step,
-            None if step > 0 => 0,
-            None => n - 1,
-        };
-        let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
-        let pick = (0..n).map(|k| PARK_KINDS[(start + step * k).rem_euclid(n) as usize]).find(|&s| open(s)).unwrap_or(Service::Park);
-        self.free_service = Some(pick);
-        self.free_park_from = None;
-        self.free_size = 0;
-        self.free_plant = None;
-        self.free_zone = None;
-        self.free_dozer = false;
-        self.free_tram = false;
-        self.free_line = None;
-        self.free_parking = false;
-        self.free_pts.clear();
-        let what = match pick {
-            Service::Park => "on plots: click an empty one, drag to paint".to_string(),
-            k => era_world::parks::about(k).to_string(),
-        };
-        self.show_toast(&format!("{} (N: the next kind of park): {what}", pick.name()));
-    }
-
-    /// Follow the free toolbar (clicked) and keep it showing the tool and
-    /// speed chosen by keys.
+    /// Synchronize dock button states, drawer visibility, contextual options, and speed controls.
     pub(crate) fn poll_free_ui(&mut self) {
         if self.landmarks_pending > 0 {
             self.landmarks_pending -= 1;
             if self.landmarks_pending == 0 {
-                self.open_landmarks();
-                self.pick_landmark_kind(self.free_landmark);
+                self.free_open_cat = Some(DockCat::Landmarks);
+                self.select_act(FreeAct::Service(self.free_landmark));
             }
         }
-        let pressed = self.free_buttons.iter().position(|(b, _)| b.is_pressed());
-        if pressed.is_some() && pressed != self.free_button_last && self.free_buttons[pressed.unwrap()].1 == FreeAct::Landmark {
-            // The picker: the last landmark is in hand meanwhile.
-            self.open_landmarks();
-            self.pick_landmark_kind(self.free_landmark);
-        } else if pressed.is_some() && pressed != self.free_button_last {
-            let act = self.free_buttons[pressed.unwrap()].1;
-            self.free_dozer = act == FreeAct::Dozer;
-            self.free_tram = act == FreeAct::Tram;
-            self.free_line = matches!(act, FreeAct::Bus | FreeAct::Sewer | FreeAct::Levee | FreeAct::Land | FreeAct::RoadIn | FreeAct::Pave | FreeAct::Widen | FreeAct::Kerb | FreeAct::Level | FreeAct::Info).then_some(act);
-            self.free_parking = act == FreeAct::Parking;
-            self.free_zone = if let FreeAct::Zone(z) = act { Some(z) } else { None };
-            self.free_service = if let FreeAct::Service(s) = act { Some(s) } else { None };
-            self.free_plant = None;
-            self.free_size = 0;
-            if let FreeAct::Way(w) = act {
-                self.free_way = w;
-            }
-            // (Loops and sheds are laid with the railway in hand.)
-            if act != FreeAct::Way(era_world::net::Way::Rail) {
-                self.free_loop = false;
-                self.free_shed = false;
-            }
-            self.free_pts.clear();
-        } else if pressed.is_none() && self.free_button_last.map(|k| self.free_buttons[k].1) == Some(FreeAct::Service(Service::Park)) {
-            // The Parks button clicked again: the next kind of park (Kyle:
-            // "one button that cycles through them").
-            self.next_park(1);
-        } else if pressed.is_none()
-            && let Some(FreeAct::Service(s)) = self.free_button_last.map(|k| self.free_buttons[k].1)
-            && s.sized()
-        {
-            // The same button clicked again: the next size.
-            self.step_size(s);
-        }
+
         let now = self.free_act_now();
-        let shown = match now {
-            Some(FreeAct::Service(s)) if s.is_landmark() => Some(FreeAct::Landmark),
-            Some(FreeAct::Service(s)) if era_world::parks::is_park(s) => Some(FreeAct::Service(Service::Park)),
-            n => n,
-        };
-        let want = self.free_buttons.iter().position(|(_, a)| Some(*a) == shown);
-        if want != pressed {
-            for (i, (b, _)) in self.free_buttons.iter_mut().enumerate() {
-                b.set_pressed_no_signal(Some(i) == want);
-            }
-        }
-        self.free_button_last = want;
-        // Picking a tool (a button or a key) clicks.
-        if now != self.free_act_last {
+        let active_cat = now.category();
+
+        // Click sound on tool change
+        if Some(now) != self.free_act_last {
             if self.free_act_last.is_some() {
                 self.synth.play(sound::Sfx::Click);
             }
-            self.free_act_last = now;
+            self.free_act_last = Some(now);
         }
-        if let Some(b) = self.free_raised_button.as_mut() {
-            if b.is_pressed() != self.free_raised_last {
-                self.free_raised = b.is_pressed();
-            } else if b.is_pressed() != self.free_raised {
-                b.set_pressed_no_signal(self.free_raised);
+
+        // Highlight active category on the dock
+        for (b, cat) in self.dock_cats.iter_mut() {
+            let pressed = Some(*cat) == active_cat || self.free_open_cat == Some(*cat);
+            if b.is_pressed() != pressed {
+                b.set_pressed_no_signal(pressed);
             }
-            self.free_raised_last = self.free_raised;
         }
-        if let Some(b) = self.free_deep_button.as_mut() {
-            if b.is_pressed() != self.free_deep_last {
-                self.free_deep = b.is_pressed();
-            } else if b.is_pressed() != self.free_deep {
-                b.set_pressed_no_signal(self.free_deep);
+
+        // Highlight active tool inside drawers and direct dock buttons
+        for (b, act) in self.free_buttons.iter_mut() {
+            let pressed = *act == now || (*act == FreeAct::Service(Service::Park) && matches!(now, FreeAct::Service(s) if era_world::parks::is_park(s)));
+            if b.is_pressed() != pressed {
+                b.set_pressed_no_signal(pressed);
             }
-            self.free_deep_last = self.free_deep;
         }
-        let mut loop_on = false;
-        if let Some(b) = self.free_loop_button.as_mut() {
-            if b.is_pressed() != self.free_loop_last {
-                self.free_loop = b.is_pressed();
-                loop_on = self.free_loop;
-            } else if b.is_pressed() != self.free_loop {
-                b.set_pressed_no_signal(self.free_loop);
+
+        // Show / hide the submenu drawer and its active category page
+        let open_cat = self.free_open_cat;
+        if let Some(d) = self.free_drawer.as_mut() {
+            let show = open_cat.is_some() && self.video.is_none();
+            if d.is_visible() != show {
+                d.set_visible(show);
             }
-            self.free_loop_last = self.free_loop;
         }
-        let mut shed_on = false;
-        if let Some(b) = self.free_shed_button.as_mut() {
-            if b.is_pressed() != self.free_shed_last {
-                self.free_shed = b.is_pressed();
-                shed_on = self.free_shed;
-            } else if b.is_pressed() != self.free_shed {
-                b.set_pressed_no_signal(self.free_shed);
+        if let Some(cat) = open_cat {
+            for (c, page) in self.free_drawer_pages.iter_mut() {
+                let want = *c == cat;
+                if page.is_visible() != want {
+                    page.set_visible(want);
+                }
             }
-            self.free_shed_last = self.free_shed;
+            if let Some(lbl) = self.free_drawer_title.as_mut() {
+                let title = if now.category() == Some(cat) {
+                    format!("{}  ·  {}  —  {}", cat.name(), now.full_name(), now.hint())
+                } else {
+                    format!("{}  —  pick a tool", cat.name())
+                };
+                if lbl.get_text().to_string() != title {
+                    lbl.set_text(&title);
+                }
+            }
+            self.sync_drawer_options(now);
+            self.layout_drawer();
         }
-        // (One end-of-line tool at a time: the other's button goes up
-        // next time round.)
-        if loop_on {
-            self.free_shed = false;
-            self.take_loop_tool();
-        }
-        if shed_on {
-            self.free_loop = false;
-            self.take_loop_tool();
-        }
+
+        // Speed buttons in the top bar
         let sp = self.free_speed_buttons.iter().position(|b| b.is_pressed());
         let cur = [0, 1, 3].iter().position(|&s| s == self.speed);
         if sp.is_some() && sp != self.free_speed_last {
-            self.speed = [0, 1, 3][sp.unwrap()];
+            self.set_speed([0, 1, 3][sp.unwrap()]);
         } else if sp != cur {
             for (i, b) in self.free_speed_buttons.iter_mut().enumerate() {
                 b.set_pressed_no_signal(Some(i) == cur);
@@ -726,54 +1268,52 @@ impl EraCity {
         self.free_speed_last = [0, 1, 3].iter().position(|&s| s == self.speed);
     }
 
-    /// The top bar's line in the free world.
-    pub(crate) fn free_top_text(&self) -> Option<String> {
+    /// Structured top-bar text segments: (date_era, treasury, metrics).
+    pub(crate) fn free_top_parts(&self) -> Option<(String, String, String)> {
         let g = self.free.as_ref()?;
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let st = &g.town.stats;
-        let net = era_world::calendar::a_month(st.income - st.expenses);
-        let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
-        let vacant = 100.0 * g.vacancy();
-        if let Some(why) = &g.credit.collapsed {
-            return Some(format!("{} {}    THE TOWN IS FINISHED: {why}", MONTHS[g.month_of_year() as usize], g.year()));
-        }
-        let debt = if g.debt() > 0.0 { format!(", bonds ${:.0}", g.debt()) } else { String::new() };
-        let budget = if g.town.service_budget < 0.99 { format!("    Services {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
-        let tax_str = if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
-            format!("Tax {:.0}%", g.res_tax())
-        } else {
-            format!("Tax {:.0}/{:.0}%", g.res_tax(), g.biz_tax())
-        };
-        let mut top = format!(
-            "{} {} {} {:02}:{:02}  {}    Pop {}    ${:.0} ({:+.0}/mo{}{debt})    {tax_str}{budget}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {} min",
+        let date = format!(
+            "{} {} {}  {:02}:{:02}  ·  {}",
             era_world::calendar::day_of(g.week),
             MONTHS[g.month_of_year() as usize],
             g.year(),
             self.tod as u32,
             (self.tod.fract() * 60.0) as u32 / 10 * 10,
             sentence(era_world::era::era_name_at(g.week)),
-            st.pop,
-            g.money,
-            net,
-            g.money_outlook(),
-            st.jobs,
+        );
+        if let Some(why) = &g.credit.collapsed {
+            return Some((date, format!("BANKRUPT: {why}"), String::new()));
+        }
+        let net = era_world::calendar::a_month(st.income - st.expenses);
+        let debt = if g.debt() > 0.0 { format!(" · Bonds {}", fmt_money(g.debt())) } else { String::new() };
+        let tax = if (g.res_tax() - g.biz_tax()).abs() < 0.1 {
+            format!("Tax {:.0}%", g.res_tax())
+        } else {
+            format!("Tax {:.0}/{:.0}%", g.res_tax(), g.biz_tax())
+        };
+        let budget = if g.town.service_budget < 0.99 { format!(" · Svc {:.0}%", g.town.service_budget * 100.0) } else { String::new() };
+        let treasury = format!("{} ({}{}){debt}  ·  {tax}{budget}", fmt_money(g.money), fmt_signed_money(net), g.money_outlook());
+
+        let jobless = if st.pop > 0 { 100.0 * (1.0 - st.employed as f32 / st.pop as f32).max(0.0) } else { 0.0 };
+        let vacant = 100.0 * g.vacancy();
+        let mut metrics = format!(
+            "Pop {}    Jobs {}    Jobless {jobless:.0}%    Vacant {vacant:.0}%    Commute {} min",
+            fmt_int(st.pop as i64),
+            fmt_int(st.jobs as i64),
             era_world::route::show_minutes(st.avg_commute),
         );
-        // While the town lives on its own farms, how well they feed it.
         let (_, food, matters) = g.food();
         if matters > 0.3 {
-            top += &format!("    Food {:.0}% home-grown", food * 100.0);
+            metrics += &format!("    Food {:.0}%", food * 100.0);
         }
-        // The motor age coming (the tile game's warning, from 1911).
         let yf = g.year_f();
         if yf >= 1911.0 && yf < era_world::era::SHIFT_YEAR as f32 {
-            top += &format!("    Motor age in {:.1} yrs", era_world::era::SHIFT_YEAR as f32 - yf);
+            metrics += &format!("    Motor age in {:.1} yrs", era_world::era::SHIFT_YEAR as f32 - yf);
         }
-        Some(top)
+        Some((date, treasury, metrics))
     }
 
-    /// The money and file keys; the rest go on to `key`.
-    /// Say which overlay is showing.
     /// The kind of plant the Power tool builds now.
     pub(crate) fn plant_kind(&self) -> u8 {
         let Some(g) = self.free.as_ref() else { return 0 };
@@ -844,118 +1384,171 @@ impl EraCity {
         }
         false
     }
-}
 
-impl EraCity {
-    /// Show the landmarks' menu by its button, each with its price and
-    /// (greyed) why it can't be built yet.
-    pub(crate) fn open_landmarks(&mut self) {
-        let Some(g) = self.free.as_ref() else { return };
-        let Some(mut menu) = self.landmark_menu.clone() else { return };
-        menu.clear();
-        for (id, &s) in era_world::civic::LANDMARKS.iter().enumerate() {
-            let price = (s.cost() * era_world::net::price_index(g.year())).round();
-            let each = if s == Service::HistoricDistrict { " a plot" } else { "" };
-            let text = format!("{}  ${price:.0}{each}", s.name());
-            menu.add_icon_item(&tool_icon(service_icon(s)), &text);
-            menu.set_item_id(id as i32, id as i32);
-            menu.set_item_tooltip(id as i32, &era_world::civic::blurb(s));
-            if let Some(why) = g.service_locked(s) {
-                menu.set_item_disabled(id as i32, true);
-                menu.set_item_tooltip(id as i32, &why);
-            }
-        }
-        let at = self
-            .free_buttons
-            .iter()
-            .find(|(_, a)| *a == FreeAct::Landmark)
-            .map(|(b, _)| b.get_screen_position())
-            .unwrap_or(Vector2::new(400.0, 400.0));
-        menu.reset_size();
-        let h = menu.get_size().y as f32;
-        menu.set_position(godot::builtin::Vector2i::new(at.x as i32, (at.y - h - 4.0).max(0.0) as i32));
-        menu.popup();
+    /// Cycle through the unlocked kinds of park (`step` +1 forward, -1 back).
+    pub(crate) fn next_park(&mut self, step: i32) {
+        use era_world::parks::PARK_KINDS;
+        let n = PARK_KINDS.len() as i32;
+        let now = self.free_service.and_then(|s| PARK_KINDS.iter().position(|&k| k == s));
+        let start = match now {
+            Some(i) => i as i32 + step,
+            None if step > 0 => 0,
+            None => n - 1,
+        };
+        let open = |s: Service| self.free.as_ref().is_none_or(|g| g.service_locked(s).is_none());
+        let pick = (0..n).map(|k| PARK_KINDS[(start + step * k).rem_euclid(n) as usize]).find(|&s| open(s)).unwrap_or(Service::Park);
+        self.select_act(FreeAct::Service(pick));
+        let what = match pick {
+            Service::Park => "on plots: click an empty one, drag to paint".to_string(),
+            k => era_world::parks::about(k).to_string(),
+        };
+        self.show_toast(&format!("{} (R: next park kind): {what}", pick.name()));
     }
 
-    /// Take the railway in hand to lay loops with (the Loop toggle).
-    pub(crate) fn take_loop_tool(&mut self) {
-        self.free_way = era_world::net::Way::Rail;
-        self.free_service = None;
-        self.free_plant = None;
-        self.free_zone = None;
-        self.free_dozer = false;
-        self.free_tram = false;
-        self.free_line = None;
-        self.free_parking = false;
-        self.free_pts.clear();
-    }
-
-    /// Take the street parking tool (Shift+P, or its button).
+    /// Take the street parking tool.
     pub(crate) fn take_kerb_tool(&mut self) {
-        self.free_service = None;
-        self.free_plant = None;
-        self.free_zone = None;
-        self.free_dozer = false;
-        self.free_tram = false;
-        self.free_line = Some(FreeAct::Kerb);
-        self.free_parking = false;
-        self.free_loop = false;
-        self.free_shed = false;
-        self.free_pts.clear();
+        self.select_act(FreeAct::Kerb);
+        self.free_open_cat = Some(DockCat::Roads);
     }
 
-    /// Whether a click lays a run-round loop: the Loop toggle is on and
-    /// the railway is in hand.
+    /// Whether a click lays a run-round loop.
     pub(crate) fn laying_loop(&self) -> bool {
-        self.free_loop && self.free_way == era_world::net::Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
+        self.free_loop && self.free_way == Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
     }
 
-    /// Whether a click builds an engine shed: the Shed toggle is on and
-    /// the railway is in hand.
+    /// Whether a click builds an engine shed.
     pub(crate) fn laying_shed(&self) -> bool {
-        self.free_shed && self.free_way == era_world::net::Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
-    }
-
-    /// Take a landmark's tool in hand.
-    /// A service's key or button: pick it, and again for its next size, and
-    /// after the largest (or if it comes in one) put it down.
-    pub(crate) fn step_size(&mut self, s: Service) {
-        let held = self.free_service == Some(s);
-        let next = if held { self.free_size + 1 } else { 0 };
-        if (held && !s.sized()) || next >= era_world::sizes::SIZES {
-            self.free_service = None;
-            self.free_size = 0;
-            return;
-        }
-        self.free_service = Some(s);
-        self.free_size = next;
-        if s.sized() {
-            let (w, d) = s.footprint(next);
-            let more = if next + 1 < era_world::sizes::SIZES { "again for a bigger one" } else { "again to put it down" };
-            self.show_toast(&format!("{}, {w:.0} by {d:.0} ({more})", s.name_of(next)));
-        }
-    }
-
-    pub(crate) fn pick_landmark_kind(&mut self, s: Service) {
-        self.free_landmark = s;
-        self.free_service = Some(s);
-        self.free_plant = None;
-        self.free_zone = None;
-        self.free_dozer = false;
-        self.free_tram = false;
-        self.free_line = None;
-        self.free_parking = false;
-        self.free_pts.clear();
+        self.free_shed && self.free_way == Way::Rail && self.free_service.is_none() && self.free_zone.is_none() && self.free_line.is_none() && !self.free_parking && !self.free_tram && !self.free_dozer
     }
 }
 
 #[godot_api(secondary)]
 impl EraCity {
-    /// A landmark chosen from the menu.
+    /// Click on one of the 7 main bottom-dock category buttons.
     #[func]
-    pub fn pick_landmark(&mut self, id: i64) {
-        if let Some(&s) = era_world::civic::LANDMARKS.get(id as usize) {
-            self.pick_landmark_kind(s);
+    pub fn on_dock_cat(&mut self, idx: i32) {
+        let Some(&cat) = DockCat::ALL.get(idx as usize) else { return };
+        if self.free_open_cat == Some(cat) {
+            self.free_open_cat = None;
+        } else {
+            self.free_open_cat = Some(cat);
+            let pref = self.free_last_in_cat[cat.index()];
+            let unlocked = |a: FreeAct| self.free.as_ref().is_none_or(|g| lock_of(g, a).is_none());
+            let pick = if unlocked(pref) { Some(pref) } else { category_acts(cat).into_iter().find(|&a| unlocked(a)) };
+            if let Some(a) = pick {
+                self.select_act(a);
+            }
+        }
+    }
+
+    /// Click on a tool button inside a drawer or a direct dock button (Inspect / Bulldoze).
+    #[func]
+    pub fn on_tool_btn(&mut self, idx: i32) {
+        let Some(&(_, act)) = self.free_buttons.get(idx as usize) else { return };
+        let cur = self.free_act_now();
+        if act == FreeAct::Info || act == FreeAct::Dozer {
+            self.free_open_cat = None;
+            if cur == act && act == FreeAct::Dozer {
+                self.select_act(FreeAct::Info);
+            } else {
+                self.select_act(act);
+            }
+            return;
+        }
+        if cur == act || (act == FreeAct::Service(Service::Park) && matches!(cur, FreeAct::Service(s) if era_world::parks::is_park(s))) {
+            // Clicking an already-selected sized service cycles its size; Parks cycles park kind.
+            if act == FreeAct::Service(Service::Park) {
+                self.next_park(1);
+            } else if let FreeAct::Service(s) = act
+                && s.sized()
+            {
+                self.free_size = (self.free_size + 1) % era_world::sizes::SIZES;
+                let (w, d) = s.footprint(self.free_size);
+                self.show_toast(&format!("{}, {w:.0}×{d:.0} (R for next size)", s.name_of(self.free_size)));
+            }
+        } else {
+            self.select_act(act);
+        }
+    }
+
+    #[func]
+    pub fn on_close_drawer(&mut self) {
+        self.free_open_cat = None;
+    }
+
+    #[func]
+    pub fn on_toggle_raised(&mut self) {
+        self.free_raised = !self.free_raised;
+    }
+
+    #[func]
+    pub fn on_toggle_deep(&mut self) {
+        self.free_deep = !self.free_deep;
+    }
+
+    #[func]
+    pub fn on_pick_size(&mut self, sz: i32) {
+        self.free_size = (sz as u8).min(era_world::sizes::SIZES - 1);
+        if let Some(s) = self.free_service
+            && s.sized()
+        {
+            let (w, d) = s.footprint(self.free_size);
+            self.show_toast(&format!("{}, {w:.0}×{d:.0}", s.name_of(self.free_size)));
+        }
+    }
+
+    #[func]
+    pub fn on_pick_plant(&mut self, kind: i32) {
+        let k = kind as u8;
+        if self.free.as_ref().is_some_and(|g| g.plant_kinds().contains(&k)) {
+            self.free_plant = Some(k);
+            let p = era_world::power::PLANTS[k as usize];
+            self.show_toast(&format!("{}: generates {:.0} units of power", p.name, p.capacity));
+        }
+    }
+
+    #[func]
+    pub fn on_pick_park(&mut self, idx: i32) {
+        if let Some(&pk) = era_world::parks::PARK_KINDS.get(idx as usize) {
+            self.select_act(FreeAct::Service(pk));
+        }
+    }
+
+    #[func]
+    pub fn on_pick_kerb(&mut self, idx: i32) {
+        self.free_kerb_style = match idx {
+            1 => era_world::kerb::Style::Diagonal,
+            2 => era_world::kerb::Style::Perpendicular,
+            _ => era_world::kerb::Style::Parallel,
+        };
+    }
+
+    #[func]
+    pub fn on_toggle_meters(&mut self) {
+        if self.free.as_ref().is_some_and(|g| g.year() < era_world::kerb::METER_YEAR) {
+            self.show_toast(&format!("Parking meters arrive in {}", era_world::kerb::METER_YEAR));
+            return;
+        }
+        self.free_kerb_meters = !self.free_kerb_meters;
+    }
+
+    #[func]
+    pub fn open_pause_menu(&mut self) {
+        if self.menu_open() {
+            if self.in_game {
+                self.menu_resume();
+            }
+        } else {
+            self.show_menu(true);
+        }
+    }
+
+    #[func]
+    pub fn clear_overlay(&mut self) {
+        self.free_overlay = Overlay::None;
+        for (head, grid) in self.overlay_groups.iter_mut() {
+            head.set_pressed_no_signal(false);
+            grid.set_visible(false);
         }
     }
 
@@ -980,7 +1573,6 @@ impl EraCity {
                 self.show_toast(&msg);
             }
             Err(e) => {
-                // Older builds are older still.
                 self.undo.clear();
                 self.synth.play(sound::Sfx::Denied);
                 self.show_toast(&e);

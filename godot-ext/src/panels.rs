@@ -153,6 +153,12 @@ impl EraCity {
             }
             l.set_visible(!legend.is_empty());
         }
+        if let Some(b) = self.overlay_off_btn.as_mut() {
+            let on = self.free_overlay != Overlay::None;
+            if b.is_visible() != on {
+                b.set_visible(on);
+            }
+        }
         if let Some(p) = self.overlay_pane.as_mut() {
             p.set_visible(self.video.is_none());
             p.reset_size();

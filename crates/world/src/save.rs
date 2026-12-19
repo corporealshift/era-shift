@@ -28,7 +28,9 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// 13: bridge styles & tunnels on segments (`Seg::bridge`, `Seg::tunnel`),
 /// and repeatable facility-growth offers (`Offers::growth_cooldown`,
 /// `Offer::cost`, `Offer::note`). Older saves (10–12) still load cleanly.
-pub const VERSION: u32 = 13;
+/// 14: dynamic region maps (`Water::islands`, `Beyond::regional`, new `ValleyKind`
+/// archetypes). Older saves (10–13) still load cleanly.
+pub const VERSION: u32 = 14;
 /// The oldest format that still loads.
 pub const OLDEST: u32 = 10;
 
@@ -61,6 +63,11 @@ pub(crate) fn since_13<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'
     since(13, d)
 }
 
+/// For a field new in format 14.
+pub(crate) fn since_14<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    since(14, d)
+}
+
 #[cfg(test)]
 thread_local! {
     /// The format a test writes a save in (`encode_as`).
@@ -90,6 +97,10 @@ pub(crate) fn write_since_12<S: serde::Serializer, T: serde::Serialize>(v: &T, s
 
 pub(crate) fn write_since_13<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
     write_since(13, v, s)
+}
+
+pub(crate) fn write_since_14<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+    write_since(14, v, s)
 }
 
 impl Game {

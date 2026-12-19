@@ -129,7 +129,7 @@ pub fn body_near(g: &Game, p: P, r: f32) -> Option<(Body, P)> {
         }
     };
     if w.sea.len() >= 3 {
-        take(poly_distance(&w.sea, p), Body::Sea);
+        take(w.sea_distance(p), Body::Sea);
     }
     for (k, rv) in w.rivers.iter().enumerate() {
         take(line_distance(&rv.line, p) - rv.width * 0.5, Body::River(k));

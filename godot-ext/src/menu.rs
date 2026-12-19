@@ -2,7 +2,7 @@
 //! the confirm box for starting over. The tutorial is in `tutorial.rs`.
 
 use super::*;
-use godot::classes::{CheckButton, HSlider, LineEdit};
+use godot::classes::{CheckButton, HSlider, Image, ImageTexture, LineEdit, OptionButton, TextureRect};
 
 /// The controls sheet (F2).
 const HELP: &str = "\
@@ -53,16 +53,8 @@ impl EraCity {
         col.add_child(&resume);
         let cont = big("Continue (the latest save)", "menu_continue");
         col.add_child(&cont);
-        let mut row = HBoxContainer::new_alloc();
-        let mut new = big("New town", "menu_new");
-        new.set_custom_minimum_size(Vector2::new(230.0, 40.0));
-        row.add_child(&new);
-        let mut seed = LineEdit::new_alloc();
-        seed.set_placeholder("valley no. (any)");
-        seed.set_custom_minimum_size(Vector2::new(146.0, 40.0));
-        seed.set_tooltip_text("The same number always gives the same valley. Leave empty for a new one.");
-        row.add_child(&seed);
-        col.add_child(&row);
+        let new = big("New town…", "menu_new");
+        col.add_child(&new);
         col.add_child(&big("Tutorial: your first town", "menu_tutorial"));
         col.add_child(&big("Saves…  (F9)", "menu_saves"));
         col.add_child(&big("Controls  (F2)", "toggle_help"));
@@ -145,7 +137,125 @@ impl EraCity {
         self.menu_panel = Some(panel);
         self.menu_resume_button = Some(resume);
         self.menu_continue_button = Some(cont);
-        self.menu_seed = Some(seed);
+
+        // New Town Setup modal: landform kind picker, terrain/water/woods sliders,
+        // seed + reroll, and live top-down hillshaded region preview.
+        let mut nt = PanelContainer::new_alloc();
+        centre(&mut nt);
+        let mut nt_root = VBoxContainer::new_alloc();
+        nt_root.add_theme_constant_override("separation", 10);
+        let mut nt_title = label("New town — shape your region", 24);
+        nt_title.set_horizontal_alignment(godot::global::HorizontalAlignment::CENTER);
+        nt_root.add_child(&nt_title);
+
+        let mut body = HBoxContainer::new_alloc();
+        body.add_theme_constant_override("separation", 18);
+
+        // Left column: controls.
+        let mut left = VBoxContainer::new_alloc();
+        left.add_theme_constant_override("separation", 8);
+        left.set_custom_minimum_size(Vector2::new(290.0, 0.0));
+
+        left.add_child(&label("Landform", 14));
+        let mut kind_dd = OptionButton::new_alloc();
+        kind_dd.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        kind_dd.set_custom_minimum_size(Vector2::new(290.0, 34.0));
+        kind_dd.add_item("Random (from seed)");
+        for k in era_world::ValleyKind::ALL {
+            kind_dd.add_item(k.name());
+        }
+        kind_dd.select(0);
+        kind_dd.connect("item_selected", &Callable::from_object_method(&me, "newtown_kind_changed"));
+        left.add_child(&kind_dd);
+
+        let mut make_slider = |name: &str, init_val: &str, method: &str| {
+            let mut hdr = HBoxContainer::new_alloc();
+            let mut ln = label(name, 14);
+            ln.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+            let lv = label(init_val, 13);
+            hdr.add_child(&ln);
+            hdr.add_child(&lv);
+            left.add_child(&hdr);
+            let mut sl = HSlider::new_alloc();
+            sl.set_min(0.0);
+            sl.set_max(1.0);
+            sl.set_step(0.05);
+            sl.set_value_no_signal(0.5);
+            sl.set_focus_mode(godot::classes::control::FocusMode::NONE);
+            sl.connect("value_changed", &Callable::from_object_method(&me, method));
+            left.add_child(&sl);
+            (sl, lv)
+        };
+        let (sl_t, lb_t) = make_slider("Terrain", "Balanced", "newtown_terrain_changed");
+        let (sl_w, lb_w) = make_slider("Water", "Balanced", "newtown_water_changed");
+        let (sl_f, lb_f) = make_slider("Woods", "Balanced", "newtown_woods_changed");
+
+        left.add_child(&label("Region seed", 14));
+        let mut seed_row = HBoxContainer::new_alloc();
+        seed_row.add_theme_constant_override("separation", 6);
+        let mut seed_edit = LineEdit::new_alloc();
+        seed_edit.set_placeholder("seed number");
+        seed_edit.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        seed_edit.set_custom_minimum_size(Vector2::new(150.0, 34.0));
+        seed_edit.set_tooltip_text("Same seed + settings always generate the same region.");
+        seed_edit.connect("text_changed", &Callable::from_object_method(&me, "newtown_seed_changed"));
+        seed_edit.connect("text_submitted", &Callable::from_object_method(&me, "newtown_seed_submitted"));
+        seed_row.add_child(&seed_edit);
+        let mut reroll = Button::new_alloc();
+        reroll.set_text("Reroll");
+        reroll.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        reroll.set_custom_minimum_size(Vector2::new(84.0, 34.0));
+        reroll.connect("pressed", &Callable::from_object_method(&me, "newtown_reroll"));
+        seed_row.add_child(&reroll);
+        left.add_child(&seed_row);
+
+        let mut act_row = HBoxContainer::new_alloc();
+        act_row.add_theme_constant_override("separation", 8);
+        let mut start_btn = Button::new_alloc();
+        start_btn.set_text("Start town");
+        start_btn.add_theme_font_size_override("font_size", 17);
+        start_btn.set_h_size_flags(godot::classes::control::SizeFlags::EXPAND_FILL);
+        start_btn.set_custom_minimum_size(Vector2::new(0.0, 40.0));
+        start_btn.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        start_btn.connect("pressed", &Callable::from_object_method(&me, "newtown_start"));
+        act_row.add_child(&start_btn);
+        let mut back_btn = Button::new_alloc();
+        back_btn.set_text("Back");
+        back_btn.add_theme_font_size_override("font_size", 16);
+        back_btn.set_custom_minimum_size(Vector2::new(92.0, 40.0));
+        back_btn.set_focus_mode(godot::classes::control::FocusMode::NONE);
+        back_btn.connect("pressed", &Callable::from_object_method(&me, "newtown_back"));
+        act_row.add_child(&back_btn);
+        left.add_child(&act_row);
+        body.add_child(&left);
+
+        // Right column: live 256×256 top-down region preview + caption.
+        let mut right = VBoxContainer::new_alloc();
+        right.add_theme_constant_override("separation", 6);
+        right.set_custom_minimum_size(Vector2::new(264.0, 0.0));
+        let mut preview_rect = TextureRect::new_alloc();
+        preview_rect.set_custom_minimum_size(Vector2::new(256.0, 256.0));
+        preview_rect.set_expand_mode(godot::classes::texture_rect::ExpandMode::IGNORE_SIZE);
+        preview_rect.set_stretch_mode(godot::classes::texture_rect::StretchMode::KEEP_ASPECT_CENTERED);
+        right.add_child(&preview_rect);
+        let mut cap = label("", 13);
+        cap.set_autowrap_mode(godot::classes::text_server::AutowrapMode::WORD_SMART);
+        cap.set_custom_minimum_size(Vector2::new(256.0, 44.0));
+        right.add_child(&cap);
+        body.add_child(&right);
+
+        nt_root.add_child(&body);
+        nt.add_child(&nt_root);
+        nt.set_visible(false);
+        root.add_child(&nt);
+
+        self.menu_seed = Some(seed_edit);
+        self.newtown_panel = Some(nt);
+        self.newtown_kind = Some(kind_dd);
+        self.newtown_sliders = Some((sl_t, sl_w, sl_f));
+        self.newtown_labels = Some((lb_t, lb_w, lb_f));
+        self.newtown_preview = Some(preview_rect);
+        self.newtown_caption = Some(cap);
 
         // Controls sheet
         let mut help = PanelContainer::new_alloc();
@@ -177,8 +287,92 @@ impl EraCity {
         self.menu_panel.as_ref().is_some_and(|p| p.is_visible())
     }
 
+    pub(crate) fn newtown_open(&self) -> bool {
+        self.newtown_panel.as_ref().is_some_and(|p| p.is_visible())
+    }
+
     pub(crate) fn help_open(&self) -> bool {
         self.help_panel.as_ref().is_some_and(|p| p.is_visible())
+    }
+
+    /// Open the New Town setup screen with explicit seed & options, refreshing the live preview.
+    pub(crate) fn open_new_town_with(&mut self, seed: i64, opts: era_world::mapgen::MapGenOptions) {
+        self.hide_menu();
+        self.newtown_seed_val = seed;
+        self.newtown_opts = opts;
+        if let Some(dd) = self.newtown_kind.as_mut() {
+            let idx = opts
+                .kind
+                .and_then(|k| era_world::ValleyKind::ALL.iter().position(|&v| v == k).map(|i| i as i32 + 1))
+                .unwrap_or(0);
+            dd.select(idx);
+        }
+        if let Some((st, sw, sf)) = self.newtown_sliders.as_mut() {
+            st.set_value_no_signal(opts.terrain as f64);
+            sw.set_value_no_signal(opts.water as f64);
+            sf.set_value_no_signal(opts.woods as f64);
+        }
+        if let Some(ed) = self.menu_seed.as_mut() {
+            ed.set_text(&seed.to_string());
+        }
+        self.refresh_newtown_preview();
+        if let Some(p) = self.newtown_panel.as_mut() {
+            p.set_visible(true);
+            p.reset_size();
+        }
+    }
+
+    fn hide_newtown(&mut self) {
+        if let Some(p) = self.newtown_panel.as_mut() {
+            p.set_visible(false);
+        }
+    }
+
+    /// Re-render the live top-down hillshaded region preview (~5–10ms) and update slider labels.
+    fn refresh_newtown_preview(&mut self) {
+        let opts = self.newtown_opts;
+        let seed = self.newtown_seed_val;
+        if let Some((lt, lw, lf)) = self.newtown_labels.as_mut() {
+            lt.set_text(slider_word(opts.terrain, ["Flatlands", "Gentle", "Balanced", "Hilly", "Mountainous"]));
+            lw.set_text(slider_word(opts.water, ["Dry", "Light", "Balanced", "Abundant", "Flooded"]));
+            lf.set_text(slider_word(opts.woods, ["Open", "Scattered", "Balanced", "Wooded", "Dense"]));
+        }
+        const PX: usize = 128;
+        let (rgba, info) = era_world::mapgen::preview_rgba(seed as u64, opts, PX);
+        let packed = PackedByteArray::from(rgba.as_slice());
+        if let Some(img) = Image::create_from_data(PX as i32, PX as i32, false, godot::classes::image::Format::RGBA8, &packed)
+            && let Some(tex) = ImageTexture::create_from_image(&img)
+            && let Some(rect) = self.newtown_preview.as_mut()
+        {
+            rect.set_texture(&tex);
+        }
+        if let Some(cap) = self.newtown_caption.as_mut() {
+            let relief = if info.max_height < 2.8 {
+                "Flatlands"
+            } else if info.max_height < 6.0 {
+                "Rolling hills"
+            } else if info.max_height < 10.5 {
+                "High ridges"
+            } else {
+                "Alpine peaks"
+            };
+            let shore = if info.islands > 0 {
+                format!("Sea + {} islands", info.islands)
+            } else if info.has_sea {
+                "Coastal sea".to_string()
+            } else {
+                "Inland".to_string()
+            };
+            cap.set_text(&format!(
+                "{} · {} (peak {:.0}m)\n{} · {} river reaches, {} lakes · Gold = start",
+                info.kind.name(),
+                relief,
+                info.max_height * 16.0,
+                shore,
+                info.rivers,
+                info.lakes
+            ));
+        }
     }
 
     /// Show the main menu. `playing`: opened from a game in progress (Esc),
@@ -256,16 +450,25 @@ impl EraCity {
     /// Start a new valley from the menu, asking first if a town in play
     /// would be lost.
     pub(crate) fn start_from_menu(&mut self, seed: i64) {
+        self.start_from_menu_with(seed, era_world::mapgen::MapGenOptions::default());
+    }
+
+    pub(crate) fn start_from_menu_with(&mut self, seed: i64, opts: era_world::mapgen::MapGenOptions) {
         self.hide_menu();
+        self.hide_newtown();
         if self.town_at_stake() {
-            self.ask(saves_ui::Pending::NewGame(seed));
+            self.ask(saves_ui::Pending::NewGame(seed, opts));
         } else {
-            self.start_game(seed);
+            self.start_game_with(seed, opts);
         }
     }
 
     pub(crate) fn start_game(&mut self, seed: i64) {
-        self.new_game(seed);
+        self.start_game_with(seed, era_world::mapgen::MapGenOptions::default());
+    }
+
+    pub(crate) fn start_game_with(&mut self, seed: i64, opts: era_world::mapgen::MapGenOptions) {
+        self.new_game_with(seed, opts);
         self.in_game = true;
         if std::mem::take(&mut self.tut.pending) {
             self.begin_tutorial(0);
@@ -299,11 +502,72 @@ impl EraCity {
 
     #[func]
     pub fn menu_new(&mut self) {
+        let fresh = random_seed(self.newtown_seed_val);
+        self.open_new_town_with(fresh, self.newtown_opts);
+    }
+
+    #[func]
+    pub fn newtown_kind_changed(&mut self, idx: i64) {
+        self.newtown_opts.kind = if idx <= 0 {
+            None
+        } else {
+            era_world::ValleyKind::ALL.get((idx - 1) as usize).copied()
+        };
+        self.refresh_newtown_preview();
+    }
+
+    #[func]
+    pub fn newtown_terrain_changed(&mut self, v: f64) {
+        self.newtown_opts.terrain = v as f32;
+        self.refresh_newtown_preview();
+    }
+
+    #[func]
+    pub fn newtown_water_changed(&mut self, v: f64) {
+        self.newtown_opts.water = v as f32;
+        self.refresh_newtown_preview();
+    }
+
+    #[func]
+    pub fn newtown_woods_changed(&mut self, v: f64) {
+        self.newtown_opts.woods = v as f32;
+        self.refresh_newtown_preview();
+    }
+
+    #[func]
+    pub fn newtown_seed_changed(&mut self, text: GString) {
+        if let Ok(n) = text.to_string().trim().parse::<i64>() {
+            self.newtown_seed_val = n;
+            self.refresh_newtown_preview();
+        }
+    }
+
+    #[func]
+    pub fn newtown_seed_submitted(&mut self, _text: GString) {
+        self.newtown_start();
+    }
+
+    #[func]
+    pub fn newtown_reroll(&mut self) {
+        let fresh = random_seed(self.newtown_seed_val);
+        self.newtown_seed_val = fresh;
+        if let Some(ed) = self.menu_seed.as_mut() {
+            ed.set_text(&fresh.to_string());
+        }
+        self.refresh_newtown_preview();
+    }
+
+    #[func]
+    pub fn newtown_start(&mut self) {
         let typed = self.menu_seed.as_ref().map(|s| s.get_text().to_string()).unwrap_or_default();
-        let seed = typed.trim().parse::<i64>().ok().unwrap_or_else(|| {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885)
-        });
-        self.start_from_menu(seed);
+        let seed = typed.trim().parse::<i64>().ok().unwrap_or(self.newtown_seed_val);
+        self.start_from_menu_with(seed, self.newtown_opts);
+    }
+
+    #[func]
+    pub fn newtown_back(&mut self) {
+        self.hide_newtown();
+        self.show_menu(self.in_game);
     }
 
     #[func]
@@ -393,6 +657,25 @@ impl EraCity {
             self.hide_menu();
         }
     }
+}
+
+/// Human-friendly label for a 0..1 map-generator slider.
+fn slider_word(v: f32, words: [&'static str; 5]) -> &'static str {
+    let idx = ((v.clamp(0.0, 1.0) * 4.99) as usize).min(4);
+    words[idx]
+}
+
+/// Fresh pseudo-random seed (avoiding classic tutorial/test seeds 1 & 9).
+fn random_seed(prev: i64) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1885);
+    let mut x = now ^ (prev as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    let s = ((x % 999_980) + 10) as i64;
+    if s == prev { s + 1 } else { s }
 }
 
 /// Centre a panel on the screen.

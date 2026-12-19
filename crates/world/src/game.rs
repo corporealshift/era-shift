@@ -147,6 +147,11 @@ impl Game {
         Game::on(Map::region(seed))
     }
 
+    /// A new game in the region for `seed` with player-chosen map options.
+    pub fn new_with(seed: u64, opts: crate::mapgen::MapGenOptions) -> Game {
+        Game::on(Map::region_with(seed, opts))
+    }
+
     /// A new game on the classic map for `seed`, the start square on its
     /// own (tests).
     pub fn classic(seed: u64) -> Game {

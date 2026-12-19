@@ -17,7 +17,7 @@ const ROW_W: f32 = 430.0;
 pub(crate) enum Pending {
     Load(Slot),
     SaveOver(Slot),
-    NewGame(i64),
+    NewGame(i64, era_world::mapgen::MapGenOptions),
 }
 
 impl EraCity {
@@ -142,12 +142,12 @@ impl EraCity {
         let text = match what {
             Pending::Load(s) => format!("Load {}?\n{}", describe(s), self.unsaved_text()),
             Pending::SaveOver(s) => format!("Save over {}?\nThe town in it now is a different one, and it will be gone.", describe(s)),
-            Pending::NewGame(_) => format!("Start a new town{}?\n{}", if self.tut.pending { " (the tutorial)" } else { " in a new valley" }, self.unsaved_text()),
+            Pending::NewGame(_, _) => format!("Start a new town{}?\n{}", if self.tut.pending { " (the tutorial)" } else { " in a new region" }, self.unsaved_text()),
         };
         let yes = match what {
             Pending::Load(_) => "Load  (Enter)",
             Pending::SaveOver(_) => "Save over it  (Enter)",
-            Pending::NewGame(_) => "Start  (Enter)",
+            Pending::NewGame(_, _) => "Start  (Enter)",
         };
         self.confirm = Some(what);
         if let Some(l) = self.confirm_label.as_mut() {
@@ -548,7 +548,7 @@ impl EraCity {
         match what {
             Pending::Load(s) => self.load_from(s),
             Pending::SaveOver(s) => self.save_into(s),
-            Pending::NewGame(seed) => self.start_game(seed),
+            Pending::NewGame(seed, opts) => self.start_game_with(seed, opts),
         }
     }
 
@@ -558,7 +558,7 @@ impl EraCity {
         if let Some(p) = self.confirm_panel.as_mut() {
             p.set_visible(false);
         }
-        if let Some(Pending::NewGame(_)) = what {
+        if let Some(Pending::NewGame(_, _)) = what {
             self.tut.pending = false;
             self.show_menu(self.in_game);
         }

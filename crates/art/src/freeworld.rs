@@ -19,9 +19,49 @@ const GRASS: Rgba = with([0.42, 0.58, 0.30, 1.0], mat::GRASS);
 const SAND: Rgba = with([0.80, 0.74, 0.55, 1.0], mat::SAND);
 const BED: Rgba = with([0.55, 0.50, 0.38, 1.0], mat::SAND);
 const WATER: Rgba = [0.20, 0.42, 0.60, 1.0];
-const ROCK: Rgba = [0.52, 0.50, 0.46, 1.0];
+const ROCK: Rgba = with([0.48, 0.46, 0.42, 1.0], mat::STONE);
+const ROCK_DARK: Rgba = with([0.33, 0.32, 0.31, 1.0], mat::STONE);
+const ALPINE_TURF: Rgba = with([0.44, 0.48, 0.34, 1.0], mat::GRASS);
+const PEAK_SNOW: Rgba = with([0.90, 0.92, 0.95, 1.0], mat::PLAIN);
 /// Muddy floodwater, silt-brown (see `flood`).
 const FLOODWATER: Rgba = with([0.40, 0.36, 0.27, 1.0], mat::FLOOD);
+
+/// Surface colour for a terrain vertex (shared between `freeworld` chunks and `beyond` horizon tiles).
+/// Keeps classic lowlands & beaches unchanged while giving steep impassable cliffs layered rock faces
+/// and high alpine peaks (> 9.2u) natural rocky ridges and snow caps.
+pub(crate) fn ground_colour(h: f32, slope: f32, shore_d: f32, woods: f32, speckle: f32) -> Rgba {
+    let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], speckle * 0.15);
+    let steep = ((slope - 0.38) / 0.40).clamp(0.0, 1.0);
+    if h < WATER_LEVEL {
+        mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
+    } else if shore_d < 0.7 && steep < 0.45 {
+        let sand_t = 0.75 * (1.0 - shore_d / 0.7).clamp(0.0, 1.0) * (1.0 - steep / 0.45);
+        mix(grass, SAND, sand_t)
+    } else {
+        let alpine = ((h - 6.0) / 3.8).clamp(0.0, 1.0);
+        let base_turf = mix(darken(grass, 1.0 - 0.18 * woods), ALPINE_TURF, alpine * 0.75);
+        // Subtle geological rock strata on steep cliffs & canyon walls.
+        let strata = (0.5 + 0.5 * (h * 2.4 + speckle * 2.0).sin()) * 0.35;
+        let sheer = ((slope - 0.75) / 0.65).clamp(0.0, 1.0);
+        let cliff_col = mix(ROCK, ROCK_DARK, (sheer * 0.65 + strata).clamp(0.0, 1.0));
+        let rock_mix = (steep * 0.92 + alpine * 0.35).clamp(0.0, 1.0);
+        let mut col = mix(base_turf, cliff_col, rock_mix);
+        // Keep stone material roughness on exposed steep rock faces.
+        if rock_mix > 0.55 {
+            col[3] = ROCK[3];
+        }
+        // High alpine summit snow caps above ~10.4u on upper ridges, leaving dramatic dark rocky peaks & cliffs exposed.
+        let snow_line = 10.4 + (speckle - 0.5) * 1.1;
+        let peak_snow = ((h - snow_line) / 2.8).clamp(0.0, 1.0) * (1.0 - ((slope - 0.55) / 0.55).clamp(0.0, 1.0));
+        if peak_snow > 0.01 {
+            col = mix(col, PEAK_SNOW, peak_snow);
+            if peak_snow > 0.45 {
+                col[3] = PEAK_SNOW[3];
+            }
+        }
+        col
+    }
+}
 
 /// Drawn height of a ground height: the shore line at 0.
 pub fn draw_y(h: f32) -> f32 {
@@ -147,19 +187,10 @@ fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt:
             let g = f.gradient(p);
             let n = era_art_norm([-g[0], 1.0, -g[1]]);
             let k = j * f.nx + i;
-            let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], hash01(k, 1) * 0.15);
             let d = shore(i, j);
             let slope = (g[0] * g[0] + g[1] * g[1]).sqrt();
-            let steep = ((slope - 0.42) / 0.38).clamp(0.0, 1.0);
-            let c = if h < WATER_LEVEL {
-                mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
-            } else if d < 0.7 && steep < 0.45 {
-                let sand_t = 0.75 * (1.0 - d / 0.7).clamp(0.0, 1.0) * (1.0 - steep / 0.45);
-                mix(grass, SAND, sand_t)
-            } else {
-                let woods = map.ground.woods.sample(p);
-                mix(darken(grass, 1.0 - 0.18 * woods), ROCK, steep * 0.75)
-            };
+            let woods = if h >= WATER_LEVEL { map.ground.woods.sample(p) } else { 0.0 };
+            let c = ground_colour(h, slope, d, woods, hash01(k, 1));
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(n);
             m.colors.push(c);
@@ -207,13 +238,19 @@ fn water_key(map: &Map) -> u64 {
         h = h.wrapping_mul(1099511628211);
     };
     let w = &map.water;
-    for p in w.sea.iter().chain(w.rivers.iter().flat_map(|r| r.line.iter())).chain(w.lakes.iter().flatten()) {
+    for p in w
+        .sea
+        .iter()
+        .chain(w.islands.iter().flatten())
+        .chain(w.rivers.iter().flat_map(|r| r.line.iter()))
+        .chain(w.lakes.iter().flatten())
+    {
         mixk(p[0].to_bits() as u64 ^ ((p[1].to_bits() as u64) << 32));
     }
     for r in &w.rivers {
         mixk(r.width.to_bits() as u64 ^ (r.line.len() as u64) << 32);
     }
-    mixk(w.sea.len() as u64 ^ (w.lakes.len() as u64) << 32);
+    mixk(w.sea.len() as u64 ^ ((w.lakes.len() as u64) << 20) ^ ((w.islands.len() as u64) << 40));
     h
 }
 
@@ -252,7 +289,7 @@ pub fn flood(g: &era_world::game::Game) -> Mesh {
         for i in i0..=i1 {
             let p = f.pos(i, j);
             let h = draw_y(f.at(i, j));
-            let open = !(w.sea.len() >= 3 && era_world::ground::poly_distance(&w.sea, p) < 0.0)
+            let open = !(w.sea.len() >= 3 && w.sea_distance(p) < 0.0)
                 && !w.lakes.iter().any(|l| era_world::ground::poly_distance(l, p) < 0.0)
                 && g.flood_reaches(&fw, p);
             at.push(if open { (top, h < top) } else { (top.min(h - 0.03), false) });
@@ -313,13 +350,19 @@ fn shore_distances(map: &Map) -> std::rc::Rc<Vec<f32>> {
     mixk(f.nx as u64 ^ ((f.ny as u64) << 32));
     mixk(f.step.to_bits() as u64);
     let w = &map.water;
-    for p in w.sea.iter().chain(w.rivers.iter().flat_map(|r| r.line.iter())).chain(w.lakes.iter().flatten()) {
+    for p in w
+        .sea
+        .iter()
+        .chain(w.islands.iter().flatten())
+        .chain(w.rivers.iter().flat_map(|r| r.line.iter()))
+        .chain(w.lakes.iter().flatten())
+    {
         mixk(p[0].to_bits() as u64 ^ ((p[1].to_bits() as u64) << 32));
     }
     for r in &w.rivers {
         mixk(r.width.to_bits() as u64 ^ (r.line.len() as u64) << 32);
     }
-    mixk(w.sea.len() as u64 ^ (w.lakes.len() as u64) << 32);
+    mixk(w.sea.len() as u64 ^ ((w.lakes.len() as u64) << 20) ^ ((w.islands.len() as u64) << 40));
     KEPT.with(|kept| {
         if let Some((k, d)) = kept.borrow().as_ref()
             && *k == h
@@ -548,7 +591,11 @@ impl TreesKept {
         // The water's shapes (the trees keep back from its edges).
         let mut water = fnv(0xcbf2_9ce4_8422_2325, (size[0].to_bits() as u64) << 32 | size[1].to_bits() as u64);
         let w = &map.water;
-        for line in std::iter::once(&w.sea).chain(w.rivers.iter().map(|r| &r.line)).chain(w.lakes.iter()) {
+        for line in std::iter::once(&w.sea)
+            .chain(w.islands.iter())
+            .chain(w.rivers.iter().map(|r| &r.line))
+            .chain(w.lakes.iter())
+        {
             water = fnv(water, line.len() as u64);
             line.iter().for_each(|q| water = fnv(water, q[0].to_bits() as u64 | (q[1].to_bits() as u64) << 32));
         }

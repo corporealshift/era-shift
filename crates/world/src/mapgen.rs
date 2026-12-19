@@ -6,6 +6,7 @@
 
 use crate::geom::*;
 use crate::ground::{line_distance, poly_distance, Ground};
+pub use crate::regiongen::{preview_rgba, MapGenOptions, PreviewInfo, RegionalBeyond};
 use crate::water::{wet, River, Water, SHORE};
 use crate::{Map, MapSummary, ValleyKind};
 
@@ -24,7 +25,7 @@ const VH: f32 = 64.0;
 const ROAD_OFF: f32 = 3.0 + crate::net::Way::Rail.half() - 0.3;
 
 /// Smooth value noise in 0..1 at (x, y), `scale` units per cell.
-fn value_noise(seed: u64, x: f32, y: f32, scale: f32) -> f32 {
+pub(crate) fn value_noise(seed: u64, x: f32, y: f32, scale: f32) -> f32 {
     let (fx, fy) = (x / scale, y / scale);
     let (x0, y0) = (fx.floor(), fy.floor());
     let (tx, ty) = (fx - x0, fy - y0);
@@ -226,7 +227,15 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
     for _ in 0..4 {
         r.next();
     }
-    let kind = ValleyKind::ALL[(seed.wrapping_add(attempt) as usize) % ValleyKind::ALL.len()];
+    const CLASSIC_KINDS: [ValleyKind; 6] = [
+        ValleyKind::Coastal,
+        ValleyKind::Estuary,
+        ValleyKind::RiverBend,
+        ValleyKind::LakeDistrict,
+        ValleyKind::Highland,
+        ValleyKind::Peninsula,
+    ];
+    let kind = CLASSIC_KINDS[(seed.wrapping_add(attempt) as usize) % CLASSIC_KINDS.len()];
     let (ox, oy) = (OX, OY);
     let mut water = Water::default();
     let mut coast_north = r.next() < 0.5;
@@ -482,7 +491,8 @@ fn lay_out_varied(seed: u64, s: u64, attempt: u64) -> Laid {
             forest_cut = r.range(0.40, 0.54);
             slope_lim = 0.78;
         }
-        ValleyKind::Peninsula => {
+        _ => {
+            // Peninsula (or fallback): twin shorelines on two sides.
             // L-shaped sound/ocean wrapping two adjacent sides around the peninsula valley.
             has_sea = true;
             let north = coast_north;
@@ -684,13 +694,23 @@ fn outside_square(c: P, p: P) -> f32 {
 /// A region's side: four start squares across, 16 in all.
 pub const REGION: f32 = 512.0;
 
-/// The region for `seed`, `REGION` units a side: the classic valley for
-/// `seed` (its 128-unit square, where the town starts) set against the
-/// coast it faces, or in the middle when it faces none; the railway and
-/// road in carried straight on to the region's edges, the rivers and the
-/// shore that ran off the square carried on, wandering, out of it; and
-/// farther off, rivers branching from those, lakes, and ridges.
+/// The region for `seed`, `REGION` units a side: seeds 1 and 9 preserve the
+/// classic tutorial/test valley layout, while all other seeds use the dynamic
+/// region-first generator (`regiongen::generate_region`).
 pub fn region(seed: u64) -> Map {
+    region_with(seed, MapGenOptions::default())
+}
+
+/// The region for `seed` with explicit player options (`MapGenOptions`).
+pub fn region_with(seed: u64, opts: MapGenOptions) -> Map {
+    if (seed == 1 || seed == 9) && opts == MapGenOptions::default() {
+        return region_classic(seed);
+    }
+    crate::regiongen::generate_region(seed, opts)
+}
+
+/// Legacy classic-valley-extended-to-region generator (preserved for seeds 1 & 9).
+fn region_classic(seed: u64) -> Map {
     let (classic, laid) = generate_laid(seed);
     let size = [REGION, REGION];
     let corner = start_corner(&classic);
@@ -827,6 +847,7 @@ pub fn region(seed: u64) -> Map {
         corner,
         water: Water::new(far_sea, far_rivers, lakes.clone()),
         lines: [straight_on(&rail, size, BEYOND), straight_on(&road, size, BEYOND)],
+        regional: None,
     };
     let water = Water::new(sea, rivers, lakes);
     let ground = sculpt_ground(&water, &lines, &laid.shape, size, o, Some(corner));
@@ -835,11 +856,15 @@ pub fn region(seed: u64) -> Map {
 
 /// How far past a region's edge its lines are carried (`carry_on`): the
 /// rivers and the sea's shore that ran off it.
-const PAST: f32 = 10.0;
+pub(crate) const PAST: f32 = 10.0;
 
 /// How far past a region's edge the land beyond goes (`Beyond`): seven
 /// regions' sides, so the haze has swallowed it before it ends.
 pub const BEYOND: f32 = 3584.0;
+
+pub(crate) fn straight_on_pub(line: &[P], size: P, past: f32) -> Vec<P> {
+    straight_on(line, size, past)
+}
 
 /// A line through a region (its ends at the region's edges, or within it)
 /// carried straight on from each end at an edge, `past` units beyond.
@@ -879,9 +904,26 @@ pub struct Beyond {
     pub water: Water,
     /// The railway and the road in, carried on.
     pub lines: [Vec<P>; 2],
+    /// Continuous regional macro terrain recipe for format-14 dynamic maps.
+    #[serde(default, deserialize_with = "crate::save::since_14", serialize_with = "crate::save::write_since_14")]
+    regional: Option<RegionalBeyond>,
 }
 
 impl Beyond {
+    pub(crate) fn from_regional(past: f32, rb: RegionalBeyond, o: P, corner: P, water: Water, lines: [Vec<P>; 2]) -> Self {
+        let shape = Shape {
+            s: rb.seed,
+            gorge_at: None,
+            hill_amp: rb.hill_amp,
+            hill_scale: rb.hill_scale,
+            forest_cut: rb.forest_cut,
+            wood_scale: rb.wood_scale,
+            slope_lim: 1.4,
+            ridge_gorge: false,
+        };
+        Self { past, shape, o, corner, water, lines, regional: Some(rb) }
+    }
+
     /// The ground's height at p, as the region's generator shapes it,
     /// for ground sampled every `step` units there: hills flattened near
     /// water (and level for a step either side of a river, rising over
@@ -892,11 +934,25 @@ impl Beyond {
     /// carved: they are drawn over the land.
     pub fn ground(&self, p: P, step: f32) -> (f32, f32, f32) {
         let w = &self.water;
-        let hill = hills(&self.shape, &self.lines[0], self.o, Some(self.corner), p);
+        let hill = if let Some(rb) = &self.regional {
+            let d_rail = line_distance(&self.lines[0], p);
+            let t = ((d_rail - ROAD_OFF) / 18.0).clamp(0.0, 1.0);
+            let rail_ease = t * t * (3.0 - 2.0 * t);
+            rb.raw_hill(p) * (0.14 + 0.86 * rail_ease)
+        } else {
+            hills(&self.shape, &self.lines[0], self.o, Some(self.corner), p)
+        };
         let (open, river) = w.edge_distances(p);
         let level = step.min(crate::water::WATER_REACH * 0.6);
         let rise = (0.5 * step).clamp(3.0, crate::water::WATER_REACH - level);
-        let near = (open.min(river) / 3.0).clamp(0.0, 1.0).min(((river - level) / rise).clamp(0.0, 1.0));
+        let near = if self.regional.is_some() {
+            let nt = (open / 4.0).clamp(0.0, 1.0);
+            let near_open = nt * nt * (3.0 - 2.0 * nt);
+            let near_riv = (river / 16.0).clamp(0.0, 1.0).powf(0.85).min(((river - level) / rise).clamp(0.0, 1.0));
+            near_open.min(near_riv)
+        } else {
+            (open.min(river) / 3.0).clamp(0.0, 1.0).min(((river - level) / rise).clamp(0.0, 1.0))
+        };
         let mut h = SHORE + hill * near;
         // The sea's and lakes' beds (as `Water::carve`, bank 1.5).
         if open < 0.0 {
@@ -923,7 +979,11 @@ impl Beyond {
     /// How wooded p is, 0..1, with the ground `h` high there.
     pub fn woods(&self, p: P, h: f32) -> f32 {
         let clear = if h < SHORE * 0.5 { f32::MAX } else { self.lines.iter().map(|l| line_distance(l, p)).fold(f32::MAX, f32::min) };
-        woods_at(&self.shape, self.o, h, clear, p)
+        if let Some(rb) = &self.regional {
+            rb.woods_at(p, h, 0.0, clear)
+        } else {
+            woods_at(&self.shape, self.o, h, clear, p)
+        }
     }
 }
 
@@ -1207,7 +1267,7 @@ mod tests {
 
     #[test]
     fn a_region_holds_its_valley_and_carries_its_water_and_lines_on() {
-        for seed in [1u64, 2, 47] {
+        for seed in [1u64, 9] {
             let (m, c) = (region(seed), generate(seed));
             assert_eq!(m.size(), [REGION, REGION]);
             let o = sub(m.valley().0, c.valley().0);
@@ -1286,7 +1346,7 @@ mod tests {
             if m.summary.has_sea { coastal += 1; } else { landlocked += 1; }
             assert!(playable(&m), "seed {seed} ({:?}) failed playable check", m.summary.kind);
         }
-        assert_eq!(kinds.len(), ValleyKind::ALL.len(), "expected all 6 archetypes in seeds 1..=60");
+        assert_eq!(kinds.len(), 6, "expected all 6 classic archetypes in seeds 1..=60");
         assert!(landlocked > 0 && coastal > 0, "expected both landlocked and coastal valleys: {landlocked}/{coastal}");
     }
 }

@@ -705,11 +705,19 @@ pub struct EraCity {
     era_card: Option<Gd<PanelContainer>>,
     era_card_labels: Vec<Gd<Label>>,
     era_fade: Option<Gd<godot::classes::ColorRect>>,
-    // menu, controls sheet and the start-over box
+    // menu, new-town setup modal, controls sheet and the start-over box
     menu_panel: Option<Gd<PanelContainer>>,
     menu_resume_button: Option<Gd<Button>>,
     menu_continue_button: Option<Gd<Button>>,
     menu_seed: Option<Gd<godot::classes::LineEdit>>,
+    newtown_panel: Option<Gd<PanelContainer>>,
+    newtown_kind: Option<Gd<godot::classes::OptionButton>>,
+    newtown_sliders: Option<(Gd<godot::classes::HSlider>, Gd<godot::classes::HSlider>, Gd<godot::classes::HSlider>)>,
+    newtown_labels: Option<(Gd<Label>, Gd<Label>, Gd<Label>)>,
+    newtown_preview: Option<Gd<godot::classes::TextureRect>>,
+    newtown_caption: Option<Gd<Label>>,
+    newtown_opts: era_world::mapgen::MapGenOptions,
+    newtown_seed_val: i64,
     /// The speed before Esc opened the menu.
     menu_speed: u32,
     /// The tutorial.
@@ -1040,6 +1048,14 @@ impl INode3D for EraCity {
             menu_resume_button: None,
             menu_continue_button: None,
             menu_seed: None,
+            newtown_panel: None,
+            newtown_kind: None,
+            newtown_sliders: None,
+            newtown_labels: None,
+            newtown_preview: None,
+            newtown_caption: None,
+            newtown_opts: era_world::mapgen::MapGenOptions::default(),
+            newtown_seed_val: 1885,
             menu_speed: 1,
             in_game: false,
             tut: tutorial::State::default(),
@@ -1220,13 +1236,23 @@ impl INode3D for EraCity {
         // The tutorial always plays the same valley.
         let tutorial = args.iter().any(|a| a == "--tutorial" || a == "--tutorial-run");
         let seed = if tutorial { tutorial::TUTORIAL_SEED } else { seed };
+        let cli_opts = era_world::mapgen::MapGenOptions {
+            kind: arg("--kind").and_then(|k| {
+                era_world::ValleyKind::ALL
+                    .into_iter()
+                    .find(|v| format!("{v:?}").eq_ignore_ascii_case(&k) || v.name().eq_ignore_ascii_case(&k))
+            }),
+            terrain: arg("--terrain").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+            water: arg("--water").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+            woods: arg("--woods").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+        };
         let game = match arg("--load").map(|p| std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| Game::decode(&b).map_err(|e| e.to_string()))) {
             Some(Ok(g)) => g,
             Some(Err(e)) => {
                 godot_print!("[free] --load: {e}");
-                Game::new(seed as u64)
+                Game::new_with(seed as u64, cli_opts)
             }
-            None => Game::new(seed as u64),
+            None => Game::new_with(seed as u64, cli_opts),
         };
         let game = self.setup_free(game, &args);
         self.start_with(game);
@@ -1506,6 +1532,23 @@ impl INode3D for EraCity {
             self.show_menu(false);
             self.toast_left = 0.0;
         }
+        if args.iter().any(|a| a == "--new-town") {
+            let s = arg("--seed").and_then(|s| s.parse::<i64>().ok()).unwrap_or(4242);
+            let kind = arg("--kind").and_then(|k| {
+                era_world::ValleyKind::ALL
+                    .into_iter()
+                    .find(|v| format!("{v:?}").eq_ignore_ascii_case(&k) || v.name().eq_ignore_ascii_case(&k))
+            });
+            self.newtown_opts = era_world::mapgen::MapGenOptions {
+                kind,
+                terrain: arg("--terrain").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+                water: arg("--water").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+                woods: arg("--woods").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5),
+            };
+            self.newtown_seed_val = s;
+            self.open_new_town_with(s, self.newtown_opts);
+            self.toast_left = 0.0;
+        }
         if args.iter().any(|a| a == "--controls") {
             self.toggle_help();
         }
@@ -1617,7 +1660,7 @@ impl INode3D for EraCity {
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         // The menu, the controls sheet and the start-over box hold the keys.
-        let boxed = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open() || self.game_over_open();
+        let boxed = self.menu_open() || self.newtown_open() || self.help_open() || self.confirm_open() || self.saves_open() || self.game_over_open();
         if !boxed {
             // A click that builds can be undone: the town as it found it.
             let press = event.clone().try_cast::<InputEventMouseButton>().is_ok_and(|mb| mb.is_pressed() && mb.get_button_index() == MouseButton::LEFT);
@@ -1828,10 +1871,15 @@ impl EraCity {
     /// Start a new game in valley `seed`.
     #[func]
     pub fn new_game(&mut self, seed: i64) {
-        let g = Game::new(seed as u64);
+        self.new_game_with(seed, era_world::mapgen::MapGenOptions::default());
+    }
+
+    /// Start a new game in region `seed` with explicit map generation options.
+    pub fn new_game_with(&mut self, seed: i64, opts: era_world::mapgen::MapGenOptions) {
+        let g = Game::new_with(seed as u64, opts);
         let valley = g.map.summary.kind.name();
         self.start_with(g);
-        self.show_toast(&format!("1885 — {valley} (seed {seed}). Lay streets on from the road in (2) and zone homes (7), shops (8) and mills (9). Space starts time; F2 lists keys."));
+        self.show_toast(&format!("1885 — {valley} (seed {seed}). Lay streets on from the road in (1) and zone homes, shops and mills (2). Space starts time; F2 lists keys."));
         self.set_speed(0);
     }
 
@@ -3316,6 +3364,13 @@ impl EraCity {
             }
             return;
         }
+        // The New Town setup modal: Esc returns to the main menu.
+        if self.newtown_open() {
+            if key == Key::ESCAPE {
+                self.newtown_back();
+            }
+            return;
+        }
         // The menu holds the keys; Esc goes back to the game.
         if self.menu_open() {
             if key == Key::ESCAPE && self.in_game {
@@ -3412,7 +3467,7 @@ impl EraCity {
 
 
     fn camera_keys(&mut self, dt: f32) {
-        let modal = self.menu_open() || self.help_open() || self.confirm_open() || self.saves_open() || self.game_over_open() || self.reports_open();
+        let modal = self.menu_open() || self.newtown_open() || self.help_open() || self.confirm_open() || self.saves_open() || self.game_over_open() || self.reports_open();
         let typing = self.base().get_viewport().and_then(|v| v.gui_get_focus_owner()).is_some_and(|c| c.try_cast::<godot::classes::LineEdit>().is_ok());
         let input = godot::classes::Input::singleton();
         let (s, c) = self.yaw.sin_cos();

@@ -10,18 +10,13 @@
 //! Along the edge the land starts at the region's own drawn heights and
 //! eases into the generator's over `BLEND` units.
 
-use crate::freeworld::draw_y;
-use crate::mesh::{darken, mix, Mesh, Rgba};
+use crate::freeworld::{draw_y, ground_colour};
+use crate::mesh::{Mesh, Rgba};
 use crate::terrain::{hash01, ASPHALT, BALLAST, WATER_Y};
 use era_world::geom::P;
 use era_world::mapgen::Beyond;
 use era_world::water::{SHORE, WATER_LEVEL};
 use era_world::Map;
-
-const GRASS: Rgba = crate::mesh::with([0.42, 0.58, 0.30, 1.0], crate::mesh::mat::GRASS);
-const SAND: Rgba = crate::mesh::with([0.80, 0.74, 0.55, 1.0], crate::mesh::mat::SAND);
-const BED: Rgba = crate::mesh::with([0.55, 0.50, 0.38, 1.0], crate::mesh::mat::SAND);
-const ROCK: Rgba = [0.52, 0.50, 0.46, 1.0];
 
 /// Over how many units past the edge the land eases from the region's
 /// drawn heights into the generator's.
@@ -110,20 +105,11 @@ fn ground(b: &Beyond, map: &Map, p: P) -> (f32, f32, f32) {
     (h, open, river)
 }
 
-/// The colour of the ground at p: as `freeworld::ground_patch` colours the
-/// region's, from the height, the slope, the water near and the woods.
+/// The colour of the ground at p: matches `freeworld::ground_colour` so
+/// mountains, cliffs, alpine snow caps, beaches and woods blend invisibly at the region edge.
 fn colour(b: &Beyond, p: P, h: f32, slope: f32, water: f32, k: usize) -> Rgba {
-    let grass = mix(GRASS, [0.50, 0.62, 0.32, 1.0], hash01(k, 1) * 0.15);
-    let steep = ((slope - 0.42) / 0.38).clamp(0.0, 1.0);
-    if h < WATER_LEVEL {
-        mix(SAND, BED, ((WATER_LEVEL - h) / 0.3).min(1.0))
-    } else if water < 0.7 && steep < 0.45 {
-        let sand_t = 0.75 * (1.0 - water / 0.7).clamp(0.0, 1.0) * (1.0 - steep / 0.45);
-        mix(grass, SAND, sand_t)
-    } else {
-        let woods = b.woods(p, h);
-        mix(darken(grass, 1.0 - 0.18 * woods), ROCK, steep * 0.75)
-    }
+    let woods = if h >= WATER_LEVEL { b.woods(p, h) } else { 0.0 };
+    ground_colour(h, slope, water, woods, hash01(k, 1))
 }
 
 /// One tile: `quads` across, its corner at `lo`, `side` across.
@@ -416,7 +402,8 @@ mod tests {
         }
         let (land, rivers) = beyond(&map).unwrap();
         assert!(land.positions.len() > 50_000 && land.positions.len() < 400_000, "{} vertices", land.positions.len());
-        assert!(rivers.positions.is_empty(), "map 47's region has no river running off it");
+        let has_outside_river = b.water.rivers.iter().any(|rv| rv.line.iter().any(|p| !map.on_map(*p)));
+        assert_eq!(!rivers.positions.is_empty(), has_outside_river, "beyond rivers mesh matches rivers exiting map 47");
         assert!(beyond(&Map::new(47)).is_none());
     }
 

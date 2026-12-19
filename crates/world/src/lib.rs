@@ -13,6 +13,7 @@ pub mod hazards;
 pub mod inspect;
 pub mod kerb;
 pub mod mapgen;
+pub mod regiongen;
 pub mod near;
 pub mod net;
 pub mod parks;
@@ -54,8 +55,8 @@ pub mod water;
 use geom::P;
 
 
-/// Distinct valley geography archetypes produced by map generation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Distinct valley/region geography archetypes produced by map generation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ValleyKind {
     #[default]
     Coastal,
@@ -64,16 +65,28 @@ pub enum ValleyKind {
     LakeDistrict,
     Highland,
     Peninsula,
+    Island,
+    Archipelago,
+    Fjord,
+    Delta,
+    Prairie,
+    MountainBasin,
 }
 
 impl ValleyKind {
-    pub const ALL: [ValleyKind; 6] = [
+    pub const ALL: [ValleyKind; 12] = [
         ValleyKind::Coastal,
         ValleyKind::Estuary,
         ValleyKind::RiverBend,
         ValleyKind::LakeDistrict,
         ValleyKind::Highland,
         ValleyKind::Peninsula,
+        ValleyKind::Island,
+        ValleyKind::Archipelago,
+        ValleyKind::Fjord,
+        ValleyKind::Delta,
+        ValleyKind::Prairie,
+        ValleyKind::MountainBasin,
     ];
 
     pub fn name(self) -> &'static str {
@@ -84,6 +97,12 @@ impl ValleyKind {
             ValleyKind::LakeDistrict => "Lake country",
             ValleyKind::Highland => "Highland gorge",
             ValleyKind::Peninsula => "Peninsula & sound",
+            ValleyKind::Island => "Island & mainland",
+            ValleyKind::Archipelago => "Archipelago",
+            ValleyKind::Fjord => "Fjord",
+            ValleyKind::Delta => "River delta",
+            ValleyKind::Prairie => "Flatlands & prairie",
+            ValleyKind::MountainBasin => "Mountain basin",
         }
     }
 }
@@ -128,10 +147,14 @@ impl Map {
         mapgen::generate(seed)
     }
 
-    /// The region for `seed`, 512 units a side, the classic map's square
-    /// set in it (see `mapgen::region`).
+    /// The region for `seed`, 512 units a side (`mapgen::region`).
     pub fn region(seed: u64) -> Map {
         mapgen::region(seed)
+    }
+
+    /// The region for `seed` with player-chosen generation options (kind, terrain, water, woods).
+    pub fn region_with(seed: u64, opts: mapgen::MapGenOptions) -> Map {
+        mapgen::region_with(seed, opts)
     }
 
     /// Flat dry land `size` units across, with no water, railway or road

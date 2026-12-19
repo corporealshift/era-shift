@@ -33,6 +33,9 @@ pub struct Water {
     pub sea: Vec<P>,
     pub rivers: Vec<River>,
     pub lakes: Vec<Vec<P>>,
+    /// Landmass islands carved out of `sea` (dry land inside the sea polygon).
+    #[serde(default, deserialize_with = "crate::save::since_14", serialize_with = "crate::save::write_since_14")]
+    pub islands: Vec<Vec<P>>,
     /// Its edges filed by where they are, for `edge_distance` (made when
     /// first asked; not saved).
     #[serde(skip)]
@@ -72,15 +75,16 @@ impl PartialEq for Index {
     }
 }
 
-/// An edge of the water: which shape (0 the sea, 1 + k lake k, or a river
-/// by `RIVER + k`) and the edge's start (its end is the next point).
+/// An edge of the water: which shape (0 the sea, 1 + k lake k,
+/// `ISLAND + k` island k, or `RIVER + k` river k) and the edge's start.
 type Edge = (u32, u32);
+const ISLAND: u32 = 1 << 29;
 const RIVER: u32 = 1 << 30;
 
 struct Filed {
     /// What it was made from (counts of the shapes and their points), so
     /// water changed since is measured the slow way.
-    made_from: (usize, usize, usize, usize),
+    made_from: (usize, usize, usize, usize, usize),
     lo: P,
     cell: f32,
     nx: usize,
@@ -91,12 +95,19 @@ struct Filed {
 
 impl Water {
     pub fn new(sea: Vec<P>, rivers: Vec<River>, lakes: Vec<Vec<P>>) -> Water {
-        Water { sea, rivers, lakes, index: Index::default() }
+        Water { sea, rivers, lakes, islands: Vec::new(), index: Index::default() }
     }
 
-    fn shape_counts(&self) -> (usize, usize, usize, usize) {
-        let pts = self.sea.len() + self.rivers.iter().map(|r| r.line.len()).sum::<usize>() + self.lakes.iter().map(|l| l.len()).sum::<usize>();
-        (self.sea.len(), self.rivers.len(), self.lakes.len(), pts)
+    pub fn with_islands(sea: Vec<P>, islands: Vec<Vec<P>>, rivers: Vec<River>, lakes: Vec<Vec<P>>) -> Water {
+        Water { sea, rivers, lakes, islands, index: Index::default() }
+    }
+
+    fn shape_counts(&self) -> (usize, usize, usize, usize, usize) {
+        let pts = self.sea.len()
+            + self.rivers.iter().map(|r| r.line.len()).sum::<usize>()
+            + self.lakes.iter().map(|l| l.len()).sum::<usize>()
+            + self.islands.iter().map(|l| l.len()).sum::<usize>();
+        (self.sea.len(), self.rivers.len(), self.lakes.len(), self.islands.len(), pts)
     }
 
     /// The ends of an edge.
@@ -105,6 +116,10 @@ impl Water {
         if shape >= RIVER {
             let l = &self.rivers[(shape - RIVER) as usize].line;
             return (l[k], l[k + 1]);
+        }
+        if shape >= ISLAND {
+            let poly = &self.islands[(shape - ISLAND) as usize];
+            return (poly[k], poly[(k + 1) % poly.len()]);
         }
         let poly = if shape == 0 { &self.sea } else { &self.lakes[shape as usize - 1] };
         (poly[k], poly[(k + 1) % poly.len()])
@@ -117,7 +132,14 @@ impl Water {
                 edges.extend((0..self.sea.len()).map(|k| ((0, k as u32), 0.0)));
             }
             for (i, l) in self.lakes.iter().enumerate() {
-                edges.extend((0..l.len()).map(|k| ((1 + i as u32, k as u32), 0.0)));
+                if l.len() >= 3 {
+                    edges.extend((0..l.len()).map(|k| ((1 + i as u32, k as u32), 0.0)));
+                }
+            }
+            for (i, isl) in self.islands.iter().enumerate() {
+                if isl.len() >= 3 {
+                    edges.extend((0..isl.len()).map(|k| ((ISLAND + i as u32, k as u32), 0.0)));
+                }
             }
             for (i, r) in self.rivers.iter().enumerate() {
                 edges.extend((0..r.line.len().saturating_sub(1)).map(|k| ((RIVER + i as u32, k as u32), r.width * 0.5)));
@@ -187,12 +209,18 @@ impl Water {
         // The nearest edge of each shape near p.
         let mut sea = f32::MAX;
         let mut lakes: Vec<(u32, f32)> = Vec::new();
+        let mut islands: Vec<(u32, f32)> = Vec::new();
         let mut river = f32::MAX;
         for &e in &f.cells[j * f.nx + i] {
             let (a, b) = self.edge(e);
             let d = seg_distance(a, b, p);
             if e.0 >= RIVER {
                 river = river.min(d - self.rivers[(e.0 - RIVER) as usize].width * 0.5);
+            } else if e.0 >= ISLAND {
+                match islands.iter_mut().find(|l| l.0 == e.0) {
+                    Some(l) => l.1 = l.1.min(d),
+                    None => islands.push((e.0, d)),
+                }
             } else if e.0 == 0 {
                 sea = sea.min(d);
             } else {
@@ -202,7 +230,7 @@ impl Water {
                 }
             }
         }
-        // Inside the sea or a lake, by the edges crossing p's row.
+        // Inside the sea, an island, or a lake, by the edges crossing p's row.
         let mut inside: Vec<u32> = Vec::new();
         for &e in &f.rows[j] {
             let (a, b) = self.edge(e);
@@ -218,7 +246,29 @@ impl Water {
         let signed = |shape: u32, d: f32| if inside.contains(&shape) { -d } else { d };
         let mut d = WATER_REACH;
         if self.sea.len() >= 3 {
-            d = d.min(signed(0, sea.min(WATER_REACH)));
+            let sea_d = signed(0, sea.min(WATER_REACH));
+            if sea_d >= 0.0 || self.islands.is_empty() {
+                d = d.min(sea_d);
+            } else {
+                // Inside the sea polygon: check whether p sits on an island cutout.
+                let mut on_island: Option<f32> = None;
+                let mut to_island = WATER_REACH;
+                for k in 0..self.islands.len() as u32 {
+                    let sh = ISLAND + k;
+                    let near = islands.iter().find(|l| l.0 == sh).map_or(WATER_REACH, |l| l.1.min(WATER_REACH));
+                    if inside.contains(&sh) {
+                        on_island = Some(on_island.map_or(near, |m| m.max(near)));
+                    } else {
+                        to_island = to_island.min(near);
+                    }
+                }
+                let eff_sea = if let Some(isl_d) = on_island {
+                    isl_d
+                } else {
+                    -((-sea_d).min(to_island))
+                };
+                d = d.min(eff_sea);
+            }
         }
         for k in 0..self.lakes.len() as u32 {
             let near = lakes.iter().find(|l| l.0 == k + 1).map_or(WATER_REACH, |l| l.1.min(WATER_REACH));
@@ -229,10 +279,33 @@ impl Water {
 
     /// `edge_distances` from every edge (the water changed since it was
     /// filed).
-    fn edge_distances_slowly(&self, p: P) -> (f32, f32) {
+    pub(crate) fn edge_distances_slowly(&self, p: P) -> (f32, f32) {
         let (mut d, mut r) = (f32::MAX, f32::MAX);
         if self.sea.len() >= 3 {
-            d = d.min(poly_distance(&self.sea, p));
+            let sea_d = poly_distance(&self.sea, p).clamp(-WATER_REACH, WATER_REACH);
+            if sea_d >= 0.0 || self.islands.is_empty() {
+                d = d.min(sea_d);
+            } else {
+                let mut on_island: Option<f32> = None;
+                let mut to_island = WATER_REACH;
+                for isl in &self.islands {
+                    if isl.len() < 3 {
+                        continue;
+                    }
+                    let id = poly_distance(isl, p).clamp(-WATER_REACH, WATER_REACH);
+                    if id < 0.0 {
+                        on_island = Some(on_island.map_or(-id, |m| m.max(-id)));
+                    } else {
+                        to_island = to_island.min(id);
+                    }
+                }
+                let eff_sea = if let Some(isl_d) = on_island {
+                    isl_d
+                } else {
+                    -((-sea_d).min(to_island))
+                };
+                d = d.min(eff_sea);
+            }
         }
         for rv in &self.rivers {
             r = r.min(line_distance(&rv.line, p) - rv.width * 0.5);
@@ -243,10 +316,43 @@ impl Water {
         (d.clamp(-WATER_REACH, WATER_REACH), r.clamp(-WATER_REACH, WATER_REACH))
     }
 
+    /// Signed distance from `p` to the open sea (accounting for island cutouts):
+    /// negative in open sea, positive on dry land (including islands).
+    pub fn sea_distance(&self, p: P) -> f32 {
+        if self.sea.len() < 3 {
+            return f32::MAX;
+        }
+        let sea_d = poly_distance(&self.sea, p);
+        if sea_d >= 0.0 || self.islands.is_empty() {
+            return sea_d;
+        }
+        let mut on_island: Option<f32> = None;
+        let mut to_island = f32::MAX;
+        for isl in &self.islands {
+            if isl.len() < 3 {
+                continue;
+            }
+            let id = poly_distance(isl, p);
+            if id < 0.0 {
+                on_island = Some(on_island.map_or(-id, |m| m.max(-id)));
+            } else {
+                to_island = to_island.min(id);
+            }
+        }
+        if let Some(isl_d) = on_island {
+            isl_d
+        } else {
+            -((-sea_d).min(to_island))
+        }
+    }
+
     /// What water p is in, if any.
     pub fn kind_at(&self, p: P) -> Option<WaterKind> {
         if self.sea.len() >= 3 && poly_distance(&self.sea, p) < 0.0 {
-            return Some(WaterKind::Sea);
+            let on_island = self.islands.iter().any(|isl| isl.len() >= 3 && poly_distance(isl, p) < 0.0);
+            if !on_island {
+                return Some(WaterKind::Sea);
+            }
         }
         if self.rivers.iter().any(|r| line_distance(&r.line, p) < r.width * 0.5) {
             return Some(WaterKind::River);

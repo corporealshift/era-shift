@@ -901,10 +901,11 @@ mod tests {
         let a = [g.map.valley().0[0] + 14.0, g.map.valley().0[1] + 18.0];
         let b = [g.map.valley().0[0] + 28.0, g.map.valley().0[1] + 18.0];
         g.build_way(&straight(a, b), Way::Street, false);
-        let road_mid_before = g.map.height([g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 18.0]);
-        g.build_service(Service::Fire, [g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 17.0]).unwrap();
+        // (Off the bank where the street cuts into the hill at 15.5 to 16.)
+        let road_mid_before = g.map.height([g.map.valley().0[0] + 15.0, g.map.valley().0[1] + 18.0]);
+        g.build_service(Service::Fire, [g.map.valley().0[0] + 15.0, g.map.valley().0[1] + 17.0]).unwrap();
         let s = g.services.iter().find(|s| s.kind == Service::Fire).unwrap();
-        let road_mid_after = g.map.height([g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 18.0]);
+        let road_mid_after = g.map.height([g.map.valley().0[0] + 15.0, g.map.valley().0[1] + 18.0]);
         assert!((road_mid_before - road_mid_after).abs() < 1e-4, "road height changed on terracing");
         let front_mid = lerp(s.corners[0], s.corners[1], 0.5);
         let back_mid = lerp(s.corners[3], s.corners[2], 0.5);

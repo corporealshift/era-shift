@@ -82,6 +82,12 @@ pub struct Game {
     pub(crate) laid_kept: crate::plots::LaidKept,
 }
 
+/// Words with their first letter small, to follow on from others.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// See `Game::ground_laid`: 1 since ports have quays.
 pub const GROUND_LAID: u8 = 1;
 /// How far a way's bed reaches past its edges, level with it.
@@ -99,6 +105,12 @@ pub struct Plan {
     pub problem: Option<String>,
     /// The heights the way's ends would stand at above the ground.
     pub elev: (f32, f32),
+    /// The earth its cuttings and embankments would move (cubic units;
+    /// paid for in `cost`).
+    pub earth: f32,
+    /// Where it's too steep, if that's why it can't be built (points along
+    /// it, for the preview).
+    pub steep: Vec<P>,
 }
 
 impl Game {
@@ -316,11 +328,19 @@ impl Game {
             if net.raised(s) {
                 let (ya, yb) = (pr[0].y, pr[pr.len() - 1].y);
                 let l = pr[pr.len() - 1].s;
-                if (yb - ya).abs() > MAX_GRADE * 1.05 * l {
-                    let need = (yb - ya).abs() / MAX_GRADE;
+                let grade = if net.segs[s].graded { way.grade() } else { MAX_GRADE };
+                if (yb - ya).abs() > grade * 1.05 * l {
+                    let need = (yb - ya).abs() / grade;
                     return (fail(plan, format!("Too steep: a ramp this high needs {need:.0} units or more")), net, segs);
                 }
+            } else if !county {
+                // (The county lays its roads in as the land lies.)
+                if let Some(st) = net.too_steep(&self.map, s) {
+                    plan.steep = st.at;
+                    return (fail(plan, st.why), net, segs);
+                }
             }
+            plan.earth += net.earthwork(&self.map, s);
             if let Some(why) = too_close(&net, s) {
                 return (fail(plan, why), net, segs);
             }
@@ -343,8 +363,29 @@ impl Game {
                 }
             }
         }
+        // Its junctions with the ways it meets take up some of their length
+        // (each is level across a junction): those laid to a grade must
+        // still keep to it (as the county lays its ways, the land as it
+        // lies, those aren't held to it).
+        if !county {
+            let mut met: Vec<usize> = segs.iter().flat_map(|&s| [net.segs[s].a, net.segs[s].b]).flat_map(|n| net.ends(n)).map(|e| e.seg).filter(|t| !segs.contains(t) && !net.segs[*t].county).collect();
+            met.sort_unstable();
+            met.dedup();
+            for t in met {
+                if let Some(st) = net.too_steep(&self.map, t) {
+                    let name = net.segs[t].way.name().to_lowercase();
+                    let why = match st.why.strip_prefix("Too steep: ") {
+                        Some(rest) => format!("Too steep where it meets the {name} there: {rest}"),
+                        None => format!("Where it meets the {name} there: {}", lower_first(&st.why)),
+                    };
+                    plan.steep = st.at;
+                    return (fail(plan, why), net, segs);
+                }
+            }
+        }
         let ground = (plan.length - plan.bridge - plan.deck) as f64;
-        plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA)) * price_index(year);
+        let earth = plan.earth as f64 * crate::earth::EARTH_COST;
+        plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA) + earth) * price_index(year);
         plan.cost = plan.cost.round();
         if !county && plan.cost > self.money {
             let c = plan.cost;
@@ -581,19 +622,86 @@ pub fn too_close(net: &Net, s: usize) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A game on flat land shaped by `f`, in `year`, with money to spare.
+    fn shaped(year: i32, f: impl Fn(P) -> f32) -> Game {
+        let mut g = Game::flat(1, [64.0, 64.0]);
+        crate::net::tests::shape(&mut g.map, f);
+        g.week = (year - START_YEAR) as u32 * WEEKS;
+        g.money = 1e9;
+        g
+    }
+
+    #[test]
+    fn each_kind_of_way_keeps_to_its_grade_and_says_so() {
+        // A hillside rising 12% to the east.
+        let mut g = shaped(1920, |p| 0.12 * p[0]);
+        let up = straight([10.0, 20.0], [25.0, 20.0]);
+        let plan = |g: &Game, way: Way| g.plan_way(&up, way, false).0;
+        let p = plan(&g, Way::Avenue);
+        assert_eq!(p.problem.as_deref(), Some("Too steep: 12% here; an avenue can climb 10%"));
+        assert!(!p.steep.is_empty());
+        assert_eq!(plan(&g, Way::Rail).problem.as_deref(), Some("Too steep: 12% here; a railway can climb 4%"));
+        // A street may climb it, and across the slope an avenue may run.
+        assert_eq!(g.build_way(&up, Way::Street, false).problem, None);
+        assert!(g.net.segs.iter().all(|s| s.graded));
+        assert_eq!(g.build_way(&straight([20.0, 10.0], [20.0, 30.0]), Way::Avenue, false).problem, None);
+        // The street can't be widened into an avenue.
+        let w = g.plan_widen([15.0, 20.0]).unwrap_err();
+        assert!(w.starts_with("Too steep: "), "{w}");
+    }
+
+    #[test]
+    fn a_way_meeting_a_graded_street_mustnt_leave_it_too_steep() {
+        // A street climbing just under its grade, then an avenue across it
+        // near its top: the junction would take up some of the climb of
+        // the piece below it.
+        let mut g = shaped(1920, |p| 0.145 * p[0]);
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [18.0, 20.0]), Way::Street, false).problem, None);
+        let p = g.plan_way(&straight([15.0, 10.0], [15.0, 30.0]), Way::Avenue, false).0;
+        let why = p.problem.unwrap();
+        assert!(why.starts_with("Too steep where it meets the street there: "), "{why}");
+        assert!(!p.steep.is_empty());
+    }
+
+    #[test]
+    fn a_way_cuts_and_banks_only_so_far_and_pays_for_the_earth() {
+        let ridge = |h: f32| move |p: P| h * (-((p[0] - 30.0) / 1.5).powi(2)).exp();
+        let line = straight([10.0, 20.0], [50.0, 20.0]);
+        let flat = Game::flat(1, [64.0, 64.0]).plan_way(&line, Way::Street, false).0;
+        // Over a low ridge: cut through it, and paid for.
+        let low = shaped(1885, ridge(1.5)).plan_way(&line, Way::Street, false).0;
+        assert_eq!(low.problem, None);
+        assert!(low.earth > 0.5 && low.cost > flat.cost + 50.0, "{low:?} {flat:?}");
+        // Over a high one it would cut too deep.
+        let high = shaped(1885, ridge(3.0)).plan_way(&line, Way::Street, false).0;
+        let why = high.problem.unwrap();
+        assert!(why.starts_with("The ground rises too far here: it would need a cutting "), "{why}");
+    }
+
     /// A game whose middle is a hillside rising steadily to the north
     /// (+y), with no water.
     fn hillside() -> Game {
+        hillside_at(0.15)
+    }
+
+    /// A hillside rising `rise` a unit to the north about z = 30.
+    fn hillside_at(rise: f32) -> Game {
         let mut g = Game::open(9);
         let f = &mut g.map.ground.height;
         for j in 0..f.ny {
             for i in 0..f.nx {
                 let y = j as f32 * f.step;
-                f.set(i, j, (1.0 + 0.15 * (y - 30.0)).clamp(0.3, 4.0));
+                f.set(i, j, (1.0 + rise * (y - 30.0)).clamp(0.3, 4.0));
             }
         }
         g.money = 1e9;
         g
+    }
+
+    /// Level the ground of a test's town (graded ways keep to grades).
+    fn level(g: &mut Game, at: P) {
+        let y = g.map.height(at);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = y);
     }
 
     /// A steep hillside, rising `rise` a unit to the north, with no water.
@@ -696,8 +804,9 @@ mod tests {
     fn a_street_climbing_away_from_a_junction_starts_level_with_it() {
         // Kyle: "streets still aren't perfect" (fw-65): a street up a hill
         // from a crossroads began part way up, above the junction (drawn
-        // flat at its node's height), with grass showing between.
-        let mut g = hillside();
+        // flat at its node's height), with grass showing between. (On a
+        // hillside a street can climb with the crossroads level across.)
+        let mut g = hillside_at(0.12);
         assert_eq!(g.build_way(&straight([14.0, 30.0], [26.0, 30.0]), Way::Street, false).problem, None);
         assert_eq!(g.build_way(&straight([20.0, 26.0], [20.0, 34.0]), Way::Street, false).problem, None);
         let (js, _) = g.net.spans();
@@ -718,7 +827,8 @@ mod tests {
         // A street climbing straight on from an avenue: the avenue's bed
         // reached round its end onto the street's edges, holding them at
         // the node's height as the street climbed, a gap under its kerbs.
-        let mut g = hillside();
+        // (As steep as an avenue may climb.)
+        let mut g = hillside_at(0.09);
         g.year_set(1900);
         assert_eq!(g.build_way(&straight([20.0, 24.0], [20.0, 30.0]), Way::Avenue, false).problem, None);
         assert_eq!(g.build_way(&straight([20.0, 30.0], [20.0, 33.0]), Way::Street, false).problem, None);
@@ -808,6 +918,7 @@ mod tests {
         let mut g = Game::open(9);
         g.money = 1e9;
         let (x, y) = (g.map.road[1][0], g.map.road[1][1]);
+        level(&mut g, [x, y]);
         assert_eq!(g.build_way(&straight([x, y], [x + 8.0, y]), Way::Street, false).problem, None);
         // (Short of the map's railway: a railway joins another only along it.)
         assert_eq!(g.build_way(&straight([x + 4.0, y - 2.4], [x + 4.0, y + 2.4]), Way::Rail, false).problem, None);

@@ -58,6 +58,11 @@ impl Game {
         if let Some(why) = too_close(&net, s) {
             return Err(why);
         }
+        // A wider way keeps to a gentler grade (`Way::grade`).
+        if let Some(st) = net.too_steep(&self.map, s) {
+            return Err(st.why);
+        }
+        let earth = (net.earthwork(&self.map, s) - self.net.earthwork(&self.map, s)).max(0.0) as f64 * crate::earth::EARTH_COST;
         let pr = net.profile(&self.map, s);
         if !net.raised(s) {
             let h = to.half();
@@ -86,7 +91,7 @@ impl Game {
         // probably a problem too"). A bridge or deck pays its extra for
         // the width added.
         let wider = (1.0 - seg.way.half() as f64 / to.half() as f64).max(0.0);
-        let cost = ((len * (to.cost() - seg.way.cost()) + wider * (bridge * BRIDGE_EXTRA + deck * DECK_EXTRA)) * price_index(year)).max(0.0).round();
+        let cost = ((len * (to.cost() - seg.way.cost()) + wider * (bridge * BRIDGE_EXTRA + deck * DECK_EXTRA) + earth) * price_index(year)).max(0.0).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }

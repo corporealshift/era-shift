@@ -19,7 +19,42 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// 8: the town's land is rectangles bought (`land::Land`), not squares.
 /// 9: buildings have floors (`Building::floors`).
 /// 10: lots run to a whole block (`Building::deep`, `Plot::lots`).
-pub const VERSION: u32 = 10;
+/// 11: ways are laid to their kind's grade (`Seg::graded`). Saves of
+/// format 10 still load: what's new since is read as its default (see
+/// `since_11`), so their ways stand as they were drawn.
+pub const VERSION: u32 = 11;
+/// The oldest format that still loads.
+pub const OLDEST: u32 = 10;
+
+thread_local! {
+    /// The format of the save being read on this thread (`VERSION` when
+    /// none is).
+    static READING: std::cell::Cell<u32> = const { std::cell::Cell::new(VERSION) };
+}
+
+/// For a field new in format 11 (`#[serde(deserialize_with)]`): read from
+/// a save of format 11 or later, its default in an older one, which never
+/// wrote it (postcard keeps no names: nothing is read for it).
+pub(crate) fn since_11<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    if READING.with(|r| r.get()) < 11 { Ok(T::default()) } else { T::deserialize(d) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The format a test writes a save in (`encode_as`).
+    static WRITING: std::cell::Cell<u32> = const { std::cell::Cell::new(VERSION) };
+}
+
+/// The writing side of `since_11` (`#[serde(serialize_with)]`): nothing
+/// for the field when a test writes a save of an older format, so it can
+/// check those load (postcard writes nothing for `()`).
+pub(crate) fn write_since_11<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+    #[cfg(test)]
+    if WRITING.with(|w| w.get()) < 11 {
+        return s.serialize_unit();
+    }
+    v.serialize(s)
+}
 
 impl Game {
     /// The town as save-file bytes.
@@ -47,18 +82,37 @@ impl Game {
         }
     }
 
+    /// The town as a save of an older format (`OLDEST` or later), as the
+    /// game wrote them then (tests: that they still load).
+    #[cfg(test)]
+    pub(crate) fn encode_as(&self, version: u32) -> Vec<u8> {
+        WRITING.with(|w| w.set(version));
+        let body = postcard::to_stdvec(self).expect("the game serialises");
+        WRITING.with(|w| w.set(VERSION));
+        let meta = SaveMeta { version, ..self.save_meta() };
+        let m = serde_json::to_string(&meta).expect("the header serialises");
+        let mut out = format!("{MAGIC} {version}\n{m}\n").into_bytes();
+        let mut z = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+        z.write_all(&body).expect("writing to memory");
+        z.finish().expect("writing to memory");
+        out
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Game, String> {
         let (version, meta, body) = split(bytes)?;
         if version > VERSION {
             return Err(format!("this save is from a newer version of the game (format {version})"));
         }
-        if version < VERSION {
+        if version < OLDEST {
             return Err(format!("this save is from an older version of the game (format {version}) and can't be opened"));
         }
         let _ = meta;
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(body).read_to_end(&mut raw).map_err(|e| format!("the save is damaged: {e}"))?;
-        let mut g: Game = postcard::from_bytes(&raw).map_err(|e| format!("the save is damaged: {e}"))?;
+        READING.with(|r| r.set(version));
+        let read = postcard::from_bytes::<Game>(&raw);
+        READING.with(|r| r.set(VERSION));
+        let mut g: Game = read.map_err(|e| format!("the save is damaged: {e}"))?;
         if g.ground_laid < crate::game::GROUND_LAID {
             g.lay_ground_again();
         }
@@ -142,6 +196,20 @@ mod tests {
         assert!(b.len() < 3_000_000, "{} bytes", b.len());
         assert_eq!(Game::decode(&b).unwrap(), m);
         assert!(Game::decode(b"ERA-SHIFT SAVE\n{}").unwrap_err().contains("tile-game"));
+    }
+
+    #[test]
+    fn saves_from_before_grades_load_with_their_ways_as_drawn() {
+        let m = Game::classic(7);
+        assert!(!m.net.segs.is_empty() && m.net.segs.iter().all(|s| s.graded));
+        let back = Game::decode(&m.encode()).unwrap();
+        assert!(back.net.segs.iter().all(|s| s.graded));
+        let old = Game::decode(&m.encode_as(10)).unwrap();
+        assert!(old.net.segs.iter().all(|s| !s.graded));
+        let mut like = old.clone();
+        like.net.segs.iter_mut().for_each(|s| s.graded = true);
+        assert_eq!(like, m);
+        assert!(Game::decode(&m.encode_as(9)).unwrap_err().contains("from an older version"));
     }
 
     #[test]

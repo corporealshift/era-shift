@@ -304,8 +304,11 @@ mod tests {
         g.money = 1e7;
         g.net = Default::default();
         g.year_set(1950);
-        g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false);
-        g.build_way(&straight([30.0, 20.0], [40.0, 20.0]), Way::Expressway, false);
+        // On level ground (an expressway climbs 7% at most).
+        let y = g.map.height([20.0, 20.0]);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = y);
+        assert_eq!(g.build_way(&straight([20.0, 20.0], [30.0, 20.0]), Way::Street, false).problem, None);
+        assert_eq!(g.build_way(&straight([30.0, 20.0], [40.0, 20.0]), Way::Expressway, false).problem, None);
         let gr = Graph::new(&g.net, CAR_MIN, true);
         let sp = spot_near(&g.net, [21.0, 20.8], 1.5).unwrap();
         let mut seeds = Vec::new();

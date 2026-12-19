@@ -3289,6 +3289,9 @@ mod tests {
         g.plots.clear();
         let (ox, oz) = (g.map.valley().0[0], g.map.valley().0[1]);
         let p = |x: f32, z: f32| [x + ox, z + oz];
+        // On level ground (a railway climbs 4% at most).
+        let y = g.map.height(p(20.0, 20.0));
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = y);
         let a = 29f32.to_radians();
         let dir = [a.cos(), a.sin()];
         let c = [20.0 + 1.55 * dir[0], 20.0 + 1.55 * dir[1]];

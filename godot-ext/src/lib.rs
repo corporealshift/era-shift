@@ -1332,6 +1332,10 @@ impl INode3D for EraCity {
         }
         if let Some(w) = arg("--tool-way").and_then(|n| n.parse::<usize>().ok()).and_then(|n| era_world::net::Way::ALL.get(n.wrapping_sub(1)).copied()) {
             self.select_act(free_ui::FreeAct::Way(w));
+            // (Picking the tool starts afresh: the way being drawn again.)
+            if let Some(p) = point("--draw-from") {
+                self.free_pts = vec![p];
+            }
         }
         if args.iter().any(|a| a == "--card") {
             self.ui_era = usize::MAX;
@@ -4367,7 +4371,12 @@ impl EraCity {
         }
         if let Some(b) = self.free_curve() {
             let (plan, _, _) = game.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
-            let col = if plan.problem.is_some() { [0.95, 0.2, 0.15, 0.7] } else { [1.0, 0.7, 0.15, 0.7] };
+            let (red, amber) = ([0.95, 0.2, 0.15, 0.7], [1.0, 0.7, 0.15, 0.7]);
+            // Too steep: red only where it is (`Plan::steep`).
+            let steep = |a: [f32; 2], c: [f32; 2]| {
+                let m = era_world::geom::lerp(a, c, 0.5);
+                plan.steep.iter().any(|&q| era_world::geom::dist(q, m) < 0.2)
+            };
             let h = self.free_way.half();
             let sm = era_world::geom::samples(&b);
             let y = |p: [f32; 2], t: f32| {
@@ -4376,6 +4385,7 @@ impl EraCity {
             };
             for w in sm.windows(2) {
                 let (a, c) = (w[0].1, w[1].1);
+                let col = if plan.problem.is_none() || (!plan.steep.is_empty() && !steep(a, c)) { amber } else { red };
                 let d = era_world::geom::norm(era_world::geom::sub(c, a));
                 let n = era_world::geom::left(d);
                 let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
@@ -5533,6 +5543,11 @@ impl EraCity {
                                 }
                                 if pl.deck > 0.0 {
                                     x += &format!(", {:.1} deck", pl.deck);
+                                }
+                                // Its cuttings and embankments (in the price).
+                                let earth = pl.earth as f64 * era_world::earth::EARTH_COST * era_world::net::price_index(g.year());
+                                if earth >= 1.0 {
+                                    x += &format!(", ${earth:.0} of it earthwork");
                                 }
                                 if let Some(l) = g.way_loss(&net, &segs).text() {
                                     x += &format!("\n{l}");

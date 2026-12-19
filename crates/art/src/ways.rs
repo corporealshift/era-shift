@@ -1787,6 +1787,10 @@ mod crossing_tests {
         g.net = Default::default();
         g.plots.clear();
         let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
+        // On level ground: a graded railway climbing across a crossing
+        // runs over its deck on its grade (`Net::grade_bed`).
+        let y = g.map.height([x, z]);
+        g.map.ground.height.v.iter_mut().for_each(|h| *h = y);
         assert_eq!(g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false).problem, None);
         let (c, s) = (50f32.to_radians().cos(), 50f32.to_radians().sin());
         let p = [x + 4.0, z];

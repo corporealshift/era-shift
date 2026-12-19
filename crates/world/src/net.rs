@@ -128,6 +128,19 @@ impl Way {
         }
     }
 
+    /// The steepest it may climb (rise per unit along it): streets as
+    /// steep as real ones get, the wide ways gentler, the railway gentlest
+    /// (looser than a main line's 1 to 2%, so it can still cross the
+    /// hills). Kyle: "15 / 10 / 7 / 4".
+    pub fn grade(self) -> f32 {
+        match self {
+            Way::Lane | Way::Street => 0.15,
+            Way::Avenue | Way::Boulevard => 0.10,
+            Way::Expressway => 0.07,
+            Way::Rail => 0.04,
+        }
+    }
+
     /// The tightest bend allowed (radius, in units). Early roads, laid by
     /// survey chain and horse, are held to gentler bends; fast ways always
     /// need wide ones.
@@ -162,8 +175,14 @@ pub const DECK_EXTRA: f64 = 150.0;
 /// How high a raised way stands, and the clearance of a bridge over water.
 pub const DECK_HEIGHT: f32 = 1.0;
 pub const CLEARANCE: f32 = 0.22;
-/// The steepest a way may climb (rise per unit).
+/// The steepest a way laid before grades climbs (rise per unit; see
+/// `Seg::graded`). Ways laid since keep to their kind's (`Way::grade`).
 pub const MAX_GRADE: f32 = 0.14;
+/// The deepest a way's cutting may go into the ground, and the highest its
+/// embankment may stand on it (units; a unit is about 16 m): past them a
+/// way is too steep for the ground there.
+pub const MAX_CUT: f32 = 1.0;
+pub const MAX_BANK: f32 = 1.0;
 /// Snapping and joining distance.
 pub const EPS: f32 = 0.05;
 pub const MIN_SEG: f32 = 0.2;
@@ -231,6 +250,13 @@ pub struct Seg {
     /// Street parking along its kerbs (`kerb.rs`).
     #[serde(default)]
     pub kerb: crate::kerb::Kerb,
+    /// Laid to its kind's grade (`Way::grade`), cut into the ground as
+    /// well as banked up on it (`Net::profile`). False for the ways of
+    /// saves from before grades (format 10): they stand as they were
+    /// drawn, banked up to `MAX_GRADE` and brought down to their
+    /// junctions.
+    #[serde(default, deserialize_with = "crate::save::since_11", serialize_with = "crate::save::write_since_11")]
+    pub graded: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -242,6 +268,15 @@ pub struct Net {
     /// `split_seg`, `push_seg`, `remove_seg`, `compact`, `merge_through`.
     #[serde(skip)]
     held: crate::near::Held,
+}
+
+/// Why a way can't be laid where it lies for steepness
+/// (`Net::too_steep`): the words, and the points along it where it's too
+/// steep (for the preview).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Steep {
+    pub why: String,
+    pub at: Vec<P>,
 }
 
 /// One end of a segment, at a node.
@@ -545,7 +580,7 @@ impl Net {
             return None;
         }
         self.held.0 = None;
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default() });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default(), graded: true });
         Some(self.segs.len() - 1)
     }
 
@@ -755,7 +790,7 @@ impl Net {
                     continue;
                 }
                 let (g1, g2) = (self.segs[e[0].seg], self.segs[e[1].seg]);
-                if g1.tram != g2.tram || g1.bus != g2.bus || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep {
+                if g1.tram != g2.tram || g1.bus != g2.bus || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep || g1.graded != g2.graded {
                     continue;
                 }
                 // Street parking: only the same on both sides of both
@@ -776,7 +811,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep, kerb: crate::kerb::Kerb { spaces: g1.kerb.spaces + g2.kerb.spaces, want: g1.kerb.want + g2.kerb.want, ..g1.kerb } });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep, graded: g.graded, kerb: crate::kerb::Kerb { spaces: g1.kerb.spaces + g2.kerb.spaces, want: g1.kerb.want + g2.kerb.want, ..g1.kerb } });
                 merged = true;
                 break;
             }
@@ -1136,6 +1171,13 @@ impl Net {
     }
 
     fn profile_pinned(&self, map: &Map, s: usize, pin: bool) -> Vec<Sample> {
+        self.profile_judged(map, s, pin).0
+    }
+
+    /// The profile, and for a way laid to its grade (`Seg::graded`) that
+    /// can't keep to it between its junctions, the grade it would climb
+    /// there instead.
+    fn profile_judged(&self, map: &Map, s: usize, pin: bool) -> (Vec<Sample>, Option<f32>) {
         let g = self.segs[s];
         let (ya, yb) = (self.node_y(map, g.a), self.node_y(map, g.b));
         let raised = self.raised(s);
@@ -1158,8 +1200,11 @@ impl Net {
         }
         out[0].y = ya;
         out[n].y = yb;
-        // Gentle grades: fill dips and ramp up to bridges (never cut).
-        if !raised {
+        let mut need = None;
+        if !raised && g.graded {
+            need = self.grade_bed(map, s, &mut out);
+        } else if !raised {
+            // Gentle grades: fill dips and ramp up to bridges (never cut).
             for _ in 0..2 {
                 for k in 1..=n {
                     let ds = out[k].s - out[k - 1].s;
@@ -1180,35 +1225,7 @@ impl Net {
             // banked up on it if it must).
             if pin {
                 let l = out[n].s.max(1e-4);
-                let road = g.way != Way::Rail;
-                // How far the junction at each end reaches along it, and
-                // the height it's drawn at (its node's: this end's own,
-                // or one further along the street that reaches through
-                // it).
-                let cover = |at_a: bool| -> (f32, f32) {
-                    if !road {
-                        // A railway crossing a street within a junction
-                        // (see `runs_on`) is level with it, right across
-                        // it (as far out as it reaches, and its sidewalks).
-                        let node = if at_a { g.a } else { g.b };
-                        return match self.within(node) {
-                            Some((m, _)) => (self.junction_here(m, false).mouths.iter().map(|mo| mo.trim).fold(0.0, f32::max) + 0.3, self.node_y(map, m)),
-                            None => (0.0, if at_a { ya } else { yb }),
-                        };
-                    }
-                    let (tr, node) = self.cover(s, at_a);
-                    (tr.max(0.0), self.node_y(map, node))
-                };
-                let ((tra, ya), (trb, yb)) = (cover(true), cover(false));
-                // Out to the first sample past the junction's edge, so the
-                // street meets it exactly level there.
-                let past = |tr: f32, at_a: bool| -> f32 {
-                    if tr <= 0.0 {
-                        return 0.0;
-                    }
-                    out.iter().map(|q| if at_a { q.s } else { l - q.s }).filter(|&d| d >= tr - 1e-4).fold(l, f32::min)
-                };
-                let (ta, tb) = (past(tra, true), past(trb, false));
+                let [(ta, ya), (tb, yb)] = self.held_ends(map, s, &out, false);
                 let y_at = |out: &[Sample], d: f32| -> f32 {
                     let k = out.partition_point(|q| q.s < d).clamp(1, n);
                     let (a, b) = (out[k - 1], out[k]);
@@ -1249,7 +1266,178 @@ impl Net {
                 Bed::Ground
             };
         }
-        out
+        (out, need)
+    }
+
+    /// How far along segment s each of its junctions holds it level (out
+    /// to the first of its samples past the junction's edge, so the way
+    /// meets it exactly level there), and the height it holds it at: its
+    /// node's (this end's own, or one further along the street that
+    /// reaches through it). For the a end, then the b end. A graded
+    /// railway is held level across its own level crossings too if
+    /// `crossings`.
+    fn held_ends(&self, map: &Map, s: usize, out: &[Sample], crossings: bool) -> [(f32, f32); 2] {
+        let g = self.segs[s];
+        let l = out[out.len() - 1].s.max(1e-4);
+        let road = g.way != Way::Rail;
+        let cover = |at_a: bool| -> (f32, f32) {
+            if !road {
+                // A railway crossing a street within a junction (see
+                // `runs_on`) is level with it, right across it (as far
+                // out as it reaches, and its sidewalks).
+                let node = if at_a { g.a } else { g.b };
+                return match self.within(node) {
+                    Some((m, _)) => (self.junction_here(m, false).mouths.iter().map(|mo| mo.trim).fold(0.0, f32::max) + 0.3, self.node_y(map, m)),
+                    // A graded railway is level right across a crossing of
+                    // its own, its deck drawn flat, where its grade allows
+                    // (see `grade_bed`).
+                    None if g.graded && crossings => (self.crossing_reach(End { seg: s, at_a }), self.node_y(map, node)),
+                    None => (0.0, self.node_y(map, node)),
+                };
+            }
+            let (tr, node) = self.cover(s, at_a);
+            (tr.max(0.0), self.node_y(map, node))
+        };
+        let past = |tr: f32, at_a: bool| -> f32 {
+            if tr <= 0.0 {
+                return 0.0;
+            }
+            out.iter().map(|q| if at_a { q.s } else { l - q.s }).filter(|&d| d >= tr - 1e-4).fold(l, f32::min)
+        };
+        let ((tra, ya), (trb, yb)) = (cover(true), cover(false));
+        [(past(tra, true), ya), (past(trb, false), yb)]
+    }
+
+    /// How far along a railway from its end at a level crossing the
+    /// crossing's deck reaches (the roads' width and sidewalks across it,
+    /// and the railway's bed, at the angle they cross), 0 if there's none.
+    fn crossing_reach(&self, rail: End) -> f32 {
+        let node = self.node_of(rail);
+        let along = norm(self.dir_from(rail));
+        self.ends(node)
+            .into_iter()
+            .filter(|e| self.segs[e.seg].way.is_road() && !self.raised(e.seg))
+            .map(|e| {
+                let w = self.segs[e.seg].way;
+                let sin = cross(along, norm(self.dir_from(e))).abs().max(0.2);
+                (w.half() + w.sidewalk() + Way::Rail.half()) / sin + 0.05
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// Lay a graded way's bed (`Seg::graded`) through the ground: level
+    /// with its junctions, and between them as near the ground as its
+    /// grade allows, cutting through the rises as much as it banks up
+    /// over the dips (halfway between the lowest line over the ground the
+    /// grade allows and the highest under it), and clear of the water.
+    /// `out` comes with the ground's heights (a bridge's over the water);
+    /// returns the grade it would climb between its junctions where that's
+    /// steeper than its kind may (it's laid straight between them then).
+    fn grade_bed(&self, map: &Map, s: usize, out: &mut [Sample]) -> Option<f32> {
+        let n = out.len() - 1;
+        let l = out[n].s.max(1e-4);
+        let gr = self.segs[s].way.grade();
+        // (The climb it needs between its junctions, held level as far
+        // across each as it is.)
+        let climb = |held: [(f32, f32); 2]| {
+            let [(ta, ya), (tb, yb)] = held;
+            let room = l - ta - tb;
+            let (from, over) = if room > 0.05 { (ta, room) } else { (0.0, l) };
+            ((yb - ya).abs() / over, from, over)
+        };
+        let mut held = self.held_ends(map, s, out, true);
+        // A railway that can't keep level across its level crossings and
+        // to its grade runs across them on its grade (the roads' decks
+        // stay level).
+        if self.segs[s].way == Way::Rail && climb(held).0 > gr * 1.0005 {
+            held = self.held_ends(map, s, out, false);
+        }
+        let [(ta, ya), (tb, yb)] = held;
+        let (need, from, over) = climb(held);
+        if need > gr * 1.0005 {
+            for q in out.iter_mut() {
+                q.y = ya + (yb - ya) * ((q.s - from) / over).clamp(0.0, 1.0);
+            }
+            return Some(need);
+        }
+        let floor = WATER_LEVEL + CLEARANCE;
+        let mut fill: Vec<f32> = out.iter().map(|q| q.y).collect();
+        let mut cut = fill.clone();
+        let mut clear: Vec<f32> = out.iter().map(|q| if wet(&map.ground, q.p) { floor } else { f32::NEG_INFINITY }).collect();
+        for k in 1..=n {
+            let d = gr * (out[k].s - out[k - 1].s);
+            fill[k] = fill[k].max(fill[k - 1] - d);
+            cut[k] = cut[k].min(cut[k - 1] + d);
+            clear[k] = clear[k].max(clear[k - 1] - d);
+        }
+        for k in (0..n).rev() {
+            let d = gr * (out[k + 1].s - out[k].s);
+            fill[k] = fill[k].max(fill[k + 1] - d);
+            cut[k] = cut[k].min(cut[k + 1] + d);
+            clear[k] = clear[k].max(clear[k + 1] - d);
+        }
+        for (k, q) in out.iter_mut().enumerate() {
+            let (da, db) = ((q.s - ta).max(0.0), (l - tb - q.s).max(0.0));
+            let (lo, hi) = ((ya - gr * da).max(yb - gr * db), (ya + gr * da).min(yb + gr * db));
+            q.y = (0.5 * (fill[k] + cut[k])).max(clear[k]).max(lo).min(hi);
+            if clear[k] == floor {
+                q.y = q.y.max(floor);
+            }
+        }
+        None
+    }
+
+    /// Why segment s, laid to its grade, can't be built as it lies: it
+    /// would climb between its junctions more steeply than its kind may
+    /// (`Way::grade`), or cut deeper into the ground or bank up higher on
+    /// it than any way may (`MAX_CUT`, `MAX_BANK`). None if it can, or
+    /// isn't graded, or is raised (`Game::plan_way` judges ramps).
+    pub fn too_steep(&self, map: &Map, s: usize) -> Option<Steep> {
+        let g = self.segs[s];
+        if !g.graded || self.raised(s) {
+            return None;
+        }
+        let (pr, need) = self.profile_judged(map, s, true);
+        let gr = g.way.grade();
+        if let Some(need) = need {
+            let at: Vec<P> = pr.windows(2).filter(|w| (w[1].y - w[0].y).abs() > gr * (w[1].s - w[0].s) + 1e-4).flat_map(|w| [w[0].p, w[1].p]).collect();
+            let name = g.way.name().to_lowercase();
+            let a = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+            // (A tenth of a point where it's only just over.)
+            let pc = if (need * 100.0).round() <= (gr * 100.0).round() { format!("{:.1}", (need * 1000.0).ceil() / 10.0) } else { format!("{:.0}", need * 100.0) };
+            return Some(Steep { why: format!("Too steep: {pc}% here; {a} {name} can climb {:.0}%", gr * 100.0), at });
+        }
+        let dry: Vec<&Sample> = pr.iter().filter(|q| q.bed == Bed::Ground && !wet(&map.ground, q.p)).collect();
+        let cut = dry.iter().map(|q| q.ground - q.y).fold(0.0, f32::max);
+        let bank = dry.iter().map(|q| q.y - q.ground).fold(0.0, f32::max);
+        if cut > MAX_CUT {
+            let at = dry.iter().filter(|q| q.ground - q.y > MAX_CUT).map(|q| q.p).collect();
+            return Some(Steep { why: format!("The ground rises too far here: it would need a cutting {cut:.1} units deep ({MAX_CUT:.0} at most)"), at });
+        }
+        if bank > MAX_BANK {
+            let at = dry.iter().filter(|q| q.y - q.ground > MAX_BANK).map(|q| q.p).collect();
+            return Some(Steep { why: format!("The ground falls away too far here: it would need an embankment {bank:.1} units high ({MAX_BANK:.0} at most)"), at });
+        }
+        None
+    }
+
+    /// The earth a graded way's bed moves (cubic units): its cuttings and
+    /// embankments across its width, with their sloping sides. None moved
+    /// for ways laid before grades (they were paid for as they were).
+    pub fn earthwork(&self, map: &Map, s: usize) -> f32 {
+        let g = self.segs[s];
+        if !g.graded || self.raised(s) {
+            return 0.0;
+        }
+        let w = 2.0 * g.way.half();
+        let pr = self.profile(map, s);
+        pr.windows(2)
+            .filter(|p| p.iter().all(|q| q.bed == Bed::Ground && !wet(&map.ground, q.p)))
+            .map(|p| {
+                let d = 0.5 * ((p[0].y - p[0].ground).abs() + (p[1].y - p[1].ground).abs());
+                (p[1].s - p[0].s) * (d * w + d * d)
+            })
+            .sum()
     }
 
     /// The way's height at parameter t of segment s.
@@ -1435,7 +1623,7 @@ pub fn min_radius(b: &Bez) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn flat_map() -> Map {
@@ -1654,6 +1842,47 @@ mod tests {
         assert_eq!(n.segs.len(), 1);
     }
 
+    /// Raise the ground by `f` of each lattice point's place.
+    pub(crate) fn shape(m: &mut Map, f: impl Fn(P) -> f32) {
+        let h = &mut m.ground.height;
+        for j in 0..h.ny {
+            for i in 0..h.nx {
+                let p = [i as f32 * h.step, j as f32 * h.step];
+                let v = h.at(i, j) + f(p);
+                h.set(i, j, v);
+            }
+        }
+    }
+
+    #[test]
+    fn a_graded_street_cuts_through_a_rise_and_banks_over_a_dip() {
+        // Along x: a rise at 20 and a dip at 35, each steeper than a
+        // street may climb.
+        let mut m = flat_map();
+        let base = m.height([0.0, 0.0]);
+        shape(&mut m, |p| 0.6 * (-((p[0] - 20.0) / 1.0).powi(2)).exp() - 0.6 * (-((p[0] - 35.0) / 1.0).powi(2)).exp());
+        let mut n = Net::default();
+        n.add_way(straight([10.0, 20.0], [45.0, 20.0]), Way::Street, (0.0, 0.0), 1885);
+        assert!(n.segs[0].graded);
+        let pr = n.profile(&m, 0);
+        for w in pr.windows(2) {
+            let g = (w[1].y - w[0].y).abs() / (w[1].s - w[0].s);
+            assert!(g <= Way::Street.grade() + 1e-3, "grade {g} at {:?}", w[0].p);
+        }
+        let at = |x: f32| *pr.iter().min_by(|a, b| (a.p[0] - x).abs().total_cmp(&(b.p[0] - x).abs())).unwrap();
+        assert!((pr[0].y - base).abs() < 1e-4 && (pr[pr.len() - 1].y - base).abs() < 1e-4);
+        let (rise, dip) = (at(20.0), at(35.0));
+        assert!(rise.ground - rise.y > 0.1, "cut into the rise: {rise:?}");
+        assert!(dip.y - dip.ground > 0.1, "banked over the dip: {dip:?}");
+        assert!(n.too_steep(&m, 0).is_none());
+        assert!(n.earthwork(&m, 0) > 0.1);
+        // A way laid before grades banks up only, to the old grade.
+        n.segs[0].graded = false;
+        let old = n.profile(&m, 0);
+        assert!(old.iter().all(|q| q.y >= q.ground - 1e-4));
+        assert_eq!((n.too_steep(&m, 0), n.earthwork(&m, 0)), (None, 0.0));
+    }
+
     #[test]
     fn a_road_across_a_river_bridges_it_and_ramps_up() {
         let mut m = flat_map();
@@ -1667,7 +1896,7 @@ mod tests {
         assert!(mid.y >= WATER_LEVEL + CLEARANCE - 1e-4);
         for w in pr.windows(2) {
             let g = (w[1].y - w[0].y).abs() / (w[1].s - w[0].s);
-            assert!(g <= MAX_GRADE + 0.02, "grade {g} at {:?}", w[0].p);
+            assert!(g <= Way::Street.grade() + 0.01, "grade {g} at {:?}", w[0].p);
         }
         assert!(pr[0].bed == Bed::Ground && pr[pr.len() - 1].bed == Bed::Ground);
     }

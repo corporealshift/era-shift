@@ -3565,7 +3565,8 @@ mod add_on_tests {
         let b = [g.map.valley().0[0] + 28.0, g.map.valley().0[1] + 18.0];
         let p = g.build_way(&era_world::geom::straight(a, b), Way::Street, false);
         assert!(p.problem.is_none(), "{:?}", p.problem);
-        g.build_service(Service::Fire, [g.map.valley().0[0] + 16.0, g.map.valley().0[1] + 17.0]).unwrap();
+        // (Off the bank where the street cuts into the hill at 15.5 to 16.)
+        g.build_service(Service::Fire, [g.map.valley().0[0] + 15.0, g.map.valley().0[1] + 17.0]).unwrap();
         g.build_service(Service::School, [g.map.valley().0[0] + 21.0, g.map.valley().0[1] + 17.0]).unwrap();
 
         let insts = services(&g);

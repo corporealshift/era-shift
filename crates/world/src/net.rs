@@ -141,6 +141,14 @@ impl Way {
         }
     }
 
+    /// The first year tunnels can be bored for this kind of way.
+    pub fn tunnel_year(self) -> i32 {
+        match self {
+            Way::Rail => 1895,
+            _ => 1920,
+        }
+    }
+
     /// The tightest bend allowed (radius, in units). Early roads, laid by
     /// survey chain and horse, are held to gentler bends; fast ways always
     /// need wide ones.
@@ -169,12 +177,321 @@ pub fn price_index(year: i32) -> f64 {
     1.0 + 0.012 * (year - 1885).max(0) as f64
 }
 
-/// Extra per unit of length over water, and on a raised deck.
+/// Extra per unit of length over water / valleys, on a raised deck, and
+/// through a tunnel.
 pub const BRIDGE_EXTRA: f64 = 300.0;
 pub const DECK_EXTRA: f64 = 150.0;
+pub const TUNNEL_EXTRA: f64 = 520.0;
 /// How high a raised way stands, and the clearance of a bridge over water.
 pub const DECK_HEIGHT: f32 = 1.0;
 pub const CLEARANCE: f32 = 0.22;
+/// How far above dry valley ground a bridge deck starts/ends (from rim to
+/// rim) once a dip exceeds `MAX_BANK`, and the minimum cover over a tunnel.
+pub const VALLEY_BRIDGE_DROP: f32 = 0.35;
+pub const TUNNEL_COVER: f32 = 0.45;
+/// Structural bridge styles: each unlocks in its era, has a span and
+/// clearance height envelope, and carries its own cost and architecture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BridgeKind {
+    /// Automatically pick the best eligible style for the era, way, span and
+    /// clearance height.
+    #[default]
+    Auto,
+    /// Battered timber trestle bents with X-bracing (1885+, short/low).
+    TimberTrestle,
+    /// Multi-span stone masonry arches with cutwater piers (1885+, short/medium).
+    StoneArch,
+    /// Riveted steel plate girders on piers (1895+, medium spans).
+    SteelGirder,
+    /// Overhead Warren/Pratt steel through-truss (1895+, medium-long / heavy rail).
+    SteelTruss,
+    /// Parabolic steel deck arch springing from valley walls (1905+, deep gorges).
+    SteelArch,
+    /// Tapered concrete box-girder viaduct on hammerhead piers (1930+, long/modern).
+    ConcreteViaduct,
+    /// Tall twin pylons with fan of stay cables (1955+, long & high crossings).
+    CableStayed,
+    /// Twin monumental towers with sweeping catenary cables (1920+, unlimited road spans).
+    Suspension,
+}
+
+impl BridgeKind {
+    pub const ALL: [BridgeKind; 9] = [
+        BridgeKind::Auto,
+        BridgeKind::TimberTrestle,
+        BridgeKind::StoneArch,
+        BridgeKind::SteelGirder,
+        BridgeKind::SteelTruss,
+        BridgeKind::SteelArch,
+        BridgeKind::ConcreteViaduct,
+        BridgeKind::CableStayed,
+        BridgeKind::Suspension,
+    ];
+
+    pub const CHOICES: [BridgeKind; 8] = [
+        BridgeKind::TimberTrestle,
+        BridgeKind::StoneArch,
+        BridgeKind::SteelGirder,
+        BridgeKind::SteelTruss,
+        BridgeKind::SteelArch,
+        BridgeKind::ConcreteViaduct,
+        BridgeKind::CableStayed,
+        BridgeKind::Suspension,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BridgeKind::Auto => "Auto bridge",
+            BridgeKind::TimberTrestle => "Timber trestle",
+            BridgeKind::StoneArch => "Stone arch",
+            BridgeKind::SteelGirder => "Steel girder",
+            BridgeKind::SteelTruss => "Steel truss",
+            BridgeKind::SteelArch => "Steel arch",
+            BridgeKind::ConcreteViaduct => "Concrete viaduct",
+            BridgeKind::CableStayed => "Cable-stayed",
+            BridgeKind::Suspension => "Suspension",
+        }
+    }
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            BridgeKind::Auto => "Auto",
+            BridgeKind::TimberTrestle => "Trestle",
+            BridgeKind::StoneArch => "Stone",
+            BridgeKind::SteelGirder => "Girder",
+            BridgeKind::SteelTruss => "Truss",
+            BridgeKind::SteelArch => "Arch",
+            BridgeKind::ConcreteViaduct => "Viaduct",
+            BridgeKind::CableStayed => "Stayed",
+            BridgeKind::Suspension => "Susp.",
+        }
+    }
+
+    pub fn from_year(self) -> i32 {
+        match self {
+            BridgeKind::Auto | BridgeKind::TimberTrestle | BridgeKind::StoneArch => 1885,
+            BridgeKind::SteelGirder | BridgeKind::SteelTruss => 1895,
+            BridgeKind::SteelArch => 1905,
+            BridgeKind::Suspension => 1920,
+            BridgeKind::ConcreteViaduct => 1930,
+            BridgeKind::CableStayed => 1955,
+        }
+    }
+
+    /// Shortest span (in units) where this bridge form makes structural sense.
+    pub fn min_span(self) -> f32 {
+        match self {
+            BridgeKind::SteelTruss => 2.0,
+            BridgeKind::SteelArch => 3.5,
+            BridgeKind::CableStayed => 5.5,
+            BridgeKind::Suspension => 7.5,
+            _ => 0.0,
+        }
+    }
+
+    /// Longest single bridged span (in units) this bridge type can carry.
+    pub fn max_span(self) -> f32 {
+        match self {
+            BridgeKind::TimberTrestle => 10.0,
+            BridgeKind::StoneArch => 12.0,
+            BridgeKind::SteelGirder => 16.0,
+            BridgeKind::SteelTruss => 26.0,
+            BridgeKind::SteelArch => 32.0,
+            BridgeKind::ConcreteViaduct => 36.0,
+            BridgeKind::CableStayed => 55.0,
+            BridgeKind::Suspension | BridgeKind::Auto => f32::INFINITY,
+        }
+    }
+
+    /// Deepest clearance height from riverbed / valley floor to deck (units).
+    pub fn max_height(self) -> f32 {
+        match self {
+            BridgeKind::TimberTrestle => 2.6,
+            BridgeKind::StoneArch => 3.0,
+            BridgeKind::SteelGirder => 4.2,
+            BridgeKind::SteelTruss => 5.5,
+            BridgeKind::ConcreteViaduct => 8.0,
+            BridgeKind::SteelArch => 8.5,
+            BridgeKind::CableStayed => 14.0,
+            BridgeKind::Suspension | BridgeKind::Auto => f32::INFINITY,
+        }
+    }
+
+    /// Whether this bridge type can carry `way`.
+    pub fn allows_way(self, way: Way) -> bool {
+        match self {
+            BridgeKind::Suspension => way.is_road(),
+            _ => true,
+        }
+    }
+
+    /// Relative construction cost multiplier on top of `BRIDGE_EXTRA`.
+    pub fn cost_mult(self) -> f64 {
+        match self {
+            BridgeKind::Auto => 1.0,
+            BridgeKind::TimberTrestle => 0.75,
+            BridgeKind::StoneArch => 1.15,
+            BridgeKind::SteelGirder => 1.0,
+            BridgeKind::SteelTruss => 1.35,
+            BridgeKind::SteelArch => 1.65,
+            BridgeKind::ConcreteViaduct => 1.25,
+            BridgeKind::CableStayed => 2.10,
+            BridgeKind::Suspension => 2.50,
+        }
+    }
+
+    /// Cycle to the next style (wrapping around `ALL`).
+    pub fn next(self) -> BridgeKind {
+        let i = Self::ALL.iter().position(|&k| k == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Cycle to the previous style.
+    pub fn prev(self) -> BridgeKind {
+        let i = Self::ALL.iter().position(|&k| k == self).unwrap_or(0);
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    /// All concrete bridge types structurally eligible for this span, clearance
+    /// height, year and way kind.
+    pub fn eligible(span: f32, height: f32, year: i32, way: Way) -> Vec<BridgeKind> {
+        Self::CHOICES
+            .into_iter()
+            .filter(|k| {
+                k.from_year() <= year
+                    && k.allows_way(way)
+                    && span >= k.min_span() - 1e-3
+                    && span <= k.max_span() + 1e-3
+                    && height <= k.max_height() + 1e-3
+            })
+            .collect()
+    }
+
+    /// Check whether this bridge kind can carry a crossing of `span` length
+    /// and `height` max clearance in `year` for `way`, explaining why not (and
+    /// suggesting valid alternatives) if it cannot.
+    pub fn check(self, span: f32, height: f32, year: i32, way: Way) -> Result<BridgeKind, String> {
+        let alts = || {
+            let ok = Self::eligible(span, height, year, way);
+            if ok.is_empty() {
+                String::new()
+            } else {
+                let list: Vec<&str> = ok.iter().map(|k| k.name()).collect();
+                format!(" — press V for {}", list.join(", "))
+            }
+        };
+        if self == BridgeKind::Auto {
+            return self.resolve(span, height, year, way).ok_or_else(|| {
+                let soonest = Self::CHOICES
+                    .into_iter()
+                    .filter(|k| k.allows_way(way) && span >= k.min_span() && span <= k.max_span() && height <= k.max_height())
+                    .min_by_key(|k| k.from_year());
+                match soonest {
+                    Some(k) => format!(
+                        "Crossing too long or high for {year} bridges (span {span:.1}, height {height:.1}; {} arrives in {})",
+                        k.name(),
+                        k.from_year()
+                    ),
+                    None => format!("Crossing exceeds structural bridge limits (span {span:.1}, height {height:.1})"),
+                }
+            });
+        }
+        if self.from_year() > year {
+            return Err(format!("{} bridges arrive in {}{}", self.name(), self.from_year(), alts()));
+        }
+        if !self.allows_way(way) {
+            return Err(format!("{} bridges carry roads only, not railways{}", self.name(), alts()));
+        }
+        if span < self.min_span() - 1e-3 {
+            return Err(format!(
+                "{} bridge needs a span of at least {:.1} units (this span is {span:.1}){}",
+                self.name(),
+                self.min_span(),
+                alts()
+            ));
+        }
+        if span > self.max_span() + 1e-3 {
+            return Err(format!(
+                "{} bridge spans at most {:.0} units (this span is {span:.1}){}",
+                self.name(),
+                self.max_span(),
+                alts()
+            ));
+        }
+        if height > self.max_height() + 1e-3 {
+            return Err(format!(
+                "{} bridge clears at most {:.1} units high (this drop is {height:.1}){}",
+                self.name(),
+                self.max_height(),
+                alts()
+            ));
+        }
+        Ok(self)
+    }
+
+    /// Resolve `self` (picking the best era- and geometry-authentic style when
+    /// `Auto`) for a bridge of `span` length and `height` max clearance.
+    pub fn resolve(self, span: f32, height: f32, year: i32, way: Way) -> Option<BridgeKind> {
+        if self != BridgeKind::Auto {
+            return self.check(span, height, year, way).ok();
+        }
+        let ok = Self::eligible(span, height, year, way);
+        if ok.is_empty() {
+            return None;
+        }
+        // Preferred order depends on era, way type, span length, and valley depth.
+        let prefs: &[BridgeKind] = if span >= 28.0 || height >= 8.5 {
+            if way.is_road() && year >= 1955 {
+                &[BridgeKind::CableStayed, BridgeKind::Suspension, BridgeKind::ConcreteViaduct, BridgeKind::SteelArch]
+            } else {
+                &[BridgeKind::Suspension, BridgeKind::CableStayed, BridgeKind::ConcreteViaduct, BridgeKind::SteelArch]
+            }
+        } else if height >= 3.4 {
+            // Deep gorge / high valley crossing: arch, viaduct, or stayed.
+            if year >= 1955 && span >= 14.0 {
+                &[BridgeKind::SteelArch, BridgeKind::ConcreteViaduct, BridgeKind::CableStayed, BridgeKind::SteelTruss, BridgeKind::Suspension]
+            } else if year >= 1930 {
+                &[BridgeKind::SteelArch, BridgeKind::ConcreteViaduct, BridgeKind::SteelTruss, BridgeKind::Suspension, BridgeKind::SteelGirder]
+            } else {
+                &[BridgeKind::SteelArch, BridgeKind::SteelTruss, BridgeKind::SteelGirder, BridgeKind::Suspension]
+            }
+        } else if way == Way::Rail {
+            if year < 1895 {
+                &[BridgeKind::TimberTrestle, BridgeKind::StoneArch]
+            } else if year < 1935 {
+                &[BridgeKind::SteelTruss, BridgeKind::SteelGirder, BridgeKind::SteelArch, BridgeKind::StoneArch, BridgeKind::TimberTrestle]
+            } else {
+                &[BridgeKind::ConcreteViaduct, BridgeKind::SteelTruss, BridgeKind::SteelGirder, BridgeKind::SteelArch, BridgeKind::CableStayed]
+            }
+        } else if year < 1895 {
+            if way == Way::Lane {
+                &[BridgeKind::TimberTrestle, BridgeKind::StoneArch]
+            } else {
+                &[BridgeKind::StoneArch, BridgeKind::TimberTrestle]
+            }
+        } else if year < 1930 {
+            if span >= 8.0 {
+                &[BridgeKind::SteelTruss, BridgeKind::SteelArch, BridgeKind::SteelGirder, BridgeKind::Suspension, BridgeKind::StoneArch]
+            } else {
+                &[BridgeKind::StoneArch, BridgeKind::SteelGirder, BridgeKind::SteelTruss, BridgeKind::TimberTrestle]
+            }
+        } else if matches!(way, Way::Expressway | Way::Boulevard) {
+            if span >= 16.0 {
+                &[BridgeKind::CableStayed, BridgeKind::ConcreteViaduct, BridgeKind::SteelArch, BridgeKind::Suspension, BridgeKind::SteelTruss]
+            } else {
+                &[BridgeKind::ConcreteViaduct, BridgeKind::SteelArch, BridgeKind::SteelGirder, BridgeKind::CableStayed, BridgeKind::Suspension]
+            }
+        } else {
+            &[BridgeKind::ConcreteViaduct, BridgeKind::SteelGirder, BridgeKind::SteelTruss, BridgeKind::SteelArch, BridgeKind::CableStayed, BridgeKind::Suspension, BridgeKind::StoneArch]
+        };
+        for &k in prefs {
+            if ok.contains(&k) {
+                return Some(k);
+            }
+        }
+        ok.first().copied()
+    }
+}
 /// The steepest a way laid before grades climbs (rise per unit; see
 /// `Seg::graded`). Ways laid since keep to their kind's (`Way::grade`).
 pub const MAX_GRADE: f32 = 0.14;
@@ -273,6 +590,13 @@ pub struct Seg {
     /// junctions.
     #[serde(default, deserialize_with = "crate::save::since_11", serialize_with = "crate::save::write_since_11")]
     pub graded: bool,
+    /// Chosen bridge style for bridged/elevated stretches (format 13; `Auto`
+    /// picks an era- and span-appropriate bridge automatically).
+    #[serde(default, deserialize_with = "crate::save::since_13", serialize_with = "crate::save::write_since_13")]
+    pub bridge: BridgeKind,
+    /// Whether deep cuttings through hills become tunnels (format 13).
+    #[serde(default, deserialize_with = "crate::save::since_13", serialize_with = "crate::save::write_since_13")]
+    pub tunnel: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -410,10 +734,12 @@ pub struct Link {
 pub enum Bed {
     /// On the ground (or an embankment raised from it).
     Ground,
-    /// Over water.
+    /// Over water or spanning a steep valley.
     Bridge,
     /// On a raised deck well above the land.
     Deck,
+    /// Bored underground through a ridge or hill.
+    Tunnel,
 }
 
 /// A point along a segment's profile.
@@ -635,7 +961,7 @@ impl Net {
             return None;
         }
         self.held.0 = None;
-        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default(), graded: true });
+        self.segs.push(Seg { a, b, c: [c[1], c[2]], way, built, vol: 0.0, trucks: 0.0, county: false, tram: false, bus: false, riders: 0.0, sewer: false, paved: 0, wear: 0.0, deep: false, kerb: Default::default(), graded: true, bridge: BridgeKind::Auto, tunnel: false });
         Some(self.segs.len() - 1)
     }
 
@@ -845,7 +1171,7 @@ impl Net {
                     continue;
                 }
                 let (g1, g2) = (self.segs[e[0].seg], self.segs[e[1].seg]);
-                if g1.tram != g2.tram || g1.bus != g2.bus || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep || g1.graded != g2.graded {
+                if g1.tram != g2.tram || g1.bus != g2.bus || g1.sewer != g2.sewer || g1.paved != g2.paved || g1.county != g2.county || g1.deep != g2.deep || g1.graded != g2.graded || g1.bridge != g2.bridge || g1.tunnel != g2.tunnel {
                     continue;
                 }
                 // Street parking: only the same on both sides of both
@@ -866,7 +1192,7 @@ impl Net {
                 let (s1, s2) = (e[0].seg.max(e[1].seg), e[0].seg.min(e[1].seg));
                 self.segs.remove(s1);
                 self.segs.remove(s2);
-                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep, graded: g.graded, kerb: crate::kerb::Kerb { spaces: g1.kerb.spaces + g2.kerb.spaces, want: g1.kerb.want + g2.kerb.want, ..g1.kerb } });
+                self.segs.push(Seg { a: x, b: y, c: [lerp(px, py, 1.0 / 3.0), lerp(px, py, 2.0 / 3.0)], way: g.way, built, vol: g.vol, trucks: g.trucks, county: g.county, tram: g.tram, bus: g.bus, riders: g.riders, sewer: g.sewer, paved, wear, deep: g.deep, graded: g.graded, bridge: g.bridge, tunnel: g.tunnel, kerb: crate::kerb::Kerb { spaces: g1.kerb.spaces + g2.kerb.spaces, want: g1.kerb.want + g2.kerb.want, ..g1.kerb } });
                 merged = true;
                 break;
             }
@@ -1221,11 +1547,58 @@ impl Net {
         out
     }
 
+    /// Bridge geometry metrics for segment s: `(longest_span, max_clearance)`
+    /// across all contiguous `Bed::Bridge` or `Bed::Deck` stretches, or `None`
+    /// if the segment has no bridge or deck.
+    pub fn bridge_metrics_of(pr: &[Sample]) -> Option<(f32, f32)> {
+        let mut max_span = 0.0f32;
+        let mut max_clear = 0.0f32;
+        let mut i = 0;
+        let n = pr.len();
+        while i < n {
+            if matches!(pr[i].bed, Bed::Bridge | Bed::Deck) {
+                let start = i;
+                let mut clear = 0.0f32;
+                while i < n && matches!(pr[i].bed, Bed::Bridge | Bed::Deck) {
+                    clear = clear.max((pr[i].y - pr[i].ground).max(0.0));
+                    i += 1;
+                }
+                let s0 = if start > 0 { pr[start - 1].s } else { pr[start].s };
+                let s1 = if i < n { pr[i].s } else { pr[i - 1].s };
+                max_span = max_span.max((s1 - s0).max(0.0));
+                max_clear = max_clear.max(clear);
+            } else {
+                i += 1;
+            }
+        }
+        (max_span > 1e-3).then_some((max_span, max_clear))
+    }
+
+    /// Resolved concrete `BridgeKind` for segment s (taking into account its
+    /// chosen `Seg::bridge`, built year, way kind, span length, and clearance
+    /// height). Falls back cleanly for legacy/county bridges.
+    pub fn resolved_bridge(&self, s: usize, pr: &[Sample]) -> BridgeKind {
+        let g = self.segs[s];
+        let (span, clear) = Self::bridge_metrics_of(pr).unwrap_or((4.0, 1.0));
+        if g.bridge != BridgeKind::Auto {
+            return g.bridge;
+        }
+        g.bridge.resolve(span, clear, g.built, g.way).unwrap_or_else(|| {
+            if g.built < 1895 {
+                BridgeKind::TimberTrestle
+            } else if g.built < 1930 {
+                BridgeKind::SteelTruss
+            } else {
+                BridgeKind::ConcreteViaduct
+            }
+        })
+    }
+
     /// How far a way on the ground (not raised) runs on a bridge: the
-    /// stretches of its profile that start over water (the profile's
-    /// `Bed::Bridge`), without working out its heights.
+    /// stretches of its profile that are `Bed::Bridge` (water or steep valley).
     pub fn bridged(&self, map: &Map, s: usize) -> f32 {
-        self.stations(s).windows(2).filter(|w| wet(&map.ground, w[0].1)).map(|w| w[1].2 - w[0].2).sum()
+        let pr = self.profile(map, s);
+        pr.windows(2).filter(|w| w[0].bed == Bed::Bridge).map(|w| w[1].s - w[0].s).sum()
     }
 
     fn profile_pinned(&self, map: &Map, s: usize, pin: bool) -> Vec<Sample> {
@@ -1324,6 +1697,123 @@ impl Net {
             } else {
                 Bed::Ground
             };
+        }
+        if !raised && g.graded && need.is_none() {
+            let m = out.len();
+            let l = out[m - 1].s.max(1e-4);
+            let (y_start, y_end) = (out[0].y, out[m - 1].y);
+            let chord_y = move |s_pos: f32| y_start + (y_end - y_start) * (s_pos / l);
+            let floor = WATER_LEVEL + CLEARANCE;
+            // Valley bridges: scan contiguous crossings where either the chord
+            // stands well above dry valley ground (`> VALLEY_BRIDGE_DROP`) OR
+            // the way crosses water (`Bed::Bridge`). Treating dry canyon walls
+            // and any river at the canyon floor as one unified crossing keeps
+            // high gorge bridges smooth from rim to rim instead of plunging
+            // down to water level in the middle.
+            let mut i = 1;
+            while i + 1 < m {
+                let over_gap = (chord_y(out[i].s) - out[i].ground) > VALLEY_BRIDGE_DROP || out[i].bed == Bed::Bridge;
+                if over_gap {
+                    let start = i;
+                    let mut peak_chord = 0.0f32;
+                    let mut peak_bed = 0.0f32;
+                    let mut has_dry_gap = false;
+                    let mut has_water = false;
+                    while i + 1 < m && ((chord_y(out[i].s) - out[i].ground) > VALLEY_BRIDGE_DROP || out[i].bed == Bed::Bridge) {
+                        let c_drop = chord_y(out[i].s) - out[i].ground;
+                        peak_chord = peak_chord.max(c_drop);
+                        peak_bed = peak_bed.max(out[i].y - out[i].ground);
+                        if out[i].bed == Bed::Bridge {
+                            has_water = true;
+                        } else {
+                            has_dry_gap = true;
+                        }
+                        i += 1;
+                    }
+                    let chosen_dip = g.bridge != BridgeKind::Auto && peak_chord > 0.65;
+                    let high_valley = peak_bed > MAX_BANK || peak_chord > MAX_BANK + 0.15 || chosen_dip;
+                    if high_valley || (has_dry_gap && has_water && peak_chord > 0.65) {
+                        let y0 = out[start - 1].y.max(chord_y(out[start - 1].s));
+                        let y1 = out[i].y.max(chord_y(out[i].s));
+                        let s0 = out[start - 1].s;
+                        let span = (out[i].s - s0).max(1e-4);
+                        for smp in &mut out[start..i] {
+                            let f = ((smp.s - s0) / span).clamp(0.0, 1.0);
+                            smp.y = (y0 + (y1 - y0) * f).max(if wet(&map.ground, smp.p) { floor } else { f32::NEG_INFINITY });
+                            smp.bed = Bed::Bridge;
+                        }
+                        // Un-carve dry rim approaches that `grade_bed` had pulled down toward the canyon floor.
+                        let gr = g.way.grade();
+                        for k in (0..start).rev() {
+                            if out[k].bed != Bed::Ground {
+                                break;
+                            }
+                            let ds = out[k + 1].s - out[k].s;
+                            let target = out[k].ground.min(out[k + 1].y + gr * ds).max(out[k + 1].y - gr * ds);
+                            if target > out[k].y {
+                                out[k].y = target;
+                            }
+                        }
+                        for k in i..m {
+                            if out[k].bed != Bed::Ground {
+                                break;
+                            }
+                            let ds = out[k].s - out[k - 1].s;
+                            let target = out[k].ground.min(out[k - 1].y + gr * ds).max(out[k - 1].y - gr * ds);
+                            if target > out[k].y {
+                                out[k].y = target;
+                            }
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            // Tunnels: when enabled on this segment, bore cleanly along the
+            // chord through dry ridges whose rock cover exceeds `TUNNEL_COVER`
+            // (and peak depth > 0.65, length >= 0.75).
+            if g.tunnel {
+                let mut i = 1;
+                while i + 1 < m {
+                    let cover = out[i].ground - chord_y(out[i].s);
+                    if out[i].bed == Bed::Ground && cover > TUNNEL_COVER {
+                        let start = i;
+                        let mut peak = 0.0f32;
+                        while i + 1 < m && out[i].bed == Bed::Ground && (out[i].ground - chord_y(out[i].s)) > TUNNEL_COVER {
+                            peak = peak.max(out[i].ground - chord_y(out[i].s));
+                            i += 1;
+                        }
+                        let run_len = out[i.saturating_sub(1)].s - out[start].s;
+                        if peak > 0.65 && run_len >= 0.75 {
+                            let y0 = out[start - 1].y.min(chord_y(out[start - 1].s));
+                            let y1 = out[i].y.min(chord_y(out[i].s));
+                            let s0 = out[start - 1].s;
+                            let span = (out[i].s - s0).max(1e-4);
+                            for smp in &mut out[start..i] {
+                                let f = ((smp.s - s0) / span).clamp(0.0, 1.0);
+                                smp.y = y0 + (y1 - y0) * f;
+                                smp.bed = Bed::Tunnel;
+                            }
+                            // Ease any approach ramp right outside the portals smoothly back to ground.
+                            let gr = g.way.grade();
+                            for k in (0..start).rev() {
+                                let ds = out[k + 1].s - out[k].s;
+                                if out[k].bed == Bed::Ground {
+                                    out[k].y = out[k].y.min(out[k + 1].y + gr * ds).max(out[k + 1].y - gr * ds);
+                                }
+                            }
+                            for k in i..m {
+                                let ds = out[k].s - out[k - 1].s;
+                                if out[k].bed == Bed::Ground {
+                                    out[k].y = out[k].y.min(out[k - 1].y + gr * ds).max(out[k - 1].y - gr * ds);
+                                }
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
         }
         (out, need)
     }
@@ -1662,7 +2152,14 @@ impl Net {
         let bank = dry.iter().map(|q| q.y - q.ground).fold(0.0, f32::max);
         if cut > MAX_CUT {
             let at = dry.iter().filter(|q| q.ground - q.y > MAX_CUT).map(|q| q.p).collect();
-            return Some(Steep { why: format!("The ground rises too far here: it would need a cutting {cut:.1} units deep ({MAX_CUT:.0} at most)"), at });
+            let ty = g.way.tunnel_year();
+            let hint = if g.built < ty {
+                let kind = if g.way == Way::Rail { "rail" } else { "road" };
+                format!(" ({kind} tunnels arrive in {ty})")
+            } else {
+                String::new()
+            };
+            return Some(Steep { why: format!("The ground rises too far here: it would need a cutting {cut:.1} units deep ({MAX_CUT:.0} at most){hint}"), at });
         }
         if bank > MAX_BANK {
             let at = dry.iter().filter(|q| q.y - q.ground > MAX_BANK).map(|q| q.p).collect();

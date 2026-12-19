@@ -70,7 +70,10 @@ impl Game {
         if net.raised(s) {
             c += len * deck;
         } else {
-            c += net.bridged(&self.map, s) as f64 * deck;
+            let pr = net.profile(&self.map, s);
+            let br: f64 = pr.windows(2).filter(|w| w[0].bed == crate::net::Bed::Bridge).map(|w| (w[1].s - w[0].s) as f64).sum();
+            let tun: f64 = pr.windows(2).filter(|w| w[0].bed == crate::net::Bed::Tunnel).map(|w| (w[1].s - w[0].s) as f64).sum();
+            c += br * deck * net.resolved_bridge(s, &pr).cost_mult() + tun * 2.2;
         }
         c * self.wages()
     }

@@ -4,6 +4,7 @@
 
 pub mod beyond;
 mod bigparks;
+mod bridges;
 pub mod chunks;
 pub mod freeoverlay;
 pub mod freetown;

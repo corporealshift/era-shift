@@ -2339,6 +2339,20 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         Service::Lighthouse => Model::Lighthouse,
         Service::HistoricDistrict => Model::HistoricMarker,
         Service::Garage => Model::ParkingGarage((g.year() >= era_world::era::POSTWAR_YEAR) as u8),
+        Service::RailPlatform => Model::RailPlatform(match s.tech {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        }),
+        Service::FreightSiding => Model::FreightSiding(match s.tech {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        }),
+        Service::DockBerth => Model::DockBerth(if g.year() < 1920 { 0 } else if g.year() < 1965 { 1 } else { 2 }),
+        Service::DockWarehouse => Model::DockWarehouse(if g.year() < 1920 { 0 } else if g.year() < 1965 { 1 } else { 2 }),
+        Service::AirportWing => Model::AirportWing((g.year() >= 1955) as u8),
+        Service::AirportRunway => Model::AirportRunway((g.year() >= 1950) as u8),
         // (Drawn whole above.)
         Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields => return out,
     };
@@ -2355,6 +2369,21 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         return out;
     }
     let at = |p: P| [p[0], ground_y(&g.map, p[0], p[1]), p[1]];
+    if s.kind.is_annex() {
+        let c = s.centre();
+        let (w, d) = (s.kind.width(), s.kind.depth());
+        let mut mi = Instance::new(m, at(c), s.yaw());
+        mi.scale = [w, 1.0, d];
+        let [f0, f1, b1, b0] = s.corners;
+        let foot = if s.kind == Service::DockBerth {
+            vec![f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)]
+        } else {
+            s.corners.to_vec()
+        };
+        stand_service(&mut mi, g, s, &foot);
+        out.push(mi);
+        return out;
+    }
     // A mall or town centre spreads over its whole site, its car park
     // (or square) on the ground under it.
     if matches!(s.kind, Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground | Service::College | Service::Power | Service::Garage) || s.kind.is_landmark() || s.sanatorium || sized {
@@ -3102,13 +3131,18 @@ pub fn street_props(g: &Game) -> Vec<Instance> {
     const ORNAMENTAL_TREES: [u8; 5] = [0, 1, 2, 5, 6];
     const SIDEWALK_TREES: [u8; 4] = [0, 1, 2, 5];
     for &(s, sg, w, ref bz, ref run, len) in &helper_segs {
+        let pr = g.net.profile(&g.map, s);
+        let on_ground_s = |want: f32| {
+            let k = pr.partition_point(|q| q.s < want).min(pr.len().saturating_sub(1));
+            pr.get(k).is_none_or(|q| q.bed == era_world::net::Bed::Ground)
+        };
         // Boulevard planted median trees.
         if sg.way == Way::Boulevard {
             let n = (len / 1.8).floor() as usize;
             let mut last_median: Option<P> = None;
             for i in 0..n {
                 let want = (i as f32 + 0.25) * len / n.max(1) as f32;
-                if want < 0.75 || want > len - 0.75 {
+                if want < 0.75 || want > len - 0.75 || !on_ground_s(want) {
                     continue;
                 }
                 let (q, dir) = sample_at(bz, run, len, want);
@@ -3129,7 +3163,7 @@ pub fn street_props(g: &Game) -> Vec<Instance> {
             let mut last_side = [None::<P>; 2];
             for i in 0..n {
                 let want = (i as f32 + 0.30) * len / n.max(1) as f32;
-                if want < 0.75 || want > len - 0.75 {
+                if want < 0.75 || want > len - 0.75 || !on_ground_s(want) {
                     continue;
                 }
                 let (q, dir) = sample_at(bz, run, len, want);
@@ -3155,7 +3189,7 @@ pub fn street_props(g: &Game) -> Vec<Instance> {
         let hyd_n = (len / 3.6).floor() as usize;
         for i in 0..hyd_n {
             let want = (i as f32 + 0.35) * len / hyd_n.max(1) as f32;
-            if want < 0.65 || want > len - 0.65 {
+            if want < 0.65 || want > len - 0.65 || !on_ground_s(want) {
                 continue;
             }
             let (q, dir) = sample_at(bz, run, len, want);
@@ -3630,7 +3664,7 @@ mod add_on_tests {
             .or_else(|| g.landmark_sites(Service::Asylum).into_iter().next())
             .expect("expected a valid landmark site");
         let kind = if site.kind == Service::RailYard { OfferKind::RailYard } else { OfferKind::Asylum };
-        let offer = Offer { kind, site: Some(site.clone()), line: None, week: g.week };
+        let offer = Offer { kind, site: Some(site.clone()), line: None, week: g.week, cost: 0.0, detail: String::new() };
         let preview = offer_preview(&g, &offer);
         assert!(!preview.instances.is_empty(), "offer ghost must contain landmark instances");
         assert!(!preview.overlay.positions.is_empty(), "offer ghost must include footprint outline");

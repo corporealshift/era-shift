@@ -6,6 +6,7 @@ use crate::mesh::*;
 mod parks;
 pub use parks::{park_look, PARK_LOOKS, PARK_VARIANTS, PIECES as PARK_PIECES, PIECE_BACKSTOP, PIECE_BANDSTAND, PIECE_BLEACHERS, PIECE_FOUNTAIN, PIECE_MAST, PIECE_MONUMENT, PIECE_PLAYGROUND, PIECE_PLAYGROUND_LATER};
 mod air;
+mod annexes;
 pub(crate) mod amenity;
 pub mod bigserv;
 mod campus;
@@ -73,6 +74,13 @@ pub enum Model {
     Depot(u8),
     /// Freight railway depot across era tiers: 0 timber goods shed, 1 brick freight house, 2 corrugated intermodal transload shed.
     FreightDepot(u8),
+    /// Demand-driven facility growth annexes (`models::annexes`, issue #13).
+    RailPlatform(u8),
+    FreightSiding(u8),
+    DockBerth(u8),
+    DockWarehouse(u8),
+    AirportWing(u8),
+    AirportRunway(u8),
     Police,
     FireStation,
     School,
@@ -287,6 +295,12 @@ impl Model {
                 | Model::Works(..)
                 | Model::Depot(_)
                 | Model::FreightDepot(_)
+                | Model::RailPlatform(_)
+                | Model::FreightSiding(_)
+                | Model::DockBerth(_)
+                | Model::DockWarehouse(_)
+                | Model::AirportWing(_)
+                | Model::AirportRunway(_)
                 | Model::Police
                 | Model::FireStation
                 | Model::School
@@ -414,6 +428,22 @@ impl Model {
             Model::FreightDepot(0),
             Model::FreightDepot(1),
             Model::FreightDepot(2),
+            Model::RailPlatform(0),
+            Model::RailPlatform(1),
+            Model::RailPlatform(2),
+            Model::FreightSiding(0),
+            Model::FreightSiding(1),
+            Model::FreightSiding(2),
+            Model::DockBerth(0),
+            Model::DockBerth(1),
+            Model::DockBerth(2),
+            Model::DockWarehouse(0),
+            Model::DockWarehouse(1),
+            Model::DockWarehouse(2),
+            Model::AirportWing(0),
+            Model::AirportWing(1),
+            Model::AirportRunway(0),
+            Model::AirportRunway(1),
             Model::Police,
             Model::FireStation,
             Model::School,
@@ -627,6 +657,12 @@ impl Model {
             Model::Proc(spec) => return spec.build(),
             Model::Depot(tier) => depot(&mut m, tier),
             Model::FreightDepot(tier) => freight_depot_small(&mut m, tier),
+            Model::RailPlatform(era) => annexes::rail_platform(&mut m, era),
+            Model::FreightSiding(era) => annexes::freight_siding(&mut m, era),
+            Model::DockBerth(era) => annexes::dock_berth(&mut m, era),
+            Model::DockWarehouse(era) => annexes::dock_warehouse(&mut m, era),
+            Model::AirportWing(era) => annexes::airport_wing(&mut m, era),
+            Model::AirportRunway(era) => annexes::airport_runway(&mut m, era),
             Model::Police => police(&mut m),
             Model::FireStation => fire_station(&mut m),
             Model::School => school(&mut m),
@@ -5017,7 +5053,7 @@ mod tests {
             // A jetty's piles and a quay's wall stand in the water.
             let floor = match model {
                 Model::Jetty => -1.01,
-                Model::Grounds(GROUNDS_QUAY) => -0.61,
+                Model::Grounds(GROUNDS_QUAY) | Model::DockBerth(_) => -0.61,
                 _ => -0.31,
             };
             assert!(lo[1] >= floor, "{model:?} sinks: {lo:?}");

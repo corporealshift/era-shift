@@ -253,7 +253,7 @@ impl Game {
         }) {
             return Err("It would run into another road in".into());
         }
-        let (plan, _, _) = self.plan_way_by(&straight(from, to), Way::Lane, false, false, true);
+        let (plan, _, _) = self.plan_way_by(&straight(from, to), Way::Lane, Default::default(), true);
         if let Some(why) = plan.problem {
             return Err(why);
         }
@@ -291,7 +291,7 @@ impl Game {
         self.roads_in.asked.retain(|a| a.opens > self.week);
         let surface = PAVE.iter().rev().find(|p| self.year() >= p.0).map(|p| p.1);
         for a in due {
-            let (plan, net, segs) = self.plan_way_by(&straight(a.from, a.to), Way::Lane, false, false, true);
+            let (plan, net, segs) = self.plan_way_by(&straight(a.from, a.to), Way::Lane, Default::default(), true);
             if let Some(why) = plan.problem {
                 self.money += a.paid;
                 self.say(&format!("The county gave up the road in to {}: {why}. The town's ${:.0} is paid back", self.place_name(a.to), a.paid));

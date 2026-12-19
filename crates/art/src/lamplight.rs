@@ -50,6 +50,11 @@ pub fn street_lamps(g: &Game) -> Vec<Instance> {
             continue;
         }
         let bz = g.net.bez(s);
+        let pr = g.net.profile(&g.map, s);
+        let on_ground = |t: f32| {
+            let k = pr.partition_point(|q| q.t < t).min(pr.len().saturating_sub(1));
+            pr.get(k).is_none_or(|q| q.bed == era_world::net::Bed::Ground)
+        };
         const N: usize = 48;
         let pts: Vec<P> = (0..=N).map(|i| eval(&bz, i as f32 / N as f32)).collect();
         let mut run = vec![0.0f32];
@@ -74,6 +79,9 @@ pub fn street_lamps(g: &Game) -> Vec<Instance> {
                 }
                 let j = run.iter().position(|&r| r >= want).unwrap_or(N).clamp(1, N);
                 let t = (j - 1) as f32 / N as f32 + (want - run[j - 1]) / (run[j] - run[j - 1]).max(1e-5) / N as f32;
+                if !on_ground(t) {
+                    continue;
+                }
                 let q = eval(&bz, t);
                 let dir = norm(tangent(&bz, t));
                 let out_dir = mul(right(dir), side);

@@ -17,7 +17,7 @@ QUICK ACTIONS                                7 Land      Buy land & level terrai
 I: Inspect (default neutral cursor)
 X: Bulldoze (town land only)                 TOOL OPTIONS
 Right-click (tap): cancel / put tool down    R: Raised deck (roads/rail) or next Size / Plant / Parking
-Esc: step back / close / main menu           G: Deep plots (lanes & streets)  ·  M: Parking meters
+Esc: step back / close / main menu           V: Bridge style · T: Tunnel · G: Deep plots · M: Meters
 Ctrl+Z: Undo last build (up to 6 months)     Shift-click: bend road, paint street side, park both sides
 
 TIME, MONEY & OVERLAYS                       SYSTEM & DISPLAY

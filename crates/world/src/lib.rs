@@ -21,6 +21,7 @@ pub mod plots;
 pub mod power;
 pub mod prof;
 pub mod air;
+pub mod annex;
 pub mod farms;
 pub mod finance;
 pub mod records;

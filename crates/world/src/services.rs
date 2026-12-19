@@ -75,6 +75,14 @@ pub enum Service {
     Plaza,
     Playground,
     BallFields,
+    /// Demand-driven facility growth annexes (`annex.rs`, issue #13):
+    /// added piece-by-piece via event offers beside busy depots, ports, and airports.
+    RailPlatform,
+    FreightSiding,
+    DockBerth,
+    DockWarehouse,
+    AirportWing,
+    AirportRunway,
 }
 
 impl Service {
@@ -111,6 +119,19 @@ impl Service {
     /// Whether this service is any railway station (passenger or freight).
     pub fn is_rail_station(self) -> bool {
         self.is_passenger_station() || self.is_freight_station()
+    }
+
+    /// Whether this service is a demand-driven growth annex (`annex.rs`).
+    pub fn is_annex(self) -> bool {
+        matches!(
+            self,
+            Service::RailPlatform
+                | Service::FreightSiding
+                | Service::DockBerth
+                | Service::DockWarehouse
+                | Service::AirportWing
+                | Service::AirportRunway
+        )
     }
     /// The town's public services and utilities: they hire before
     /// anyone else each week (Kyle: "Services hire first"), so one out
@@ -178,6 +199,12 @@ impl Service {
             Service::Lighthouse => "Lighthouse",
             Service::HistoricDistrict => "Historic district",
             Service::Garage => "Parking garage",
+            Service::RailPlatform => "Passenger platform",
+            Service::FreightSiding => "Freight siding",
+            Service::DockBerth => "Dock berth",
+            Service::DockWarehouse => "Port warehouse",
+            Service::AirportWing => "Terminal wing",
+            Service::AirportRunway => "Second runway",
         }
     }
     /// Price in 1885 dollars (as in the tile game).
@@ -220,6 +247,12 @@ impl Service {
             Service::Plaza => 0.6 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
             Service::Playground => 0.8 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
             Service::BallFields => 0.25 * crate::plots::GREEN_COST * crate::parks::AREA_ROOM as f64,
+            Service::RailPlatform => 550.0,
+            Service::FreightSiding => 650.0,
+            Service::DockBerth => 900.0,
+            Service::DockWarehouse => 700.0,
+            Service::AirportWing => 1800.0,
+            Service::AirportRunway => 2600.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -261,6 +294,12 @@ impl Service {
             Service::CityPark => 0.4 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
             Service::Plaza | Service::BallFields => 0.32 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
             Service::Playground => 0.6 * crate::plots::GREEN_UPKEEP * crate::parks::AREA_ROOM as f64,
+            Service::RailPlatform => 10.0,
+            Service::FreightSiding => 12.0,
+            Service::DockBerth => 12.0,
+            Service::DockWarehouse => 10.0,
+            Service::AirportWing => 20.0,
+            Service::AirportRunway => 28.0,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => 0.0,
         }
     }
@@ -271,6 +310,9 @@ impl Service {
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::RailYard | Service::Fairground | Service::GrandStation => 3.0,
             Service::CountyFair | Service::DriveIn | Service::Stadium => 3.0,
             Service::Sanatorium | Service::Garage => 2.0,
+            Service::RailPlatform | Service::FreightSiding | Service::DockBerth | Service::DockWarehouse => 2.0,
+            Service::AirportWing => 3.0,
+            Service::AirportRunway => 5.0,
             Service::Asylum => 2.0,
             Service::Airport => 8.0,
             Service::Airfield => 4.0,
@@ -284,6 +326,7 @@ impl Service {
             Service::Mall | Service::TownCentre | Service::SteelWorks | Service::Fairground | Service::Asylum | Service::College | Service::Port | Service::Power | Service::Airport => 2.0,
             Service::GrandStation | Service::OperaHouse | Service::MoviePalace => 2.0,
             Service::CountyFair | Service::DriveIn | Service::Stadium | Service::Garage => 2.0,
+            Service::DockBerth => 2.0,
             _ => 1.0,
         }
     }
@@ -366,6 +409,12 @@ impl Service {
             Service::Lighthouse => 2,
             Service::HistoricDistrict | Service::Garage => 0,
             Service::CityPark | Service::Plaza | Service::Playground | Service::BallFields => 1,
+            Service::RailPlatform => 4,
+            Service::FreightSiding => 12,
+            Service::DockBerth => 15,
+            Service::DockWarehouse => 18,
+            Service::AirportWing => 20,
+            Service::AirportRunway => 25,
         }
     }
     /// How far its crews or pupils go by car, in units (about 16 m; 0: it
@@ -680,9 +729,17 @@ pub fn backs_on_water(g: &Game, site: &Site) -> bool {
 }
 
 impl Game {
-    /// Working ports: those with the dockworkers for ships to call.
+    /// Working ports and dock annexes: those with the dockworkers for ships
+    /// and cargo to move.
     pub fn ports(&self) -> Vec<P> {
-        self.services.iter().filter(|s| s.kind == Service::Port && s.staff >= PORT_MIN_STAFF).map(|s| s.centre()).collect()
+        self.services
+            .iter()
+            .filter(|s| {
+                (s.kind == Service::Port && s.staff >= PORT_MIN_STAFF)
+                    || (matches!(s.kind, Service::DockBerth | Service::DockWarehouse) && s.staff > 0)
+            })
+            .map(|s| s.centre())
+            .collect()
     }
 
     /// Colleges with anyone teaching in them.

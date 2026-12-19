@@ -102,13 +102,25 @@ pub const BED_FLAT: f32 = 0.38;
 /// (`Game::settle`): a bank any deeper would be steeper than plots and
 /// services may stand on (`plots::MAX_SLOPE`).
 pub const WALL: f32 = 0.15;
-/// What building a way would do: its length on the ground, over water and
-/// on a deck, its price, and why it can't be built (if it can't).
+/// Options chosen when laying a way (raised deck, deep plots, bridge style,
+/// tunnel preference).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WayOpts {
+    pub raised: bool,
+    pub deep: bool,
+    pub bridge: BridgeKind,
+    pub tunnel: bool,
+}
+
+/// What building a way would do: its length on the ground, over water/valleys,
+/// on a deck, and through tunnels, its price, and why it can't be built (if it
+/// can't).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub length: f32,
     pub bridge: f32,
     pub deck: f32,
+    pub tunnel: f32,
     pub cost: f64,
     pub problem: Option<String>,
     /// The heights the way's ends would stand at above the ground.
@@ -119,6 +131,12 @@ pub struct Plan {
     /// Where it's too steep, if that's why it can't be built (points along
     /// it, for the preview).
     pub steep: Vec<P>,
+    /// Resolved bridge style if the planned way includes a bridge or deck.
+    pub bridge_kind: BridgeKind,
+    /// Longest bridged span (units) and maximum clearance height above the
+    /// riverbed / valley floor (units).
+    pub bridge_span: f32,
+    pub bridge_height: f32,
 }
 
 impl Game {
@@ -249,13 +267,20 @@ impl Game {
 
     /// `plan_way`, the road's plots deep (`plots::DEEP`) if `deep`.
     pub fn plan_way_deep(&self, b: &Bez, way: Way, raised: bool, deep: bool) -> (Plan, Net, Vec<usize>) {
-        self.plan_way_by(b, way, raised, deep, false)
+        self.plan_way_opts(b, way, WayOpts { raised, deep, ..Default::default() })
     }
 
-    /// `plan_way_deep`, by the county (`county`): on its own land, and at
+    /// `plan_way` with full way options (raised deck, deep plots, bridge style,
+    /// tunnel toggle).
+    pub fn plan_way_opts(&self, b: &Bez, way: Way, opts: WayOpts) -> (Plan, Net, Vec<usize>) {
+        self.plan_way_by(b, way, opts, false)
+    }
+
+    /// `plan_way_opts`, by the county (`county`): on its own land, and at
     /// its own cost, so neither the town's land nor its money is asked
     /// after (see `county::Game::plan_road_in`).
-    pub(crate) fn plan_way_by(&self, b: &Bez, way: Way, raised: bool, deep: bool, county: bool) -> (Plan, Net, Vec<usize>) {
+    pub(crate) fn plan_way_by(&self, b: &Bez, way: Way, opts: WayOpts, county: bool) -> (Plan, Net, Vec<usize>) {
+        let (raised, deep) = (opts.raised, opts.deep);
         let year = self.year();
         let elev = (self.end_elev(b[0], way, raised), self.end_elev(b[3], way, raised));
         let mut plan = Plan { elev, ..Default::default() };
@@ -317,9 +342,14 @@ impl Game {
         }
         let segs = net.add_way(*b, way, elev, year);
         net.lay_nodes(&self.map, &segs, &self.net);
-        if deep && way.is_road() {
-            for &s in &segs {
+        let can_tunnel = year >= way.tunnel_year();
+        for &s in &segs {
+            if deep && way.is_road() {
                 net.segs[s].deep = true;
+            }
+            net.segs[s].bridge = opts.bridge;
+            if opts.tunnel && can_tunnel {
+                net.segs[s].tunnel = true;
             }
         }
         if segs.is_empty() {
@@ -340,16 +370,68 @@ impl Game {
                 }
             }
         }
+        let mut struct_cost = 0.0f64;
         for &s in &segs {
+            // If this graded way hits a ridge deeper than `MAX_CUT` and tunnels
+            // have arrived for this way kind, automatically bore a tunnel.
+            if !net.raised(s) && !county && can_tunnel && !net.segs[s].tunnel {
+                let pr0 = net.profile(&self.map, s);
+                let max_cut = pr0.iter().filter(|q| q.bed == Bed::Ground && !wet(&self.map.ground, q.p)).map(|q| q.ground - q.y).fold(0.0f32, f32::max);
+                if max_cut > MAX_CUT {
+                    net.segs[s].tunnel = true;
+                }
+            }
             let pr = net.profile(&self.map, s);
+            let (mut s_bridge, mut s_deck, mut s_tunnel) = (0.0f32, 0.0f32, 0.0f32);
             for w in pr.windows(2) {
                 let ds = w[1].s - w[0].s;
                 match w[0].bed {
-                    Bed::Bridge => plan.bridge += ds,
-                    Bed::Deck => plan.deck += ds,
+                    Bed::Bridge => {
+                        plan.bridge += ds;
+                        s_bridge += ds;
+                    }
+                    Bed::Deck => {
+                        plan.deck += ds;
+                        s_deck += ds;
+                    }
+                    Bed::Tunnel => {
+                        plan.tunnel += ds;
+                        s_tunnel += ds;
+                    }
                     Bed::Ground => {}
                 }
                 plan.length += ds;
+            }
+            if s_tunnel <= 1e-3 {
+                net.segs[s].tunnel = false;
+            }
+            if let Some((span, clear)) = Net::bridge_metrics_of(&pr) {
+                if !county {
+                    match opts.bridge.check(span, clear, year, way) {
+                        Ok(resolved) => {
+                            net.segs[s].bridge = resolved;
+                            plan.bridge_kind = resolved;
+                            plan.bridge_span = plan.bridge_span.max(span);
+                            plan.bridge_height = plan.bridge_height.max(clear);
+                        }
+                        Err(why) => return (fail(plan, why), net, segs),
+                    }
+                } else {
+                    let resolved = net.resolved_bridge(s, &pr);
+                    net.segs[s].bridge = resolved;
+                    plan.bridge_kind = resolved;
+                    plan.bridge_span = plan.bridge_span.max(span);
+                    plan.bridge_height = plan.bridge_height.max(clear);
+                }
+                let mult = net.segs[s].bridge.cost_mult();
+                struct_cost += s_bridge as f64 * (way.cost() + BRIDGE_EXTRA * mult * (1.0 + 0.35 * clear as f64));
+                struct_cost += s_deck as f64 * (way.cost() + DECK_EXTRA * mult * (1.0 + 0.25 * clear as f64));
+            } else {
+                net.segs[s].bridge = BridgeKind::Auto;
+            }
+            if s_tunnel > 0.0 {
+                let era_mult = if year < 1955 { 1.25 } else { 1.0 };
+                struct_cost += s_tunnel as f64 * (way.cost() + TUNNEL_EXTRA * era_mult);
             }
             if net.raised(s) {
                 let (ya, yb) = (pr[0].y, pr[pr.len() - 1].y);
@@ -370,17 +452,19 @@ impl Game {
             if let Some(why) = too_close(&net, s) {
                 return (fail(plan, why), net, segs);
             }
-            // Not through a service (raised ways pass over).
+            // Not through a service (raised ways and high bridges pass over,
+            // tunnels pass under).
             if !net.raised(s) {
                 let h = way.half();
-                let hit = pr.iter().any(|x| {
+                let blocks = |x: &Sample| x.bed == Bed::Ground || (x.bed == Bed::Bridge && x.y - x.ground < 1.0);
+                let hit = pr.iter().filter(|x| blocks(x)).any(|x| {
                     let d = norm(tangent(&net.bez(s), x.t));
                     [0.0, h, -h].iter().any(|&o| self.service_at(add(x.p, mul(left(d), o))).is_some())
                 });
                 if hit {
                     return (fail(plan, "A service stands in the way (bulldoze it first)".into()), net, segs);
                 }
-                let shed = pr.iter().any(|x| {
+                let shed = pr.iter().filter(|x| blocks(x)).any(|x| {
                     let d = norm(tangent(&net.bez(s), x.t));
                     [0.0, h, -h].iter().any(|&o| self.shed_at(add(x.p, mul(left(d), o))).is_some())
                 });
@@ -409,9 +493,9 @@ impl Game {
                 }
             }
         }
-        let ground = (plan.length - plan.bridge - plan.deck) as f64;
+        let ground = (plan.length - plan.bridge - plan.deck - plan.tunnel).max(0.0) as f64;
         let earth = plan.earth as f64 * crate::earth::EARTH_COST;
-        plan.cost = (ground * way.cost() + plan.bridge as f64 * (way.cost() + BRIDGE_EXTRA) + plan.deck as f64 * (way.cost() + DECK_EXTRA) + earth) * price_index(year);
+        plan.cost = (ground * way.cost() + struct_cost + earth) * price_index(year);
         plan.cost = plan.cost.round();
         if !county && plan.cost > self.money {
             let c = plan.cost;
@@ -427,7 +511,13 @@ impl Game {
 
     /// `build_way`, the road's plots deep if `deep`.
     pub fn build_way_deep(&mut self, b: &Bez, way: Way, raised: bool, deep: bool) -> Plan {
-        let (plan, net, segs) = crate::prof!("build: plan", self.plan_way_deep(b, way, raised, deep));
+        self.build_way_opts(b, way, WayOpts { raised, deep, ..Default::default() })
+    }
+
+    /// Build a way with full options (raised deck, deep plots, bridge style,
+    /// tunnel toggle).
+    pub fn build_way_opts(&mut self, b: &Bez, way: Way, opts: WayOpts) -> Plan {
+        let (plan, net, segs) = crate::prof!("build: plan", self.plan_way_opts(b, way, opts));
         if plan.problem.is_none() {
             self.net = net;
             self.money -= plan.cost;
@@ -863,6 +953,73 @@ mod tests {
         let high = shaped(1885, ridge(3.0)).plan_way(&line, Way::Street, false).0;
         let why = high.problem.unwrap();
         assert!(why.starts_with("The ground rises too far here: it would need a cutting "), "{why}");
+    }
+
+    #[test]
+    fn steep_valleys_bridge_and_bridge_types_depend_on_span_height_and_era() {
+        // A steep canyon dropping 3.5 units across 16 units width: rims at y=4.0, floor at y=0.5.
+        let canyon = |depth: f32, half_w: f32| move |p: P| 3.5 - depth * (-((p[0] - 30.0) / half_w).powi(2)).exp();
+        let line = straight([8.0, 20.0], [52.0, 20.0]);
+        let mut g = shaped(1960, canyon(3.5, 6.0));
+        // Auto bridges cleanly across the canyon.
+        let (auto_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts::default());
+        assert_eq!(auto_p.problem, None);
+        assert!(auto_p.bridge > 10.0, "valley bridged: {auto_p:?}");
+        assert!(auto_p.bridge_height > 3.0, "clearance recorded: {auto_p:?}");
+        assert_ne!(auto_p.bridge_kind, BridgeKind::Auto);
+        // Timber trestle (max 10u / 2.6h) and Stone arch (max 12u / 3.0h) are refused for a 16u / 3.5h canyon.
+        let (timber_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::TimberTrestle, ..Default::default() });
+        assert!(timber_p.problem.is_some(), "timber trestle too weak for deep wide canyon");
+        let (stone_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::StoneArch, ..Default::default() });
+        assert!(stone_p.problem.is_some(), "stone arch too weak for deep wide canyon");
+        // Steel arch and Cable-stayed are both valid and cost more than concrete viaduct.
+        let (arch_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::SteelArch, ..Default::default() });
+        let (stay_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::CableStayed, ..Default::default() });
+        let (viad_p, _, _) = g.plan_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::ConcreteViaduct, ..Default::default() });
+        assert_eq!((arch_p.problem.as_deref(), stay_p.problem.as_deref(), viad_p.problem.as_deref()), (None, None, None));
+        assert!(stay_p.cost > arch_p.cost && arch_p.cost > viad_p.cost, "{} > {} > {}", stay_p.cost, arch_p.cost, viad_p.cost);
+        // Suspension bridges refuse railways.
+        let (rail_susp, _, _) = g.plan_way_opts(&line, Way::Rail, WayOpts { bridge: BridgeKind::Suspension, ..Default::default() });
+        assert!(rail_susp.problem.as_deref().is_some_and(|w| w.contains("roads only")), "{:?}", rail_susp.problem);
+        // Early 1885 refuses SteelArch (arrives 1905) and deep 3.5h canyons.
+        let g85 = shaped(1885, canyon(3.5, 6.0));
+        let (p85, _, _) = g85.plan_way_opts(&line, Way::Street, WayOpts::default());
+        assert!(p85.problem.is_some(), "1885 can't span a 3.5h deep canyon: {p85:?}");
+        // Build with SteelArch and verify save roundtrip preserves bridge kind.
+        let built = g.build_way_opts(&line, Way::Street, WayOpts { bridge: BridgeKind::SteelArch, ..Default::default() });
+        assert_eq!(built.problem, None);
+        assert_eq!(g.net.segs[0].bridge, BridgeKind::SteelArch);
+        let back = Game::decode(&g.encode()).unwrap();
+        assert_eq!(back.net.segs[0].bridge, BridgeKind::SteelArch);
+    }
+
+    #[test]
+    fn ridges_tunnel_once_tunnels_arrive_leaving_hilltop_intact() {
+        let ridge = |p: P| 3.2 * (-((p[0] - 30.0) / 3.0).powi(2)).exp();
+        let line = straight([10.0, 20.0], [50.0, 20.0]);
+        // 1890 rail: before 1895 rail tunnels -> refused.
+        let r90 = shaped(1890, ridge).plan_way(&line, Way::Rail, false).0;
+        assert!(r90.problem.as_deref().is_some_and(|w| w.contains("1895")), "{:?}", r90.problem);
+        // 1895 rail: automatically tunnels through!
+        let mut g_rail = shaped(1895, ridge);
+        let top_before = g_rail.map.height([30.0, 20.0]);
+        let r95 = g_rail.build_way(&line, Way::Rail, false);
+        assert_eq!(r95.problem, None);
+        assert!(r95.tunnel > 3.0, "tunnelled: {r95:?}");
+        assert!(g_rail.net.segs[0].tunnel);
+        // The ridge top over the tunnel is untouched by settle!
+        assert!((g_rail.map.height([30.0, 20.0]) - top_before).abs() < 1e-4, "hilltop stayed intact");
+        // 1920 street: automatically tunnels through!
+        let mut g_road = shaped(1920, ridge);
+        let s20 = g_road.build_way(&line, Way::Street, false);
+        assert_eq!(s20.problem, None);
+        assert!(s20.tunnel > 3.0, "road tunnelled: {s20:?}");
+        let pr = g_road.net.profile(&g_road.map, 0);
+        assert!(pr.iter().any(|q| q.bed == Bed::Tunnel));
+        assert!(pr[0].bed == Bed::Ground && pr[pr.len() - 1].bed == Bed::Ground);
+        // Save roundtrip preserves tunnel flag.
+        let back = Game::decode(&g_road.encode()).unwrap();
+        assert!(back.net.segs[0].tunnel);
     }
 
     /// A game whose middle is a hillside rising steadily to the north

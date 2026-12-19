@@ -6,7 +6,7 @@
 
 use crate::game::{too_close, Game};
 use crate::geom::*;
-use crate::net::{price_index, Bed, Net, Way, BRIDGE_EXTRA, DECK_EXTRA};
+use crate::net::{price_index, Bed, Net, Way, BRIDGE_EXTRA, DECK_EXTRA, TUNNEL_EXTRA};
 use crate::preview::Loss;
 
 /// The ways, narrowest first, that widen into one another.
@@ -74,24 +74,25 @@ impl Game {
                 return Err("A service stands in the way (bulldoze it first)".into());
             }
         }
-        let (mut ground, mut bridge, mut deck) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut ground, mut bridge, mut deck, mut tunnel) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for w in pr.windows(2) {
             let ds = (w[1].s - w[0].s) as f64;
             match w[0].bed {
                 Bed::Bridge => bridge += ds,
                 Bed::Deck => deck += ds,
+                Bed::Tunnel => tunnel += ds,
                 Bed::Ground => ground += ds,
             }
         }
-        let len = ground + bridge + deck;
+        let len = ground + bridge + deck + tunnel;
         // The town has the narrower way already: widening pays the
         // difference between the two. It was the new way's whole price
         // less a quarter of the old's, nearly twice a new street's (Kyle:
         // "it's _incredibly_ expensive to upgrade roads"; "widening is
-        // probably a problem too"). A bridge or deck pays its extra for
-        // the width added.
+        // probably a problem too"). A bridge, deck or tunnel pays its extra
+        // for the width added.
         let wider = (1.0 - seg.way.half() as f64 / to.half() as f64).max(0.0);
-        let cost = ((len * (to.cost() - seg.way.cost()) + wider * (bridge * BRIDGE_EXTRA + deck * DECK_EXTRA) + earth) * price_index(year)).max(0.0).round();
+        let cost = ((len * (to.cost() - seg.way.cost()) + wider * (bridge * BRIDGE_EXTRA + deck * DECK_EXTRA + tunnel * TUNNEL_EXTRA) + earth) * price_index(year)).max(0.0).round();
         if cost > self.money {
             return Err(format!("Not enough money (${cost:.0} needed)"));
         }

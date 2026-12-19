@@ -822,6 +822,9 @@ pub struct FreeTraffic {
     crossings: Vec<RunCrossing>,
     /// Crossing protection era (0: crossbuck <1925, 1: flashers 1925–1954, 2: gates 1955+).
     crossing_era: u8,
+    /// Underground tunnel stretches `(a, b, half_width)` where vehicles and
+    /// train cars are hidden inside the hill.
+    tunnel_zones: Vec<(P, P, f32)>,
 }
 
 /// One approaching corner of a road-rail level crossing.
@@ -1016,6 +1019,14 @@ impl FreeTraffic {
     /// network as before. None (the default): the whole map, as one view.
     pub fn set_view(&mut self, view: Option<(P, f32)>) {
         self.view = view;
+    }
+
+    /// Whether point `p` lies underground inside a tunnel bore.
+    fn in_tunnel(&self, p: P) -> bool {
+        if self.tunnel_zones.is_empty() {
+            return false;
+        }
+        self.tunnel_zones.iter().any(|&(a, b, hw)| dist(p, era_world::net::closest_on(a, b, p).0) <= hw)
     }
 
     /// Is stretch s within the view's reach (times `slack`)?
@@ -2113,10 +2124,17 @@ impl FreeTraffic {
         let (_, spans) = crate::ways::drawn_spans(net);
         self.tilts = (0..net.nodes.len()).map(|n| net.tilt(n)).collect();
         let line_ends = era_world::track::line_ends(net, g.map.size());
+        self.tunnel_zones.clear();
         self.tracks = (0..net.segs.len())
             .map(|s| {
                 let bez = net.bez(s);
                 let pr = net.profile(&g.map, s);
+                let hw = net.segs[s].way.half() + 0.12;
+                for w in pr.windows(2) {
+                    if w[0].bed == era_world::net::Bed::Tunnel && w[1].bed == era_world::net::Bed::Tunnel {
+                        self.tunnel_zones.push((w[0].p, w[1].p, hw));
+                    }
+                }
                 let (t0, t1) = spans[s];
                 let n = ((length(&piece(&bez, t0, t1)) / 0.1).ceil() as usize).max(1);
                 let mut table = Vec::with_capacity(n + 1);
@@ -2949,7 +2967,9 @@ impl FreeTraffic {
                 inst.lamps = brake | signal | ((v.blink % 16) * scene::BLINK_STEP);
             }
             if !matches!(v.kind, Kind::Train(_)) {
-                out.push(inst);
+                if !self.in_tunnel(p) {
+                    out.push(inst);
+                }
                 continue;
             }
             // A train: its engine where it is (leading, pushing at the back
@@ -2963,7 +2983,9 @@ impl FreeTraffic {
             let (ep, ed, ey, ec) = self.engine_place(v);
             let mut eng = Instance::new(model, [ep[0], ey + lift, ep[1]], ed[0].atan2(ed[1]));
             eng.pitch = ec.atan();
-            out.push(eng);
+            if !self.in_tunnel(ep) {
+                out.push(eng);
+            }
             let head = match &v.runround {
                 Some(r) => r.head,
                 None => [p[0], y, p[1]],
@@ -2983,7 +3005,9 @@ impl FreeTraffic {
                 }
                 let mut car = Instance::new(m, [q[0], q[1] + lift, q[2]], dx.atan2(dz));
                 car.pitch = ((ahead[1] - behind[1]) / run).atan();
-                out.push(car);
+                if !self.in_tunnel([q[0], q[2]]) {
+                    out.push(car);
+                }
             }
         }
         for p in &self.puffs {

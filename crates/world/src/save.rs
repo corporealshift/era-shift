@@ -25,7 +25,10 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// 12: junctions tilt with the land (`Node::tilt`), and keep the height
 /// they were laid at (`Node::ground`); older ones lie flat, at the
 /// ground's height.
-pub const VERSION: u32 = 12;
+/// 13: bridge styles & tunnels on segments (`Seg::bridge`, `Seg::tunnel`),
+/// and repeatable facility-growth offers (`Offers::growth_cooldown`,
+/// `Offer::cost`, `Offer::note`). Older saves (10–12) still load cleanly.
+pub const VERSION: u32 = 13;
 /// The oldest format that still loads.
 pub const OLDEST: u32 = 10;
 
@@ -53,6 +56,11 @@ pub(crate) fn since_12<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'
     since(12, d)
 }
 
+/// For a field new in format 13.
+pub(crate) fn since_13<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    since(13, d)
+}
+
 #[cfg(test)]
 thread_local! {
     /// The format a test writes a save in (`encode_as`).
@@ -78,6 +86,10 @@ pub(crate) fn write_since_11<S: serde::Serializer, T: serde::Serialize>(v: &T, s
 
 pub(crate) fn write_since_12<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
     write_since(12, v, s)
+}
+
+pub(crate) fn write_since_13<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+    write_since(13, v, s)
 }
 
 impl Game {
@@ -238,6 +250,9 @@ mod tests {
         // Format 11: graded, but its junctions lie flat.
         let eleven = Game::decode(&m.encode_as(11)).unwrap();
         assert!(eleven.net.segs.iter().all(|s| s.graded) && eleven.net.nodes.iter().all(|n| n.tilt == [0.0, 0.0] && n.ground.is_none()));
+        // Format 12: tilted junctions, default Auto bridges and no tunnels.
+        let twelve = Game::decode(&m.encode_as(12)).unwrap();
+        assert!(twelve.net.segs.iter().all(|s| s.bridge == crate::net::BridgeKind::Auto && !s.tunnel));
         assert!(Game::decode(&m.encode_as(9)).unwrap_err().contains("from an older version"));
     }
 

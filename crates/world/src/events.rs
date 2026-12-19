@@ -26,6 +26,11 @@ pub enum OfferKind {
     OfficePark,
     HistoricGrant,
     TransitRevival,
+    /// Demand-driven facility expansion offers (`annex.rs`, issue #13).
+    GrowDepot,
+    GrowFreight,
+    GrowPort,
+    GrowAirport,
 }
 
 /// An offer on the table: what, where (a landmark's site, or the
@@ -37,6 +42,12 @@ pub struct Offer {
     pub line: Option<[P; 2]>,
     #[serde(alias = "month")]
     pub week: u32,
+    /// Town cost share on accept for dynamic facility-growth offers (format 13).
+    #[serde(default, deserialize_with = "crate::save::since_13", serialize_with = "crate::save::write_since_13")]
+    pub cost: f64,
+    /// Dynamic offer summary for facility-growth offers (format 13).
+    #[serde(default, deserialize_with = "crate::save::since_13", serialize_with = "crate::save::write_since_13")]
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -52,6 +63,9 @@ pub struct Offers {
     pub office_park_until: Option<u32>,
     #[serde(default)]
     pub transit_revival_until: Option<u32>,
+    /// Earliest week each repeatable facility-growth offer kind may ask again (format 13).
+    #[serde(default, deserialize_with = "crate::save::since_13", serialize_with = "crate::save::write_since_13")]
+    pub growth_cooldown: Vec<(OfferKind, u32)>,
 }
 
 /// Weeks an unanswered offer stays open (ticks, as it was months); a
@@ -91,6 +105,10 @@ impl OfferKind {
         }
     }
 
+    pub fn is_growth(self) -> bool {
+        matches!(self, OfferKind::GrowDepot | OfferKind::GrowFreight | OfferKind::GrowPort | OfferKind::GrowAirport)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             OfferKind::SteelWorks => "A steel company wants to build here",
@@ -106,6 +124,10 @@ impl OfferKind {
             OfferKind::OfficePark => "A regional office park wants to open here",
             OfferKind::HistoricGrant => "State preservationists offer a heritage grant",
             OfferKind::TransitRevival => "The state offers a transit modernisation match",
+            OfferKind::GrowDepot => "The railway asks for land to expand the passenger station",
+            OfferKind::GrowFreight => "The railway asks for land to add a freight siding",
+            OfferKind::GrowPort => "The shipping line asks for land to expand the port",
+            OfferKind::GrowAirport => "The airlines ask for land to expand the airport",
         }
     }
 
@@ -160,6 +182,22 @@ impl OfferKind {
             OfferKind::TransitRevival => (
                 "Halves the upkeep of all streetcar and bus lines for ten years to coax commuters out of traffic.",
                 "Requires $1,200 in matching municipal funds up front.",
+            ),
+            OfferKind::GrowDepot => (
+                "Adds an extra covered platform beside the crowded passenger station, lifting capacity and reach.",
+                "Takes town land beside the tracks and adds modest station upkeep; if declined, they will ask again later.",
+            ),
+            OfferKind::GrowFreight => (
+                "Adds a freight siding and goods shed beside the busy depot, easing rail bottlenecks and adding rail jobs.",
+                "Takes town land beside the tracks and adds modest upkeep; if declined, congestion stays until you expand.",
+            ),
+            OfferKind::GrowPort => (
+                "Adds a new waterfront berth or port warehouse beside the busy dock, boosting trade reach and dock jobs.",
+                "Takes waterfront or dockside land and adds modest upkeep; if declined, shipping stays crowded.",
+            ),
+            OfferKind::GrowAirport => (
+                "Adds a terminal wing or second runway beside the busy airport, raising passenger capacity, landing fees, and airline routes.",
+                "Takes adjacent land, adds upkeep, and extra runways carry aircraft noise nearby.",
             ),
         }
     }
@@ -344,9 +382,13 @@ impl Game {
         }
         if let Some(o) = &self.offers.open {
             if self.week >= o.week + OFFER_WEEKS {
-                let t = o.kind.title();
+                let kind = o.kind;
+                let t = kind.title();
                 self.say(&format!("Offer lapsed: {t}."));
                 self.offers.open = None;
+                if kind.is_growth() {
+                    self.set_growth_cooldown(kind, crate::annex::COOLDOWN_DECLINE);
+                }
             }
             return;
         }
@@ -359,10 +401,16 @@ impl Game {
             }
             if let Some((site, line)) = crate::prof!(k.title(), self.offer_site(k)) {
                 self.offers.made.push(k);
-                self.offers.open = Some(Offer { kind: k, site, line, week: self.week });
+                self.offers.open = Some(Offer { kind: k, site, line, week: self.week, cost: 0.0, detail: String::new() });
                 self.say(&format!("OFFER: {}. Accept or decline.", k.title()));
                 return;
             }
+        }
+        // Repeatable demand-driven facility expansion requests (issue #13).
+        if let Some(offer) = crate::prof!("facility growth", self.growth_offer_now()) {
+            let title = offer.kind.title();
+            self.offers.open = Some(offer);
+            self.say(&format!("REQUEST: {title}. Accept or decline."));
         }
     }
 
@@ -473,12 +521,30 @@ impl Game {
                 self.money -= TRANSIT_REVIVAL_COST;
                 self.offers.transit_revival_until = Some(self.week + TRANSIT_REVIVAL_WEEKS);
             }
+            OfferKind::GrowDepot | OfferKind::GrowFreight | OfferKind::GrowPort | OfferKind::GrowAirport => {
+                if let Some(site) = o.site.clone() {
+                    self.money -= o.cost;
+                    let kind = site.kind;
+                    match kind {
+                        Service::DockBerth => self.lay_quay(&site),
+                        Service::AirportWing | Service::AirportRunway => self.lay_field(&site),
+                        _ => self.lay_site(&site),
+                    }
+                    place(self, Some(site));
+                    self.set_growth_cooldown(o.kind, crate::annex::COOLDOWN_ACCEPT);
+                    let at = o.site.as_ref().map(|s| self.place_name(s.centre())).unwrap_or_default();
+                    self.say(&format!("Built {} at {at} (town share ${:.0}).", kind.name().to_lowercase(), o.cost));
+                }
+            }
         }
         self.say(&format!("Accepted: {}.", o.kind.title()));
     }
 
     pub fn decline_offer(&mut self) {
         if let Some(o) = self.offers.open.take() {
+            if o.kind.is_growth() {
+                self.set_growth_cooldown(o.kind, crate::annex::COOLDOWN_DECLINE);
+            }
             self.say(&format!("Declined: {}.", o.kind.title()));
         }
     }
@@ -609,7 +675,7 @@ mod tests {
         }
         g.town.stats.pop = 800;
         let (site, _) = g.offer_site(OfferKind::Asylum).expect("an asylum site");
-        g.offers.open = Some(Offer { kind: OfferKind::Asylum, site, line: None, week: g.week });
+        g.offers.open = Some(Offer { kind: OfferKind::Asylum, site, line: None, week: g.week, cost: 0.0, detail: String::new() });
         let before = g.landmark_income();
         g.accept_offer();
         assert!(g.services.iter().any(|s| s.kind == Service::Asylum));
@@ -632,7 +698,7 @@ mod tests {
         g.year_set(1925);
         let line = g.highway_line(g.town_centre().unwrap()).expect("a line");
         let money = g.money;
-        g.offers.open = Some(Offer { kind: OfferKind::Highway, site: None, line: Some(line), week: g.week });
+        g.offers.open = Some(Offer { kind: OfferKind::Highway, site: None, line: Some(line), week: g.week, cost: 0.0, detail: String::new() });
         g.accept_offer();
         assert_eq!(g.money, money, "the state pays");
         assert!(g.net.segs.iter().filter(|s| s.way == Way::Boulevard).map(|s| (g.net.nodes[s.a].p[0] - g.net.nodes[s.b].p[0]).abs()).sum::<f32>() > 100.0);
@@ -705,7 +771,7 @@ mod tests {
         g.plots[k].building = Some(old);
 
         assert!(g.offer_site(OfferKind::HistoricGrant).is_some());
-        g.offers.open = Some(Offer { kind: OfferKind::HistoricGrant, site: None, line: None, week: g.week });
+        g.offers.open = Some(Offer { kind: OfferKind::HistoricGrant, site: None, line: None, week: g.week, cost: 0.0, detail: String::new() });
         let before_money = g.money;
         g.accept_offer();
         assert!(g.money > before_money);

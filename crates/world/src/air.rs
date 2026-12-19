@@ -99,8 +99,8 @@ impl Game {
         self.services.iter().enumerate().filter(|(_, s)| s.kind == Service::Airport && s.staff > 0)
     }
 
-    /// Passengers airport k carries a week.
-    pub fn airport_passengers(&self, k: usize) -> f32 {
+    /// Raw passenger demand at airport k before terminal/runway capacity cap.
+    pub fn airport_raw_passengers(&self, k: usize) -> f32 {
         let s = &self.services[k];
         if s.kind != Service::Airport {
             return 0.0;
@@ -112,6 +112,18 @@ impl Game {
         (self.population() as f32 + com) * air_trips(yf) * crate::era::economy(yf) * staffing * eff
     }
 
+    /// Passengers airport k carries a week (capped softly by terminal & runway
+    /// capacity until expanded via wings and a second runway).
+    pub fn airport_passengers(&self, k: usize) -> f32 {
+        let raw = self.airport_raw_passengers(k);
+        let cap = self.airport_capacity(k);
+        if cap <= 0.0 || raw <= cap {
+            raw
+        } else {
+            cap + (raw - cap) * 0.25
+        }
+    }
+
     /// Shop capacity the airports' passengers want, on top of the town's.
     pub fn air_shops(&self) -> f32 {
         self.air.passengers * AIR_SHOPS
@@ -121,7 +133,7 @@ impl Game {
     /// from an airfield near by.
     pub fn air_desir(&self, c: P, z: Zone) -> f32 {
         let mut d = 0.0;
-        for s in self.services.iter().filter(|s| matches!(s.kind, Service::Airport | Service::Airfield) && s.staff > 0) {
+        for s in self.services.iter().filter(|s| matches!(s.kind, Service::Airport | Service::Airfield | Service::AirportRunway) && (s.staff > 0 || s.kind == Service::AirportRunway)) {
             let [a, b] = s.runway();
             let off = seg_distance(c, a, b);
             if s.kind == Service::Airfield {
@@ -137,7 +149,8 @@ impl Game {
                     Zone::Com => 0.5,
                     _ => 0.0,
                 };
-                d -= NOISE_DESIR * w * (1.0 - off / reach);
+                let scale = if s.kind == Service::AirportRunway { 0.7 } else { 1.0 };
+                d -= NOISE_DESIR * scale * w * (1.0 - off / reach);
             }
         }
         d
@@ -162,9 +175,14 @@ impl Game {
         let prosper = crate::era::prosperity(self.year_f()) as f64;
         self.air.passengers = pax;
         self.air.fees = FEE * (pax + field) as f64 * prosper;
-        // One airline, and another for each 150 passengers, up to four;
-        // the town's airlines change every 15 years or so.
-        let n = if ks.is_empty() { 0 } else { (1 + (pax / 150.0) as usize).min(4) };
+        // One airline, and another for each 150 passengers, up to four (or up
+        // to six once expanded with extra wings & runways); the town's airlines
+        // change every 15 years or so.
+        let extra_slots: usize = ks.iter().map(|&k| {
+            let (w, r) = self.airport_annexes(k);
+            (w + r).min(2)
+        }).sum::<usize>().min(2);
+        let n = if ks.is_empty() { 0 } else { (1 + (pax / 150.0) as usize).min(4 + extra_slots) };
         let epoch = ((y - AIRPORT_YEAR).max(0) / 15) as u64;
         let mut want: Vec<u8> = Vec::new();
         let mut h = self.map.seed ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -196,10 +214,15 @@ impl Game {
             return t;
         }
         let pax = self.airport_passengers(k);
+        let cap = self.airport_capacity(k);
+        let (wings, runways) = self.airport_annexes(k);
         let fees = crate::calendar::weekly(FEE * pax as f64 * crate::era::prosperity(self.year_f()) as f64);
         let upkeep = crate::calendar::weekly(s.kind.upkeep() * crate::modern::TECH_UPKEEP[s.tech.min(crate::modern::TOP_TECH) as usize] * self.town.service_budget as f64);
         let m = crate::calendar::a_month;
-        t += &format!("; {:.0} passengers a month, ${:.0} in landing fees against ${:.0} upkeep", m(pax as f64), m(fees), m(upkeep));
+        t += &format!("; {:.0} passengers a month (capacity {:.0}), ${:.0} in landing fees against ${:.0} upkeep", m(pax as f64), m(cap as f64), m(fees), m(upkeep));
+        if wings + runways > 0 {
+            t += &format!("; expansions: {wings} wing(s), {runways} extra runway(s)");
+        }
         if !self.air.carriers.is_empty() {
             let names: Vec<String> = self.air.carriers.iter().map(|&id| airline_name(id, self.year())).collect();
             t += &format!("; flights by {}", names.join(", "));

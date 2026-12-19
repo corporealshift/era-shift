@@ -192,13 +192,16 @@ impl Rail {
                 let is_passenger = s.kind.is_passenger_station();
                 let is_freight = s.kind.is_freight_station();
                 let has_street = is_passenger && route::spot_near(&g.net, lerp(s.corners[0], s.corners[1], 0.5), 1.6).is_some();
+                let annexes = g.rail_annexes_of(k);
+                let extra_cap: f32 = annexes.iter().map(|&a| crate::annex::rail_annex_capacity(&g.services[a])).sum();
+                let extra_reach: f32 = annexes.iter().map(|&a| crate::annex::rail_annex_reach(g.services[a].kind)).sum();
                 (
                     k,
                     StationLoad {
                         freight: 0.0,
                         passengers: 0.0,
-                        capacity: station_capacity(s),
-                        reach: station_reach(s),
+                        capacity: station_capacity(s) + extra_cap,
+                        reach: (station_reach(s) + extra_reach).min(station_reach(s) + 3.5),
                         has_street,
                         is_passenger,
                         is_freight,

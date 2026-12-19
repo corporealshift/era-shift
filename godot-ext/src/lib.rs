@@ -805,8 +805,12 @@ pub struct EraCity {
     /// the points of the way being drawn (its start and, with shift, a bend).
     free_way: era_world::net::Way,
     free_raised: bool,
-    /// The road tool lays deep plots (Shift+D).
+    /// The road tool lays deep plots (G).
     free_deep: bool,
+    /// Chosen bridge architecture (`V` cycles; `Auto` picks by era/span/height).
+    free_bridge: era_world::net::BridgeKind,
+    /// Prefer boring tunnels through hills (`T` toggles; deep cuts tunnel automatically once unlocked).
+    free_tunnel: bool,
     /// The street parking tool's style (Shift+P again) and meters (M).
     free_kerb_style: era_world::kerb::Style,
     free_kerb_meters: bool,
@@ -903,6 +907,9 @@ pub struct EraCity {
     free_opt_label: Option<Gd<Label>>,
     free_raised_button: Option<Gd<Button>>,
     free_deep_button: Option<Gd<Button>>,
+    free_tunnel_button: Option<Gd<Button>>,
+    free_bridge_row: Option<Gd<HBoxContainer>>,
+    free_bridge_buttons: Vec<Gd<Button>>,
     free_size_buttons: Vec<Gd<Button>>,
     free_plant_buttons: Vec<Gd<Button>>,
     free_park_buttons: Vec<Gd<Button>>,
@@ -1093,6 +1100,8 @@ impl INode3D for EraCity {
             free_way: era_world::net::Way::Street,
             free_raised: false,
             free_deep: false,
+            free_bridge: era_world::net::BridgeKind::Auto,
+            free_tunnel: false,
             free_kerb_style: era_world::kerb::Style::Parallel,
             free_kerb_meters: false,
             free_loop: false,
@@ -1151,6 +1160,9 @@ impl INode3D for EraCity {
             free_opt_label: None,
             free_raised_button: None,
             free_deep_button: None,
+            free_tunnel_button: None,
+            free_bridge_row: None,
+            free_bridge_buttons: Vec::new(),
             free_size_buttons: Vec::new(),
             free_plant_buttons: Vec::new(),
             free_park_buttons: Vec::new(),
@@ -1467,7 +1479,7 @@ impl INode3D for EraCity {
                 }
                 if let Some((site, line)) = site_line {
                     let week = g.week;
-                    g.offers.open = Some(era_world::events::Offer { kind, site, line, week });
+                    g.offers.open = Some(era_world::events::Offer { kind, site, line, week, cost: 0.0, detail: String::new() });
                     let preview = era_art::freetown::offer_preview(g, g.offers.open.as_ref().unwrap());
                     if arg("--view").is_none()
                         && let Some((xz, dist)) = preview.focus
@@ -4006,7 +4018,7 @@ impl EraCity {
                 h = (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
             }
         }
-        Some((h ^ self.free_way as u64 ^ (self.free_raised as u64) << 8 ^ (self.free_deep as u64) << 9).wrapping_mul(0x100_0000_01b3))
+        Some((h ^ self.free_way as u64 ^ (self.free_raised as u64) << 8 ^ (self.free_deep as u64) << 9 ^ (self.free_bridge as u64) << 10 ^ (self.free_tunnel as u64) << 14).wrapping_mul(0x100_0000_01b3))
     }
 
     /// Keep the plots the road being drawn would make up to date: take in
@@ -4035,7 +4047,7 @@ impl EraCity {
             return;
         }
         let (Some(g), Some(b)) = (self.free.as_ref(), self.free_curve()) else { return };
-        let (plan, net, segs) = g.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
+        let (plan, net, segs) = g.plan_way_opts(&b, self.free_way, self.free_way_opts());
         if plan.problem.is_some() {
             self.free_road_plots.key = Some(key);
             self.free_road_plots.plots.clear();
@@ -4370,30 +4382,55 @@ impl EraCity {
             hm.append(ov, 0.0, [0.0, 0.0, 0.0]);
         }
         if let Some(b) = self.free_curve() {
-            let (plan, _, _) = game.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep);
-            let (red, amber) = ([0.95, 0.2, 0.15, 0.7], [1.0, 0.7, 0.15, 0.7]);
+            let (plan, pnet, psegs) = game.plan_way_opts(&b, self.free_way, self.free_way_opts());
+            let (red, amber, sky, teal) = ([0.95, 0.2, 0.15, 0.7], [1.0, 0.7, 0.15, 0.7], [0.28, 0.78, 1.0, 0.78], [0.22, 0.90, 0.72, 0.72]);
             // Too steep: red only where it is (`Plan::steep`).
             let steep = |a: [f32; 2], c: [f32; 2]| {
                 let m = era_world::geom::lerp(a, c, 0.5);
                 plan.steep.iter().any(|&q| era_world::geom::dist(q, m) < 0.2)
             };
             let h = self.free_way.half();
-            let sm = era_world::geom::samples(&b);
-            let y = |p: [f32; 2], t: f32| {
-                let e = plan.elev.0 + (plan.elev.1 - plan.elev.0) * t;
-                era_art::freeworld::surface_y(map, p[0], p[1]) + 0.05 + e
-            };
-            for w in sm.windows(2) {
-                let (a, c) = (w[0].1, w[1].1);
-                let col = if plan.problem.is_none() || (!plan.steep.is_empty() && !steep(a, c)) { amber } else { red };
-                let d = era_world::geom::norm(era_world::geom::sub(c, a));
-                let n = era_world::geom::left(d);
-                let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
-                let (ya, yc) = (y(a, w[0].0), y(c, w[1].0));
-                let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
-                hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
-                let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
-                hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+            if plan.problem.is_none() && !psegs.is_empty() && (plan.bridge > 0.0 || plan.tunnel > 0.0 || plan.deck > 0.0) {
+                for &s in &psegs {
+                    let pr = pnet.profile(map, s);
+                    for w in pr.windows(2) {
+                        let (a, c) = (w[0].p, w[1].p);
+                        let col = match w[0].bed {
+                            era_world::net::Bed::Bridge | era_world::net::Bed::Deck => sky,
+                            era_world::net::Bed::Tunnel => teal,
+                            era_world::net::Bed::Ground => amber,
+                        };
+                        let d = era_world::geom::norm(era_world::geom::sub(c, a));
+                        let n = era_world::geom::left(d);
+                        let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+                        let (ya, yc) = match w[0].bed {
+                            era_world::net::Bed::Tunnel => (era_art::freeworld::surface_y(map, a[0], a[1]) + 0.06, era_art::freeworld::surface_y(map, c[0], c[1]) + 0.06),
+                            _ => (era_art::freeworld::draw_y(w[0].y) + 0.05, era_art::freeworld::draw_y(w[1].y) + 0.05),
+                        };
+                        let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
+                        hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
+                        let (r0, r1, r2, r3) = (q(a, -0.045), q(a, 0.045), q(c, 0.045), q(c, -0.045));
+                        hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+                    }
+                }
+            } else {
+                let sm = era_world::geom::samples(&b);
+                let y = |p: [f32; 2], t: f32| {
+                    let e = plan.elev.0 + (plan.elev.1 - plan.elev.0) * t;
+                    era_art::freeworld::surface_y(map, p[0], p[1]) + 0.05 + e
+                };
+                for w in sm.windows(2) {
+                    let (a, c) = (w[0].1, w[1].1);
+                    let col = if plan.problem.is_none() || (!plan.steep.is_empty() && !steep(a, c)) { amber } else { red };
+                    let d = era_world::geom::norm(era_world::geom::sub(c, a));
+                    let n = era_world::geom::left(d);
+                    let q = |p: [f32; 2], o: f32| [p[0] + n[0] * o, p[1] + n[1] * o];
+                    let (ya, yc) = (y(a, w[0].0), y(c, w[1].0));
+                    let (p0, p1, p2, p3) = (q(a, -h), q(a, h), q(c, h), q(c, -h));
+                    hm.quad_out([p0[0], ya, p0[1]], [p1[0], ya, p1[1]], [p2[0], yc, p2[1]], [p3[0], yc, p3[1]], [col[0], col[1], col[2], 0.35], [a[0], ya - 1.0, a[1]]);
+                    let (r0, r1, r2, r3) = (q(a, -0.04), q(a, 0.04), q(c, 0.04), q(c, -0.04));
+                    hm.quad_out([r0[0], ya + 0.005, r0[1]], [r1[0], ya + 0.005, r1[1]], [r2[0], yc + 0.005, r2[1]], [r3[0], yc + 0.005, r3[1]], col, [a[0], ya - 1.0, a[1]]);
+                }
             }
             // The plots it would make, to shape blocks by: each one tinted
             // and outlined.
@@ -4768,6 +4805,12 @@ impl EraCity {
                     self.select_act(free_ui::FreeAct::Zone(None));
                 }
                 Key::R if plain => self.press_variant_key(),
+                Key::V if plain && !k.is_shift_pressed() && matches!(self.free_act_now(), free_ui::FreeAct::Way(_)) => {
+                    self.cycle_bridge_kind(false);
+                }
+                Key::T if plain && matches!(self.free_act_now(), free_ui::FreeAct::Way(_)) => {
+                    self.on_toggle_tunnel();
+                }
                 Key::G if plain && self.free.as_ref().is_none_or(|g| g.offers.open.is_none()) => {
                     if matches!(self.free_act_now(), free_ui::FreeAct::Way(w) if w.is_road() && w != Way::Expressway) {
                         self.free_deep = !self.free_deep;
@@ -5233,8 +5276,8 @@ impl EraCity {
             } else if mb.is_shift_pressed() && self.free_pts.len() == 1 {
                 self.free_pts.push(p);
             } else if let Some(b) = self.free_curve_to(p) {
-                let (way, raised, deep) = (self.free_way, self.free_raised, self.free_deep);
-                let plan = free_mut!(self).map(|g| g.build_way_deep(&b, way, raised, deep)).unwrap_or_default();
+                let (way, opts) = (self.free_way, self.free_way_opts());
+                let plan = free_mut!(self).map(|g| g.build_way_opts(&b, way, opts)).unwrap_or_default();
                 match plan.problem {
                     None => {
                         self.synth.play(if way == era_world::net::Way::Rail { sound::Sfx::Rail } else { sound::Sfx::Pave });
@@ -5526,7 +5569,7 @@ impl EraCity {
                     let what = z.map(|z| z.name()).unwrap_or("Unzone");
                     format!("{what}: click a plot, drag to paint, shift-click a whole side")
                 } else {
-                    let plan = self.free_curve().map(|b| g.plan_way_deep(&b, self.free_way, self.free_raised, self.free_deep));
+                    let plan = self.free_curve().map(|b| g.plan_way_opts(&b, self.free_way, self.free_way_opts()));
                     let what = match plan {
                         Some((pl, net, segs)) => match pl.problem {
                             Some(why) => format!(": {why}"),
@@ -5539,10 +5582,13 @@ impl EraCity {
                                     n => x += &format!(", {n} new plots"),
                                 }
                                 if pl.bridge > 0.0 {
-                                    x += &format!(", {:.1} bridge", pl.bridge);
+                                    x += &format!(", {:.1} {} bridge ({:.1} high)", pl.bridge, pl.bridge_kind.name().to_lowercase(), pl.bridge_height);
                                 }
                                 if pl.deck > 0.0 {
-                                    x += &format!(", {:.1} deck", pl.deck);
+                                    x += &format!(", {:.1} {} deck", pl.deck, pl.bridge_kind.name().to_lowercase());
+                                }
+                                if pl.tunnel > 0.0 {
+                                    x += &format!(", {:.1} tunnel", pl.tunnel);
                                 }
                                 // Its cuttings and embankments (in the price).
                                 let earth = pl.earth as f64 * era_world::earth::EARTH_COST * era_world::net::price_index(g.year());
@@ -5558,7 +5604,9 @@ impl EraCity {
                         None => " (click to start, shift-click to bend)".into(),
                     };
                     let deep = self.free_deep && self.free_way.is_road() && self.free_way != era_world::net::Way::Expressway;
-                    format!("{}{}{}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" }, if deep { ", deep plots" } else { "" })
+                    let br_tag = if self.free_bridge != era_world::net::BridgeKind::Auto { format!(", {}", self.free_bridge.name().to_lowercase()) } else { String::new() };
+                    let tun_tag = if self.free_tunnel { ", tunnel" } else { "" };
+                    format!("{}{}{}{br_tag}{tun_tag}{what}", self.free_way.name(), if self.free_raised { ", raised" } else { "" }, if deep { ", deep plots" } else { "" })
                 };
                 // What stands here, if anything.
                 let here = if let Some(k) = g.service_at(p) {
@@ -5670,7 +5718,12 @@ impl EraCity {
         let offer: Option<[String; 3]> = g.offers.open.as_ref().map(|o| {
             let (now, later) = o.kind.terms();
             let at = o.site.as_ref().map(|s| g.place_name(s.centre())).map(|n| format!("  (at {n})")).unwrap_or_default();
-            [o.kind.title().to_string(), format!("Now: {now}{at}"), format!("Later: {later}")]
+            let now_line = if !o.detail.is_empty() {
+                format!("Now: {}{at}", o.detail)
+            } else {
+                format!("Now: {now}{at}")
+            };
+            [o.kind.title().to_string(), now_line, format!("Later: {later}")]
         });
         if let Some(p) = self.offer_panel.as_mut() {
             p.set_visible(offer.is_some());

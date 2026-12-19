@@ -242,9 +242,9 @@ impl FreeAct {
 
     pub(crate) fn hint(self) -> &'static str {
         match self {
-            FreeAct::Way(Way::Rail) => "Click start, click end · Shift-click bends · R raised · Right-click cancels",
-            FreeAct::Way(Way::Expressway) => "Click start, click end · Shift-click bends · R raised · Right-click cancels",
-            FreeAct::Way(_) => "Click start, click end · Shift-click bends · R raised · G deep plots",
+            FreeAct::Way(Way::Rail) => "Click start, click end · Shift-click bends · R raised · V bridge style · T tunnel",
+            FreeAct::Way(Way::Expressway) => "Click start, click end · Shift-click bends · R raised · V bridge style · T tunnel",
+            FreeAct::Way(_) => "Click start, click end · Shift-click bends · R raised · V bridge · T tunnel · G deep plots",
             FreeAct::Loop => "Click near a railway end to add a run-round loop",
             FreeAct::Shed => "Click near a railway end to build an engine shed",
             FreeAct::Zone(_) => "Click a plot, drag to paint, or Shift-click a whole street side",
@@ -448,6 +448,10 @@ fn icon_of(act: FreeAct) -> usize {
             Service::Lighthouse => LIGHTHOUSE,
             Service::HistoricDistrict => HISTORIC,
             Service::Garage => GARAGE,
+            Service::RailPlatform => DEPOT,
+            Service::FreightSiding => FREIGHT_DEPOT,
+            Service::DockBerth | Service::DockWarehouse => PORT,
+            Service::AirportWing | Service::AirportRunway => AIRPORT,
             Service::SteelWorks | Service::RailYard | Service::Asylum | Service::Fairground => MILLS,
         },
         FreeAct::Tram => STREETCAR,
@@ -726,12 +730,39 @@ impl EraCity {
         opt_row.add_child(&b_raised);
         self.free_raised_button = Some(b_raised);
 
-        let mut b_deep = toggle("Deep plots (G)", None);
+        let mut b_deep = toggle("Deep (G)", None);
         b_deep.add_theme_font_size_override("font_size", 12);
         b_deep.set_tooltip_text("Deep plots (G): make plots along new lanes/streets twice as deep with back yards");
         b_deep.connect("pressed", &Callable::from_object_method(&me, "on_toggle_deep"));
         opt_row.add_child(&b_deep);
         self.free_deep_button = Some(b_deep);
+
+        let mut b_tunnel = toggle("Tunnel (T)", None);
+        b_tunnel.add_theme_font_size_override("font_size", 12);
+        b_tunnel.set_tooltip_text("Tunnel (T): bore through hills instead of deep cuttings (rail from 1895, roads from 1920; deep cuts also tunnel automatically)");
+        b_tunnel.connect("pressed", &Callable::from_object_method(&me, "on_toggle_tunnel"));
+        opt_row.add_child(&b_tunnel);
+        self.free_tunnel_button = Some(b_tunnel);
+
+        // Inline compact bridge-style selector right in the same options strip (keeps drawer height slim).
+        let mut br_row = HBoxContainer::new_alloc();
+        br_row.add_theme_constant_override("separation", 3);
+        br_row.set_alignment(godot::classes::box_container::AlignmentMode::CENTER);
+        br_row.set_visible(false);
+        let br_sep = godot::classes::VSeparator::new_alloc();
+        br_row.add_child(&br_sep);
+        let br_lbl = label("Bridge (V):", 11);
+        br_row.add_child(&br_lbl);
+        for (k, &bk) in era_world::net::BridgeKind::ALL.iter().enumerate() {
+            let mut b = toggle(bk.short_name(), None);
+            b.add_theme_font_size_override("font_size", 11);
+            let call = Callable::from_object_method(&me, "on_pick_bridge").bind(&[Variant::from(k as i32)]);
+            b.connect("pressed", &call);
+            br_row.add_child(&b);
+            self.free_bridge_buttons.push(b);
+        }
+        opt_row.add_child(&br_row);
+        self.free_bridge_row = Some(br_row);
 
         for sz in 0..era_world::sizes::SIZES {
             let mut b = toggle(["Small", "Medium", "Large"][sz as usize], None);
@@ -920,6 +951,33 @@ impl EraCity {
         }
     }
 
+    /// Current way-building options (raised deck, deep plots, bridge style, tunnel).
+    pub(crate) fn free_way_opts(&self) -> era_world::game::WayOpts {
+        era_world::game::WayOpts {
+            raised: self.free_raised,
+            deep: self.free_deep,
+            bridge: self.free_bridge,
+            tunnel: self.free_tunnel,
+        }
+    }
+
+    /// Cycle through era-unlocked bridge architectures valid for the active way (`V`).
+    pub(crate) fn cycle_bridge_kind(&mut self, reverse: bool) {
+        let year = self.free.as_ref().map(|g| g.year()).unwrap_or(1885);
+        let way = self.free_way;
+        let all = era_world::net::BridgeKind::ALL;
+        let cur = all.iter().position(|&k| k == self.free_bridge).unwrap_or(0);
+        let n = all.len();
+        for step in 1..=n {
+            let idx = if reverse { (cur + n - step % n) % n } else { (cur + step) % n };
+            let bk = all[idx];
+            if bk.from_year() <= year && bk.allows_way(way) {
+                self.on_pick_bridge(idx as i32);
+                return;
+            }
+        }
+    }
+
     /// Contextual `R` key: Raised for ways, Size for sized services, Plant kind for Power, Layout for Kerb.
     pub(crate) fn press_variant_key(&mut self) {
         match self.free_act_now() {
@@ -1099,6 +1157,60 @@ impl EraCity {
         if let Some(b) = self.free_deep_button.as_mut() {
             b.set_visible(show_deep);
             b.set_pressed_no_signal(self.free_deep);
+        }
+        if let Some(b) = self.free_tunnel_button.as_mut() {
+            let ty = self.free_way.tunnel_year();
+            let ok = year >= ty;
+            b.set_visible(show_way);
+            b.set_disabled(!ok);
+            b.set_pressed_no_signal(self.free_tunnel && ok);
+            let tip = if ok {
+                "Tunnel (T): bore through moderate hills instead of cutting (steep ridges also tunnel automatically)".to_string()
+            } else {
+                format!("Tunnel (T): {} tunnels arrive in {ty}", if self.free_way == Way::Rail { "rail" } else { "road" })
+            };
+            if b.get_tooltip_text().to_string() != tip {
+                b.set_tooltip_text(&tip);
+            }
+        }
+        if let Some(row) = self.free_bridge_row.as_mut() {
+            row.set_visible(show_way);
+        }
+        if show_way {
+            let way = self.free_way;
+            let active_br = self.free_bridge;
+            for (k, b) in self.free_bridge_buttons.iter_mut().enumerate() {
+                let bk = era_world::net::BridgeKind::ALL[k];
+                let locked_year = bk.from_year() > year;
+                let locked_way = !bk.allows_way(way);
+                b.set_disabled(locked_year || locked_way);
+                b.set_pressed_no_signal(active_br == bk);
+                let tip = if bk == era_world::net::BridgeKind::Auto {
+                    "Auto bridge (V): automatically picks a valid era-appropriate bridge for the crossing's length and height".to_string()
+                } else {
+                    let span_txt = if bk.max_span().is_finite() {
+                        if bk.min_span() > 0.0 {
+                            format!("{:.1}–{:.0} u span", bk.min_span(), bk.max_span())
+                        } else {
+                            format!("up to {:.0} u span", bk.max_span())
+                        }
+                    } else {
+                        format!("{:.1}+ u span", bk.min_span())
+                    };
+                    let h_txt = if bk.max_height().is_finite() { format!("max {:.1} u high", bk.max_height()) } else { "any height".to_string() };
+                    let extra = if locked_year {
+                        format!(" · Unlocks in {}", bk.from_year())
+                    } else if locked_way {
+                        " · Roads only".to_string()
+                    } else {
+                        String::new()
+                    };
+                    format!("{} bridge ({span_txt}, {h_txt}, {:.0}% bridge cost){extra}", bk.name(), bk.cost_mult() * 100.0)
+                };
+                if b.get_tooltip_text().to_string() != tip {
+                    b.set_tooltip_text(&tip);
+                }
+            }
         }
         for (sz, b) in self.free_size_buttons.iter_mut().enumerate() {
             b.set_visible(show_sized);
@@ -1497,6 +1609,44 @@ impl EraCity {
     #[func]
     pub fn on_toggle_deep(&mut self) {
         self.free_deep = !self.free_deep;
+    }
+
+    #[func]
+    pub fn on_toggle_tunnel(&mut self) {
+        let ty = self.free_way.tunnel_year();
+        if self.free.as_ref().is_some_and(|g| g.year() < ty) {
+            let kind = if self.free_way == Way::Rail { "Rail" } else { "Road" };
+            self.show_toast(&format!("{kind} tunnels arrive in {ty}"));
+            return;
+        }
+        self.free_tunnel = !self.free_tunnel;
+        self.show_toast(if self.free_tunnel {
+            "Tunnel preference on (T): bore through moderate hills instead of cutting"
+        } else {
+            "Tunnel preference off (T): steep ridges still tunnel automatically"
+        });
+    }
+
+    #[func]
+    pub fn on_pick_bridge(&mut self, idx: i32) {
+        let Some(&bk) = era_world::net::BridgeKind::ALL.get(idx as usize) else { return };
+        let year = self.free.as_ref().map(|g| g.year()).unwrap_or(1885);
+        if bk.from_year() > year {
+            self.show_toast(&format!("{} bridges arrive in {}", bk.name(), bk.from_year()));
+            return;
+        }
+        if !bk.allows_way(self.free_way) {
+            self.show_toast(&format!("{} bridges carry roads only", bk.name()));
+            return;
+        }
+        self.free_bridge = bk;
+        if bk == era_world::net::BridgeKind::Auto {
+            self.show_toast("Bridge style: Auto (V cycles styles)");
+        } else {
+            let span_txt = if bk.max_span().is_finite() { format!("max {:.0}u", bk.max_span()) } else { "unlimited span".to_string() };
+            let h_txt = if bk.max_height().is_finite() { format!("max {:.1}h", bk.max_height()) } else { "any height".to_string() };
+            self.show_toast(&format!("Bridge style: {} ({span_txt}, {h_txt}) · V cycles", bk.name()));
+        }
     }
 
     #[func]

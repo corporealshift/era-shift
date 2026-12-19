@@ -62,17 +62,6 @@ fn road_colour(s: Surface, k: usize) -> Rgba {
     }
 }
 
-/// What a bridge or deck built in `year` is made of.
-fn structure(year: i32) -> Rgba {
-    if year < 1900 {
-        TIMBER
-    } else if year < 1930 {
-        IRON
-    } else {
-        CONCRETE
-    }
-}
-
 fn at(p: P, y: f32) -> V3 {
     [p[0], y, p[1]]
 }
@@ -83,12 +72,12 @@ fn off(p: P, d: P, o: f32) -> P {
 
 /// A cross-section of a way: centre, direction, drawn height of its bed.
 #[derive(Clone, Copy)]
-struct Sec {
-    p: P,
-    d: P,
-    y: f32,
-    bed: Bed,
-    ground: f32,
+pub(crate) struct Sec {
+    pub(crate) p: P,
+    pub(crate) d: P,
+    pub(crate) y: f32,
+    pub(crate) bed: Bed,
+    pub(crate) ground: f32,
 }
 
 /// A strip between offsets o0 and o1, `dy` above the bed.
@@ -270,7 +259,7 @@ impl WayBlocks {
         let one: Vec<u64> = par::map(net.segs.len(), 64, |s| {
             let x = &net.segs[s];
             let mut h = Eat::new(if dirt(s) { 1 + s as u64 } else { 0 });
-            (x.way as u8, x.built, x.tram, x.bus, x.sewer, x.paved).hash(&mut h);
+            (x.way as u8, x.built, x.tram, x.bus, x.sewer, x.paved, x.bridge as u8, x.tunnel).hash(&mut h);
             (x.kerb.style as u8, x.kerb.left, x.kerb.right, x.kerb.meters).hash(&mut h);
             net.bez(s).iter().for_each(|&q| h.at(q));
             h.at([spans[s].0, spans[s].1]);
@@ -602,8 +591,12 @@ fn road(m: &mut Mesh, net: &Net, s: usize, (t0, t1): (f32, f32), pr: &[Sample], 
     let mut along = 0.0f32;
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
-        let ((hia, haa), (hic, hac)) = (widths[k], widths[k + 1]);
         let step = dist(a.p, c.p);
+        if a.bed == Bed::Tunnel && c.bed == Bed::Tunnel {
+            along += step;
+            continue;
+        }
+        let ((hia, haa), (hic, hac)) = (widths[k], widths[k + 1]);
         let raised = a.bed != Bed::Ground || c.bed != Bed::Ground;
         if med > 0.0 {
             strip2(m, a, c, (med, hia), (med, hic), ROAD_Y, col);
@@ -1232,6 +1225,9 @@ fn rail(
     let mut taper_stand_done = [false; 2];
     for k in 0..secs.len() - 1 {
         let (a, c) = (secs[k], secs[k + 1]);
+        if a.bed == Bed::Tunnel && c.bed == Bed::Tunnel {
+            continue;
+        }
         if a.bed == Bed::Ground {
             let (ba, bc) = (bed[k], bed[k + 1]);
             strip2(m, a, c, (-ba, ba), (-bc, bc), 0.012 + low, BALLAST);
@@ -1566,48 +1562,13 @@ pub fn drawn_spans(net: &Net) -> (Vec<Junction>, Vec<(f32, f32)>) {
     (js, spans)
 }
 
-/// Bridges and decks: the slab's sides and underside, railings, and piers
-/// down to the ground or the riverbed.
+/// Bridges, elevated decks (all 8 `BridgeKind` styles), and era-styled tunnel
+/// portals.
 fn structures(m: &mut Mesh, net: &Net, s: usize, pr: &[Sample]) {
     let g = net.segs[s];
-    let mat = structure(g.built);
     let secs = sections(net, s, 0.0, 1.0, pr, 0.125);
-    let half = g.way.half();
-    let mut since_pier = 0.0f32;
-    for k in 0..secs.len().saturating_sub(1) {
-        let (a, c) = (secs[k], secs[k + 1]);
-        if a.bed == Bed::Ground && c.bed == Bed::Ground {
-            since_pier = 0.0;
-            continue;
-        }
-        let depth = 0.09;
-        // Underside and sides.
-        let (p0, p1, p2, p3) = (off(a.p, a.d, -half), off(a.p, a.d, half), off(c.p, c.d, half), off(c.p, c.d, -half));
-        m.quad_out(at(p0, a.y - depth), at(p1, a.y - depth), at(p2, c.y - depth), at(p3, c.y - depth), darken(mat, 0.8), at(lerp(a.p, c.p, 0.5), a.y + 1.0));
-        face(m, a, c, half, -depth, 0.02, mat, 1.0);
-        face(m, a, c, -half, -depth, 0.02, mat, -1.0);
-        // Railings.
-        for o in [half - 0.02, -(half - 0.02)] {
-            let (q0, q1) = (off(a.p, a.d, o), off(c.p, c.d, o));
-            m.beam(at(q0, a.y + 0.09), at(q1, c.y + 0.09), 0.008, mat);
-        }
-        since_pier += dist(a.p, c.p);
-        if since_pier >= 1.4 {
-            since_pier = 0.0;
-            // A pier down to the ground, or the bed under the water.
-            let foot = a.ground.min(a.y - depth) - 0.05;
-            for o in [-half * 0.6, half * 0.6] {
-                let q = off(a.p, a.d, o);
-                let w = if g.built < 1900 { 0.035 } else { 0.05 };
-                m.block([q[0] - w, foot, q[1] - w], [q[0] + w, a.y - depth, q[1] + w], darken(mat, 0.9));
-            }
-            if g.built < 1900 {
-                // Timber trestles are braced.
-                let (q0, q1) = (off(a.p, a.d, -half * 0.6), off(a.p, a.d, half * 0.6));
-                m.beam(at(q0, foot + 0.05), at(q1, a.y - depth), 0.01, mat);
-            }
-        }
-    }
+    let kind = net.resolved_bridge(s, pr);
+    crate::bridges::draw_all(m, &secs, g.way.half(), g.way, g.built, kind);
 }
 
 /// A junction, on its plane (`Net::plane`): each street meets it at its
@@ -1799,8 +1760,12 @@ pub fn wear(g: &Game) -> Mesh {
         let mut along = 0.0f32;
         for k in 0..secs.len() - 1 {
             let (a, c) = (secs[k], secs[k + 1]);
-            let (hia, hic) = (widths[k].0, widths[k + 1].0);
             let step = dist(a.p, c.p);
+            if a.bed == Bed::Tunnel && c.bed == Bed::Tunnel {
+                along += step;
+                continue;
+            }
+            let (hia, hic) = (widths[k].0, widths[k + 1].0);
             if med > 0.0 {
                 strip2(&mut m, a, c, (med, hia), (med, hic), ROAD_Y + 0.0008, faded);
                 strip2(&mut m, a, c, (-hia, -med), (-hic, -med), ROAD_Y + 0.0008, faded);
@@ -1856,7 +1821,7 @@ pub fn key(g: &Game) -> u64 {
         mixk(l[0][0].to_bits() as u64 ^ ((l[1][1].to_bits() as u64) << 32));
     }
     for s in &g.net.segs {
-        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50) ^ ((s.bus as u64) << 52));
+        mixk(s.a as u64 ^ ((s.b as u64) << 20) ^ ((s.way as u64) << 40) ^ ((s.tram as u64) << 48) ^ ((s.sewer as u64) << 49) ^ ((s.paved as u64) << 50) ^ ((s.bus as u64) << 52) ^ ((s.bridge as u64) << 54) ^ ((s.tunnel as u64) << 59));
         let k = &s.kerb;
         mixk((k.style as u64) | (k.left as u64) << 2 | (k.right as u64) << 3 | (k.meters as u64) << 4);
         mixk(s.c[0][0].to_bits() as u64 ^ ((s.c[1][1].to_bits() as u64) << 32));
@@ -1964,5 +1929,54 @@ mod crossing_tests {
         }
         assert_eq!(diamond_ties, 0, "no wooden ties inside the 4-way rail diamond");
         assert!(switch_stand_verts >= 8, "switch stand mast & target vane present at turnout");
+    }
+
+    #[test]
+    fn all_eight_bridge_styles_and_tunnel_portals_build_clean_geometry() {
+        use era_world::game::WayOpts;
+        use era_world::net::BridgeKind;
+        // Build a canyon map for all 8 bridge types and a ridge map for tunnels.
+        for &bk in &BridgeKind::CHOICES {
+            let mut g = Game::flat(3, [64.0, 64.0]);
+            g.money = 1e9;
+            g.year_set(bk.from_year().max(1960));
+            let h = &mut g.map.ground.height;
+            for j in 0..h.ny {
+                for i in 0..h.nx {
+                    let x = i as f32 * h.step;
+                    let drop = 2.0 * (-((x - 32.0) / 3.4).powi(2)).exp();
+                    h.set(i, j, 3.0 - drop);
+                }
+            }
+            let plan = g.build_way_opts(
+                &straight([12.0, 32.0], [52.0, 32.0]),
+                Way::Street,
+                WayOpts { bridge: bk, ..Default::default() },
+            );
+            assert_eq!(plan.problem, None, "{bk:?}: {:?}", plan.problem);
+            let m = ways(&g);
+            assert!(!m.positions.is_empty(), "{bk:?} produced empty mesh");
+            assert!(m.positions.iter().all(|p| p.iter().all(|v| v.is_finite())), "{bk:?} has non-finite vertex");
+        }
+        // Tunnel portals over a steep ridge.
+        let mut g = Game::flat(4, [64.0, 64.0]);
+        g.money = 1e9;
+        g.year_set(1940);
+        let h = &mut g.map.ground.height;
+        for j in 0..h.ny {
+            for i in 0..h.nx {
+                let x = i as f32 * h.step;
+                let rise = 3.2 * (-((x - 32.0) / 3.0).powi(2)).exp();
+                h.set(i, j, 1.0 + rise);
+            }
+        }
+        let plan = g.build_way(&straight([12.0, 32.0], [52.0, 32.0]), Way::Street, false);
+        assert_eq!(plan.problem, None);
+        assert!(plan.tunnel > 3.0);
+        let m = ways(&g);
+        assert!(m.positions.iter().all(|p| p.iter().all(|v| v.is_finite())));
+        // Dark tunnel void interior quads present near the portal openings.
+        let void_verts = m.colors.iter().filter(|&&c| c[0] < 0.05 && c[1] < 0.05 && c[2] < 0.06).count();
+        assert!(void_verts >= 16, "expected dark tunnel bore quads at both portals, got {void_verts}");
     }
 }

@@ -328,6 +328,15 @@ impl Game {
         if g.way != Way::Expressway && !raised {
             out.lines.push(sentence(&format!("{} surface{}", crate::modern::SURFACE_NAMES[surf], if g.sewer { ", a sewer under it" } else { "" })));
         }
+        let pr = net.profile(&self.map, s);
+        if let Some((span, clear)) = crate::net::Net::bridge_metrics_of(&pr) {
+            let bk = net.resolved_bridge(s, &pr);
+            out.lines.push(format!("{} bridge: span {:.1} units, clearance {:.1} units", bk.name(), span, clear));
+        }
+        let tun_len: f32 = pr.windows(2).filter(|w| w[0].bed == crate::net::Bed::Tunnel).map(|w| w[1].s - w[0].s).sum();
+        if tun_len > 0.1 {
+            out.lines.push(format!("Tunnelled stretch: {:.1} units underground", tun_len));
+        }
         if g.wear >= 0.35 {
             out.problems.push(format!("Worn: {:.0}% (potholes and ruts slow it and it carries less). Repairs in the budget keep the streets up", g.wear * 100.0));
         } else if g.wear > 0.1 {
@@ -387,9 +396,13 @@ impl Game {
             if let Some(load) = load {
                 let pct = (load.ratio() * 100.0).round();
                 if load.ratio() > 1.0 {
-                    t += &format!("; Crowded: {:.0} / {:.0} passenger capacity ({pct:.0}%) — upgrade or build another passenger station", load.passengers, load.capacity);
+                    t += &format!("; Crowded: {:.0} / {:.0} passenger capacity ({pct:.0}%) — the railway may ask for land to expand", load.passengers, load.capacity);
                 } else {
                     t += &format!("; Passengers: {:.0} / {:.0} capacity ({pct:.0}%)", load.passengers, load.capacity);
+                }
+                let n_annex = self.rail_annexes_of(k).len();
+                if n_annex > 0 {
+                    t += &format!("; expansions: {n_annex} extra platform(s)");
                 }
             }
             t
@@ -410,12 +423,39 @@ impl Game {
             if let Some(load) = load {
                 let pct = (load.ratio() * 100.0).round();
                 if load.ratio() > 1.0 {
-                    t += &format!("; Crowded: {:.0} / {:.0} freight capacity ({pct:.0}%) — upgrade or build another freight depot", load.freight, load.capacity);
+                    t += &format!("; Crowded: {:.0} / {:.0} freight capacity ({pct:.0}%) — the railway may ask for land to add a siding", load.freight, load.capacity);
                 } else {
                     t += &format!("; Freight: {:.0} / {:.0} capacity ({pct:.0}%), reach {:.1}", load.freight, load.capacity, load.reach);
                 }
+                let n_annex = self.rail_annexes_of(k).len();
+                if n_annex > 0 {
+                    t += &format!("; expansions: {n_annex} freight siding(s)");
+                }
             }
             t
+        } else if s.kind == Service::Port {
+            let mut t = format!("{}: {}/{} staff", s.name(), s.staff, s.staff_needed());
+            if let Some(pl) = self.port_load(k) {
+                let pct = (pl.ratio() * 100.0).round();
+                t += &format!("; shipping load {:.0} / {:.0} ({pct:.0}%), reach {:.1}", pl.load, pl.capacity, pl.reach);
+                if pl.berths + pl.warehouses > 0 {
+                    t += &format!("; expansions: {} berth(s), {} warehouse(s)", pl.berths, pl.warehouses);
+                }
+            } else {
+                t += "; needs at least 5 dockworkers before ships call";
+            }
+            t
+        } else if s.kind.is_annex() {
+            let role = match s.kind {
+                Service::RailPlatform => "adds extra passenger capacity and reach to its neighbouring railway station",
+                Service::FreightSiding => "adds extra freight capacity and reach to its neighbouring freight depot",
+                Service::DockBerth => "adds an extra waterfront shipping berth and extends port reach",
+                Service::DockWarehouse => "adds dockside cargo storage and extends port reach",
+                Service::AirportWing => "adds concourse gates, passenger capacity, and airline slots to the airport",
+                Service::AirportRunway => "adds a second runway, flight capacity, and airline slots to the airport",
+                _ => "",
+            };
+            format!("{}: {}/{} staff; {role}", s.name(), s.staff, s.staff_needed())
         } else if s.kind == Service::Garage {
             let parks = self.parks();
             let taken = parks.iter().find(|p| p.site == Some(k)).map_or(0.0, |p| p.taken);

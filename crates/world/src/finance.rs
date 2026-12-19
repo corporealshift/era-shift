@@ -85,6 +85,12 @@ pub fn service_dept(s: crate::services::Service) -> Dept {
         | Service::Asylum => Dept::Civic,
         Service::Depot
         | Service::FreightDepot
+        | Service::RailPlatform
+        | Service::FreightSiding
+        | Service::DockBerth
+        | Service::DockWarehouse
+        | Service::AirportWing
+        | Service::AirportRunway
         | Service::Waterworks
         | Service::SewageWorks
         | Service::GrainElevator

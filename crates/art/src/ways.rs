@@ -280,6 +280,18 @@ impl WayBlocks {
             for q in &profiles[s] {
                 (q.t.to_bits(), q.y.to_bits(), q.ground.to_bits(), q.bed as u8).hash(&mut h);
             }
+            // Its walls, and the land's height beyond them.
+            if !net.raised(s) {
+                let pr = &profiles[s];
+                let hw = x.way.half() + era_world::game::VERGE;
+                let drawn = g.map.ground.drawn();
+                for (k, w) in era_world::game::walls(&g.map, net, s, pr, hw).iter().enumerate() {
+                    if w[0] || w[1] {
+                        let d = norm(sub(pr[(k + 1).min(pr.len() - 1)].p, pr[k.saturating_sub(1)].p));
+                        (k, w[0], w[1], drawn.sample(off(pr[k].p, d, hw + 0.03)).to_bits(), drawn.sample(off(pr[k].p, d, -hw - 0.03)).to_bits()).hash(&mut h);
+                    }
+                }
+            }
             h.finish()
         });
         let mut meet: Vec<Vec<usize>> = vec![Vec::new(); net.nodes.len()];
@@ -290,7 +302,8 @@ impl WayBlocks {
         let met: Vec<u64> = par::map(net.nodes.len(), 64, |n| {
             let mut h = Eat::new(if meet[n].iter().any(|&s| dirt(s)) { 1 + n as u64 } else { 0 });
             h.at(net.nodes[n].p);
-            (net.nodes[n].elev.to_bits(), net.node_y(&g.map, n).to_bits()).hash(&mut h);
+            let t = net.tilt(n);
+            (net.nodes[n].elev.to_bits(), net.node_y(&g.map, n).to_bits(), t[0].to_bits(), t[1].to_bits()).hash(&mut h);
             meet[n].iter().for_each(|&s| h.write_u64(one[s]));
             h.finish()
         });
@@ -338,6 +351,7 @@ impl WayBlocks {
                 }
             }
             structures(&mut m, net, s, pr);
+            bed_walls(&mut m, g, s, self.spans[s], pr);
         }
         if b.at.is_none() {
             for l in &g.utilities.levees {
@@ -371,11 +385,11 @@ impl WayBlocks {
             }
         }
         for j in b.js.iter().map(|&k| &self.js[k]) {
-            let y = draw_y(net.node_y(&g.map, j.node));
+            let plane = net.plane(&g.map, j.node);
             match j.mouths.len() {
                 0 => {}
-                1 => dead_end(&mut m, net, j, y),
-                _ => junction(&mut m, net, j, y),
+                1 => dead_end(&mut m, net, j, draw_y(plane.y(j.mouths[0].at))),
+                _ => junction(&mut m, net, j, &plane),
             }
         }
         m
@@ -468,6 +482,85 @@ fn retaining_wall(m: &mut Mesh, pf: &era_world::civic::PadFront) {
         let q = inn(p, k);
         let side = if dist(p, secs[0].0) < 1e-4 { sub(secs[0].0, secs[1].0) } else { sub(secs[secs.len() - 1].0, secs[secs.len() - 2].0) };
         m.quad_out(at(p, f), at(q, f), at(q, t + COPE), at(p, t + COPE), face, at(sub(lerp(p, q, 0.5), side), 0.5 * (t + f)));
+    }
+}
+
+/// The retaining walls along a way's bed where it's cut or banked deep
+/// into the land beside it (`era_world::game::walls`), at its verge, over
+/// its span (t0 to t1) as drawn: in a cutting, from the bed up to the
+/// land, with a coping; on an embankment, from the land up to a low
+/// parapet beside the way.
+fn bed_walls(m: &mut Mesh, g: &Game, s: usize, (t0, t1): (f32, f32), pr: &[Sample]) {
+    const THICK: f32 = 0.05;
+    const FOOT: f32 = 0.04;
+    const COPE: f32 = 0.018;
+    const PARAPET: f32 = 0.035;
+    // (Less than this to hold, as where a lot's pad lies level with the
+    // way, and it's left out.)
+    const LOW: f32 = 0.03;
+    let net = &g.net;
+    if net.raised(s) || pr.len() < 2 {
+        return;
+    }
+    let h = net.segs[s].way.half() + era_world::game::VERGE;
+    let walls = era_world::game::walls(&g.map, net, s, pr, h);
+    if !walls.iter().any(|w| w[0] || w[1]) {
+        return;
+    }
+    let face = with([0.58, 0.56, 0.51, 1.0], mat::STONE);
+    let coping = with([0.70, 0.68, 0.63, 1.0], mat::STONE);
+    let drawn = g.map.ground.drawn();
+    let n = pr.len();
+    let dir = |k: usize| norm(sub(pr[(k + 1).min(n - 1)].p, pr[k.saturating_sub(1)].p));
+    for side in [0usize, 1] {
+        let sign = if side == 1 { 1.0 } else { -1.0 };
+        // Each sample's wall: where it stands, the bed's height, the
+        // land's beyond it, and which way is out from the way.
+        let at_k = |k: usize| {
+            let o = left(dir(k));
+            let out = mul(o, sign);
+            let p = add(pr[k].p, mul(out, h));
+            (p, draw_y(pr[k].y), draw_y(drawn.sample(add(p, mul(out, 0.03)))), out)
+        };
+        let wall = |k: usize| {
+            let (q0, q1) = (pr[k], pr[k + 1]);
+            let ((_, b0, l0, _), (_, b1, l1, _)) = (at_k(k), at_k(k + 1));
+            walls[k][side] && walls[k + 1][side] && q0.bed == Bed::Ground && q1.bed == Bed::Ground && q1.t >= t0 && q0.t <= t1 && ((l0 - b0).abs() >= LOW || (l1 - b1).abs() >= LOW) && (l0 > b0) == (l1 > b1)
+        };
+        for k in 0..n - 1 {
+            if !wall(k) {
+                continue;
+            }
+            let ((p0, b0, l0, o0), (p1, b1, l1, o1)) = (at_k(k), at_k(k + 1));
+            // Its ends closed off.
+            let cap = |m: &mut Mesh, p: P, o: P, b: f32, l: f32, away: P| {
+                let (lo, hi, q) = if l > b { (b - FOOT, l + COPE, add(p, mul(o, THICK))) } else { (l - FOOT, b + PARAPET, sub(p, mul(o, THICK))) };
+                m.quad_out(at(p, lo), at(q, lo), at(q, hi), at(p, hi), face, at(add(lerp(p, q, 0.5), away), 0.5 * (lo + hi)));
+            };
+            if k == 0 || !wall(k - 1) {
+                cap(m, p0, o0, b0, l0, sub(p1, p0));
+            }
+            if k + 2 >= n || !wall(k + 1) {
+                cap(m, p1, o1, b1, l1, sub(p0, p1));
+            }
+            if l0 > b0 && l1 > b1 {
+                // A cutting: the face toward the way, the coping on top.
+                let (top0, top1) = (l0 + COPE, l1 + COPE);
+                let behind = at(add(lerp(p0, p1, 0.5), lerp(o0, o1, 0.5)), 0.5 * (b0 + b1));
+                m.quad_out(at(p0, b0 - FOOT), at(p1, b1 - FOOT), at(p1, top1), at(p0, top0), face, behind);
+                let (r0, r1) = (add(p0, mul(o0, THICK)), add(p1, mul(o1, THICK)));
+                m.quad_out(at(p0, top0), at(p1, top1), at(r1, top1), at(r0, top0), coping, at(lerp(p0, r1, 0.5), 0.5 * (top0 + top1) - 1.0));
+                m.quad_out(at(r0, l0 - FOOT), at(r1, l1 - FOOT), at(r1, top1), at(r0, top0), coping, at(lerp(p0, p1, 0.5), 0.5 * (l0 + l1)));
+            } else if l0 < b0 && l1 < b1 {
+                // An embankment: the face out over the land, a parapet
+                // along the top.
+                let (top0, top1) = (b0 + PARAPET, b1 + PARAPET);
+                let (r0, r1) = (sub(p0, mul(o0, THICK)), sub(p1, mul(o1, THICK)));
+                m.quad_out(at(p0, l0 - FOOT), at(p1, l1 - FOOT), at(p1, top1), at(p0, top0), face, at(lerp(r0, r1, 0.5), 0.5 * (b0 + b1)));
+                m.quad_out(at(r0, top0), at(r1, top1), at(p1, top1), at(p0, top0), coping, at(lerp(r0, p1, 0.5), 0.5 * (top0 + top1) - 1.0));
+                m.quad_out(at(r0, b0 - FOOT), at(r1, b1 - FOOT), at(r1, top1), at(r0, top0), face, at(lerp(p0, p1, 0.5), 0.5 * (b0 + b1)));
+            }
+        }
     }
 }
 
@@ -1517,7 +1610,11 @@ fn structures(m: &mut Mesh, net: &Net, s: usize, pr: &[Sample]) {
     }
 }
 
-fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
+/// A junction, on its plane (`Net::plane`): each street meets it at its
+/// own height (as it's level across, where the plane tilts across it),
+/// its corners easing from one street's height to the next, its middle at
+/// its node's.
+fn junction(m: &mut Mesh, net: &Net, j: &Junction, plane: &era_world::net::Plane) {
     // The surface and kerbs follow the oldest, widest street meeting here.
     let main = j.mouths.iter().max_by(|a, b| a.half().total_cmp(&b.half())).unwrap();
     let g = net.segs[main.end.seg];
@@ -1549,19 +1646,23 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
             })
             .collect()
     };
+    // Each street's height where it meets it, and round corner k (from
+    // street k to the next) at its q'th point.
+    let ys: Vec<f32> = j.mouths.iter().map(|mo| draw_y(plane.y(mo.at))).collect();
+    let corner_y = |k: usize, q: usize| ys[k] + (ys[(k + 1) % n] - ys[k]) * q as f32 / (N - 1) as f32;
+    let y = draw_y(plane.y(j.p));
     // The surface: a fan from the node round the kerb line.
-    let mut ring = Vec::new();
-    for k in 0..n {
-        let mo = &j.mouths[k];
-        ring.push(mo.edge(mo.half() - mo.way.sidewalk(), false));
-        ring.extend(kerb(k));
+    let mut ring: Vec<(P, f32)> = Vec::new();
+    for (k, (mo, &ym)) in j.mouths.iter().zip(&ys).enumerate() {
+        ring.push((mo.edge(mo.half() - mo.way.sidewalk(), false), ym));
+        ring.extend(kerb(k).into_iter().enumerate().map(|(q, p)| (p, corner_y(k, q))));
     }
     for k in 0..ring.len() {
-        let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+        let ((a, ya), (b, yb)) = (ring[k], ring[(k + 1) % ring.len()]);
         if dist(a, b) < 1e-4 {
             continue;
         }
-        m.tri_out(at(j.p, y + ROAD_Y), at(a, y + ROAD_Y), at(b, y + ROAD_Y), col, at(j.p, y - 1.0));
+        m.tri_out(at(j.p, y + ROAD_Y), at(a, ya + ROAD_Y), at(b, yb + ROAD_Y), col, at(j.p, y - 1.0));
     }
     // Sidewalks round the corners between streets that have them (and
     // tapering away into a road that doesn't).
@@ -1571,8 +1672,8 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
             // the roads' own edges do.
             let edge = j.corner(k, 0.0, N);
             for q in 0..N - 1 {
-                let (a, b) = (edge[q], edge[q + 1]);
-                m.quad_out(at(a, y - SKIRT), at(b, y - SKIRT), at(b, y + ROAD_Y), at(a, y + ROAD_Y), col, at(j.p, y));
+                let (a, b, ya, yb) = (edge[q], edge[q + 1], corner_y(k, q), corner_y(k, q + 1));
+                m.quad_out(at(a, ya - SKIRT), at(b, yb - SKIRT), at(b, yb + ROAD_Y), at(a, ya + ROAD_Y), col, at(j.p, y));
             }
             continue;
         }
@@ -1580,14 +1681,15 @@ fn junction(m: &mut Mesh, net: &Net, j: &Junction, y: f32) {
         let outer = j.corner(k, 0.0, N);
         for q in 0..N - 1 {
             let (a, b, c, d) = (inner[q], inner[q + 1], outer[q + 1], outer[q]);
-            m.quad_out(at(a, y + kh), at(b, y + kh), at(c, y + kh), at(d, y + kh), walk, at(a, y + kh - 1.0));
-            m.quad_out(at(a, y + ROAD_Y), at(b, y + ROAD_Y), at(b, y + kh), at(a, y + kh), darken(walk, 0.85), at(lerp(c, d, 0.5), y));
-            m.quad_out(at(d, y - SKIRT), at(c, y - SKIRT), at(c, y + kh), at(d, y + kh), darken(walk, 0.85), at(lerp(a, b, 0.5), y));
+            let (y0, y1) = (corner_y(k, q), corner_y(k, q + 1));
+            m.quad_out(at(a, y0 + kh), at(b, y1 + kh), at(c, y1 + kh), at(d, y0 + kh), walk, at(a, y0 + kh - 1.0));
+            m.quad_out(at(a, y0 + ROAD_Y), at(b, y1 + ROAD_Y), at(b, y1 + kh), at(a, y0 + kh), darken(walk, 0.85), at(lerp(c, d, 0.5), y0));
+            m.quad_out(at(d, y0 - SKIRT), at(c, y1 - SKIRT), at(c, y1 + kh), at(d, y0 + kh), darken(walk, 0.85), at(lerp(a, b, 0.5), y0));
         }
     }
     // Zebra crossings over each paved street into a busy junction.
     if j.mouths.len() >= 3 && surf == Surface::Asphalt {
-        for mo in j.mouths.iter().filter(|mo| mo.way.sidewalk() > 0.0) {
+        for (mo, &y) in j.mouths.iter().zip(&ys).filter(|(mo, _)| mo.way.sidewalk() > 0.0) {
             let hin = mo.half() - mo.way.sidewalk();
             let base = add(mo.at, mul(mo.along, 0.03));
             let n = 6;

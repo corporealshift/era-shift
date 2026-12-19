@@ -94,6 +94,14 @@ pub const GROUND_LAID: u8 = 1;
 pub const VERGE: f32 = 0.08;
 /// Over how far beyond that the ground eases back to its own slope.
 pub const BANK: f32 = 0.9;
+/// How far past its verge the ground beside a way lies level with it, of
+/// `BANK` (`Game::settle`).
+pub const BED_FLAT: f32 = 0.38;
+/// How far below or above the land beside it a way's bed may lie before
+/// a retaining wall at its verge holds the land back, at its own height
+/// (`Game::settle`): a bank any deeper would be steeper than plots and
+/// services may stand on (`plots::MAX_SLOPE`).
+pub const WALL: f32 = 0.15;
 /// What building a way would do: its length on the ground, over water and
 /// on a deck, its price, and why it can't be built (if it can't).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,7 +152,9 @@ impl Game {
         let road = g.map.road.clone();
         for (line, way) in [(rail, Way::Rail), (road, Way::Lane)] {
             for w in line.windows(2) {
+                let laid = g.net.clone();
                 let segs = g.net.add_way(straight(w[0], w[1]), way, (0.0, 0.0), START_YEAR);
+                g.net.lay_nodes(&g.map, &segs, &laid);
                 g.settle(&segs);
             }
         }
@@ -306,6 +316,7 @@ impl Game {
             return (fail(plan, "That runs along an existing way".into()), net, vec![]);
         }
         let segs = net.add_way(*b, way, elev, year);
+        net.lay_nodes(&self.map, &segs, &self.net);
         if deep && way.is_road() {
             for &s in &segs {
                 net.segs[s].deep = true;
@@ -313,6 +324,21 @@ impl Game {
         }
         if segs.is_empty() {
             return (fail(plan, "Nothing new to build there".into()), net, segs);
+        }
+        // A junction tilts with the land only so far: where the land is
+        // steeper than plots or services may stand on, there's no laying
+        // one (said before how steep the ways from it would be).
+        if !county {
+            let mut at: Vec<usize> = segs.iter().flat_map(|&s| [net.segs[s].a, net.segs[s].b]).filter(|&n| net.nodes[n].elev == 0.0).collect();
+            at.sort_unstable();
+            at.dedup();
+            for &n in &at {
+                let fall = len(net.nodes[n].tilt);
+                if net.ends(n).len() >= 3 && fall > crate::plots::MAX_SLOPE {
+                    plan.steep = vec![net.nodes[n].p];
+                    return (fail(plan, format!("The land is too steep for a junction here ({:.0}%; {:.0}% at most)", fall * 100.0, crate::plots::MAX_SLOPE * 100.0)), net, segs);
+                }
+            }
         }
         for &s in &segs {
             let pr = net.profile(&self.map, s);
@@ -364,9 +390,9 @@ impl Game {
             }
         }
         // Its junctions with the ways it meets take up some of their length
-        // (each is level across a junction): those laid to a grade must
-        // still keep to it (as the county lays its ways, the land as it
-        // lies, those aren't held to it).
+        // (each lies on its junction's plane across it): those laid to a
+        // grade must still keep to it (as the county lays its ways, the
+        // land as it lies, those aren't held to it).
         if !county {
             let mut met: Vec<usize> = segs.iter().flat_map(|&s| [net.segs[s].a, net.segs[s].b]).flat_map(|n| net.ends(n)).map(|e| e.seg).filter(|t| !segs.contains(t) && !net.segs[*t].county).collect();
             met.sort_unstable();
@@ -473,15 +499,26 @@ impl Game {
             }
             let way = self.net.segs[s].way;
             let pr = self.net.profile_as_laid(&self.map, s);
-            let h = way.half() + 0.08;
-            for w in pr.windows(2) {
-                if w[0].bed != Bed::Ground || w[1].bed != Bed::Ground {
+            let h = way.half() + VERGE;
+            // Each run of it on the ground.
+            let mut k = 0;
+            while k + 1 < pr.len() {
+                if pr[k].bed != Bed::Ground || pr[k + 1].bed != Bed::Ground {
+                    k += 1;
                     continue;
                 }
-                let d = norm(sub(w[1].p, w[0].p));
-                let n = left(d);
-                let quad = [add(w[0].p, mul(n, h)), add(w[1].p, mul(n, h)), add(w[1].p, mul(n, -h)), add(w[0].p, mul(n, -h))];
-                self.map.ground.level(&quad, 0.5 * (w[0].y + w[1].y), 0.9);
+                let mut e = k + 1;
+                while e + 1 < pr.len() && pr[e + 1].bed == Bed::Ground {
+                    e += 1;
+                }
+                let line: Vec<(P, f32)> = pr[k..=e].iter().map(|q| (q.p, q.y)).collect();
+                // Level out a little past its verge, easing back to the
+                // land by `BANK` beyond; but on a side where it's cut or
+                // banked deeper than `WALL` there (`Net::walls`), a wall at
+                // its verge holds the land beyond at its own height.
+                let walls = walls(&self.map, &self.net, s, &pr[k..=e], h);
+                self.map.ground.lay_bed_by(&line, h, BED_FLAT, BANK - BED_FLAT, |i, left| !walls[i][left as usize]);
+                k = e;
             }
             let woods = &mut self.map.ground.woods;
             for w in pr.windows(2) {
@@ -537,6 +574,68 @@ impl Game {
 
 /// A new segment running alongside another way at the same level, closer
 /// than their widths allow (away from where they meet).
+/// Where segment s's bed (its profile `pr`, `h` its half width with its
+/// verge) has a retaining wall at its verge, at each sample, on its right
+/// and its left: where it's cut or banked more than `WALL` into the land
+/// there, `BED_FLAT` out from its verge (as `Game::settle` lays it: so the
+/// same before its bed's laid in the ground and after). Not where that's
+/// another way's bed or bank (but for those it meets: where they lie
+/// level with it, it isn't cut in): the ground between them climbs from
+/// one to the other. None along a way laid before grades (`Seg::graded`):
+/// those keep their banks, as they were drawn.
+pub fn walls(map: &Map, net: &Net, s: usize, pr: &[Sample], h: f32) -> Vec<[bool; 2]> {
+    let n = pr.len();
+    let sg = net.segs[s];
+    if !sg.graded {
+        return vec![[false; 2]; n];
+    }
+    let other = |q: P| {
+        net.nearest_on(q, 3.0, |o| o.a != sg.a && o.a != sg.b && o.b != sg.a && o.b != sg.b)
+            .is_some_and(|(t, _, _, d)| d < net.segs[t].way.half() + VERGE + BANK)
+    };
+    let mut w: Vec<[bool; 2]> = (0..n)
+        .map(|k| {
+            let d = norm(sub(pr[(k + 1).min(n - 1)].p, pr[k.saturating_sub(1)].p));
+            let mut w = [false; 2];
+            for (side, sign) in [(0, -1.0), (1, 1.0)] {
+                let q = add(pr[k].p, mul(left(d), sign * (h + BED_FLAT)));
+                w[side] = map.ground.inside(q) && !wet(&map.ground, q) && (map.height(q) - pr[k].y).abs() > WALL && !other(q);
+            }
+            w
+        })
+        .collect();
+    // Each wall runs on unbroken: across a gap of a sample or two, and
+    // not at all for less than three.
+    let runs = |w: &[[bool; 2]], side: usize| -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut k = 0;
+        while k < n {
+            if w[k][side] {
+                let s = k;
+                while k + 1 < n && w[k + 1][side] {
+                    k += 1;
+                }
+                out.push((s, k));
+            }
+            k += 1;
+        }
+        out
+    };
+    for side in 0..2 {
+        for r in runs(&w, side).windows(2) {
+            if r[1].0 - r[0].1 <= 3 {
+                (r[0].1..r[1].0).for_each(|k| w[k][side] = true);
+            }
+        }
+        for (s, e) in runs(&w, side) {
+            if e - s < 2 {
+                (s..=e).for_each(|k| w[k][side] = false);
+            }
+        }
+    }
+    w
+}
+
 pub fn too_close(net: &Net, s: usize) -> Option<String> {
     let g = net.segs[s];
     let raised = net.raised(s);
@@ -651,16 +750,104 @@ mod tests {
     }
 
     #[test]
-    fn a_way_meeting_a_graded_street_mustnt_leave_it_too_steep() {
-        // A street climbing just under its grade, then an avenue across it
-        // near its top: the junction would take up some of the climb of
-        // the piece below it.
+    fn a_junction_tilts_with_the_land_and_the_streets_climb_on_through_it() {
+        // A street climbing just under its grade, then an avenue across it:
+        // lying level, the junction would take up some of the street's
+        // climb, steeper either side of it.
         let mut g = shaped(1920, |p| 0.145 * p[0]);
         assert_eq!(g.build_way(&straight([10.0, 20.0], [18.0, 20.0]), Way::Street, false).problem, None);
-        let p = g.plan_way(&straight([15.0, 10.0], [15.0, 30.0]), Way::Avenue, false).0;
-        let why = p.problem.unwrap();
-        assert!(why.starts_with("Too steep where it meets the street there: "), "{why}");
-        assert!(!p.steep.is_empty());
+        assert_eq!(g.build_way(&straight([15.0, 10.0], [15.0, 30.0]), Way::Avenue, false).problem, None);
+        let n = g.net.nearest_node([15.0, 20.0], 0.05, |_| true).unwrap();
+        let t = g.net.tilt(n);
+        assert!((t[0] - 0.145).abs() < 0.01 && t[1].abs() < 0.01, "{t:?}");
+        for s in 0..g.net.segs.len() {
+            let gr = g.net.segs[s].way.grade();
+            for w in g.net.profile(&g.map, s).windows(2) {
+                let up = (w[1].y - w[0].y).abs() / (w[1].s - w[0].s);
+                assert!(up <= gr + 1e-3, "{:?} climbs {up} at {:?}", g.net.segs[s].way, w[0].p);
+            }
+        }
+        // Tilting both ways, as the land does, where no way's too steep.
+        let mut g = shaped(1920, |p| 0.08 * p[0] + 0.12 * p[1]);
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [30.0, 20.0]), Way::Avenue, false).problem, None);
+        assert_eq!(g.build_way(&straight([20.0, 12.0], [20.0, 28.0]), Way::Street, false).problem, None);
+        let t = g.net.tilt(g.net.nearest_node([20.0, 20.0], 0.05, |_| true).unwrap());
+        assert!((t[0] - 0.08).abs() < 0.01 && (t[1] - 0.12).abs() < 0.01, "{t:?}");
+        // But no steeper along a way than it may climb: an avenue over a
+        // rise of 12% (it climbs 10%, cut in) holds its junction to 10%
+        // along itself.
+        let mut g = shaped(1920, |p| 0.12 * (p[0] - 16.0).clamp(0.0, 8.0));
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [30.0, 20.0]), Way::Avenue, false).problem, None);
+        assert_eq!(g.build_way(&straight([20.0, 12.0], [20.0, 28.0]), Way::Street, false).problem, None);
+        let t = g.net.tilt(g.net.nearest_node([20.0, 20.0], 0.05, |_| true).unwrap());
+        assert!((t[0] - 0.10).abs() < 0.005 && t[1].abs() < 0.01, "{t:?}");
+    }
+
+    #[test]
+    fn a_street_zigzags_up_a_hillside_too_steep_to_climb_straight() {
+        // A hillside rising 25% to the south: too steep for a street
+        // straight up it, but one zigzagging across it climbs it, each leg
+        // to its grade, round each hairpin on a junction tilting with it.
+        let mut g = shaped(1920, |p| 0.25 * p[1]);
+        let p = g.plan_way(&straight([14.0, 10.0], [14.0, 26.0]), Way::Street, false).0;
+        assert!(p.problem.as_deref().is_some_and(|w| w.starts_with("Too steep: ")), "{:?}", p.problem);
+        let a = 28f32.to_radians();
+        let mut at = [10.0, 10.0];
+        for k in 0..4 {
+            let to = add(at, [if k % 2 == 0 { 8.0 } else { -8.0 } * a.cos(), 8.0 * a.sin()]);
+            assert_eq!(g.build_way(&straight(at, to), Way::Street, false).problem, None, "leg {k}");
+            at = to;
+        }
+        let climbed = g.net.node_y(&g.map, g.net.nearest_node(at, 0.05, |_| true).unwrap()) - g.net.node_y(&g.map, g.net.nearest_node([10.0, 10.0], 0.05, |_| true).unwrap());
+        assert!(climbed > 3.5, "{climbed}");
+        for s in 0..g.net.segs.len() {
+            for w in g.net.profile(&g.map, s).windows(2) {
+                let up = (w[1].y - w[0].y).abs() / (w[1].s - w[0].s);
+                assert!(up <= Way::Street.grade() + 1e-3, "climbs {up} at {:?}", w[0].p);
+            }
+        }
+    }
+
+    #[test]
+    fn a_deep_cutting_has_walls_and_the_land_beyond_keeps_its_height() {
+        // Through a ridge too steep to climb over: cut in deep at its top,
+        // with a wall each side holding the land beyond as it was (none
+        // where it's cut only a little, banked back to the land instead).
+        let mut g = shaped(1920, |p| 1.2 * (-((p[0] - 30.0) / 2.5).powi(2)).exp());
+        let land = g.map.ground.height.clone();
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [50.0, 20.0]), Way::Street, false).problem, None);
+        let pr = g.net.profile(&g.map, 0);
+        let h = Way::Street.half() + VERGE;
+        let walls = walls(&g.map, &g.net, 0, &pr, h);
+        let k = pr.iter().position(|q| q.p[0] >= 30.0).unwrap();
+        assert!(land.sample(pr[k].p) - pr[k].y > WALL, "cut {}", land.sample(pr[k].p) - pr[k].y);
+        assert_eq!(walls[k], [true, true]);
+        for side in [-1.0, 1.0] {
+            let q = [30.0, 20.0 + side * (h + 0.3)];
+            assert!((g.map.height(q) - land.sample(q)).abs() < 1e-4, "{side}: {} was {}", g.map.height(q), land.sample(q));
+        }
+        // Off the ridge, on the flat: no walls, and the land beside it
+        // level with it.
+        let k = pr.iter().position(|q| q.p[0] >= 14.0).unwrap();
+        assert_eq!(walls[k], [false, false]);
+        assert!((g.map.height([14.0, 20.0 + h + 0.3]) - pr[k].y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn no_junction_on_land_too_steep_for_one() {
+        // A hillside falling 50% to the north: a street along it, and one
+        // leaving it (it couldn't climb so steep either, but the junction's
+        // what's said).
+        let mut g = shaped(1920, |p| 0.5 * p[1]);
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [30.0, 20.0]), Way::Street, false).problem, None);
+        let p = g.plan_way(&straight([20.0, 20.0], [20.0, 28.0]), Way::Street, false).0;
+        assert_eq!(p.problem.as_deref(), Some("The land is too steep for a junction here (50%; 45% at most)"));
+        assert_eq!(p.steep, vec![[20.0, 20.0]]);
+        // On a hillside of 40%, there's a junction.
+        let mut g = shaped(1920, |p| 0.4 * p[1]);
+        assert_eq!(g.build_way(&straight([10.0, 20.0], [30.0, 20.0]), Way::Street, false).problem, None);
+        let p = g.plan_way(&straight([20.0, 20.0], [20.0, 28.0]), Way::Street, false).0;
+        assert!(p.problem.as_deref().is_some_and(|w| w.starts_with("Too steep: ") && w.ends_with("a street can climb 15%")), "{:?}", p.problem);
     }
 
     #[test]
@@ -801,18 +988,21 @@ mod tests {
     }
 
     #[test]
-    fn a_street_climbing_away_from_a_junction_starts_level_with_it() {
+    fn a_street_climbing_away_from_a_junction_starts_on_it() {
         // Kyle: "streets still aren't perfect" (fw-65): a street up a hill
         // from a crossroads began part way up, above the junction (drawn
-        // flat at its node's height), with grass showing between. (On a
-        // hillside a street can climb with the crossroads level across.)
-        let mut g = hillside_at(0.12);
+        // flat at its node's height), with grass showing between. The
+        // crossroads tilts with the hill now, as steep as a street may
+        // climb, and each street meets it on its plane.
+        let mut g = hillside();
         assert_eq!(g.build_way(&straight([14.0, 30.0], [26.0, 30.0]), Way::Street, false).problem, None);
         assert_eq!(g.build_way(&straight([20.0, 26.0], [20.0, 34.0]), Way::Street, false).problem, None);
         let (js, _) = g.net.spans();
         let j = js.iter().find(|j| j.mouths.len() == 4).expect("a crossroads");
-        let y = g.net.node_y(&g.map, j.node);
+        let plane = g.net.plane(&g.map, j.node);
+        assert!((plane.tilt[1] - 0.15).abs() < 0.01, "{plane:?}");
         for m in &j.mouths {
+            let y = plane.y(m.at);
             let pr = g.net.profile(&g.map, m.end.seg);
             let k = pr.partition_point(|q| q.t < m.t).clamp(1, pr.len() - 1);
             let (a, b) = (pr[k - 1], pr[k]);

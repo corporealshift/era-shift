@@ -183,6 +183,10 @@ pub const MAX_GRADE: f32 = 0.14;
 /// way is too steep for the ground there.
 pub const MAX_CUT: f32 = 1.0;
 pub const MAX_BANK: f32 = 1.0;
+/// How far round a node the land's fall is read (`Net::lay_nodes`): past
+/// a junction's reach, and past where most ways' beds ease the ground
+/// beside them back to its own slope.
+pub const TILT_REACH: f32 = 2.0;
 /// Snapping and joining distance.
 pub const EPS: f32 = 0.05;
 pub const MIN_SEG: f32 = 0.2;
@@ -204,6 +208,18 @@ pub struct Node {
     pub p: P,
     /// Height above the ground (0: on it).
     pub elev: f32,
+    /// How the land falls where it was laid (rise per unit east and
+    /// south: `Net::lay_nodes`): the junction there tilts with it as far
+    /// as the ways meeting there may climb (`Net::tilt`). Nothing in saves
+    /// from before (format 11 and older): their junctions lie flat.
+    #[serde(default, deserialize_with = "crate::save::since_12", serialize_with = "crate::save::write_since_12")]
+    pub tilt: P,
+    /// The height of the ground it was laid on (`Net::lay_nodes`): it
+    /// keeps it, as the ways laid beside it later move the ground round
+    /// it. None in the water, and in saves from before (format 11 and
+    /// older): those lie at the ground's height as it is now.
+    #[serde(default, deserialize_with = "crate::save::since_12", serialize_with = "crate::save::write_since_12")]
+    pub ground: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -268,6 +284,45 @@ pub struct Net {
     /// `split_seg`, `push_seg`, `remove_seg`, `compact`, `merge_through`.
     #[serde(skip)]
     held: crate::near::Held,
+}
+
+/// Solve a x = b for three unknowns (None if it's singular).
+fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
+    for c in 0..3 {
+        let p = (c..3).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[p][c].abs() < 1e-9 {
+            return None;
+        }
+        a.swap(c, p);
+        b.swap(c, p);
+        let (pivot, bc) = (a[c], b[c]);
+        for (r, (row, br)) in a.iter_mut().zip(b.iter_mut()).enumerate() {
+            if r != c {
+                let f = row[c] / pivot[c];
+                for (x, &y) in row.iter_mut().zip(&pivot).skip(c) {
+                    *x -= f * y;
+                }
+                *br -= f * bc;
+            }
+        }
+    }
+    Some([b[0] / a[0][0], b[1] / a[1][1], b[2] / a[2][2]])
+}
+
+/// The plane a junction lies on (`Net::plane`): its node's place and
+/// height, and its tilt (rise per unit east and south).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Plane {
+    pub p: P,
+    pub y: f32,
+    pub tilt: P,
+}
+
+impl Plane {
+    /// Its height at q.
+    pub fn y(&self, q: P) -> f32 {
+        self.y + dot(self.tilt, sub(q, self.p))
+    }
 }
 
 /// Why a way can't be laid where it lies for steepness
@@ -514,7 +569,7 @@ impl Net {
     }
 
     fn new_node(&mut self, p: P, elev: f32) -> usize {
-        self.nodes.push(Node { p, elev });
+        self.nodes.push(Node { p, elev, tilt: [0.0, 0.0], ground: None });
         self.nodes.len() - 1
     }
 
@@ -1123,8 +1178,11 @@ impl Net {
     /// water), plus its height above it.
     pub fn node_y(&self, map: &Map, n: usize) -> f32 {
         let node = &self.nodes[n];
-        let g = map.height(node.p);
-        let base = if wet(&map.ground, node.p) { WATER_LEVEL + CLEARANCE } else { g };
+        let base = match node.ground {
+            Some(g) => g,
+            None if wet(&map.ground, node.p) => WATER_LEVEL + CLEARANCE,
+            None => map.height(node.p),
+        };
         base + node.elev
     }
 
@@ -1225,7 +1283,8 @@ impl Net {
             // banked up on it if it must).
             if pin {
                 let l = out[n].s.max(1e-4);
-                let [(ta, ya), (tb, yb)] = self.held_ends(map, s, &out, false);
+                let [(ta, na), (tb, nb)] = self.held_ends(s, &out, false);
+                let (ya, yb) = (self.node_y(map, na), self.node_y(map, nb));
                 let y_at = |out: &[Sample], d: f32| -> f32 {
                     let k = out.partition_point(|q| q.s < d).clamp(1, n);
                     let (a, b) = (out[k - 1], out[k]);
@@ -1269,34 +1328,35 @@ impl Net {
         (out, need)
     }
 
-    /// How far along segment s each of its junctions holds it level (out
-    /// to the first of its samples past the junction's edge, so the way
-    /// meets it exactly level there), and the height it holds it at: its
-    /// node's (this end's own, or one further along the street that
-    /// reaches through it). For the a end, then the b end. A graded
-    /// railway is held level across its own level crossings too if
+    /// How far along segment s each of its junctions holds it (out to the
+    /// first of its samples past the junction's edge, so the way meets it
+    /// exactly there), and the junction's node: this end's own, or one
+    /// further along the street that reaches through it. It's held on the
+    /// junction's plane (`Net::plane`): level, but for a graded way's
+    /// junction tilting with the land. For the a end, then the b end. A
+    /// graded railway is held across its own level crossings too if
     /// `crossings`.
-    fn held_ends(&self, map: &Map, s: usize, out: &[Sample], crossings: bool) -> [(f32, f32); 2] {
+    fn held_ends(&self, s: usize, out: &[Sample], crossings: bool) -> [(f32, usize); 2] {
         let g = self.segs[s];
         let l = out[out.len() - 1].s.max(1e-4);
         let road = g.way != Way::Rail;
-        let cover = |at_a: bool| -> (f32, f32) {
+        let cover = |at_a: bool| -> (f32, usize) {
             if !road {
                 // A railway crossing a street within a junction (see
                 // `runs_on`) is level with it, right across it (as far
                 // out as it reaches, and its sidewalks).
                 let node = if at_a { g.a } else { g.b };
                 return match self.within(node) {
-                    Some((m, _)) => (self.junction_here(m, false).mouths.iter().map(|mo| mo.trim).fold(0.0, f32::max) + 0.3, self.node_y(map, m)),
-                    // A graded railway is level right across a crossing of
-                    // its own, its deck drawn flat, where its grade allows
-                    // (see `grade_bed`).
-                    None if g.graded && crossings => (self.crossing_reach(End { seg: s, at_a }), self.node_y(map, node)),
-                    None => (0.0, self.node_y(map, node)),
+                    Some((m, _)) => (self.junction_here(m, false).mouths.iter().map(|mo| mo.trim).fold(0.0, f32::max) + 0.3, m),
+                    // A graded railway lies on the deck of a crossing of
+                    // its own right across it, where its grade allows (see
+                    // `grade_bed`).
+                    None if g.graded && crossings => (self.crossing_reach(End { seg: s, at_a }), node),
+                    None => (0.0, node),
                 };
             }
             let (tr, node) = self.cover(s, at_a);
-            (tr.max(0.0), self.node_y(map, node))
+            (tr.max(0.0), node)
         };
         let past = |tr: f32, at_a: bool| -> f32 {
             if tr <= 0.0 {
@@ -1304,8 +1364,8 @@ impl Net {
             }
             out.iter().map(|q| if at_a { q.s } else { l - q.s }).filter(|&d| d >= tr - 1e-4).fold(l, f32::min)
         };
-        let ((tra, ya), (trb, yb)) = (cover(true), cover(false));
-        [(past(tra, true), ya), (past(trb, false), yb)]
+        let ((tra, na), (trb, nb)) = (cover(true), cover(false));
+        [(past(tra, true), na), (past(trb, false), nb)]
     }
 
     /// How far along a railway from its end at a level crossing the
@@ -1337,26 +1397,44 @@ impl Net {
         let n = out.len() - 1;
         let l = out[n].s.max(1e-4);
         let gr = self.segs[s].way.grade();
-        // (The climb it needs between its junctions, held level as far
-        // across each as it is.)
-        let climb = |held: [(f32, f32); 2]| {
-            let [(ta, ya), (tb, yb)] = held;
+        // Its junctions' planes, how far it lies on each, and its height
+        // where it leaves each.
+        let ends = |held: [(f32, usize); 2]| {
+            let [(ta, na), (tb, nb)] = held;
+            let (pa, pb) = (self.plane(map, na), self.plane(map, nb));
+            let at = |d: f32| out[out.partition_point(|q| q.s < d - 1e-4).min(n)].p;
+            (ta, tb, pa, pb, pa.y(at(ta)), pb.y(at(l - tb)))
+        };
+        // (The climb it needs between its junctions.)
+        let climb = |(ta, tb, _, _, ya, yb): (f32, f32, Plane, Plane, f32, f32)| {
             let room = l - ta - tb;
             let (from, over) = if room > 0.05 { (ta, room) } else { (0.0, l) };
             ((yb - ya).abs() / over, from, over)
         };
-        let mut held = self.held_ends(map, s, out, true);
-        // A railway that can't keep level across its level crossings and
-        // to its grade runs across them on its grade (the roads' decks
-        // stay level).
+        let mut held = ends(self.held_ends(s, out, true));
+        // A railway that can't lie on its level crossings' decks and keep
+        // to its grade runs across them on its grade.
         if self.segs[s].way == Way::Rail && climb(held).0 > gr * 1.0005 {
-            held = self.held_ends(map, s, out, false);
+            held = ends(self.held_ends(s, out, false));
         }
-        let [(ta, ya), (tb, yb)] = held;
+        let (ta, tb, pa, pb, ya, yb) = held;
         let (need, from, over) = climb(held);
+        // On each junction's plane across it.
+        let on_planes = |out: &mut [Sample]| {
+            for q in out.iter_mut() {
+                if q.s <= ta + 1e-4 {
+                    q.y = pa.y(q.p);
+                } else if q.s >= l - tb - 1e-4 {
+                    q.y = pb.y(q.p);
+                }
+            }
+        };
         if need > gr * 1.0005 {
             for q in out.iter_mut() {
                 q.y = ya + (yb - ya) * ((q.s - from) / over).clamp(0.0, 1.0);
+            }
+            if over < l {
+                on_planes(out);
             }
             return Some(need);
         }
@@ -1384,7 +1462,179 @@ impl Net {
                 q.y = q.y.max(floor);
             }
         }
+        on_planes(out);
         None
+    }
+
+    /// How the nodes of the new segments `segs` lie, before their beds
+    /// are laid in the ground: a new node's height, the ground's there
+    /// (`Node::ground`; one already laid keeps its own), and for each of
+    /// them, new or gaining a way, where the land falls (`Node::tilt`): a
+    /// plane fitted to the dry ground `TILT_REACH` round it as it lies
+    /// (not under the ways of `laid`, the ways already there, nor where
+    /// their banks ease it back to its own slope beside them, unless that
+    /// leaves too little of it), and above all to how each way already
+    /// there climbs from it, so they climb on through it as they did.
+    pub fn lay_nodes(&mut self, map: &Map, segs: &[usize], laid: &Net) {
+        const N: usize = 16;
+        // How far along a way already there its climb from the node is
+        // read, and how much that counts beside a point of the land (four
+        // times all of them, `TILT_REACH` out, along it).
+        const ALONG: f32 = 1.5;
+        const WAYS: f64 = 4.0 * (N as f64 / 2.0) * (TILT_REACH as f64 * TILT_REACH as f64);
+        let mut at: Vec<usize> = segs.iter().flat_map(|&s| [self.segs[s].a, self.segs[s].b]).collect();
+        at.sort_unstable();
+        at.dedup();
+        for n in at {
+            let p = self.nodes[n].p;
+            if wet(&map.ground, p) {
+                continue;
+            }
+            let new = n >= laid.nodes.len() || laid.nodes[n].p != p;
+            if new {
+                self.nodes[n].ground = Some(map.height(p));
+            }
+            let y = self.node_y(map, n);
+            // The ways already there: each one's direction from it and its
+            // climb that way.
+            let height_at = |s: usize, d: f32| -> f32 {
+                let pr = laid.profile(map, s);
+                let k = pr.partition_point(|q| q.s < d).clamp(1, pr.len() - 1);
+                let (a, b) = (pr[k - 1], pr[k]);
+                a.y + (b.y - a.y) * ((d - a.s) / (b.s - a.s).max(1e-4)).clamp(0.0, 1.0)
+            };
+            let mut ways: Vec<(P, f32)> = Vec::new();
+            if !new {
+                for e in laid.ends(n) {
+                    let l = length(&laid.bez(e.seg));
+                    let d = ALONG.min(l);
+                    let yd = height_at(e.seg, if e.at_a { d } else { l - d });
+                    ways.push((norm(laid.dir_from(e)), (yd - y) / d.max(1e-3)));
+                }
+            } else if let Some((s, t, _, dd)) = laid.nearest_on(p, 0.05, |_| true)
+                && dd < 0.05
+                && !laid.raised(s)
+            {
+                let b = laid.bez(s);
+                let l = length(&b);
+                let at = l * t;
+                let (lo, hi) = ((at - ALONG).max(0.0), (at + ALONG).min(l));
+                if hi - lo > 0.1 {
+                    ways.push((norm(tangent(&b, t)), (height_at(s, hi) - height_at(s, lo)) / (hi - lo)));
+                }
+            }
+            let ring: Vec<P> = (0..N).map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / N as f32;
+                add(p, mul([a.cos(), a.sin()], TILT_REACH))
+            }).collect();
+            let banked = |q: P| {
+                laid.nearest_on(q, 3.0, |_| true).is_some_and(|(s, _, _, d)| {
+                    d < laid.segs[s].way.half() + crate::game::VERGE + crate::game::BANK
+                })
+            };
+            let mut pts: Vec<P> = ring.iter().copied().filter(|&q| !wet(&map.ground, q) && !banked(q)).collect();
+            if pts.len() < 6 {
+                pts = ring.into_iter().filter(|&q| !wet(&map.ground, q)).collect();
+            }
+            if pts.len() < 3 && ways.is_empty() {
+                continue;
+            }
+            // Least squares: h = h0 + tx (x - px) + tz (z - pz) over the
+            // land, and tx dx + tz dz = climb along each way.
+            let (mut a, mut b) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
+            let mut row = |r: [f64; 3], h: f64, w: f64| {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        a[i][j] += w * r[i] * r[j];
+                    }
+                    b[i] += w * r[i] * h;
+                }
+            };
+            for q in &pts {
+                row([1.0, (q[0] - p[0]) as f64, (q[1] - p[1]) as f64], map.height(*q) as f64, 1.0);
+            }
+            for &(d, climb) in &ways {
+                row([0.0, d[0] as f64, d[1] as f64], climb as f64, WAYS);
+            }
+            if pts.is_empty() {
+                // (Its height, from the ways alone.)
+                row([1.0, 0.0, 0.0], y as f64, 1.0);
+            }
+            if let Some(x) = solve3(a, b) {
+                self.nodes[n].tilt = [x[1] as f32, x[2] as f32];
+            }
+        }
+    }
+
+    /// The tilt of the junction at node n (rise per unit east and south):
+    /// the land's there (`Node::tilt`), but no steeper along any way
+    /// meeting there than that way may climb (`Way::grade`): as near the
+    /// land's as that allows, along the ways above all (so each climbs on
+    /// through it as it would, and it gives way across them). Where a road
+    /// crosses the railway, only along the line (the railway's bed and
+    /// the crossing's deck lie level across it). Level where a way laid
+    /// before grades meets, or a raised one, or none.
+    pub fn tilt(&self, n: usize) -> P {
+        let node = self.nodes[n];
+        if node.elev != 0.0 || node.tilt == [0.0, 0.0] {
+            return [0.0, 0.0];
+        }
+        let ends = self.ends(n);
+        if ends.is_empty() || ends.iter().any(|e| !self.segs[e.seg].graded || self.raised(e.seg)) {
+            return [0.0, 0.0];
+        }
+        let dirs: Vec<(P, f32)> = ends.iter().map(|&e| (norm(self.dir_from(e)), self.segs[e.seg].way.grade())).collect();
+        let mut t0 = node.tilt;
+        let line = ends.iter().find(|e| self.segs[e.seg].way == Way::Rail).map(|&e| norm(self.dir_from(e)));
+        if let Some(a) = line.filter(|_| ends.iter().any(|e| self.segs[e.seg].way.is_road())) {
+            let along = dot(t0, a).clamp(-Way::Rail.grade(), Way::Rail.grade());
+            t0 = mul(a, along);
+            let fits = dirs.iter().all(|&(d, gr)| dot(t0, d).abs() <= gr + 1e-5);
+            return if fits { t0 } else { [0.0, 0.0] };
+        }
+        let fits = |t: P| dirs.iter().all(|&(d, gr)| dot(t, d).abs() <= gr + 1e-5);
+        if fits(t0) {
+            return t0;
+        }
+        // The nearest that fits, measured along each way (and a little
+        // across them all): of where it meets each limit, and where it
+        // meets two, and level.
+        let mut m = [0.05f32, 0.0, 0.05];
+        for &(d, _) in &dirs {
+            m = [m[0] + d[0] * d[0], m[1] + d[0] * d[1], m[2] + d[1] * d[1]];
+        }
+        let det = m[0] * m[2] - m[1] * m[1];
+        let inv = [m[2] / det, -m[1] / det, m[0] / det];
+        let by_inv = |a: P| [inv[0] * a[0] + inv[1] * a[1], inv[1] * a[0] + inv[2] * a[1]];
+        let cost = |t: P| {
+            let u = sub(t, t0);
+            m[0] * u[0] * u[0] + 2.0 * m[1] * u[0] * u[1] + m[2] * u[1] * u[1]
+        };
+        let lines: Vec<(P, f32)> = dirs.iter().flat_map(|&(d, gr)| [(d, gr), (d, -gr)]).collect();
+        let mut best = ([0.0, 0.0], cost([0.0, 0.0]));
+        let mut consider = |t: P| {
+            if fits(t) && cost(t) < best.1 {
+                best = (t, cost(t));
+            }
+        };
+        for &(a, c) in &lines {
+            let ma = by_inv(a);
+            consider(sub(t0, mul(ma, (dot(a, t0) - c) / dot(a, ma))));
+        }
+        for (i, &(a, c)) in lines.iter().enumerate() {
+            for &(b, e) in &lines[i + 1..] {
+                let det = a[0] * b[1] - a[1] * b[0];
+                if det.abs() > 1e-4 {
+                    consider([(c * b[1] - e * a[1]) / det, (a[0] * e - b[0] * c) / det]);
+                }
+            }
+        }
+        best.0
+    }
+
+    /// The plane the junction at node n lies on.
+    pub fn plane(&self, map: &Map, n: usize) -> Plane {
+        Plane { p: self.nodes[n].p, y: self.node_y(map, n), tilt: self.tilt(n) }
     }
 
     /// Why segment s, laid to its grade, can't be built as it lies: it

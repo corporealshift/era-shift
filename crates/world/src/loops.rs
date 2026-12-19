@@ -214,8 +214,12 @@ impl Game {
         for c in &plan.curves {
             plan.segs.extend(net.add_way(*c, Way::Rail, (0.0, 0.0), year));
         }
+        net.lay_nodes(&self.map, &plan.segs, &self.net);
         if plan.segs.len() < 3 || plan.segs.iter().any(|&s| length(&net.bez(s)) < MIN_SEG) {
             return fail(plan, "There's no room for a loop there");
+        }
+        if let Some(st) = plan.segs.iter().find_map(|&s| net.too_steep(&self.map, s)) {
+            return fail(plan, &st.why);
         }
         let len: f32 = plan.curves.iter().map(length).sum();
         plan.cost = (len as f64 * Way::Rail.cost() * price_index(year)).round();

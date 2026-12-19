@@ -785,6 +785,8 @@ const MAX_PUFFS: usize = 600;
 pub struct FreeTraffic {
     key: u64,
     tracks: Vec<Track>,
+    /// Each node's junction's tilt (`Net::tilt`), for those going through.
+    tilts: Vec<P>,
     vehicles: Vec<Vehicle>,
     puffs: Vec<Puff>,
     seed: u64,
@@ -1964,7 +1966,12 @@ impl FreeTraffic {
         let (p, d, y, climb) = match &v.turning {
             Some((c, len, s, y0, y1)) => {
                 let t = (s / len.max(1e-4)).clamp(0.0, 1.0);
-                (eval(c, t), norm(tangent(c, t)), y0 + (y1 - y0) * t, (y1 - y0) / len.max(0.05))
+                let p = eval(c, t);
+                // On the junction's plane: as it tilts off the line from
+                // one street's mouth to the other's.
+                let tilt = v.via.and_then(|(n, _)| self.tilts.get(n).copied()).unwrap_or([0.0, 0.0]);
+                let y = y0 + (y1 - y0) * t + dot(tilt, sub(p, lerp(c[0], c[3], t)));
+                (p, norm(tangent(c, t)), y, (y1 - y0) / len.max(0.05))
             }
             None => {
                 let (p, d, y) = self.tracks[v.seg].pose_past(v.fwd, v.lane, v.s);
@@ -2104,6 +2111,7 @@ impl FreeTraffic {
     fn rebuild(&mut self, g: &Game) {
         let net = &g.net;
         let (_, spans) = crate::ways::drawn_spans(net);
+        self.tilts = (0..net.nodes.len()).map(|n| net.tilt(n)).collect();
         let line_ends = era_world::track::line_ends(net, g.map.size());
         self.tracks = (0..net.segs.len())
             .map(|s| {

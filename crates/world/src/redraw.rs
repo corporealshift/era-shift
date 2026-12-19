@@ -87,17 +87,20 @@ struct SegItem {
     h: f32,
     cuts: Vec<(P, P)>,
     bend: Vec<f32>,
+    /// Where a retaining wall at its verge holds the land beyond at its
+    /// own height (`game::walls`): right and left, at each sample.
+    walls: Vec<[bool; 2]>,
     /// The lattice points it can draw on (i0, j0, i1, j1): none if it's
     /// all bridge or deck.
     reach: Option<[usize; 4]>,
 }
 
-/// A junction as drawn, flat at its node's height (none where another
-/// reaches through it, or in the water).
+/// A junction as drawn, on its plane (`Net::plane`: level, or tilting with
+/// the land; none where another reaches through it, or in the water).
 struct NodeItem {
     hash: u64,
     poly: Vec<P>,
-    y: f32,
+    plane: Plane,
     reach: Option<[usize; 4]>,
 }
 
@@ -168,7 +171,7 @@ impl<T: Copy> Grid<T> for Tiles<T> {
 
 /// Draw a way's bed over the points of r: whether it came near any.
 fn raster_seg<G: Grid<Beside>>(it: &SegItem, who: usize, r: [usize; 4], step: f32, nx: usize, ny: usize, work: &mut G) -> bool {
-    let (pr, h, cuts, bend) = (&it.pr, it.h, &it.cuts, &it.bend);
+    let (pr, h, cuts, bend, walls) = (&it.pr, it.h, &it.cuts, &it.bend, &it.walls);
     let n = pr.len();
     let mut any = false;
     for (wk, w) in pr.windows(2).enumerate() {
@@ -188,6 +191,10 @@ fn raster_seg<G: Grid<Beside>>(it: &SegItem, who: usize, r: [usize; 4], step: f3
                 let t = raw.clamp(0.0, 1.0);
                 let e = dist(p, lerp(a, b, t)) - h;
                 if e >= BANK {
+                    continue;
+                }
+                // (Past a wall, the land keeps its own height.)
+                if e >= 0.0 && walls[if t < 0.5 { wk } else { wk + 1 }][(dot(sub(p, a), left(ab)) > 0.0) as usize] {
                     continue;
                 }
                 let pt = work.get_mut(i, j);
@@ -217,7 +224,7 @@ fn raster_seg<G: Grid<Beside>>(it: &SegItem, who: usize, r: [usize; 4], step: f3
 
 /// Draw a junction over the points of r: whether it came near any.
 fn raster_node<G: Grid<Beside>>(it: &NodeItem, who: usize, r: [usize; 4], step: f32, nx: usize, ny: usize, work: &mut G) -> bool {
-    let (poly, y) = (&it.poly, it.y);
+    let poly = &it.poly;
     let (lo, hi) = box_of(poly);
     let [i0, j0, i1, j1] = clip(lattice_range(lo, hi, VERGE + BANK, step, nx, ny), r);
     let mut any = false;
@@ -228,6 +235,7 @@ fn raster_node<G: Grid<Beside>>(it: &NodeItem, who: usize, r: [usize; 4], step: 
             if e >= BANK {
                 continue;
             }
+            let y = it.plane.y(p);
             let pt = work.get_mut(ii, jj);
             if e < 0.0 {
                 pt.under = pt.under.min(y);
@@ -376,12 +384,13 @@ impl Game {
             hs.p(o);
         }
         hs.u(n as u64);
-        for q in &pr {
+        let walls = crate::game::walls(&self.map, &self.net, s, &pr, h);
+        for (q, w) in pr.iter().zip(&walls) {
             hs.p(q.p);
             hs.u(q.s.to_bits() as u64 | (q.y.to_bits() as u64) << 32);
-            hs.u(q.bed as u64);
+            hs.u(q.bed as u64 | (w[0] as u64) << 8 | (w[1] as u64) << 9);
         }
-        SegItem { hash: hs.0, pr, h, cuts, bend, reach }
+        SegItem { hash: hs.0, pr, h, cuts, bend, walls, reach }
     }
 
     /// A junction as it's drawn.
@@ -389,18 +398,19 @@ impl Game {
         let f = &self.map.ground.height;
         let j = self.net.junction(n, false);
         if j.mouths.len() < 2 || wet(&self.map.ground, j.p) {
-            return NodeItem { hash: 0x40de, poly: Vec::new(), y: 0.0, reach: None };
+            return NodeItem { hash: 0x40de, poly: Vec::new(), plane: Plane::default(), reach: None };
         }
         let poly: Vec<P> = (0..j.mouths.len()).flat_map(|k| j.corner(k, 0.0, 7)).collect();
-        let y = self.net.node_y(&self.map, n);
+        let plane = self.net.plane(&self.map, n);
         let (lo, hi) = box_of(&poly);
         let r = lattice_range(lo, hi, VERGE + BANK, f.step, f.nx, f.ny);
         let mut hs = Fnv::new();
         hs.u(0x0004_0de1);
-        hs.u(y.to_bits() as u64);
+        hs.u(plane.y.to_bits() as u64);
+        hs.u(plane.tilt[0].to_bits() as u64 | (plane.tilt[1].to_bits() as u64) << 32);
         hs.u(poly.len() as u64);
         poly.iter().for_each(|&q| hs.p(q));
-        NodeItem { hash: hs.0, poly, y, reach: (r[0] <= r[2] && r[1] <= r[3]).then_some(r) }
+        NodeItem { hash: hs.0, poly, plane, reach: (r[0] <= r[2] && r[1] <= r[3]).then_some(r) }
     }
 
     /// The lots to level, in order, over the ground with the ways drawn

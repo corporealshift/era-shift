@@ -199,6 +199,53 @@ impl Ground {
     }
 }
 
+impl Ground {
+    /// Lay a way's bed in the ground: within `half` of `line` (its centre
+    /// line, each point with the bed's height there), the ground takes
+    /// the bed's height at the nearest point along it, easing back to its
+    /// own over `blend` beyond. (All at once, so none of it pulls the
+    /// rest off its height, as levelling it a piece at a time would.)
+    pub fn lay_bed(&mut self, line: &[(P, f32)], half: f32, blend: f32) {
+        self.lay_bed_by(line, half, 0.0, blend, |_, _| true)
+    }
+
+    /// As `lay_bed`, but beyond `half` the ground lies level with the bed
+    /// out `flat` more before it eases back, and only where `eases(k,
+    /// left)`, for the point of `line` it's nearest and its side:
+    /// elsewhere it keeps its own height (a wall at the bed's edge holds
+    /// it).
+    pub fn lay_bed_by(&mut self, line: &[(P, f32)], half: f32, flat: f32, blend: f32, eases: impl Fn(usize, bool) -> bool) {
+        if line.len() < 2 {
+            return;
+        }
+        let (mut lo, mut hi) = (line[0].0, line[0].0);
+        for (q, _) in line {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        self.height.each_near(lo, hi, half + flat + blend, |p, h| {
+            let (mut d, mut y, mut at, mut left) = (f32::MAX, 0.0, 0, false);
+            for (k, w) in line.windows(2).enumerate() {
+                let ((a, ya), (b, yb)) = (w[0], w[1]);
+                let ab = sub(b, a);
+                let f = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+                let e = dist(p, lerp(a, b, f));
+                if e < d {
+                    (d, y, at, left) = (e, ya + (yb - ya) * f, if f < 0.5 { k } else { k + 1 }, dot(sub(p, a), crate::geom::left(ab)) > 0.0);
+                }
+            }
+            let e = d - half;
+            if e > 0.0 && !eases(at, left) {
+                return;
+            }
+            let e = if e > 0.0 { (e - flat).max(0.0) } else { e };
+            let t = if e <= 0.0 { 1.0 } else if blend > 0.0 { (1.0 - e / blend).max(0.0) } else { 0.0 };
+            let t = t * t * (3.0 - 2.0 * t);
+            *h += (y - *h) * t;
+        });
+    }
+}
+
 /// Distance from p to a polygon's outline, negative inside.
 pub fn poly_distance(poly: &[P], p: P) -> f32 {
     let n = poly.len();

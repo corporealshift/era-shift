@@ -21,8 +21,11 @@ const MAGIC: &str = "ERA-SHIFT FREE WORLD";
 /// 10: lots run to a whole block (`Building::deep`, `Plot::lots`).
 /// 11: ways are laid to their kind's grade (`Seg::graded`). Saves of
 /// format 10 still load: what's new since is read as its default (see
-/// `since_11`), so their ways stand as they were drawn.
-pub const VERSION: u32 = 11;
+/// `since`), so their ways stand as they were drawn.
+/// 12: junctions tilt with the land (`Node::tilt`), and keep the height
+/// they were laid at (`Node::ground`); older ones lie flat, at the
+/// ground's height.
+pub const VERSION: u32 = 12;
 /// The oldest format that still loads.
 pub const OLDEST: u32 = 10;
 
@@ -32,11 +35,22 @@ thread_local! {
     static READING: std::cell::Cell<u32> = const { std::cell::Cell::new(VERSION) };
 }
 
-/// For a field new in format 11 (`#[serde(deserialize_with)]`): read from
-/// a save of format 11 or later, its default in an older one, which never
-/// wrote it (postcard keeps no names: nothing is read for it).
+/// A field new in format `v`: read from a save of that format or later,
+/// its default in an older one, which never wrote it (postcard keeps no
+/// names: nothing is read for it). See `since_11`, `since_12`.
+fn since<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(v: u32, d: D) -> Result<T, D::Error> {
+    if READING.with(|r| r.get()) < v { Ok(T::default()) } else { T::deserialize(d) }
+}
+
+/// For a field new in format 11 (`#[serde(deserialize_with)]`; see
+/// `since`).
 pub(crate) fn since_11<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    if READING.with(|r| r.get()) < 11 { Ok(T::default()) } else { T::deserialize(d) }
+    since(11, d)
+}
+
+/// For a field new in format 12.
+pub(crate) fn since_12<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    since(12, d)
 }
 
 #[cfg(test)]
@@ -45,15 +59,25 @@ thread_local! {
     static WRITING: std::cell::Cell<u32> = const { std::cell::Cell::new(VERSION) };
 }
 
-/// The writing side of `since_11` (`#[serde(serialize_with)]`): nothing
-/// for the field when a test writes a save of an older format, so it can
-/// check those load (postcard writes nothing for `()`).
-pub(crate) fn write_since_11<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+/// The writing side of `since` (`#[serde(serialize_with)]`): nothing
+/// for a field new in format `since` when a test writes a save of an
+/// older format, so it can check those load (postcard writes nothing for
+/// `()`).
+fn write_since<S: serde::Serializer, T: serde::Serialize>(since: u32, v: &T, s: S) -> Result<S::Ok, S::Error> {
     #[cfg(test)]
-    if WRITING.with(|w| w.get()) < 11 {
+    if WRITING.with(|w| w.get()) < since {
         return s.serialize_unit();
     }
+    let _ = since;
     v.serialize(s)
+}
+
+pub(crate) fn write_since_11<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+    write_since(11, v, s)
+}
+
+pub(crate) fn write_since_12<S: serde::Serializer, T: serde::Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+    write_since(12, v, s)
 }
 
 impl Game {
@@ -204,11 +228,16 @@ mod tests {
         assert!(!m.net.segs.is_empty() && m.net.segs.iter().all(|s| s.graded));
         let back = Game::decode(&m.encode()).unwrap();
         assert!(back.net.segs.iter().all(|s| s.graded));
+        assert!(m.net.nodes.iter().any(|n| n.tilt != [0.0, 0.0]));
         let old = Game::decode(&m.encode_as(10)).unwrap();
-        assert!(old.net.segs.iter().all(|s| !s.graded));
+        assert!(old.net.segs.iter().all(|s| !s.graded) && old.net.nodes.iter().all(|n| n.tilt == [0.0, 0.0] && n.ground.is_none()));
         let mut like = old.clone();
         like.net.segs.iter_mut().for_each(|s| s.graded = true);
+        like.net.nodes.iter_mut().zip(&m.net.nodes).for_each(|(a, b)| (a.tilt, a.ground) = (b.tilt, b.ground));
         assert_eq!(like, m);
+        // Format 11: graded, but its junctions lie flat.
+        let eleven = Game::decode(&m.encode_as(11)).unwrap();
+        assert!(eleven.net.segs.iter().all(|s| s.graded) && eleven.net.nodes.iter().all(|n| n.tilt == [0.0, 0.0] && n.ground.is_none()));
         assert!(Game::decode(&m.encode_as(9)).unwrap_err().contains("from an older version"));
     }
 

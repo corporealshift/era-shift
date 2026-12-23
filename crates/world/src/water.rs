@@ -428,7 +428,7 @@ impl Water {
 
 /// Distance from p to the segment a..b (as `line_distance` and
 /// `poly_distance` measure it, to the same last bit).
-fn seg_distance(a: P, b: P, p: P) -> f32 {
+pub fn seg_distance(a: P, b: P, p: P) -> f32 {
     let ab = sub(b, a);
     let f = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
     dist(p, lerp(a, b, f))

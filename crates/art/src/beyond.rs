@@ -15,7 +15,7 @@ use crate::mesh::{Mesh, Rgba};
 use crate::terrain::{hash01, ASPHALT, BALLAST, WATER_Y};
 use era_world::geom::P;
 use era_world::mapgen::Beyond;
-use era_world::water::{SHORE, WATER_LEVEL};
+use era_world::water::{seg_distance, SHORE, WATER_LEVEL};
 use era_world::Map;
 
 /// Over how many units past the edge the land eases from the region's
@@ -45,6 +45,11 @@ fn outside(size: P, p: P) -> f32 {
 fn spacing(d: f32) -> f32 {
     let k = ((d + 16.0) / 16.0).log2().floor().clamp(0.0, 6.0);
     2f32.powi(k as i32)
+}
+
+/// The coarsest spacing wanted in the box lo..hi (at one of its corners).
+fn coarsest(size: P, lo: P, hi: P) -> f32 {
+    [lo, hi, [lo[0], hi[1]], [hi[0], lo[1]]].iter().map(|&p| spacing(outside(size, p))).fold(1.0, f32::max)
 }
 
 /// The tiles: (corner, side, quads across). Cells `ROOT` across round the
@@ -83,10 +88,50 @@ fn tiles(size: P, past: f32) -> Vec<(P, f32, usize)> {
     out
 }
 
+/// The stretches of river near a part of the land: (from, to, half the
+/// river's width). `Water::edge_distances` only knows distances up to its
+/// reach, less than the spacing of the land's samples far out.
+type Reaches = Vec<(P, P, f32)>;
+
+/// The rivers' stretches that can matter (`level_by_rivers`) to ground in
+/// the box lo..hi, sampled at most every `sp` units.
+fn reaches(b: &Beyond, lo: P, hi: P, sp: f32) -> Reaches {
+    let mut out = Vec::new();
+    for r in &b.water.rivers {
+        let half = r.width * 0.5;
+        let pad = half + sp * (LEVEL + RISE);
+        for w in r.line.windows(2) {
+            let (a, c) = (w[0], w[1]);
+            if (0..2).all(|k| a[k].max(c[k]) >= lo[k] - pad && a[k].min(c[k]) <= hi[k] + pad) {
+                out.push((a, c, half));
+            }
+        }
+    }
+    out
+}
+
+/// Beside a river the land is level for this many sample spacings (a
+/// square's diagonal and a little, so no triangle with a corner on higher
+/// ground reaches over the water), and rises to its own height over
+/// `RISE` more.
+const LEVEL: f32 = 1.45;
+const RISE: f32 = 1.0;
+
+/// The height `h` at p, brought down to the level the rivers are drawn at
+/// near one, for land sampled every `sp` units.
+fn level_by_rivers(near: &Reaches, p: P, h: f32, sp: f32) -> f32 {
+    if h <= SHORE || near.is_empty() {
+        return h;
+    }
+    let d = near.iter().map(|&(a, c, half)| seg_distance(a, c, p) - half).fold(f32::MAX, f32::min);
+    let t = ((d / sp - LEVEL) / RISE).clamp(0.0, 1.0);
+    SHORE + (h - SHORE) * t * t * (3.0 - 2.0 * t)
+}
+
 /// The ground at p beyond the region: its height (drawn as the region's
 /// along the edge, eased into the generator's), and the distances to the
 /// sea or a lake and to a river.
-fn ground(b: &Beyond, map: &Map, p: P) -> (f32, f32, f32) {
+fn ground(b: &Beyond, map: &Map, near: &Reaches, p: P) -> (f32, f32, f32) {
     let size = map.size();
     let e = outside(size, p);
     let f = map.ground.drawn();
@@ -96,13 +141,26 @@ fn ground(b: &Beyond, map: &Map, p: P) -> (f32, f32, f32) {
         return (edge(), open, river);
     }
     let (h, open, river) = b.ground(p, spacing(e));
+    let h = level_by_rivers(near, p, h, spacing(e));
     if e < BLEND {
         let t = e / BLEND;
         let t = t * t * (3.0 - 2.0 * t);
         let h0 = edge();
-        return (h0 + (h - h0) * t, open, river);
+        let h = h0 + (h - h0) * t;
+        // Where a river leaves at a slant, the edge's heights carried
+        // straight out would lay its bank across it: keep under the water.
+        let over = if river < 0.7 { (h - SHORE - (river_y(size, p) - 0.01)).max(0.0) } else { 0.0 };
+        return (h - over * e.min(1.0), open, river);
     }
     (h, open, river)
+}
+
+/// The height the rivers are drawn at beyond the region: from its water
+/// line at the edge up onto the level land beside them.
+fn river_y(size: P, p: P) -> f32 {
+    let t = (outside(size, p) / BLEND).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    (WATER_Y + 0.015) + (draw_y(SHORE) + 0.02 - (WATER_Y + 0.015)) * t
 }
 
 /// The colour of the ground at p: matches `freeworld::ground_colour` so
@@ -120,9 +178,11 @@ fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
     let w = quads + 3;
     let at = |i: usize, j: usize| [lo[0] + (i as f32 - 1.0) * sp, lo[1] + (j as f32 - 1.0) * sp];
     let mut hs = vec![(0.0f32, 0.0f32, 0.0f32); w * w];
+    let (first, last) = (at(0, 0), at(w - 1, w - 1));
+    let near = reaches(b, first, last, coarsest(map.size(), first, last));
     for j in 0..w {
         for i in 0..w {
-            hs[j * w + i] = ground(b, map, at(i, j));
+            hs[j * w + i] = ground(b, map, &near, at(i, j));
         }
     }
     let n = quads + 1;
@@ -137,6 +197,9 @@ fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
             let k = ((p[0] * 4.0) as i64 as u64).wrapping_mul(0x9E37_79B9) ^ ((p[1] * 4.0) as i64 as u64).wrapping_mul(0x85EB_CA6B);
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(nrm);
+            // The bank's bare earth is 2.2 units wide: samples farther
+            // apart than that would smear it over whole squares.
+            let river = river.max((2.2 * (sp - 1.0) / 3.0).min(2.2));
             m.colors.push(colour(b, p, h, slope, open, river, k as usize));
         }
     }
@@ -263,7 +326,8 @@ pub fn beyond(map: &Map) -> Option<(Mesh, Mesh)> {
     }
     // The railway and the road in, straight on, on their level beds, as
     // far as the sea or a lake.
-    let laid = |p: P| draw_y(ground(b, map, p).0).max(0.0) + 0.03;
+    let all = reaches(b, [-b.past; 2], [size[0] + b.past, size[1] + b.past], 0.0);
+    let laid = |p: P| draw_y(ground(b, map, &all, p).0).max(0.0) + 0.03;
     for (k, l) in b.lines.iter().enumerate() {
         let (half, c) = if k == 0 { (0.55, BALLAST) } else { (0.5, ASPHALT) };
         for run in runs_outside(l, size) {
@@ -280,12 +344,13 @@ pub fn beyond(map: &Map) -> Option<(Mesh, Mesh)> {
     let mut rivers = Mesh::new();
     for r in &b.water.rivers {
         for run in runs_outside(&r.line, size) {
-            let y = |p: P| {
-                let t = (outside(size, p) / BLEND).clamp(0.0, 1.0);
-                let t = t * t * (3.0 - 2.0 * t);
-                (WATER_Y + 0.015) + (draw_y(SHORE) + 0.02 - (WATER_Y + 0.015)) * t
-            };
-            strip(&mut rivers, &run, r.width * 0.5, [0.20, 0.42, 0.60, 1.0], &y);
+            // A point a unit where the river climbs, however long its pieces.
+            let mut pts = vec![run[0]];
+            for w in run.windows(2) {
+                let climbs = outside(size, w[0]).min(outside(size, w[1])) < BLEND;
+                pts.extend(along(w[0], w[1], if climbs { 1.0 } else { ROOT }).into_iter().skip(1));
+            }
+            strip(&mut rivers, &pts, r.width * 0.5, [0.20, 0.42, 0.60, 1.0], &|p| river_y(size, p));
         }
     }
     Some((land, rivers))
@@ -303,6 +368,9 @@ pub fn trees(map: &Map, c: (i32, i32)) -> Vec<crate::scene::Instance> {
     let Some(b) = map.beyond.as_ref() else { return out };
     let size = map.size();
     let chunk = crate::freeworld::CHUNK as i32;
+    let lo = [(c.0 * chunk) as f32, (c.1 * chunk) as f32];
+    let hi = [lo[0] + chunk as f32, lo[1] + chunk as f32];
+    let near = reaches(b, lo, hi, coarsest(size, lo, hi));
     for j in c.1 * chunk..(c.1 + 1) * chunk {
         for i in c.0 * chunk..(c.0 + 1) * chunk {
             let cell = [i as f32 + 0.5, j as f32 + 0.5];
@@ -312,7 +380,7 @@ pub fn trees(map: &Map, c: (i32, i32)) -> Vec<crate::scene::Instance> {
             // A key apart from the region's cells' (j * side + i).
             let k = ((j + (1 << 13)) as usize) << 14 | (i + (1 << 13)) as usize;
             let k = k + (1 << 28);
-            let (hc, _, _) = ground(b, map, cell);
+            let (hc, _, _) = ground(b, map, &near, cell);
             let woods = b.woods(cell, hc);
             if woods < 0.05 || hash01(k, 11) > woods.min(0.9) + 0.05 {
                 continue;
@@ -323,7 +391,7 @@ pub fn trees(map: &Map, c: (i32, i32)) -> Vec<crate::scene::Instance> {
                 if outside(size, p) <= 0.0 {
                     continue;
                 }
-                let (h, open, river) = ground(b, map, p);
+                let (h, open, river) = ground(b, map, &near, p);
                 if h < SHORE + 0.01 || open.min(river) < 0.6 || b.lines.iter().any(|l| era_world::ground::line_distance(l, p) < 1.2) {
                     continue;
                 }
@@ -393,7 +461,7 @@ mod tests {
         for k in 0..64 {
             let x = 4.0 + k as f32 * 7.9;
             for (p, q) in [([x, 0.0], [x, 0.0]), ([512.0, x], [512.0, x])] {
-                let (h, _, _) = ground(b, &map, [p[0] + if p[0] >= 512.0 { 1e-3 } else { 0.0 }, p[1] - if p[1] <= 0.0 { 1e-3 } else { 0.0 }]);
+                let (h, _, _) = ground(b, &map, &Vec::new(), [p[0] + if p[0] >= 512.0 { 1e-3 } else { 0.0 }, p[1] - if p[1] <= 0.0 { 1e-3 } else { 0.0 }]);
                 assert!((h - f.sample(q)).abs() < 1e-2, "at {p:?}: {h} beyond, {} in the region", f.sample(q));
             }
         }
@@ -412,6 +480,97 @@ mod tests {
         assert!(n > 1000, "only {n} trees in five chunks beyond");
         for t in trees(&map, (-1, 3)) {
             assert!(t.pos[0] < 0.0);
+        }
+    }
+
+    /// A mesh's triangles by the 16-unit squares they lie in, to find how
+    /// high it is at a point.
+    struct Under<'a> {
+        m: &'a Mesh,
+        by: std::collections::HashMap<(i32, i32), Vec<[u32; 3]>>,
+    }
+
+    impl<'a> Under<'a> {
+        fn new(m: &'a Mesh) -> Self {
+            let mut by: std::collections::HashMap<(i32, i32), Vec<[u32; 3]>> = Default::default();
+            for t in m.indices.chunks(3) {
+                let q = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+                let lo = |a: usize| (q.iter().map(|p| p[a]).fold(f32::MAX, f32::min) / 16.0).floor() as i32;
+                let hi = |a: usize| (q.iter().map(|p| p[a]).fold(f32::MIN, f32::max) / 16.0).floor() as i32;
+                for j in lo(2)..=hi(2) {
+                    for i in lo(0)..=hi(0) {
+                        by.entry((i, j)).or_default().push([t[0], t[1], t[2]]);
+                    }
+                }
+            }
+            Under { m, by }
+        }
+
+        /// The highest the mesh is at p.
+        fn top(&self, p: P) -> Option<f32> {
+            let list = self.by.get(&((p[0] / 16.0).floor() as i32, (p[1] / 16.0).floor() as i32))?;
+            let mut top: Option<f32> = None;
+            for t in list {
+                let [a, b, c] = t.map(|k| self.m.positions[k as usize]);
+                let det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+                if det.abs() < 1e-6 {
+                    continue;
+                }
+                let u = ((b[2] - c[2]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[1] - c[2])) / det;
+                let v = ((c[2] - a[2]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[2])) / det;
+                let w = 1.0 - u - v;
+                if u.min(v).min(w) >= -1e-4 {
+                    let y = a[1] * u + b[1] * v + c[1] * w;
+                    top = Some(top.map_or(y, |t| t.max(y)));
+                }
+            }
+            top
+        }
+    }
+
+    /// Where a river beyond the edge is drawn under the land (or not at
+    /// all): (point, how far out, the river's height, the land's).
+    #[allow(clippy::type_complexity)]
+    fn hidden_river(seed: u64) -> (usize, Vec<(P, f32, Option<f32>, f32)>) {
+        let map = Map::region(seed);
+        let b = map.beyond.as_ref().unwrap();
+        let size = map.size();
+        let (land, rivers) = beyond(&map).unwrap();
+        let (land, water) = (Under::new(&land), Under::new(&rivers));
+        let (mut n, mut hidden) = (0, Vec::new());
+        for r in &b.water.rivers {
+            for w in r.line.windows(2) {
+                for p in along(w[0], w[1], 1.0) {
+                    let e = outside(size, p);
+                    // (The first unit is the region's own bank, easing out.)
+                    if e <= 1.0 || e > 2000.0 || b.water.edge_distances(p).0 < 0.0 {
+                        continue;
+                    }
+                    // The railway and road cross over it.
+                    if b.lines.iter().any(|l| era_world::ground::line_distance(l, p) < 1.0) {
+                        continue;
+                    }
+                    n += 1;
+                    let (y, g) = (water.top(p), land.top(p).unwrap_or(f32::MIN));
+                    if y.is_none_or(|y| y < g) {
+                        hidden.push((p, e, y, g));
+                    }
+                }
+            }
+        }
+        (n, hidden)
+    }
+
+    #[test]
+    fn rivers_beyond_the_edge_show_all_along() {
+        let seeds = [1, 9, 3, 7, 12, 25];
+        let found = std::thread::scope(|s| {
+            let hs = seeds.map(|seed| s.spawn(move || (seed, hidden_river(seed))));
+            hs.map(|h| h.join().unwrap())
+        });
+        assert!(found.iter().map(|f| f.1.0).sum::<usize>() > 10_000, "rivers to look at");
+        for (seed, (n, hidden)) in &found {
+            assert!(hidden.is_empty(), "map {seed}: {} of {n} points of river hidden, the first {:?}", hidden.len(), hidden[0]);
         }
     }
 }

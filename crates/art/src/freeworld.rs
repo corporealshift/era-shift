@@ -211,6 +211,7 @@ fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt:
             m.positions.push([p[0], draw_y(h), p[1]]);
             m.normals.push(n);
             m.colors.push(c);
+            m.woods.push(woods);
         }
     }
     for j in 0..js.len() - 1 {
@@ -235,6 +236,7 @@ fn ground_patch(map: &Map, lo: [usize; 2], hi: [usize; 2], stride: usize, skirt:
             m.positions.push([p[0], p[1] - SKIRT, p[2]]);
             m.normals.push(m.normals[v]);
             m.colors.push(m.colors[v]);
+            m.woods.push(m.woods[v]);
         }
         let n = ring.len();
         for r in 0..n {

@@ -11,6 +11,10 @@ pub struct Mesh {
     pub normals: Vec<V3>,
     pub colors: Vec<Rgba>,
     pub indices: Vec<u32>,
+    /// How wooded the ground is at each vertex (0..1), for ground that
+    /// takes on the look of its woods where no trees are drawn. Empty, or
+    /// short of the vertices: none on the rest.
+    pub woods: Vec<f32>,
     /// Paint for fascia boards (None: cream).
     pub trim: Option<Rgba>,
     /// Shutter colour beside windows of small buildings (None: no shutters).
@@ -1423,6 +1427,10 @@ impl Mesh {
             self.normals.push(rot_y(*n, yaw));
         }
         self.colors.extend_from_slice(&other.colors);
+        if !other.woods.is_empty() {
+            self.woods.resize(base as usize, 0.0);
+            self.woods.extend_from_slice(&other.woods);
+        }
         self.indices.extend(other.indices.iter().map(|i| i + base));
     }
 

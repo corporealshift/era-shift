@@ -199,6 +199,57 @@ const TREE_REACH: f32 = 160.0;
 /// model (`Model::TreeFar`), a few dozen triangles instead of hundreds.
 const TREE_DETAIL: f32 = 36.0;
 
+/// Once a tree this tall is under this many pixels it is drawn as a speck
+/// (`Model::TreeSpeck`), a handful of triangles.
+const SPECK: (f32, f32) = (1.3, 7.0);
+
+/// How much farther (as a share) a chunk of specks has to come nearer
+/// before it is far-off trees again.
+const SPECK_SLACK: f32 = 0.08;
+
+/// From this share of the reach out to its end the trees thin away to
+/// none, and the ground takes on their colour (`tree_fade` in the surface
+/// shader).
+const FADE_FROM: f32 = 0.55;
+
+/// How far from the camera's target the woods' trees begin to thin, and
+/// where the last of them go, the camera this far from it.
+pub fn tree_fade(cam_dist: f32) -> (f32, f32) {
+    let reach = TREE_REACH + 0.5 * cam_dist;
+    (FADE_FROM * reach, reach)
+}
+
+/// How many of trees whose turns to go are `turns` (last first) are still
+/// there somewhere in a chunk whose nearest point is `d` from the target.
+fn still_there(turns: &[f32], d: f32, (from, to): (f32, f32)) -> usize {
+    let gone = (d - from) / (to - from);
+    turns.partition_point(|&t| t > gone)
+}
+
+/// A tree's turn to go as the woods thin, from nearly 0 (the first) to 1.
+fn turn_of(t: &era_art::Instance) -> f32 {
+    let h = (t.pos[0].to_bits().wrapping_mul(0x9E37_79B1) ^ t.pos[2].to_bits().wrapping_mul(0x85EB_CA77)).wrapping_mul(0xC2B2_AE3D);
+    0.01 + 0.99 * ((h ^ (h >> 15)) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// One model's trees in a chunk, drawn from a fixed set.
+struct Stand {
+    node: Gd<MultiMeshInstance3D>,
+    mm: Gd<godot::classes::MultiMesh>,
+    /// The kind of tree (None: something else, which never goes).
+    tree: Option<u8>,
+    /// Its trees' turns to go, last first, as they are in the set.
+    turns: Vec<f32>,
+    shown: usize,
+}
+
+/// A chunk's fixed sets, for its trees' key, and whether as specks.
+struct Fixed {
+    key: u64,
+    specks: bool,
+    stands: Vec<Stand>,
+}
+
 /// How many chunks' fixed trees are made in a frame (all at once when
 /// asked `now`).
 const TREES_A_FRAME: usize = 6;
@@ -266,7 +317,7 @@ pub struct Trees {
     /// `era_art::freeworld::TreesKept`).
     by_chunk: HashMap<ChunkId, (u64, Arc<Vec<era_art::Instance>>)>,
     /// Each chunk's fixed nodes and what they hold (its trees' key).
-    fixed: HashMap<ChunkId, (u64, Vec<Gd<MultiMeshInstance3D>>)>,
+    fixed: HashMap<ChunkId, Fixed>,
     /// How high each chunk's trees reach, for its trees' key.
     heights: HashMap<ChunkId, (u64, [f32; 2])>,
     root: Option<Gd<Node3D>>,
@@ -360,7 +411,7 @@ impl Trees {
                 by_chunk.insert(*c, v.clone());
             }
         }
-        let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, (h, _))| by_chunk.get(c).is_none_or(|(k, _)| k != h)).map(|(c, _)| *c).collect();
+        let stale: Vec<ChunkId> = self.fixed.iter().filter(|(c, f)| by_chunk.get(c).is_none_or(|(k, _)| *k != f.key)).map(|(c, _)| *c).collect();
         for c in stale {
             self.drop_fixed(c);
         }
@@ -452,12 +503,12 @@ impl Trees {
     }
 
     fn drop_fixed(&mut self, c: ChunkId) {
-        if let Some((_, nodes)) = self.fixed.remove(&c) {
-            for mut n in nodes {
+        if let Some(f) = self.fixed.remove(&c) {
+            for mut s in f.stands {
                 if let Some(root) = self.root.as_mut() {
-                    root.remove_child(&n);
+                    root.remove_child(&s.node);
                 }
-                n.queue_free();
+                s.node.queue_free();
             }
         }
     }
@@ -484,23 +535,43 @@ impl Trees {
     /// Show the fixed trees of the chunks within reach but not near and
     /// in view, making those not made yet (a few a frame, or all `now`);
     /// hide the rest, and let go of those well out of view. `meshes` gives
-    /// each model's mesh, `mat` the trees' material.
-    pub fn update(&mut self, target: [f32; 2], cam_dist: f32, view: &View, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
+    /// each model's mesh, `mat` the trees' material; `eye` is where the
+    /// camera is and how many pixels tall a unit is a unit from it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, target: [f32; 2], cam_dist: f32, (eye, px): ([f32; 3], f32), view: &View, meshes: &HashMap<era_art::Model, Gd<godot::classes::MultiMesh>>, mat: &Gd<Material>, now: bool) {
         let reach = TREE_REACH + 0.5 * cam_dist;
         self.reach_beyond(target, reach, view, now);
         let unseen: Vec<ChunkId> = self.fixed.keys().copied().filter(|&c| !view.sees_chunk(c, self.heights_of(c), KEEP_MARGIN)).collect();
         for c in unseen {
             self.drop_fixed(c);
         }
+        let fade = tree_fade(cam_dist);
+        let speck_at = SPECK.0 * px / SPECK.1;
         let mut want: Vec<(f32, ChunkId)> = Vec::new();
         for &c in self.by_chunk.keys() {
             let d = box_dist(c, target);
             let show = d < reach && !Self::is_near(d, cam_dist) && view.sees_chunk(c, self.heights_of(c), SHOW_MARGIN);
-            if let Some((_, nodes)) = self.fixed.get_mut(&c) {
-                for n in nodes.iter_mut() {
-                    if n.is_visible() != show {
-                        n.set_visible(show);
+            if let Some(f) = self.fixed.get_mut(&c) {
+                let off = box_dist(c, [eye[0], eye[2]]).hypot(eye[1] - self.heights.get(&c).map_or(0.0, |h| h.1[1]));
+                let specks = off > speck_at * if f.specks { 1.0 - SPECK_SLACK } else { 1.0 };
+                let swap = show && specks != f.specks;
+                for s in f.stands.iter_mut() {
+                    let n = if show { still_there(&s.turns, d, fade) } else { 0 };
+                    let see = if s.tree.is_some() { n > 0 } else { show };
+                    if s.node.is_visible() != see {
+                        s.node.set_visible(see);
                     }
+                    let Some(k) = s.tree else { continue };
+                    if see && n != s.shown {
+                        s.mm.set_visible_instance_count(n as i32);
+                        s.shown = n;
+                    }
+                    if swap && let Some(mesh) = meshes.get(&if specks { era_art::Model::TreeSpeck(k) } else { era_art::Model::TreeFar(k) }).and_then(|m| m.get_mesh()) {
+                        s.mm.set_mesh(&mesh);
+                    }
+                }
+                if swap {
+                    f.specks = specks;
                 }
             } else if show {
                 want.push((d, c));
@@ -510,16 +581,29 @@ impl Trees {
         let n = if now { want.len() } else { TREES_A_FRAME };
         for (_, c) in want.into_iter().take(n) {
             let (key, v) = &self.by_chunk[&c];
-            let mut by_model: HashMap<era_art::Model, Vec<f32>> = HashMap::new();
+            let mut by_model: HashMap<era_art::Model, Vec<(f32, &era_art::Instance)>> = HashMap::new();
             for t in v.iter() {
                 let m = match t.model {
                     era_art::Model::Tree(k) => era_art::Model::TreeFar(k),
                     m => m,
                 };
-                by_model.entry(m).or_default().extend_from_slice(&crate::instance_floats(t));
+                by_model.entry(m).or_default().push((turn_of(t), t));
             }
-            let mut nodes = Vec::new();
-            for (model, buf) in by_model {
+            let mut stands = Vec::new();
+            for (model, mut list) in by_model {
+                let tree = if let era_art::Model::TreeFar(k) = model { Some(k) } else { None };
+                if tree.is_some() {
+                    list.sort_by(|a, b| b.0.total_cmp(&a.0));
+                }
+                let mut buf: Vec<f32> = Vec::with_capacity(list.len() * 20);
+                for (turn, t) in &list {
+                    let mut f = crate::instance_floats(t);
+                    if tree.is_some() {
+                        // Its turn, for the shader (`tree_fade`).
+                        f[16] = *turn;
+                    }
+                    buf.extend_from_slice(&f);
+                }
                 let Some(mesh) = meshes.get(&model).and_then(|m| m.get_mesh()) else { continue };
                 let mut mm = godot::classes::MultiMesh::new_gd();
                 mm.set_transform_format(godot::classes::multi_mesh::TransformFormat::TRANSFORM_3D);
@@ -534,9 +618,9 @@ impl Trees {
                 if let Some(root) = self.root.as_mut() {
                     root.add_child(&node);
                 }
-                nodes.push(node);
+                stands.push(Stand { node, mm, tree, turns: list.iter().map(|l| l.0).collect(), shown: list.len() });
             }
-            self.fixed.insert(c, (*key, nodes));
+            self.fixed.insert(c, Fixed { key: *key, specks: false, stands });
         }
     }
 
@@ -580,6 +664,22 @@ mod tests {
         // Chunk (0, -1) lies ahead (z from -64 to 0); (0, 1) behind.
         assert!(view.sees_chunk((0, -1), [0.0, 1.0], 0.0));
         assert!(!view.sees_chunk((0, 1), [0.0, 1.0], 0.0));
+    }
+
+    #[test]
+    fn the_woods_thin_evenly_to_none_at_the_end_of_their_reach() {
+        let mut turns: Vec<f32> = (0..20_000)
+            .map(|k| turn_of(&era_art::Instance::new(era_art::Model::TreeFar(0), [(k % 200) as f32 * 0.37, 0.0, (k / 200) as f32 * 0.41], 0.0)))
+            .collect();
+        assert!(turns.iter().all(|&t| t > 0.0 && t <= 1.0));
+        turns.sort_by(|a, b| b.total_cmp(a));
+        let fade = tree_fade(100.0);
+        let left = |share: f32| still_there(&turns, fade.0 + (fade.1 - fade.0) * share, fade) as f32 / turns.len() as f32;
+        assert_eq!(still_there(&turns, 0.0, fade), turns.len());
+        assert_eq!(left(1.0), 0.0);
+        for share in [0.25, 0.5, 0.75] {
+            assert!((left(share) - (1.0 - share)).abs() < 0.03, "{} left at {share}", left(share));
+        }
     }
 
     #[test]

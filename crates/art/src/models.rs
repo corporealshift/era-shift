@@ -216,6 +216,9 @@ pub enum Model {
     /// A tree of that kind as seen from far off: a few dozen triangles in
     /// its own colours (see `far_tree`).
     TreeFar(u8),
+    /// A tree of that kind a few pixels tall: only its crown, in as few
+    /// triangles as still have its shape and colour.
+    TreeSpeck(u8),
     /// Street and country props: see `PROPS`.
     Prop(u8),
     /// Mossy rock boulders (0..3) for steep slopes and shores.
@@ -577,6 +580,7 @@ impl Model {
             v.push(Model::Tree(k));
         }
         v.extend((0..TREE_VARIANTS).map(Model::TreeFar));
+        v.extend((0..TREE_VARIANTS).map(Model::TreeSpeck));
         for k in 0..VARIANTS {
             v.extend([Model::Tree(k), Model::ParkedCar(k)]);
         }
@@ -769,7 +773,8 @@ impl Model {
             }
             Model::FarmTeam(k) => farm_team(&mut m, k),
             Model::Tree(v) => tree(&mut m, v, 0.0, 0.0, 1.0),
-            Model::TreeFar(v) => far_tree(&mut m, v),
+            Model::TreeFar(v) => far_tree(&mut m, v, false),
+            Model::TreeSpeck(v) => far_tree(&mut m, v, true),
             Model::Prop(k) => prop(&mut m, k),
             Model::Boulder(k) => boulder(&mut m, k),
             Model::Reeds(k) => reeds(&mut m, k),
@@ -3495,7 +3500,7 @@ fn tree(m: &mut Mesh, var: u8, x: f32, z: f32, s: f32) {
 /// one low cone (the firs and pines) or rough ellipsoid, the size of the
 /// full tree's and in its average colours, keeping their materials (so
 /// snow and autumn show on it too).
-fn far_tree(m: &mut Mesh, var: u8) {
+fn far_tree(m: &mut Mesh, var: u8, speck: bool) {
     let mut full = Mesh::new();
     tree(&mut full, var, 0.0, 0.0, 1.0);
     let bark = mat::alpha(mat::BARK);
@@ -3521,9 +3526,22 @@ fn far_tree(m: &mut Mesh, var: u8) {
     let trunk = [trunk[0] / nt.max(1.0), trunk[1] / nt.max(1.0), trunk[2] / nt.max(1.0), bark];
     let crown = [crown[0] / nc, crown[1] / nc, crown[2] / nc, code];
     let r = 0.8 * r;
-    m.cylinder(0.0, 0.0, -0.01, lo + 0.25 * (hi - lo), 0.02, 5, trunk, trunk);
+    if !speck {
+        m.cylinder(0.0, 0.0, -0.01, lo + 0.25 * (hi - lo), 0.02, 5, trunk, trunk);
+    }
     let from = m.normals.len();
-    if CONIFERS.contains(&var) {
+    if speck {
+        // Four or five sides, a little wider to cover what the rounder does;
+        // a broadleaf's crown a point below the widest part and one above.
+        let r = 1.15 * r;
+        if CONIFERS.contains(&var) {
+            m.cone(0.0, 0.0, lo, hi, r, 5, crown);
+        } else {
+            let mid = 0.5 * (lo + hi);
+            m.cone(0.0, 0.0, mid, hi + 0.1 * (hi - lo), r, 4, crown);
+            m.cone(0.0, 0.0, mid, lo, r, 4, crown);
+        }
+    } else if CONIFERS.contains(&var) {
         m.cone(0.0, 0.0, lo, hi, r, 7, crown);
     } else {
         m.sphere([0.0, 0.5 * (lo + hi), 0.0], [r, 0.5 * (hi - lo), r], crown, 7, 3);

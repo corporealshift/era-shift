@@ -44,18 +44,20 @@ impl ReadyMesh {
     pub fn of(m: &Mesh) -> ReadyMesh {
         // Each run of glass vertices (a window pane) gets its own random
         // seed in UV.x, so the shader can light windows one by one at night.
+        // UV.y is how wooded the ground is.
         let mut run = 0u32;
         let mut prev_glass = false;
         let uvs = m
             .colors
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(k, c)| {
                 let glass = code_of(*c) == mat::GLASS;
                 if glass && !prev_glass {
                     run += 1;
                 }
                 prev_glass = glass;
-                Vector2::new(if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 }, 0.0)
+                Vector2::new(if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 }, m.woods.get(k).copied().unwrap_or(0.0))
             })
             .collect();
         ReadyMesh { verts: v3s(&m.positions), normals: v3s(&m.normals), colors: colours(&m.colors), uvs, uv2s: Vec::new(), indices: wound(&m.indices) }

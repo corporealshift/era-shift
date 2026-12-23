@@ -163,13 +163,6 @@ fn river_y(size: P, p: P) -> f32 {
     (WATER_Y + 0.015) + (draw_y(SHORE) + 0.02 - (WATER_Y + 0.015)) * t
 }
 
-/// The colour of the ground at p: matches `freeworld::ground_colour` so
-/// mountains, cliffs, riverbanks, beaches and woods blend invisibly at the region edge.
-fn colour(b: &Beyond, p: P, h: f32, slope: f32, open: f32, river: f32, k: usize) -> Rgba {
-    let woods = if h >= WATER_LEVEL { b.woods(p, h) } else { 0.0 };
-    ground_colour(h, slope, open, river, woods, hash01(k, 1))
-}
-
 /// One tile: `quads` across, its corner at `lo`, `side` across.
 fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
     let mut m = Mesh::new();
@@ -199,8 +192,11 @@ fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
             m.normals.push(nrm);
             // The bank's bare earth is 2.2 units wide: samples farther
             // apart than that would smear it over whole squares.
-            let river = river.max((2.2 * (sp - 1.0) / 3.0).min(2.2));
-            m.colors.push(colour(b, p, h, slope, open, river, k as usize));
+            let river = river.max(2.2 * (sp - 1.0).clamp(0.0, 1.0));
+            // Coloured as the region's ground is, so they blend at its edge.
+            let woods = if h >= WATER_LEVEL { b.woods(p, h) } else { 0.0 };
+            m.colors.push(ground_colour(h, slope, open, river, woods, hash01(k as usize, 1)));
+            m.woods.push(woods);
         }
     }
     for j in 0..n - 1 {
@@ -225,6 +221,7 @@ fn tile(b: &Beyond, map: &Map, lo: P, side: f32, quads: usize) -> Mesh {
         m.positions.push([p[0], p[1] - skirt, p[2]]);
         m.normals.push(m.normals[v]);
         m.colors.push(m.colors[v]);
+        m.woods.push(m.woods[v]);
     }
     let r = ring.len();
     for k in 0..r {

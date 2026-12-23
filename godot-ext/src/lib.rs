@@ -2836,6 +2836,7 @@ impl EraCity {
         // (for their special shaders) and nature scatter used by `free_trees`.
         let mut preload = vec![Model::Smoke, Model::Flame];
         preload.extend((0..era_art::models::TREE_VARIANTS).map(Model::TreeFar));
+        preload.extend((0..era_art::models::TREE_VARIANTS).map(Model::TreeSpeck));
         preload.extend((0..3).map(Model::Boulder));
         preload.extend((0..2).map(Model::Reeds));
         preload.extend((0..era_art::models::PROPS).map(Model::Prop));
@@ -4414,15 +4415,20 @@ impl EraCity {
         self.still.set(&fresh.services, &self.street.layer, self.free_rise.signs(), ver, sync_bake);
         // Headlamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).filter(|i| lots::has_headlamps(i.model)).chain(self.still.lit()).copied().collect();
-        // Trees only on screen.
-        if let Some(mat) = self.multi_nodes.get(&Model::TreeFar(0)).and_then(|n| n.get_material_override()) {
-            let now = self.shot.is_some() || self.free_selftest.is_some();
-            self.free_trees.update([self.target.x, self.target.z], self.dist, &view, &self.multis, &mat, now);
-        }
-        // Likewise everything else.
         let (at, fov) = self.camera.as_ref().map_or((Vector3::ZERO, 43.0), |c| (c.get_global_position(), c.get_fov()));
         let height = self.base().get_viewport().map_or(1080.0, |v| v.get_visible_rect().size.y);
-        let eye = lots::Eye { at: [at.x, at.y, at.z], view, px: height / (2.0 * (0.5 * fov).to_radians().tan()) };
+        let px = height / (2.0 * (0.5 * fov).to_radians().tan());
+        // Trees only on screen, thinning out far off.
+        let (from, to) = ground::tree_fade(self.dist);
+        if let Some(m) = self.material.as_mut() {
+            m.set_shader_parameter("tree_fade", &Vector4::new(self.target.x, self.target.z, from, to).to_variant());
+        }
+        if let Some(mat) = self.multi_nodes.get(&Model::TreeFar(0)).and_then(|n| n.get_material_override()) {
+            let now = self.shot.is_some() || self.free_selftest.is_some();
+            self.free_trees.update([self.target.x, self.target.z], self.dist, ([at.x, at.y, at.z], px), &view, &self.multis, &mat, now);
+        }
+        // Likewise everything else.
+        let eye = lots::Eye { at: [at.x, at.y, at.z], view, px };
         let target = [self.target.x, self.target.z];
         let woods = self.free_trees.near(target, self.dist, &eye.view);
         self.still.choose(&eye, target, ground::tree_detail(self.dist), woods.chain(moving.iter().copied()).chain(town.iter().copied()));

@@ -38,6 +38,12 @@ uniform float autumn = 0.0;
 uniform float bare = 0.0;
 /// Time of year, months from January (0..12), for the fields.
 uniform float season = 6.0;
+/// The woods' trees thin out from `tree_fade.z` to `tree_fade.w` away from
+/// `tree_fade.xy` (the camera's target), and the ground there takes on
+/// their colour in their stead (`ground::Trees`).
+uniform vec4 tree_fade = vec4(0.0, 0.0, 1e6, 2e6);
+/// How wooded the ground is (ground only).
+varying float woods;
 /// Night: fraction of windows lit, street lamps (0..1), and their colours.
 uniform float lights = 0.0;
 uniform float lamps = 0.0;
@@ -130,6 +136,7 @@ void vertex() {
 	blink_side = 0.0;
 	blink_at = 0.0;
 	side = VERTEX.x;
+	woods = 0.0;
 	if (UV2.y >= 1.5) {
 		baked_v = 1.0;
 		seed = UV.x;
@@ -186,6 +193,15 @@ void vertex() {
 			if (paint.r >= 0.0) {
 				COLOR.rgb = paint;
 			}
+		}
+		// One of the woods' far-off trees, its turn to go in x: it shrinks
+		// away as the fade passes its turn.
+		if (reach == 0.0 && paint.r < 0.0 && INSTANCE_CUSTOM.x > 0.0 && (code == LEAVES || code == FOLIAGE || code == BARK)) {
+			float gone = (distance(MODEL_MATRIX[3].xz, tree_fade.xy) - tree_fade.z) / (tree_fade.w - tree_fade.z);
+			VERTEX *= clamp((INSTANCE_CUSTOM.x - gone) * 8.0, 0.0, 1.0);
+		}
+		if (code == GRASS || code == ROCK) {
+			woods = UV.y;
 		}
 		vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		// Gentle breeze in tree canopies, stronger higher off the ground.
@@ -1036,6 +1052,21 @@ void fragment() {
 		backlight = c * 0.45 * clamp(day, 0.0, 1.0);
 	}
 
+	// Woods too far off to draw their trees: the ground in their colour,
+	// broken up as their crowns are.
+	float canopy = 0.0;
+	if (woods > 0.02) {
+		canopy = smoothstep(tree_fade.z, tree_fade.w, distance(wp.xz, tree_fade.xy)) * smoothstep(0.03, 0.55, woods);
+		if (canopy > 0.0) {
+			float clump = noise2(xz * 0.9) * 0.6 + noise2(xz * 0.31 + 4.0) * 0.4;
+			vec3 crowns = to_linear(vec3(0.23, 0.42, 0.21)) * (0.72 + 0.5 * clump);
+			crowns = mix(crowns, vec3(0.60, 0.33, 0.09), autumn * 0.45);
+			crowns = mix(crowns, vec3(0.16, 0.13, 0.10), bare * 0.5);
+			c = mix(c, crowns, canopy * 0.88);
+			bump_str *= 1.0 - canopy;
+		}
+	}
+
 	// Snow on sky-facing surfaces; calmer albedo so highlights don't clip,
 	// and softer organic road slush instead of speckled dots.
 	if (snow > 0.0 && wn.y > 0.35 && code != GLASS && code != CURTAIN && code != FLOOD && code != WATER && code != PAINT && code != METAL) {
@@ -1050,6 +1081,7 @@ void fragment() {
 		if (code == FOLIAGE || code == LEAVES) {
 			cover *= 0.72 * smoothstep(0.32, 0.7, noise3(wp * 22.0));
 		}
+		cover *= 1.0 - 0.62 * canopy;
 		vec3 snow_g = fbm2g(xz * 5.0);
 		vec3 white = vec3(0.72, 0.77, 0.84) * (0.94 + 0.10 * snow_g.x);
 		float cov = clamp(cover, 0.0, 1.0);

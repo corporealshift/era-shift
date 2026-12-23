@@ -1232,7 +1232,10 @@ impl INode3D for EraCity {
         }
         // A new valley every game unless a seed is given; --load a save.
         let clock_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 % 1_000_000).unwrap_or(1885);
-        let seed = arg("--seed").and_then(|s| s.parse::<i64>().ok()).unwrap_or(clock_seed);
+        // (The self-test's streets are laid by hand on the tutorial's valley;
+        // on most others some land in water or on ground too steep.)
+        let any_seed = if self.free_selftest.is_some() { tutorial::TUTORIAL_SEED } else { clock_seed };
+        let seed = arg("--seed").and_then(|s| s.parse::<i64>().ok()).unwrap_or(any_seed);
         // The tutorial always plays the same valley.
         let tutorial = args.iter().any(|a| a == "--tutorial" || a == "--tutorial-run");
         let seed = if tutorial { tutorial::TUTORIAL_SEED } else { seed };

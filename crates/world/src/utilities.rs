@@ -566,13 +566,33 @@ impl Game {
     /// the river, unless a levee stands between it and the water.
     pub fn floodplain(&self, reach: f32, rise: f32) -> Vec<bool> {
         let rivers = &self.map.water.rivers;
+        let boxes: Vec<([f32; 2], [f32; 2], f32)> = rivers
+            .iter()
+            .map(|rv| {
+                let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                for q in &rv.line {
+                    lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                    hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+                }
+                (lo, hi, rv.width * 0.5 + reach)
+            })
+            .collect();
         self.plots
             .iter()
             .map(|p| {
-                rivers.iter().any(|rv| {
-                    let d = line_distance(&rv.line, p.centre) - rv.width * 0.5;
-                    if d <= 0.0 || d > reach || self.map.height(p.centre) >= FLOOD_H + rise {
+                if self.map.height(p.centre) >= FLOOD_H + rise {
+                    return false;
+                }
+                rivers.iter().zip(&boxes).any(|(rv, &(lo, hi, pad))| {
+                    if p.centre[0] < lo[0] - pad || p.centre[0] > hi[0] + pad || p.centre[1] < lo[1] - pad || p.centre[1] > hi[1] + pad {
                         return false;
+                    }
+                    let d = line_distance(&rv.line, p.centre) - rv.width * 0.5;
+                    if d <= 0.0 || d > reach {
+                        return false;
+                    }
+                    if self.utilities.levees.is_empty() {
+                        return true;
                     }
                     let (at, _) = nearest_on_line(&rv.line, p.centre);
                     !self.utilities.levees.iter().any(|l| segments_cross(p.centre, at, l[0], l[1]))
@@ -599,8 +619,20 @@ impl Game {
     /// off from it by a levee (as `floodplain` judges plots).
     pub fn flood_reaches(&self, fw: &Floodwater, p: P) -> bool {
         self.map.water.rivers.iter().any(|rv| {
+            let pad = rv.width * 0.5 + fw.reach;
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for q in &rv.line {
+                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+            if p[0] < lo[0] - pad || p[0] > hi[0] + pad || p[1] < lo[1] - pad || p[1] > hi[1] + pad {
+                return false;
+            }
             if line_distance(&rv.line, p) - rv.width * 0.5 > fw.reach {
                 return false;
+            }
+            if self.utilities.levees.is_empty() {
+                return true;
             }
             let (at, _) = nearest_on_line(&rv.line, p);
             !self.utilities.levees.iter().any(|l| segments_cross(p, at, l[0], l[1]))

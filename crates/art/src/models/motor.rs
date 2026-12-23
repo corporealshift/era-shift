@@ -2963,19 +2963,28 @@ pub(crate) fn parked_car(style: u8, paint: Rgba) -> Mesh {
     m
 }
 
-/// Live road-going police cruiser (0 classic dark prowl car, 1 iconic modern black-and-white)
-/// with active headlamps & taillights.
+/// Live road-going police cruiser by era:
+/// - `0`: 1910–1934 dark navy touring prowl car with brass trim & single red beacon
+/// - `1`: 1935–1959 rounded two-tone classic cruiser with white roof, whitewalls & cherry beacon
+/// - `2`: 1960–1994 iconic boxy black-and-white interceptor with push-bumper & red/blue lightbar
+/// - `3`: 1995+ contemporary Police Interceptor SUV with dark navy livery & sleek LED lightbar
 pub(crate) fn police_cruiser(m: &mut Mesh, era: u8) {
-    let base = parked_police(era == 0);
+    let base = parked_police_era(era);
     m.append(&base, 0.0, [0.0, 0.0, 0.0]);
+    let (hz_f, hz_b, hy_f, hy_b, hx) = match era {
+        0 => (0.132, -0.135, 0.056, 0.052, 0.036),
+        1 => (0.133, -0.136, 0.056, 0.054, 0.036),
+        3 => (0.140, -0.145, 0.058, 0.068, 0.039),
+        _ => (0.132, -0.143, 0.054, 0.058, 0.038),
+    };
     // Lit headlamps & taillights for live road duty.
     for sx in [-1.0f32, 1.0] {
-        m.block(v(sx * 0.036 - 0.009, 0.048, 0.132), v(sx * 0.036 + 0.009, 0.060, 0.137), with([1.0, 0.96, 0.78, 1.0], mat::LAMP));
-        m.block(v(sx * 0.040 - 0.009, 0.052, -0.143), v(sx * 0.040 + 0.009, 0.064, -0.138), with([0.85, 0.08, 0.06, 1.0], mat::TAIL));
+        m.block(v(sx * hx - 0.009, hy_f - 0.006, hz_f), v(sx * hx + 0.009, hy_f + 0.006, hz_f + 0.005), with([1.0, 0.96, 0.78, 1.0], mat::LAMP));
+        m.block(v(sx * hx - 0.009, hy_b - 0.006, hz_b - 0.005), v(sx * hx + 0.009, hy_b + 0.006, hz_b), with([0.85, 0.08, 0.06, 1.0], mat::TAIL));
     }
 }
 
-/// Live road-going modern pumper fire engine (1955+) with lit headlamps & taillights.
+/// Live road-going mid-century pumper fire engine (1955–1989) with lit headlamps & taillights.
 pub(crate) fn modern_fire_engine(m: &mut Mesh) {
     let base = parked_fire_engine();
     m.append(&base, 0.0, [0.0, 0.0, 0.0]);
@@ -2985,30 +2994,155 @@ pub(crate) fn modern_fire_engine(m: &mut Mesh) {
     }
 }
 
-/// A true-scale parked police cruiser (black-and-white with roof lightbar for
-/// modern eras; dark classic prowl car for early era).
-pub(crate) fn parked_police(classic: bool) -> Mesh {
-    let body_col = if classic {
-        with([0.14, 0.16, 0.22, 1.0], mat::PAINT)
-    } else {
-        with([0.12, 0.13, 0.15, 1.0], mat::PAINT)
-    };
-    let mut m = parked_car(if classic { PARKED_CLASSIC } else { PARKED_SEDAN }, body_col);
+/// Live road-going contemporary heavy aerial ladder truck (1990+) with extended crew cab,
+/// high-visibility lime-yellow safety striping, telescoping steel aerial ladder, and lit lamps.
+pub(crate) fn aerial_fire_engine(m: &mut Mesh) {
+    let base = parked_fire_aerial();
+    m.append(&base, 0.0, [0.0, 0.0, 0.0]);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.050 - 0.011, 0.058, 0.214), v(sx * 0.050 + 0.011, 0.076, 0.220), with([1.0, 0.96, 0.78, 1.0], mat::LAMP));
+        m.block(v(sx * 0.052 - 0.010, 0.054, -0.224), v(sx * 0.052 + 0.010, 0.084, -0.218), with([0.85, 0.08, 0.06, 1.0], mat::TAIL));
+    }
+}
+
+/// A true-scale parked police cruiser by era (`0` brass/prohibition prowl car,
+/// `1` 40s/50s two-tone chrome gumball cruiser, `2` 60s-90s boxy black-and-white
+/// interceptor, `3` 1995+ contemporary Police Interceptor SUV).
+pub(crate) fn parked_police_era(era: u8) -> Mesh {
     let white = with([0.95, 0.95, 0.94, 1.0], mat::PAINT);
-    if !classic {
-        // White doors & white roof cap (iconic black-and-white livery)
-        m.cuboid(v(-0.053, 0.030, -0.058), v(0.053, 0.074, 0.038), white, white);
-        m.cuboid(v(-0.041, 0.112, -0.050), v(0.041, 0.120, 0.012), white, white);
-        // Red & blue roof lightbar (unlit paint while parked)
-        let y = 0.120;
-        m.block(v(-0.030, y, -0.020), v(-0.004, y + 0.011, -0.008), with([0.82, 0.14, 0.14, 1.0], mat::PAINT));
-        m.block(v(-0.004, y, -0.020), v(0.004, y + 0.011, -0.008), white);
-        m.block(v(0.004, y, -0.020), v(0.030, y + 0.011, -0.008), with([0.14, 0.34, 0.86, 1.0], mat::PAINT));
-        // Push-bumper up front
-        m.block(v(-0.024, 0.026, 0.134), v(0.024, 0.054, 0.140), TRIM_DARK);
-    } else {
-        // Single red roof beacon on classic patrol car
-        m.cylinder(0.0, -0.014, 0.132, 0.146, 0.009, 8, with([0.80, 0.14, 0.14, 1.0], mat::PAINT), CHROME);
+    let navy = with([0.11, 0.16, 0.28, 1.0], mat::PAINT);
+    let red = with([0.84, 0.14, 0.14, 1.0], mat::PAINT);
+    let blue = with([0.14, 0.36, 0.88, 1.0], mat::PAINT);
+    match era {
+        0 => {
+            // 1910–1934 Prohibition / brass-era tall navy-black prowl car.
+            let mut m = parked_car(PARKED_CLASSIC, navy);
+            // Brass radiator surround & single red roof beacon + brass bell on bumper.
+            m.block(v(-0.022, 0.044, 0.130), v(0.022, 0.074, 0.137), BRASS);
+            m.cylinder(0.0, -0.014, 0.126, 0.142, 0.009, 8, red, BRASS);
+            m
+        }
+        1 => {
+            // 1935–1959 Classic two-tone black-and-white chrome cruiser with whitewalls & cherry beacon.
+            let black = with([0.10, 0.11, 0.13, 1.0], mat::PAINT);
+            let mut m = parked_car(PARKED_CLASSIC, black);
+            // Crisp white roof cap & white front door panel.
+            m.cuboid(v(-0.043, 0.118, -0.056), v(0.043, 0.128, 0.024), white, white);
+            m.cuboid(v(-0.053, 0.036, -0.036), v(0.053, 0.080, 0.040), white, white);
+            // Iconic central red "gumball" cherry dome beacon + chrome spotlight on driver A-pillar.
+            m.cylinder(0.0, -0.016, 0.128, 0.145, 0.010, 10, red, CHROME);
+            m.cylinder(-0.048, 0.048, 0.088, 0.098, 0.006, 8, CHROME, CHROME);
+            m
+        }
+        3 => {
+            // 1995+ Contemporary Police Interceptor Utility SUV (crisp white with navy stripe & sleek LED lightbar).
+            let mut m = parked_car(PARKED_SUV, white);
+            // Bold dark navy interceptor flank belt stripe + rear privacy stripe.
+            m.block(v(-0.0565, 0.048, -0.136), v(0.0565, 0.068, 0.124), navy);
+            m.block(v(-0.057, 0.068, -0.136), v(0.057, 0.074, 0.124), with([0.88, 0.74, 0.24, 1.0], mat::PAINT));
+            // Heavy modern matte-black front push-bumper.
+            m.block(v(-0.028, 0.028, 0.138), v(0.028, 0.062, 0.145), TRIM_DARK);
+            for sx in [-0.022f32, 0.022] {
+                m.block(v(sx - 0.004, 0.026, 0.136), v(sx + 0.004, 0.068, 0.146), TRIM_DARK);
+            }
+            // Low-profile aerodynamic red/white/blue LED lightbar + twin comms antennas.
+            let y = 0.144;
+            m.block(v(-0.036, y, -0.012), v(-0.006, y + 0.008, 0.002), red);
+            m.block(v(-0.006, y, -0.012), v(0.006, y + 0.008, 0.002), white);
+            m.block(v(0.006, y, -0.012), v(0.036, y + 0.008, 0.002), blue);
+            m.cylinder(0.0, -0.088, 0.142, 0.170, 0.002, 6, TRIM_DARK, TRIM_DARK);
+            m
+        }
+        _ => {
+            // 1960–1994 Iconic boxy black-and-white interceptor sedan.
+            let black = with([0.12, 0.13, 0.15, 1.0], mat::PAINT);
+            let mut m = parked_car(PARKED_SEDAN, black);
+            // White doors & white roof cap (iconic black-and-white livery)
+            m.cuboid(v(-0.053, 0.030, -0.058), v(0.053, 0.074, 0.038), white, white);
+            m.cuboid(v(-0.041, 0.112, -0.050), v(0.041, 0.120, 0.012), white, white);
+            // Red & blue roof lightbar (unlit paint while parked)
+            let y = 0.120;
+            m.block(v(-0.030, y, -0.020), v(-0.004, y + 0.011, -0.008), red);
+            m.block(v(-0.004, y, -0.020), v(0.004, y + 0.011, -0.008), white);
+            m.block(v(0.004, y, -0.020), v(0.030, y + 0.011, -0.008), blue);
+            // Push-bumper up front
+            m.block(v(-0.024, 0.026, 0.134), v(0.024, 0.054, 0.140), TRIM_DARK);
+            m
+        }
+    }
+}
+
+/// A true-scale parked vintage 1920s–40s open-cab motor fire pumper (for early aprons).
+pub(crate) fn parked_fire_vintage() -> Mesh {
+    let mut m = Mesh::new();
+    let red = with([0.78, 0.12, 0.10, 1.0], mat::PAINT);
+    let wood = with([0.70, 0.56, 0.36, 1.0], mat::PLANKS);
+    m.cuboid(v(-0.058, 0.034, -0.175), v(0.058, 0.058, 0.165), TRIM_DARK, TRIM_DARK);
+    m.cuboid(v(-0.044, 0.058, 0.075), v(0.044, 0.112, 0.165), red, red);
+    m.block(v(-0.042, 0.055, 0.164), v(0.042, 0.118, 0.172), BRASS);
+    m.block(v(-0.052, 0.110, 0.070), v(0.052, 0.155, 0.076), CAR_GLASS);
+    m.cuboid(v(-0.060, 0.058, -0.175), v(0.060, 0.120, 0.035), red, red);
+    m.cylinder(0.0, 0.030, 0.060, 0.155, 0.026, 10, BRASS, BRASS);
+    for sx in [-0.064f32, 0.060] {
+        m.block(v(sx, 0.105, -0.175), v(sx + 0.005, 0.132, 0.055), wood);
+    }
+    for z in [-0.115f32, 0.118] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.056, z, 0.032, 0.020, BRASS);
+        }
+    }
+    m
+}
+
+/// A true-scale parked contemporary heavy aerial ladder truck (1990+, 0.136 W x 0.435 L x 0.215 H)
+/// with extended crew cab, high-vis lime-yellow safety stripes, and gleaming telescoping steel aerial ladder.
+pub(crate) fn parked_fire_aerial() -> Mesh {
+    let mut m = Mesh::new();
+    let red = with([0.78, 0.10, 0.09, 1.0], mat::PAINT);
+    let white = with([0.96, 0.96, 0.95, 1.0], mat::PAINT);
+    let hi_vis = with([0.84, 0.92, 0.16, 1.0], mat::PAINT);
+    // Long low-slung apparatus body with silver roll-up equipment bays & lime-yellow safety stripe
+    m.cuboid(v(-0.068, 0.038, -0.220), v(0.068, 0.136, 0.068), red, SILVER);
+    m.block(v(-0.0695, 0.054, -0.200), v(0.0695, 0.118, 0.054), SILVER);
+    m.block(v(-0.070, 0.082, -0.218), v(0.070, 0.094, 0.210), hi_vis);
+    // Extended modern flat-front crew cab (crimson lower, crisp white upper roof)
+    m.cuboid(v(-0.066, 0.038, 0.068), v(0.066, 0.132, 0.214), red, red);
+    m.cuboid(v(-0.066, 0.132, 0.068), v(0.066, 0.174, 0.214), white, white);
+    m.quad_out(v(-0.058, 0.108, 0.2155), v(0.058, 0.108, 0.2155), v(0.058, 0.158, 0.2155), v(-0.058, 0.158, 0.2155), CAR_GLASS, v(0.0, 0.13, 0.12));
+    for sx in [-1.0f32, 1.0] {
+        let x = sx * 0.0675;
+        m.quad_out(v(x, 0.108, 0.082), v(x, 0.108, 0.204), v(x, 0.156, 0.204), v(x, 0.156, 0.082), CAR_GLASS, v(0.0, 0.13, 0.14));
+    }
+    // Modern LED cab lightbar (crimson/white)
+    m.block(v(-0.050, 0.174, 0.174), v(0.050, 0.186, 0.194), red);
+    m.block(v(-0.016, 0.174, 0.173), v(0.016, 0.187, 0.195), white);
+    // Rear turntable pedestal + telescoping steel aerial ladder bed resting forward over cab!
+    m.cylinder(0.0, -0.155, 0.136, 0.166, 0.044, 12, SILVER, CHROME);
+    for sx in [-0.028f32, 0.028] {
+        // Tapered heavy steel truss side rails from rear turntable up & forward over the cab.
+        m.beam(v(sx, 0.160, -0.175), v(sx, 0.192, 0.155), 0.007, CHROME);
+        m.beam(v(sx, 0.182, -0.175), v(sx, 0.210, 0.155), 0.006, CHROME);
+    }
+    for k in 0..9 {
+        let f = k as f32 / 8.0;
+        let z = -0.165 + 0.310 * f;
+        let y = 0.164 + 0.030 * f;
+        m.block(v(-0.028, y, z - 0.003), v(0.028, y + 0.006, z + 0.003), CHROME);
+        for sx in [-0.028f32, 0.028] {
+            m.block(v(sx - 0.003, y, z - 0.003), v(sx + 0.003, y + 0.020, z + 0.003), SILVER);
+        }
+    }
+    // Extended stainless front bumper, grille & unlit lamps + tandem rear axles
+    m.block(v(-0.070, 0.032, 0.212), v(0.070, 0.054, 0.228), CHROME);
+    m.block(v(-0.038, 0.056, 0.213), v(0.038, 0.096, 0.219), CHROME);
+    for sx in [-1.0f32, 1.0] {
+        m.block(v(sx * 0.050 - 0.010, 0.060, 0.213), v(sx * 0.050 + 0.010, 0.076, 0.218), PARKED_HEAD);
+        m.block(v(sx * 0.052 - 0.009, 0.054, -0.223), v(sx * 0.052 + 0.009, 0.084, -0.218), PARKED_TAIL);
+    }
+    for z in [-0.168f32, -0.096, 0.146] {
+        for sx in [-1.0f32, 1.0] {
+            parked_wheel(&mut m, sx * 0.060, z, 0.034, 0.024, CHROME);
+        }
     }
     m
 }

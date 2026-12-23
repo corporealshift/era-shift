@@ -3905,7 +3905,7 @@ impl EraCity {
                 // (where the light falls, radius, colour), ahead and behind.
                 let lights: [Option<([f32; 3], f32, [f32; 4])>; 2] = match inst.model {
                     Model::Car(_) => [Some((at(0.0, 0.06, 0.34), 0.24, HEAD)), Some((at(0.0, 0.05, -0.16), 0.1, TAIL))],
-                    Model::Truck(_) | Model::FireEngine | Model::FireEngineModern => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
+                    Model::Truck(_) | Model::FireEngine | Model::FireEngineModern | Model::FireEngineAerial => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
                     Model::PoliceCar(_) => [Some((at(0.0, 0.06, 0.34), 0.22, HEAD)), Some((at(0.0, 0.05, -0.22), 0.08, TAIL))],
                     Model::Streetcar => [Some((at(0.0, 0.07, 0.56), 0.26, HEAD)), None],
                     Model::Locomotive(_) => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
@@ -4269,7 +4269,8 @@ impl EraCity {
         }
         // Floodwater while the river is up: its own layer, redrawn as the
         // flood or the ground under it changes.
-        let fk = (era_art::freeworld::flood_key(self.free.as_ref().unwrap()), self.free_ground);
+        let fk_raw = era_art::freeworld::flood_key(self.free.as_ref().unwrap());
+        let fk = (fk_raw, if fk_raw == 0 { None } else { self.free_ground });
         if self.free_flood_key != Some(fk) {
             let mesh = to_array_mesh(&era_art::freeworld::flood(self.free.as_ref().unwrap()));
             if self.base().try_get_node_as::<MeshInstance3D>("FreeFlood").is_none() {

@@ -83,8 +83,12 @@ pub enum Model {
     DockWarehouse(u8),
     AirportWing(u8),
     AirportRunway(u8),
-    Police,
-    FireStation,
+    /// Police station by era (`0` Victorian stone constabulary, `1` Art Deco brick/limestone precinct,
+    /// `2` mid-century concrete & brick civic station, `3` contemporary glass & steel public safety hub).
+    Police(u8),
+    /// Fire station by era (`0` Victorian brick firehouse w/ hose/bell tower, `1` Art Deco motor firehouse,
+    /// `2` mid-century concrete drive-through hall, `3` contemporary steel, glass & brick fire-rescue station).
+    FireStation(u8),
     School,
     /// The college's campus by its technology (1 to 6): it grows a
     /// building or two at each refit (`models::campus`).
@@ -96,8 +100,10 @@ pub enum Model {
     /// A burned-out shell: 0 small house or shop, 1 tall block, 2 mill.
     Ruin(u8),
     FireEngine,
-    /// Modern red-and-white pumper fire engine (1955+).
+    /// Mid-century red-and-white pumper fire engine (1955–1989).
     FireEngineModern,
+    /// Contemporary heavy aerial ladder & rescue pumper truck (1990+).
+    FireEngineAerial,
     /// Horse-drawn steam pumper (rail era).
     FireWagon,
     /// Road-going police patrol cruiser (0 classic prowl car, 1 modern black-and-white).
@@ -314,8 +320,8 @@ impl Model {
                 | Model::DockWarehouse(_)
                 | Model::AirportWing(_)
                 | Model::AirportRunway(_)
-                | Model::Police
-                | Model::FireStation
+                | Model::Police(_)
+                | Model::FireStation(_)
                 | Model::School
                 | Model::College(_)
                 | Model::Port(_)
@@ -457,8 +463,14 @@ impl Model {
             Model::AirportWing(1),
             Model::AirportRunway(0),
             Model::AirportRunway(1),
-            Model::Police,
-            Model::FireStation,
+            Model::Police(0),
+            Model::Police(1),
+            Model::Police(2),
+            Model::Police(3),
+            Model::FireStation(0),
+            Model::FireStation(1),
+            Model::FireStation(2),
+            Model::FireStation(3),
             Model::School,
             Model::Port(0),
             Model::Port(1),
@@ -513,9 +525,12 @@ impl Model {
             Model::Ruin(2),
             Model::FireEngine,
             Model::FireEngineModern,
+            Model::FireEngineAerial,
             Model::FireWagon,
             Model::PoliceCar(0),
             Model::PoliceCar(1),
+            Model::PoliceCar(2),
+            Model::PoliceCar(3),
             Model::WaterJet,
             Model::SirenFlash(0),
             Model::SirenFlash(1),
@@ -693,8 +708,8 @@ impl Model {
             Model::DockWarehouse(era) => annexes::dock_warehouse(&mut m, era),
             Model::AirportWing(era) => annexes::airport_wing(&mut m, era),
             Model::AirportRunway(era) => annexes::airport_runway(&mut m, era),
-            Model::Police => police(&mut m),
-            Model::FireStation => fire_station(&mut m),
+            Model::Police(era) => police(&mut m, era),
+            Model::FireStation(era) => fire_station(&mut m, era),
             Model::School => school(&mut m),
             Model::College(k) => campus::college(&mut m, k),
             Model::Port(era) => ships::port(&mut m, era),
@@ -812,6 +827,7 @@ impl Model {
             Model::Ruin(k) => ruin(&mut m, k),
             Model::FireEngine => fire_engine(&mut m),
             Model::FireEngineModern => motor::modern_fire_engine(&mut m),
+            Model::FireEngineAerial => motor::aerial_fire_engine(&mut m),
             Model::FireWagon => fire_wagon(&mut m),
             Model::PoliceCar(era) => motor::police_cruiser(&mut m, era),
             Model::WaterJet => water_jet(&mut m),
@@ -3406,44 +3422,279 @@ fn freight_depot_small(m: &mut Mesh, tier: u8) {
     m.append(&d, std::f32::consts::PI, [0.0, 0.0, 0.0]);
 }
 
-fn police(m: &mut Mesh) {
-    let (x0, z0, x1, z1) = (-0.36, -0.3, 0.36, 0.22);
-    let h = 0.4;
-    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STONE, TAR);
-    m.windows(v(x0, 0.0, z0), v(x1, h, z1), 2, 4, 3, WINDOW);
-    m.cuboid(
-        v(x0 - 0.02, h, z0 - 0.02),
-        v(x1 + 0.02, h + 0.05, z1 + 0.02),
-        darken(STONE, 0.85),
-        TAR,
-    );
-    m.block(v(-0.12, 0.0, z1), v(0.12, 0.03, z1 + 0.1), STONE); // steps
-    door(m, 0.0, z1, 0.09, 0.17, rgb(0.15, 0.2, 0.35));
-    for x in [-0.09, 0.09] {
-        m.block(
-            v(x - 0.015, 0.16, z1 + 0.01),
-            v(x + 0.015, 0.2, z1 + 0.04),
-            rgb(0.25, 0.45, 1.0),
-        ); // blue lamps
+/// Small police station by era (`0` Victorian stone constabulary, `1` Art Deco
+/// brick/limestone precinct, `2` mid-century concrete & brick civic station,
+/// `3` contemporary glass & steel public safety hub).
+fn police(m: &mut Mesh, era: u8) {
+    let blue_lamp = with(rgb(0.24, 0.50, 1.0), mat::NEON);
+    let civic_blue = with(rgb(0.14, 0.28, 0.58), mat::PAINT);
+    let limestone = with(rgb(0.84, 0.80, 0.70), mat::STONE);
+    let concrete = with(rgb(0.72, 0.71, 0.68), mat::CONCRETE);
+    let dark_steel = with(rgb(0.20, 0.23, 0.27), mat::METAL);
+    let silver = with(rgb(0.72, 0.74, 0.78), mat::METAL);
+    let apron = with(rgb(0.52, 0.51, 0.48), mat::CONCRETE);
+
+    match era {
+        0 => {
+            // 1885–1914 Victorian Stone Constabulary: rusticated cut stone, hipped slate roof,
+            // granite entry steps, twin glowing blue globe lanterns & corner call box.
+            let (x0, z0, x1, z1) = (-0.36, -0.32, 0.34, 0.20);
+            let h = 0.40;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), STONE, TAR);
+            // Cut-stone plinth & belt course
+            m.block(v(x0 - 0.014, 0.0, z0 - 0.014), v(x1 + 0.014, 0.045, z1 + 0.014), darken(STONE, 0.85));
+            m.block(v(x0 - 0.010, h * 0.52, z0 - 0.010), v(x1 + 0.010, h * 0.56, z1 + 0.010), limestone);
+            m.windows(v(x0, 0.04, z0), v(x1, h, z1), 2, 4, 3, WINDOW);
+            m.cuboid(v(x0 - 0.022, h, z0 - 0.022), v(x1 + 0.022, h + 0.042, z1 + 0.022), darken(STONE, 0.85), SLATE);
+            m.hip(x0 - 0.018, z0 - 0.018, x1 + 0.018, z1 + 0.018, h + 0.042, 0.14, SLATE);
+            // Copper ridge cresting
+            m.block(v(x0 + 0.14, h + 0.175, -0.07), v(x1 - 0.14, h + 0.195, -0.05), with(rgb(0.32, 0.54, 0.44), mat::METAL));
+            // Raised entry steps, oak precinct door & glowing blue globe lanterns
+            m.block(v(-0.13, 0.0, z1), v(0.11, 0.032, z1 + 0.11), STONE);
+            door(m, -0.01, z1, 0.095, 0.175, rgb(0.14, 0.20, 0.34));
+            for x in [-0.105f32, 0.085] {
+                m.block(v(x - 0.014, 0.155, z1 + 0.008), v(x + 0.014, 0.205, z1 + 0.038), blue_lamp);
+            }
+            // Victorian iron police telephone call box by the front corner
+            m.cuboid(v(0.36, 0.0, 0.24), v(0.43, 0.15, 0.31), civic_blue, civic_blue);
+            m.hip(0.355, 0.235, 0.435, 0.315, 0.15, 0.028, civic_blue);
+            m.block(v(0.388, 0.175, 0.268), v(0.402, 0.195, 0.282), blue_lamp);
+            flagpole(m, -0.34, 0.38, 0.72, rgb(0.70, 0.15, 0.15));
+        }
+        1 => {
+            // 1915–1964 Art Deco Brick & Limestone Precinct: warm brick bays, stepped limestone
+            // Art Deco parapet, recessed bronze entry, rooftop two-way radio mast & parked prowl car.
+            let brick = with(rgb(0.62, 0.34, 0.24), mat::BRICK);
+            let (x0, z0, x1, z1) = (-0.40, -0.34, 0.18, 0.20);
+            let h = 0.42;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+            // Vertical Art Deco limestone piers & stepped center crown
+            for px in [x0, -0.18, -0.04, x1 - 0.045] {
+                m.block(v(px, 0.0, z1 - 0.01), v(px + 0.045, h + 0.03, z1 + 0.016), limestone);
+            }
+            m.cuboid(v(x0 - 0.012, h, z0 - 0.012), v(x1 + 0.012, h + 0.045, z1 + 0.015), limestone, TAR);
+            m.cuboid(v(-0.24, h + 0.045, z1 - 0.14), v(0.02, h + 0.105, z1 + 0.018), limestone, TAR);
+            m.block(v(-0.20, h + 0.055, z1 + 0.016), v(-0.02, h + 0.088, z1 + 0.024), civic_blue);
+            m.windows(v(x0 + 0.04, 0.06, z0), v(x1 - 0.04, h - 0.02, z1), 2, 3, 2, WINDOW);
+            // Entry canopy, double doors & vertical Art Deco blue sconces
+            m.block(v(-0.20, 0.175, z1), v(-0.02, 0.202, z1 + 0.09), limestone);
+            door(m, -0.11, z1, 0.11, 0.17, rgb(0.14, 0.22, 0.38));
+            for sx in [-0.185f32, -0.035] {
+                m.block(v(sx - 0.011, 0.10, z1 + 0.010), v(sx + 0.011, 0.17, z1 + 0.028), blue_lamp);
+            }
+            // Rooftop two-way police radio mast
+            m.beam(v(-0.26, h + 0.04, -0.20), v(-0.26, h + 0.36, -0.20), 0.008, IRON);
+            for ry in [0.16f32, 0.25, 0.32] {
+                m.beam(v(-0.31, h + ry, -0.20), v(-0.21, h + ry, -0.20), 0.004, IRON);
+            }
+            // Side patrol apron with classic 40s/50s cruiser ready to roll
+            m.pad(0.20, -0.22, 0.46, 0.46, 0.008, apron);
+            m.append(&motor::parked_police_era(1), 0.0, v(0.33, 0.010, 0.14));
+            flagpole(m, -0.36, 0.38, 0.72, rgb(0.70, 0.15, 0.15));
+        }
+        2 => {
+            // 1965–1984 Mid-Century Civic Concrete & Brick Station: cantilevered concrete slab canopy,
+            // horizontal ribbon windows, civic blue fascia, radio dispatch tower & boxy black-and-white cruiser.
+            let brick = with(rgb(0.56, 0.36, 0.28), mat::BRICK);
+            let (x0, z0, x1, z1) = (-0.42, -0.34, 0.18, 0.18);
+            let h = 0.36;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), concrete, TAR);
+            // Brick lower-left admin wing wrap
+            m.cuboid(v(x0, 0.0, z0), v(-0.14, h * 0.85, z1 + 0.005), brick, TAR);
+            // Horizontal mid-century ribbon window bands with crisp aluminum mullions
+            m.block(v(x0 + 0.04, 0.21, z1 - 0.002), v(x1 - 0.04, 0.30, z1 + 0.009), with(rgb(0.24, 0.34, 0.44), mat::GLASS));
+            for mx in [-0.26f32, -0.12, 0.02] {
+                m.block(v(mx - 0.005, 0.21, z1 + 0.005), v(mx + 0.005, 0.30, z1 + 0.013), silver);
+            }
+            m.block(v(x0 - 0.006, 0.21, z0 + 0.06), v(x0 + 0.003, 0.30, z1 - 0.05), WINDOW);
+            m.block(v(x1 - 0.003, 0.21, z0 + 0.06), v(x1 + 0.006, 0.30, z1 - 0.05), WINDOW);
+            // Crisp concrete roof fascia + civic blue identification band
+            m.cuboid(v(x0 - 0.025, h, z0 - 0.025), v(x1 + 0.025, h + 0.04, z1 + 0.03), concrete, TAR);
+            m.block(v(x0 - 0.028, h + 0.01, z1 + 0.026), v(x1 + 0.028, h + 0.034, z1 + 0.035), civic_blue);
+            // Cantilevered glazed entrance lobby with framed double glass doors & blue canopy strip
+            m.block(v(-0.12, 0.0, z1), v(0.14, 0.16, z1 + 0.014), with(rgb(0.16, 0.24, 0.34), mat::GLASS));
+            for mx in [-0.12f32, -0.05, 0.01, 0.07, 0.14] {
+                m.block(v(mx - 0.005, 0.0, z1 + 0.008), v(mx + 0.005, 0.16, z1 + 0.020), silver);
+            }
+            m.block(v(-0.16, 0.16, z1), v(0.18, 0.19, z1 + 0.14), concrete);
+            m.block(v(-0.14, 0.17, z1 + 0.13), v(0.16, 0.19, z1 + 0.148), blue_lamp);
+            // Rooftop dispatch microwave/radio mast + HVAC unit
+            m.cuboid(v(-0.34, h + 0.04, -0.24), v(-0.14, h + 0.11, -0.06), silver, silver);
+            m.beam(v(0.06, h + 0.04, -0.22), v(0.06, h + 0.40, -0.22), 0.009, silver);
+            m.cylinder(0.06, -0.18, h + 0.26, h + 0.31, 0.028, 8, with(rgb(0.95, 0.95, 0.94), mat::PAINT), with(rgb(0.95, 0.95, 0.94), mat::PAINT));
+            // Side concrete patrol bay with iconic boxy black-and-white interceptor
+            m.pad(0.20, -0.24, 0.46, 0.46, 0.008, apron);
+            m.append(&motor::parked_police_era(2), 0.0, v(0.33, 0.010, 0.14));
+            flagpole(m, -0.36, 0.38, 0.70, rgb(0.70, 0.15, 0.15));
+        }
+        _ => {
+            // 1985+ Contemporary Glass & Steel Public Safety Hub: architectural aluminum & charcoal
+            // cladding, bright glazed curtain-wall lobby, angled blue sunshade canopy, rooftop solar
+            // panels & radome, and a modern Police Interceptor SUV parked beside the entry.
+            let glass_wall = with(rgb(0.20, 0.34, 0.46), mat::GLASS);
+            let solar = with(rgb(0.10, 0.16, 0.30), mat::METAL);
+            let (x0, z0, x1, z1) = (-0.42, -0.34, 0.18, 0.16);
+            let h = 0.40;
+            // Right dark charcoal core + taller left architectural aluminum-and-glass dispatch wing
+            m.cuboid(v(-0.12, 0.0, z0), v(x1, h, z1), dark_steel, TAR);
+            m.cuboid(v(x0, 0.0, z0), v(-0.10, h + 0.05, z1 - 0.02), silver, TAR);
+            // Dark charcoal architectural plinth & upper accent band on left wing
+            m.block(v(x0 - 0.006, 0.0, z1 - 0.026), v(-0.095, 0.075, z1 - 0.014), dark_steel);
+            m.block(v(x0 - 0.006, h + 0.008, z1 - 0.026), v(-0.095, h + 0.036, z1 - 0.014), civic_blue);
+            // Two sleek horizontal curtain-window bands on left aluminum wing
+            for &(wy0, wy1) in &[(0.11f32, 0.21f32), (0.25f32, 0.36f32)] {
+                m.block(v(x0 + 0.035, wy0, z1 - 0.024), v(-0.135, wy1, z1 - 0.012), glass_wall);
+                for mx in [-0.30f32, -0.22] {
+                    m.block(v(mx - 0.004, wy0, z1 - 0.016), v(mx + 0.004, wy1, z1 - 0.008), dark_steel);
+                }
+            }
+            m.block(v(x0 - 0.006, 0.23, z0 + 0.06), v(x0 + 0.006, 0.35, z1 - 0.08), glass_wall);
+            // Tall contemporary glazed curtain wall across front-right lobby
+            m.cuboid(v(-0.10, 0.01, z1 - 0.06), v(x1 + 0.01, h - 0.02, z1 + 0.025), glass_wall, dark_steel);
+            for mx in [-0.02f32, 0.06, 0.14] {
+                m.block(v(mx - 0.005, 0.01, z1 + 0.020), v(mx + 0.005, h - 0.02, z1 + 0.032), dark_steel);
+            }
+            m.block(v(-0.10, 0.19, z1 + 0.020), v(x1 + 0.01, 0.21, z1 + 0.032), dark_steel);
+            // Crisp overhanging steel & glowing civic-blue entrance canopy
+            m.block(v(-0.14, 0.175, z1 + 0.02), v(0.20, 0.202, z1 + 0.17), dark_steel);
+            m.block(v(-0.14, 0.182, z1 + 0.165), v(0.20, 0.202, z1 + 0.178), blue_lamp);
+            // Rooftop tilted solar array + communications radome + tall comms mast
+            for sx in [-0.36f32, -0.22] {
+                m.block(v(sx, h + 0.055, -0.26), v(sx + 0.11, h + 0.072, -0.08), solar);
+            }
+            m.sphere(v(0.06, h + 0.06, -0.18), [0.055, 0.055, 0.055], with(rgb(0.95, 0.95, 0.94), mat::PAINT), 10, 6);
+            m.beam(v(0.06, h + 0.06, -0.18), v(0.06, h + 0.36, -0.18), 0.007, silver);
+            // Side bay with contemporary white/navy Police Interceptor SUV
+            m.pad(0.20, -0.24, 0.46, 0.46, 0.008, apron);
+            m.append(&motor::parked_police_era(3), 0.0, v(0.33, 0.010, 0.14));
+            flagpole(m, -0.36, 0.38, 0.72, rgb(0.14, 0.38, 0.85));
+        }
     }
-    flagpole(m, 0.3, 0.38, 0.7, rgb(0.7, 0.15, 0.15));
 }
 
-fn fire_station(m: &mut Mesh) {
+/// Small fire station by era (`0` Victorian brick firehouse w/ hose/bell tower,
+/// `1` Art Deco motor firehouse, `2` mid-century concrete drive-through hall,
+/// `3` contemporary steel, glass & brick fire-rescue station).
+fn fire_station(m: &mut Mesh, era: u8) {
     let brick = with(rgb(0.68, 0.22, 0.16), mat::BRICK);
-    let (x0, z0, x1, z1) = (-0.4, -0.32, 0.2, 0.26);
-    let h = 0.4;
-    m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
-    m.windows(v(x0, h * 0.55, z0), v(x1, h, z1), 1, 3, 2, WINDOW);
-    for cx in [-0.24, 0.04] {
-        door(m, cx, z1, 0.18, 0.2, rgb(0.45, 0.1, 0.08));
+    let fire_red = with(rgb(0.76, 0.12, 0.10), mat::PAINT);
+    let cream = with(rgb(0.86, 0.81, 0.70), mat::STONE);
+    let concrete = with(rgb(0.74, 0.73, 0.70), mat::CONCRETE);
+    let dark_steel = with(rgb(0.20, 0.22, 0.25), mat::METAL);
+    let silver = with(rgb(0.72, 0.74, 0.77), mat::METAL);
+    let apron = with(rgb(0.55, 0.54, 0.51), mat::CONCRETE);
+    let glass_bay = with(rgb(0.24, 0.34, 0.42), mat::GLASS);
+
+    match era {
+        0 => {
+            // 1885–1914 Victorian Red-Brick Firehouse with arched bays & tall hose/bell tower.
+            let (x0, z0, x1, z1) = (-0.40, -0.32, 0.20, 0.26);
+            let h = 0.40;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+            m.windows(v(x0, h * 0.55, z0), v(x1, h, z1), 1, 3, 2, WINDOW);
+            for cx in [-0.24f32, 0.04] {
+                door(m, cx, z1, 0.18, 0.20, rgb(0.45, 0.10, 0.08));
+                // Limestone keystone lintel over each arched engine bay
+                m.block(v(cx - 0.10, 0.20, z1 - 0.005), v(cx + 0.10, 0.225, z1 + 0.015), cream);
+            }
+            m.block(v(x0 - 0.01, h, z1 - 0.01), v(x1 + 0.01, h + 0.042, z1 + 0.025), cream);
+            // Tall Victorian hose-drying & bell tower with hipped slate cap
+            m.cuboid(v(0.20, 0.0, -0.32), v(0.40, 0.84, -0.12), brick, brick);
+            m.windows(v(0.20, 0.28, -0.32), v(0.40, 0.82, -0.12), 2, 1, 1, WINDOW);
+            m.block(v(0.19, 0.82, -0.33), v(0.41, 0.85, -0.11), cream);
+            m.hip(0.18, -0.34, 0.42, -0.10, 0.85, 0.11, SLATE);
+            m.pad(-0.38, z1, 0.22, 0.50, 0.006, apron);
+        }
+        1 => {
+            // 1915–1964 Art Deco / Interwar Motor Firehouse: cream stone & red brick bays,
+            // stepped Art Deco pediment with civic crest, wide glazed motor doors & sleek hose tower.
+            let (x0, z0, x1, z1) = (-0.42, -0.34, 0.22, 0.24);
+            let h = 0.42;
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), cream, TAR);
+            // Warm red-brick corner piers & decorative horizontal banding
+            for px in [x0 - 0.005, x1 - 0.055] {
+                m.block(v(px, 0.0, z0 - 0.005), v(px + 0.06, h, z1 + 0.006), brick);
+            }
+            m.block(v(x0 - 0.01, h - 0.03, z1 - 0.005), v(x1 + 0.01, h + 0.01, z1 + 0.015), fire_red);
+            // Stepped Art Deco pediment crowning the apparatus hall
+            m.cuboid(v(-0.26, h, z1 - 0.14), v(0.06, h + 0.09, z1 + 0.016), cream, TAR);
+            m.block(v(-0.15, h + 0.02, z1 + 0.014), v(-0.05, h + 0.075, z1 + 0.024), fire_red);
+            // Upper bunkhouse windows
+            m.windows(v(x0 + 0.06, 0.24, z0), v(x1 - 0.06, h - 0.03, z1), 1, 3, 2, WINDOW);
+            // Twin wide motor-pumper overhead doors with glazed upper panels
+            for cx in [-0.25f32, 0.05] {
+                m.block(v(cx - 0.105, 0.0, z1 - 0.002), v(cx + 0.105, 0.215, z1 + 0.010), fire_red);
+                m.block(v(cx - 0.088, 0.11, z1 + 0.008), v(cx + 0.088, 0.195, z1 + 0.015), WINDOW);
+            }
+            // Streamlined square Art Deco cream-stone hose tower with glass-block vertical slot
+            m.cuboid(v(0.22, 0.0, -0.34), v(0.42, 0.78, -0.14), cream, TAR);
+            m.block(v(0.21, 0.72, -0.35), v(0.43, 0.75, -0.13), fire_red);
+            m.block(v(0.29, 0.20, -0.142), v(0.35, 0.68, -0.130), WINDOW);
+            m.pad(-0.40, z1, 0.24, 0.50, 0.006, apron);
+        }
+        2 => {
+            // 1965–1984 Mid-Century Concrete Drive-Through Fire Hall: wide cantilevered roof slab,
+            // tall twin red-trimmed glazed sectional overhead doors, bunk/dispatch wing & radio mast.
+            let (x0, z0, x1, z1) = (-0.44, -0.34, 0.16, 0.24);
+            let h = 0.34;
+            // Main apparatus bay hall (brick side walls + crisp concrete fascia)
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), brick, TAR);
+            m.cuboid(v(x0 - 0.03, h, z0 - 0.02), v(x1 + 0.03, h + 0.045, z1 + 0.07), concrete, TAR);
+            m.block(v(x0 - 0.032, h + 0.008, z1 + 0.064), v(x1 + 0.032, h + 0.034, z1 + 0.076), fire_red);
+            // Tall glazed sectional overhead apparatus doors
+            for cx in [-0.28f32, 0.00] {
+                m.block(v(cx - 0.115, 0.0, z1 - 0.002), v(cx + 0.115, 0.275, z1 + 0.012), concrete);
+                m.block(v(cx - 0.102, 0.008, z1 + 0.008), v(cx + 0.102, 0.262, z1 + 0.016), fire_red);
+                for ry in [0.11f32, 0.185] {
+                    m.block(v(cx - 0.088, ry, z1 + 0.014), v(cx + 0.088, ry + 0.055, z1 + 0.020), WINDOW);
+                }
+            }
+            // Attached single-storey concrete living & dispatch wing on the right
+            m.cuboid(v(0.16, 0.0, -0.30), v(0.44, 0.24, 0.20), concrete, TAR);
+            m.cuboid(v(0.15, 0.24, -0.31), v(0.45, 0.275, 0.22), concrete, TAR);
+            m.block(v(0.20, 0.10, 0.195), v(0.40, 0.195, 0.206), WINDOW);
+            m.block(v(0.436, 0.10, -0.22), v(0.448, 0.195, 0.12), WINDOW);
+            // Steel rooftop dispatch antenna + siren horn
+            m.beam(v(0.30, 0.275, -0.18), v(0.30, 0.64, -0.18), 0.009, silver);
+            m.cylinder(0.30, -0.18, 0.48, 0.53, 0.032, 8, fire_red, silver);
+            m.pad(-0.42, z1, 0.22, 0.50, 0.006, apron);
+        }
+        _ => {
+            // 1985+ Contemporary Steel, Glass & Brick Fire-Rescue Station: bold modern apparatus hall
+            // with tall glass-panel bay doors, architectural brick + silver ribbed cladding, rooftop
+            // solar panels, glowing red emergency accent strip, and glazed EMS/dispatch wing.
+            let solar = with(rgb(0.10, 0.16, 0.30), mat::METAL);
+            let red_glow = with(rgb(0.95, 0.18, 0.12), mat::NEON);
+            let (x0, z0, x1, z1) = (-0.44, -0.34, 0.18, 0.24);
+            let h = 0.38;
+            // Dark steel structural hall + warm architectural brick base & silver ribbed upper cladding
+            m.cuboid(v(x0, 0.0, z0), v(x1, h, z1), dark_steel, TAR);
+            m.cuboid(v(x0 - 0.005, 0.0, z0 - 0.005), v(x0 + 0.06, h, z1 + 0.008), brick, dark_steel);
+            m.cuboid(v(x0, h - 0.10, z0 - 0.005), v(x1, h, z1 + 0.010), silver, dark_steel);
+            // Bold cantilevered modern roof overhang + glowing red emergency fascia stripe
+            m.cuboid(v(x0 - 0.03, h, z0 - 0.03), v(x1 + 0.03, h + 0.045, z1 + 0.09), dark_steel, silver);
+            m.block(v(x0 - 0.032, h + 0.010, z1 + 0.084), v(x1 + 0.032, h + 0.030, z1 + 0.098), red_glow);
+            // Twin tall modern full-glass sectional apparatus doors with crimson steel frames
+            for cx in [-0.27f32, 0.01] {
+                m.block(v(cx - 0.118, 0.0, z1 - 0.002), v(cx + 0.118, 0.295, z1 + 0.012), fire_red);
+                m.block(v(cx - 0.102, 0.012, z1 + 0.008), v(cx + 0.102, 0.282, z1 + 0.018), glass_bay);
+                for ry in [0.09f32, 0.16, 0.23] {
+                    m.block(v(cx - 0.104, ry, z1 + 0.016), v(cx + 0.104, ry + 0.008, z1 + 0.022), dark_steel);
+                }
+            }
+            // Attached contemporary brick & glass EMS / crew quarters wing
+            m.cuboid(v(0.18, 0.0, -0.32), v(0.45, 0.28, 0.18), brick, TAR);
+            m.cuboid(v(0.18, 0.08, 0.16), v(0.44, 0.24, 0.192), glass_bay, dark_steel);
+            m.cuboid(v(0.17, 0.28, -0.33), v(0.46, 0.315, 0.24), dark_steel, silver);
+            // Rooftop solar panel arrays + red-and-white emergency communications mast
+            for sx in [-0.36f32, -0.18, 0.00] {
+                m.block(v(sx, h + 0.050, -0.26), v(sx + 0.13, h + 0.068, -0.06), solar);
+            }
+            m.beam(v(0.32, 0.315, -0.18), v(0.32, 0.68, -0.18), 0.008, with(rgb(0.95, 0.95, 0.94), mat::PAINT));
+            m.block(v(0.310, 0.56, -0.190), v(0.330, 0.64, -0.170), fire_red);
+            m.pad(-0.42, z1, 0.22, 0.50, 0.006, apron);
+        }
     }
-    m.block(v(x0, h, z1 - 0.01), v(x1, h + 0.04, z1 + 0.02), TRIM);
-    // Hose-drying tower
-    m.cuboid(v(0.2, 0.0, -0.32), v(0.4, 0.85, -0.12), brick, brick);
-    m.windows(v(0.2, 0.3, -0.32), v(0.4, 0.85, -0.12), 2, 1, 1, WINDOW);
-    m.hip(0.18, -0.34, 0.42, -0.1, 0.85, 0.1, SLATE);
-    m.pad(-0.38, z1, 0.22, 0.5, 0.006, with(rgb(0.55, 0.54, 0.51), mat::CONCRETE)); // apron
 }
 
 fn school(m: &mut Mesh) {

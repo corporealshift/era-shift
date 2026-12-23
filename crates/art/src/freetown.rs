@@ -160,7 +160,7 @@ pub fn stand(inst: &mut Instance, g: &Game, foot: &[P]) {
             h_avg
         } else {
             let sink = (relief * 0.12).min(0.012);
-            let max_step = if inst.model == Model::FireStation { 0.07 } else { 0.14 };
+            let max_step = if matches!(inst.model, Model::FireStation(_)) { 0.07 } else { 0.14 };
             (h_max - sink).min(h_front_mid + max_step).max(h_front_max - 0.006)
         }
     };
@@ -2314,9 +2314,15 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
     let sq = s.squares();
     // (Asked of rail yards alone: it goes through every mill in town.)
     let yard_era = if s.kind == Service::RailYard { crate::models::rail_yard_era(g.year(), rail_yard_active(g)) } else { 0 };
+    let civic_era = match s.tech {
+        0..=1 => 0,
+        2..=3 => 1,
+        4 => 2,
+        _ => 3,
+    };
     let m = match s.kind {
-        Service::Police => Model::Police,
-        Service::Fire => Model::FireStation,
+        Service::Police => Model::Police(civic_era),
+        Service::Fire => Model::FireStation(civic_era),
         Service::School => Model::School,
         Service::Park => Model::Park(crate::models::park_look(s.tech), 0),
         Service::Hospital => Model::Hospital,
@@ -3738,7 +3744,7 @@ mod add_on_tests {
         g.build_service(Service::School, [g.map.valley().0[0] + 21.0, g.map.valley().0[1] + 17.0]).unwrap();
 
         let insts = services(&g);
-        let fire = insts.iter().find(|i| i.model == Model::FireStation).expect("fire station drawn");
+        let fire = insts.iter().find(|i| matches!(i.model, Model::FireStation(_))).expect("fire station drawn");
         let school = insts.iter().find(|i| i.model == Model::School).expect("school drawn");
         let field = insts.iter().find(|i| i.model == Model::Grounds(crate::models::GROUNDS_FIELD)).expect("school field drawn");
         assert!((field.ground[3] - DRAPE).abs() < 1e-3, "playing field should drape over terrain, got {}", field.ground[3]);

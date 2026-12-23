@@ -122,15 +122,20 @@ fn parked(m: &mut Mesh, n: usize, x0: f32, z: f32, paint: Option<Rgba>) {
     }
 }
 
-/// True-scale police cruisers parked in a row along x from x0.
-fn parked_cruisers(m: &mut Mesh, n: usize, x0: f32, z: f32, classic: bool) {
+/// True-scale police cruisers parked in a row along x from x0, matching station era `look`.
+fn parked_cruisers(m: &mut Mesh, n: usize, x0: f32, z: f32, look: u8) {
     let pitch = 0.19;
     for k in 0..=n {
         let sx = x0 + pitch * (k as f32 - 0.5);
         m.block(v(sx - 0.003, 0.014, z - 0.125), v(sx + 0.003, 0.0165, z + 0.125), WHITE);
     }
     for k in 0..n {
-        m.append(&motor::parked_police(classic), 0.0, v(x0 + pitch * k as f32, 0.015, z));
+        let era = match look {
+            0 => 0,
+            1 => 1,
+            _ => if k % 2 == 0 { 3 } else { 2 }, // mix of modern SUVs & black-and-white interceptors
+        };
+        m.append(&motor::parked_police_era(era), 0.0, v(x0 + pitch * k as f32, 0.015, z));
     }
 }
 
@@ -180,8 +185,8 @@ fn police(m: &mut Mesh, big: bool, look: u8) {
                 }
             }
         }
-        parked_cruisers(m, 5, -1.20, 0.72, look == 0);
-        parked_cruisers(m, 5, 0.44, 0.72, look == 0);
+        parked_cruisers(m, 5, -1.20, 0.72, look);
+        parked_cruisers(m, 5, 0.44, 0.72, look);
         flagpole(m, 0.28, 0.78, 0.8, rgb(0.7, 0.15, 0.15));
     } else {
         let t = wing(m, [-0.75, -0.6, 0.45, 0.4], 3, look, brick);
@@ -193,7 +198,12 @@ fn police(m: &mut Mesh, big: bool, look: u8) {
         for k in 0..6 {
             let z = -0.48 + 0.22 * k as f32;
             m.block(v(0.58, 0.014, z - 0.113), v(0.88, 0.0165, z - 0.107), WHITE);
-            m.append(&motor::parked_police(look == 0), std::f32::consts::FRAC_PI_2, v(0.74, 0.015, z));
+            let era = match look {
+                0 => 0,
+                1 => 1,
+                _ => if k % 2 == 0 { 3 } else { 2 },
+            };
+            m.append(&motor::parked_police_era(era), std::f32::consts::FRAC_PI_2, v(0.74, 0.015, z));
         }
         for x in [-0.37f32, 0.07] {
             m.block(v(x - 0.018, 0.17, 0.41), v(x + 0.018, 0.22, 0.445), rgb(0.25, 0.45, 1.0));
@@ -220,10 +230,15 @@ fn fire(m: &mut Mesh, big: bool, look: u8) {
         }
     }
     m.block(v(x0, 0.0, zf), v(x1, 0.015, 0.97), with(rgb(0.55, 0.54, 0.51), mat::CONCRETE));
-    // Two true-scale pumper engines out on the apron.
-    for k in [0usize, doors - 1] {
+    // Two era-appropriate fire trucks out on the apron!
+    for (idx, k) in [0usize, doors - 1].into_iter().enumerate() {
         let x = x0 + step * (k as f32 + 0.5);
-        m.append(&motor::parked_fire_engine(), 0.0, v(x, 0.015, 0.65));
+        let truck = match look {
+            0 => motor::parked_fire_vintage(),
+            1 => motor::parked_fire_engine(),
+            _ => if idx == 0 { motor::parked_fire_aerial() } else { motor::parked_fire_engine() },
+        };
+        m.append(&truck, 0.0, v(x, 0.015, 0.65));
     }
     // The hose-drying tower.
     let (a, b) = (x1 + 0.02, x1 + 0.3);

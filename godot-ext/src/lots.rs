@@ -398,7 +398,7 @@ pub struct Still {
 pub fn has_headlamps(m: Model) -> bool {
     matches!(
         m,
-        Model::Car(_) | Model::Truck(_) | Model::FireEngine | Model::FireEngineModern | Model::PoliceCar(_) | Model::Streetcar | Model::Locomotive(_)
+        Model::Car(_) | Model::Truck(_) | Model::FireEngine | Model::FireEngineModern | Model::FireEngineAerial | Model::PoliceCar(_) | Model::Streetcar | Model::Locomotive(_)
     )
 }
 

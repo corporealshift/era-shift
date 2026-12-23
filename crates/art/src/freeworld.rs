@@ -283,56 +283,133 @@ pub fn flood(g: &era_world::game::Game) -> Mesh {
     let Some(fw) = g.floodwater() else { return m };
     let f = g.map.ground.drawn();
     let w = &g.map.water;
-    let top = draw_y(fw.level);
-    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-    let mut wide = 0.0f32;
-    for rv in &w.rivers {
-        wide = wide.max(rv.width);
-        for q in &rv.line {
-            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
-            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
-        }
-    }
-    if lo[0] > hi[0] {
+    if w.rivers.is_empty() {
         return m;
     }
-    let r = fw.reach + wide + f.step;
+    let top = draw_y(fw.level);
+    let has_sea = w.sea.len() >= 3;
+    let has_levees = !g.utilities.levees.is_empty();
+    let lake_boxes: Vec<([f32; 2], [f32; 2])> = w
+        .lakes
+        .iter()
+        .map(|l| {
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for q in l {
+                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+            (lo, hi)
+        })
+        .collect();
+    let in_sea_or_lake = |p: P| -> bool {
+        if has_sea && w.sea_distance(p) < 0.0 {
+            return true;
+        }
+        for (l, &(lo, hi)) in w.lakes.iter().zip(&lake_boxes) {
+            if p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1] && era_world::ground::poly_distance(l, p) < 0.0 {
+                return true;
+            }
+        }
+        false
+    };
     let cell = |v: f32, n: usize| ((v / f.step).floor().max(0.0) as usize).min(n - 1);
-    let (i0, i1) = (cell(lo[0] - r, f.nx), cell(hi[0] + r + f.step, f.nx));
-    let (j0, j1) = (cell(lo[1] - r, f.ny), cell(hi[1] + r + f.step, f.ny));
-    let ni = i1 - i0 + 1;
-    // Each sample: the water's height there, and whether the ground there
-    // is under it.
-    let mut at = Vec::with_capacity(ni * (j1 - j0 + 1));
-    for j in j0..=j1 {
-        for i in i0..=i1 {
-            let p = f.pos(i, j);
-            let h = draw_y(f.at(i, j));
-            let open = !(w.sea.len() >= 3 && w.sea_distance(p) < 0.0)
-                && !w.lakes.iter().any(|l| era_world::ground::poly_distance(l, p) < 0.0)
-                && g.flood_reaches(&fw, p);
-            at.push(if open { (top, h < top) } else { (top.min(h - 0.03), false) });
+
+    // Bitmask per grid vertex:
+    //   bits 0..2: 0 = unseen, 1 = checked non-wet, 2 = wet flood corner
+    //   bit 2 (4): quad (i, j) already emitted
+    let mut flags = vec![0u8; f.nx * f.ny];
+    let mut wet_cells: Vec<(usize, usize)> = Vec::new();
+
+    // Pass 1: visit ONLY cells inside each river segment's tight capsule AABB,
+    // rejecting dry ground above `fw.level` in a single array lookup.
+    for rv in &w.rivers {
+        let max_r = rv.width * 0.5 + fw.reach;
+        let max_r2 = max_r * max_r;
+        for seg in rv.line.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let ab2 = (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-12);
+            let i0 = cell(a[0].min(b[0]) - max_r, f.nx);
+            let i1 = cell(a[0].max(b[0]) + max_r + f.step, f.nx);
+            let j0 = cell(a[1].min(b[1]) - max_r, f.ny);
+            let j1 = cell(a[1].max(b[1]) + max_r + f.step, f.ny);
+            for j in j0..=j1 {
+                let row = j * f.nx;
+                for i in i0..=i1 {
+                    let idx = row + i;
+                    if flags[idx] != 0 {
+                        continue;
+                    }
+                    if f.v[idx] >= fw.level {
+                        continue;
+                    }
+                    let p = f.pos(i, j);
+                    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / ab2).clamp(0.0, 1.0);
+                    let dx = p[0] - (a[0] + ab[0] * t);
+                    let dy = p[1] - (a[1] + ab[1] * t);
+                    if dx * dx + dy * dy > max_r2 {
+                        continue;
+                    }
+                    let open = !in_sea_or_lake(p) && (!has_levees || g.flood_reaches(&fw, p));
+                    if open {
+                        flags[idx] = 2;
+                        wet_cells.push((i, j));
+                    } else {
+                        flags[idx] = 1;
+                    }
+                }
+            }
         }
     }
-    let mut index = vec![u32::MAX; at.len()];
-    for j in 0..(j1 - j0) {
-        for i in 0..ni - 1 {
-            let quad = [j * ni + i, j * ni + i + 1, (j + 1) * ni + i, (j + 1) * ni + i + 1];
-            if !quad.iter().any(|&k| at[k].1) {
-                continue;
-            }
-            let mut v = [0u32; 4];
-            for (n, &k) in quad.iter().enumerate() {
-                if index[k] == u32::MAX {
-                    index[k] = m.positions.len() as u32;
-                    let p = f.pos(i0 + k % ni, j0 + k / ni);
-                    m.positions.push([p[0], at[k].0, p[1]]);
-                    m.normals.push([0.0, 1.0, 0.0]);
-                    m.colors.push(FLOODWATER);
+
+    if wet_cells.is_empty() {
+        return m;
+    }
+
+    // Pass 2: emit only quads touching at least one wet flood corner, lazily
+    // resolving 1-ring boundary corners so the flood sheet tucks neatly under
+    // rising banks and behind levees.
+    let mut vert_idx: std::collections::HashMap<usize, u32> = std::collections::HashMap::with_capacity(wet_cells.len() * 2);
+    for (wi, wj) in wet_cells {
+        let qj0 = wj.saturating_sub(1);
+        let qj1 = wj.min(f.ny - 2);
+        let qi0 = wi.saturating_sub(1);
+        let qi1 = wi.min(f.nx - 2);
+        for qj in qj0..=qj1 {
+            for qi in qi0..=qi1 {
+                let qk = qj * f.nx + qi;
+                if flags[qk] & 4 != 0 {
+                    continue;
                 }
-                v[n] = index[k];
+                flags[qk] |= 4;
+                let corners = [
+                    (qi, qj),
+                    (qi + 1, qj),
+                    (qi, qj + 1),
+                    (qi + 1, qj + 1),
+                ];
+                let mut v = [0u32; 4];
+                for (n, &(ci, cj)) in corners.iter().enumerate() {
+                    let cidx = cj * f.nx + ci;
+                    let id = *vert_idx.entry(cidx).or_insert_with(|| {
+                        let p = f.pos(ci, cj);
+                        let y = if flags[cidx] & 3 == 2 {
+                            top
+                        } else {
+                            let h = draw_y(f.v[cidx]);
+                            let open = !in_sea_or_lake(p) && g.flood_reaches(&fw, p);
+                            if open { top } else { top.min(h - 0.03) }
+                        };
+                        let id = m.positions.len() as u32;
+                        m.positions.push([p[0], y, p[1]]);
+                        m.normals.push([0.0, 1.0, 0.0]);
+                        m.colors.push(FLOODWATER);
+                        id
+                    });
+                    v[n] = id;
+                }
+                m.indices.extend_from_slice(&[v[0], v[2], v[1], v[1], v[2], v[3]]);
             }
-            m.indices.extend_from_slice(&[v[0], v[2], v[1], v[1], v[2], v[3]]);
         }
     }
     m
@@ -728,7 +805,11 @@ mod flood_tests {
             r = (r * 9.7).fract();
             r
         });
+        let t0 = std::time::Instant::now();
         let m = flood(&g);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        eprintln!("flood() on {}x{} map: {} verts in {ms:.1} ms", g.map.size()[0], g.map.size()[1], m.positions.len());
+        assert!(ms < 250.0, "flood() took {ms:.1} ms (should not stall the game)");
         assert!(!m.indices.is_empty());
         let top = draw_y(era_world::utilities::FLOOD_H);
         let mut bare = 0;

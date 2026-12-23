@@ -281,7 +281,7 @@ impl Emergency {
                         };
                         let fy = draw_y(g.map.height(p.centre));
                         let fh = b.floors.max(1) as f32 * 0.15;
-                        let model = fire_model_for_year(year, g.motorised(si));
+                        let model = fire_model_for_year(year, g.motorised(si), slot);
                         let phase = self.rand() * std::f32::consts::TAU;
                         self.fire.push(FireUnit {
                             plot: plot_idx,
@@ -410,16 +410,15 @@ impl Emergency {
         }
 
         let on_foot = year < 1910;
-        let model = police_model_for_year(year);
         // Scale patrols smoothly with staffed stations and road count (1..5 units).
         let want = (stations.len() * 2)
             .clamp(1, 5)
             .min(1 + road_segs.len() / 5);
 
-        // Update era model if year crossed a boundary (1910 or 1950).
-        for u in &mut self.police {
+        // Update era model if year crossed an era boundary.
+        for (idx, u) in self.police.iter_mut().enumerate() {
             u.on_foot = on_foot;
-            u.model = model;
+            u.model = police_model_for_year(year, idx);
         }
 
         // Spawn missing patrol units near staffed police stations.
@@ -438,7 +437,7 @@ impl Emergency {
             let phase = self.rand() * std::f32::consts::TAU;
             self.police.push(PoliceUnit {
                 on_foot,
-                model,
+                model: police_model_for_year(year, idx),
                 state: PoliceState::Patrolling,
                 seg,
                 fwd,
@@ -634,11 +633,12 @@ impl Emergency {
                 let strobe = ((u.phase * 11.0).sin() * 0.5 + 0.5).powf(0.5);
                 if strobe > 0.25 {
                     let (fwd_off, roof_y) = match u.model {
+                        Model::FireEngineAerial => (0.184, 0.192),
                         Model::FireEngineModern => (0.155, 0.184),
                         _ => (0.04, 0.178),
                     };
                     let side_sign = if ((u.phase * 5.5) as i32) % 2 == 0 { -1.0 } else { 1.0 };
-                    let side_off = if u.model == Model::FireEngineModern { 0.028 * side_sign } else { 0.0 };
+                    let side_off = if matches!(u.model, Model::FireEngineModern | Model::FireEngineAerial) { 0.028 * side_sign } else { 0.0 };
                     let bp = add(add(p, mul(d, fwd_off)), mul(right(d), side_off));
                     let mut flash = Instance::new(Model::SirenFlash(0), [bp[0], y + roof_y, bp[1]], yaw);
                     let sc = 0.85 + 0.65 * strobe;
@@ -654,8 +654,9 @@ impl Emergency {
                 let tgt_xz = add([u.fire_pos[0], u.fire_pos[2]], mul(side_perp, sweep));
                 let tgt_y = u.fire_pos[1] + (u.fire_height * 0.52).clamp(0.16, 0.68) + (elapsed * 3.1).cos() * 0.05;
 
-                // Deck monitor stream from top of the pumper.
+                // Deck monitor stream from top of the pumper or aerial ladder tip.
                 let nozzle_h = match u.model {
+                    Model::FireEngineAerial => 0.205,
                     Model::FireEngineModern => 0.168,
                     Model::FireEngine => 0.155,
                     _ => 0.145,
@@ -810,45 +811,62 @@ fn emit_water_jet(out: &mut Vec<Instance>, from: [f32; 3], to: [f32; 3], phase: 
 
 /// Emit crisp alternating red & blue roof lightbar flashes (`Model::SirenFlash`).
 fn emit_police_strobes(out: &mut Vec<Instance>, model: Model, p: P, d: P, y: f32, yaw: f32, phase: f32) {
-    let classic = matches!(model, Model::PoliceCar(0));
+    let single_beacon = matches!(model, Model::PoliceCar(0) | Model::PoliceCar(1));
     let cycle = (phase * 12.0) as i32;
     let pulse = ((phase * 24.0).sin() * 0.5 + 0.5).powf(0.45);
     if pulse < 0.22 {
         return;
     }
     let sc = 0.78 + 0.58 * pulse;
-    if classic {
-        // Single flashing red dome beacon on classic prowl car.
-        let bp = add(p, mul(d, -0.014));
-        let mut f = Instance::new(Model::SirenFlash(0), [bp[0], y + 0.152, bp[1]], yaw);
+    if single_beacon {
+        // Single flashing red "gumball" roof beacon on 1910s–1950s patrol cruisers.
+        let bp = add(p, mul(d, -0.015));
+        let mut f = Instance::new(Model::SirenFlash(0), [bp[0], y + 0.150, bp[1]], yaw);
         f.scale = [sc, sc, sc];
         out.push(f);
     } else {
-        // Modern black-and-white: alternating left red (`0`) and right blue (`1`) lightbar pods!
+        // Modern black-and-white sedan (`2`) or Interceptor SUV (`3`): alternating red & blue lightbar!
         let is_blue = cycle % 2 != 0;
-        let side = if is_blue { 0.020 } else { -0.020 };
-        let bp = add(add(p, mul(d, -0.014)), mul(right(d), side));
-        let mut f = Instance::new(Model::SirenFlash(u8::from(is_blue)), [bp[0], y + 0.138, bp[1]], yaw);
+        let (side_mag, fwd_off, roof_y) = if matches!(model, Model::PoliceCar(3)) {
+            (0.024, -0.005, 0.156)
+        } else {
+            (0.020, -0.014, 0.138)
+        };
+        let side = if is_blue { side_mag } else { -side_mag };
+        let bp = add(add(p, mul(d, fwd_off)), mul(right(d), side));
+        let mut f = Instance::new(Model::SirenFlash(u8::from(is_blue)), [bp[0], y + roof_y, bp[1]], yaw);
         f.scale = [sc, sc, sc];
         out.push(f);
     }
 }
 
-fn fire_model_for_year(year: i32, motorised: bool) -> Model {
+fn fire_model_for_year(year: i32, motorised: bool, slot: u8) -> Model {
     if year < 1915 || !motorised {
         Model::FireWagon
     } else if year < 1955 {
         Model::FireEngine
+    } else if year < 1990 {
+        Model::FireEngineModern
+    } else if slot % 2 == 0 {
+        // From 1990 on, lead with a contemporary aerial ladder truck and pair with a pumper!
+        Model::FireEngineAerial
     } else {
         Model::FireEngineModern
     }
 }
 
-fn police_model_for_year(year: i32) -> Model {
-    if year < 1950 {
+fn police_model_for_year(year: i32, slot: usize) -> Model {
+    if year < 1935 {
         Model::PoliceCar(0)
-    } else {
+    } else if year < 1960 {
         Model::PoliceCar(1)
+    } else if year < 1995 {
+        Model::PoliceCar(2)
+    } else if slot % 2 == 0 {
+        // Modern fleets mix contemporary Police Interceptor SUVs with black-and-white cruisers.
+        Model::PoliceCar(3)
+    } else {
+        Model::PoliceCar(2)
     }
 }
 
@@ -1182,7 +1200,7 @@ mod tests {
         for _ in 0..540 {
             traffic.update(&g, 1.0 / 30.0);
             let insts = traffic.instances();
-            if insts.iter().any(|i| matches!(i.model, Model::FireEngineModern | Model::FireEngine)) {
+            if insts.iter().any(|i| matches!(i.model, Model::FireEngineModern | Model::FireEngine | Model::FireEngineAerial)) {
                 saw_engine = true;
             }
             if insts.iter().any(|i| i.model == Model::WaterJet) {
@@ -1223,7 +1241,7 @@ mod tests {
         for _ in 0..750 {
             traffic.update(&g, 1.0 / 30.0);
             let insts = traffic.instances();
-            if insts.iter().any(|i| matches!(i.model, Model::PoliceCar(1))) {
+            if insts.iter().any(|i| matches!(i.model, Model::PoliceCar(2))) {
                 saw_police = true;
             }
             if insts.iter().any(|i| i.model == Model::SirenFlash(0)) {
@@ -1235,5 +1253,21 @@ mod tests {
         }
         assert!(saw_police, "staffed police station should spawn patrolling cruisers");
         assert!(saw_red && saw_blue, "patrolling police should perform a street action with red & blue flashing lights (red={saw_red}, blue={saw_blue})");
+    }
+
+    #[test]
+    fn emergency_vehicles_progress_across_all_four_eras() {
+        assert_eq!(fire_model_for_year(1895, false, 0), Model::FireWagon);
+        assert_eq!(fire_model_for_year(1930, false, 0), Model::FireWagon);
+        assert_eq!(fire_model_for_year(1930, true, 0), Model::FireEngine);
+        assert_eq!(fire_model_for_year(1975, true, 0), Model::FireEngineModern);
+        assert_eq!(fire_model_for_year(2005, true, 0), Model::FireEngineAerial);
+        assert_eq!(fire_model_for_year(2005, true, 1), Model::FireEngineModern);
+
+        assert_eq!(police_model_for_year(1920, 0), Model::PoliceCar(0));
+        assert_eq!(police_model_for_year(1948, 0), Model::PoliceCar(1));
+        assert_eq!(police_model_for_year(1978, 0), Model::PoliceCar(2));
+        assert_eq!(police_model_for_year(2005, 0), Model::PoliceCar(3));
+        assert_eq!(police_model_for_year(2005, 1), Model::PoliceCar(2));
     }
 }

@@ -76,8 +76,9 @@ Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--orbit x,z,dist`, `--follow-train` (the camera on the first train),
 `--weather clear|overcast|rain|storm|snow` (shots are fair without it),
 `--gallery "Model;..."` with `--gallery-at x,z,step[,yaw[,per_row]]` (models
-stood in rows, for looking at art) and `--gallery-lamps N` (their brake
-lights and turn signals on). A town can be laid out and grown from the command
+stood in rows, for looking at art), `--gallery-lamps N` (their brake
+lights and turn signals on) and `--gallery-roll` (their wheels turning),
+`--raise SECONDS` (everything that far into being built). A town can be laid out and grown from the command
 line: `--year Y`, `--ways`, `--zone`, `--zone-area`, `--services`,
 `--trams`, `--parking`, `--lay-sewers`, `--lay-levees`, `--grow MONTHS`
 (with `--keep-up Y`, `--later`, `--accept-offers`), `--river-flood`,

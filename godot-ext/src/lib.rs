@@ -847,6 +847,8 @@ pub struct EraCity {
     /// The people in the parks, and how long they've been at it (not while
     /// the game is paused).
     play: era_art::play::Play,
+    /// The cranes and carts of the docks, by the same clock.
+    docks: era_art::dock::Docks,
     play_clock: f32,
     /// The services that aren't going up now, to draw, and which town and
     /// sites that's for (None: they all stand).
@@ -1141,6 +1143,7 @@ impl INode3D for EraCity {
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
             play: Default::default(),
+            docks: Default::default(),
             play_clock: 0.0,
             services_but: None,
             building_chunks: chunks::ChunkRenderer::new(),
@@ -4428,6 +4431,7 @@ impl EraCity {
         let rise = &self.free_rise;
         town.extend(era_art::freetown::plant_motion(game, self.clock, |p| !rise.is_raising(p) && view.sees([p[0], 0.0, p[1]], [p[0], 12.0, p[1]], 8.0)));
         town.extend(era_art::freetown::air_motion(game, self.clock, |p| !rise.is_raising(p)));
+        self.docks.draw(game, ver, self.play_clock, |p| rise.is_raising(p), |p| view.sees([p[0], 0.0, p[1]], [p[0], 1.5, p[1]], 5.0), &mut town);
         // The people in the parks.
         let weather = self.weather_now();
         let day = era_art::play::Day {

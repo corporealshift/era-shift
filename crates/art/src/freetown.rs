@@ -2344,7 +2344,7 @@ fn depot_riders(g: &Game, s: &era_world::services::Site, main: &Instance) -> Vec
 /// `services()` for built sites and by `offer_ghost()` so offer previews match
 /// the built landmark's exact model, seating, grounds and orientation).
 pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instance> {
-    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING, GROUNDS_QUAY};
+    use crate::models::{GROUNDS_FIELD, GROUNDS_GREEN, GROUNDS_PARKING};
     use era_world::services::Service;
     // A city park, drawn whole (`bigparks`).
     if era_world::parks::is_area(s.kind) {
@@ -2488,170 +2488,9 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         out.push(mi);
         return out;
     }
-    // A port (or waterfront DockBerth expansion): grand era transit hall / berth
-    // crane yard on the street, quay apron out to the water wall, growing deep-
-    // water finger piers reaching progressively further out as the port expands,
-    // and varied moored freighters, oil tankers, bulk carriers, container ships
-    // and harbor tugs!
+    // A port (or a berth added to one).
     if matches!(s.kind, Service::Port | Service::DockBerth) {
-        let away = mul(s.face, -1.0);
-        let along = norm(sub(s.corners[1], s.corners[0]));
-        let w = dist(s.corners[0], s.corners[1]);
-        let depth = dist(s.corners[0], s.corners[3]);
-        let reach = depth + era_world::services::PORT_WATER + 0.5;
-        let water_y = crate::terrain::WATER_Y;
-        let era: u8 = if s.kind == Service::Port {
-            if g.year() < 1920 && s.tech < 2 { 0 } else if g.year() < 1965 && s.tech < 4 { 1 } else { 2 }
-        } else if g.year() < 1920 {
-            0
-        } else if g.year() < 1965 {
-            1
-        } else {
-            2
-        };
-
-        // Main waterfront terminal building or dock berth crane apron.
-        let [f0, f1, b1, b0] = s.corners;
-        let dry_foot = [f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)];
-        let c = s.centre();
-        let yaw = if s.kind == Service::Port { s.yaw() + std::f32::consts::PI } else { s.yaw() };
-        let mut main = Instance::new(m, at(c), yaw);
-        main.scale = [w, 1.0, depth];
-        stand_service(&mut main, g, s, &dry_foot);
-        let quay_y = main.pos[1];
-        out.push(main);
-
-        // Locate the straight quay wall along the water's edge behind the site.
-        let front_mid = lerp(f0, f1, 0.5);
-        let probe_xs = [-0.35 * w, 0.0, 0.35 * w];
-        let wet_at = |front: P| (0..=(reach * 40.0) as usize).map(|i| i as f32 * 0.025).find(|&dd| era_world::water::wet(&g.map.ground, add(front, mul(away, dd))));
-        let wall = probe_xs
-            .iter()
-            .filter_map(|&ox| wet_at(add(front_mid, mul(along, ox))))
-            .fold(None, |acc: Option<f32>, dd| Some(acc.map_or(dd, |m| m.max(dd))))
-            .map(|dd| (dd - 0.04).max(depth));
-
-        let Some(wall) = wall else {
-            return out;
-        };
-
-        // Quay apron extension if the water starts past the back of the site.
-        if wall > depth + 0.05 {
-            let mid = add(front_mid, mul(away, 0.5 * (depth + wall)));
-            let mut qi = Instance::new(Model::Grounds(GROUNDS_QUAY), [mid[0], quay_y, mid[1]], s.yaw() + std::f32::consts::PI);
-            qi.scale = [w, 1.0, wall - depth];
-            out.push(qi);
-        }
-
-        // Determine how deep this port or berth's finger piers reach out into the water:
-        // initial port starts at 1.80u (much longer than old 1.0u) and grows deeper as
-        // annexes attach; each successive DockBerth extends progressively deeper (2.30u..3.40u)!
-        let (annex_count, berth_rank) = if s.kind == Service::Port {
-            let idx = g.services.iter().position(|o| o.kind == Service::Port && dist(o.centre(), c) < 0.1);
-            let (b, wh) = idx.map(|i| g.port_annexes(i)).unwrap_or((0, 0));
-            (b + wh, 0usize)
-        } else {
-            let mut rank = 0usize;
-            for o in &g.services {
-                if o.kind == Service::DockBerth && dist(o.centre(), c) < era_world::annex::PORT_ANNEX_REACH {
-                    if (o.centre()[0] < c[0] - 0.05) || ((o.centre()[0] - c[0]).abs() <= 0.05 && o.centre()[1] < c[1] - 0.05) {
-                        rank += 1;
-                    }
-                }
-            }
-            (rank + 1, rank)
-        };
-        let target_pier = if s.kind == Service::Port {
-            (1.85 + 0.25 * annex_count as f32).min(2.60)
-        } else {
-            (2.70 + 0.40 * berth_rank as f32).min(3.50)
-        };
-
-        // Place two wide finger piers reaching out into open water (clamped if a narrow river).
-        let pier_offs = [-0.30 * w, 0.30 * w];
-        let mut pier_len = target_pier;
-        while pier_len > 1.0 {
-            let ok = pier_offs.iter().all(|&ox| {
-                let base = add(add(front_mid, mul(along, ox)), mul(away, wall));
-                era_world::water::wet(&g.map.ground, add(base, mul(away, pier_len)))
-                    && era_world::water::wet(&g.map.ground, add(base, mul(away, pier_len * 0.5)))
-            });
-            if ok {
-                break;
-            }
-            pier_len -= 0.25;
-        }
-        pier_len = pier_len.max(0.95);
-
-        let mut heads: Vec<P> = Vec::new();
-        for &ox in &pier_offs {
-            let edge = add(add(front_mid, mul(along, ox)), mul(away, wall));
-            let mut pier = Instance::new(Model::Jetty(era), [edge[0], quay_y - 0.03, edge[1]], s.yaw() + std::f32::consts::PI);
-            pier.scale = [1.0, 1.0, pier_len];
-            out.push(pier);
-            heads.push(add(edge, mul(away, pier_len)));
-        }
-
-        // Moored vessels: varied freighters, oil tankers, bulk carriers, container ships & harbor tugs!
-        let working = (s.kind == Service::Port && s.staff >= era_world::services::PORT_MIN_STAFF)
-            || (s.kind == Service::DockBerth && s.staff > 0);
-        if working && !heads.is_empty() {
-            let site_hash = ((c[0] * 7.3).abs() as usize).wrapping_mul(31) ^ ((c[1] * 11.7).abs() as usize);
-            let slot = if s.kind == Service::Port { 0 } else { berth_rank + 1 };
-            let (ship_kind, ship_scale) = pick_ship_kind(g.year(), slot, site_hash);
-            let beam = 0.21 * ship_scale;
-            let half_len = 0.88 * ship_scale;
-            let afloat = |pos: P, dir: P, hl: f32, bm: f32| {
-                [-0.85f32, 0.0, 0.85].iter().all(|&t| {
-                    [-1.0f32, 1.0].iter().all(|&o| {
-                        let q = add(add(pos, mul(dir, t * hl)), mul(left(dir), o * bm));
-                        g.map.ground.inside(q) && era_world::water::wet(&g.map.ground, q)
-                    })
-                })
-            };
-
-            let far = wall + pier_len;
-            let across = add(front_mid, mul(away, far + beam + 0.08));
-            // Flip bow direction alternatingly so ships along a waterfront don't all point identically.
-            let heading = if (slot + site_hash) % 2 == 0 { along } else { mul(along, -1.0) };
-            let (ship_p, ship_d) = if afloat(across, heading, half_len, beam) {
-                (across, heading)
-            } else {
-                // Narrow river: moor parallel along the outer side of the first finger pier.
-                let side_p = add(add(heads[0], mul(away, -0.35 * pier_len)), mul(along, -(0.30 + beam + 0.06)));
-                (side_p, away)
-            };
-            let mut ship = Instance::new(Model::Ship(ship_kind), [ship_p[0], water_y + 0.06, ship_p[1]], ship_d[0].atan2(ship_d[1]));
-            ship.scale = [ship_scale; 3];
-            out.push(ship);
-
-            // Second vessel berthed neatly inside the deep slip between the two finger piers:
-            // harbor tugboat tending the flagship, or a secondary coastal cargo ship / barge
-            // when the piers have expanded deep enough into the water!
-            if g.year() >= 1895 && pier_len >= 1.65 {
-                let (k2, sc2, hl2, bm2) = if s.kind == Service::Port || berth_rank % 2 == 1 || pier_len < 2.25 {
-                    (6u8, 1.12f32, 0.30, 0.14) // Harbor tugboat tending the ships
-                } else {
-                    // Secondary freighter / coaster / barge tucked cleanly into the deep slip.
-                    let slip_kind = match g.year() {
-                        ..1925 => 1u8, // Timber Cargo Barge
-                        1925..1955 => if (slot + site_hash) % 2 == 0 { 0 } else { 2 }, // Coastal Steamer or Liberty Freighter
-                        _ => if (slot + site_hash) % 2 == 0 { 3 } else { 4 }, // Coastal Oil Tanker or Bulk Carrier
-                    };
-                    let sc = if slip_kind <= 1 { 1.25 } else { 1.05 };
-                    (slip_kind, sc, 0.86 * sc, 0.21 * sc)
-                };
-                let p2 = add(front_mid, mul(away, wall + pier_len * 0.50));
-                let d2 = if (slot + site_hash) % 2 == 0 { away } else { mul(away, -1.0) };
-                let clear_slip = k2 == 6 || (hl2 * 2.0 < pier_len - 0.35 && bm2 * 2.0 < w * 0.60 - 0.60);
-                if clear_slip && afloat(p2, d2, hl2, bm2) && dist(p2, ship_p) > half_len * 0.35 + hl2 * 0.35 {
-                    let mut ship2 = Instance::new(Model::Ship(k2), [p2[0], water_y + 0.055, p2[1]], d2[0].atan2(d2[1]));
-                    ship2.scale = [sc2; 3];
-                    out.push(ship2);
-                }
-            }
-        }
-        return out;
+        return port_instances(g, s, m).0;
     }
     // The main building on its square (a park lies draped on the ground
     // whole), and its grounds beside it.
@@ -2677,6 +2516,211 @@ pub fn service_instances(g: &Game, s: &era_world::services::Site) -> Vec<Instanc
         out.push(gi);
     }
     out
+}
+
+/// How far along from the middle of a port (or a berth) its two finger
+/// piers are, as a share of its width; the sheds' doors face them.
+const PIER: f32 = 0.22;
+
+/// A port, or a berth added to one: its transit sheds on the street, its
+/// quay out to the water, its finger piers (reaching further out as it
+/// grows), and the ships moored there; and how it lies, for those who
+/// work it (`dock`). `m`: its main model.
+fn port_instances(g: &Game, s: &era_world::services::Site, m: Model) -> (Vec<Instance>, Option<crate::dock::Berth>) {
+    use crate::models::GROUNDS_QUAY;
+    use era_world::services::Service;
+    let mut out = Vec::new();
+    let away = mul(s.face, -1.0);
+    let along = norm(sub(s.corners[1], s.corners[0]));
+    let w = dist(s.corners[0], s.corners[1]);
+    let depth = dist(s.corners[0], s.corners[3]);
+    let reach = depth + era_world::services::PORT_WATER + 0.5;
+    let water_y = crate::terrain::WATER_Y;
+    let era: u8 = if s.kind == Service::Port {
+        if g.year() < 1920 && s.tech < 2 { 0 } else if g.year() < 1965 && s.tech < 4 { 1 } else { 2 }
+    } else if g.year() < 1920 {
+        0
+    } else if g.year() < 1965 {
+        1
+    } else {
+        2
+    };
+
+    // Main waterfront terminal building or dock berth crane apron.
+    let [f0, f1, b1, b0] = s.corners;
+    let dry_foot = [f0, f1, lerp(f1, b1, 0.5), lerp(f0, b0, 0.5)];
+    let c = s.centre();
+    let yaw = if s.kind == Service::Port { s.yaw() + std::f32::consts::PI } else { s.yaw() };
+    let mut main = Instance::new(m, [c[0], ground_y(&g.map, c[0], c[1]), c[1]], yaw);
+    main.scale = [w, 1.0, depth];
+    stand_service(&mut main, g, s, &dry_foot);
+    let quay_y = main.pos[1];
+    out.push(main);
+
+    // Locate the straight quay wall along the water's edge behind the site.
+    let front_mid = lerp(f0, f1, 0.5);
+    let probe_xs = [-0.35 * w, 0.0, 0.35 * w];
+    let wet_at = |front: P| (0..=(reach * 40.0) as usize).map(|i| i as f32 * 0.025).find(|&dd| era_world::water::wet(&g.map.ground, add(front, mul(away, dd))));
+    let wall = probe_xs
+        .iter()
+        .filter_map(|&ox| wet_at(add(front_mid, mul(along, ox))))
+        .fold(None, |acc: Option<f32>, dd| Some(acc.map_or(dd, |m| m.max(dd))))
+        .map(|dd| (dd - 0.04).max(depth));
+
+    let Some(wall) = wall else {
+        return (out, None);
+    };
+
+    // Quay apron extension if the water starts past the back of the site.
+    if wall > depth + 0.05 {
+        let mid = add(front_mid, mul(away, 0.5 * (depth + wall)));
+        let mut qi = Instance::new(Model::Grounds(GROUNDS_QUAY), [mid[0], quay_y, mid[1]], s.yaw() + std::f32::consts::PI);
+        qi.scale = [w, 1.0, wall - depth];
+        out.push(qi);
+    }
+
+    // Determine how deep this port or berth's finger piers reach out into the water:
+    // initial port starts at 1.80u (much longer than old 1.0u) and grows deeper as
+    // annexes attach; each successive DockBerth extends progressively deeper (2.30u..3.40u)!
+    let (annex_count, berth_rank) = if s.kind == Service::Port {
+        let idx = g.services.iter().position(|o| o.kind == Service::Port && dist(o.centre(), c) < 0.1);
+        let (b, wh) = idx.map(|i| g.port_annexes(i)).unwrap_or((0, 0));
+        (b + wh, 0usize)
+    } else {
+        let mut rank = 0usize;
+        for o in &g.services {
+            if o.kind == Service::DockBerth && dist(o.centre(), c) < era_world::annex::PORT_ANNEX_REACH {
+                if (o.centre()[0] < c[0] - 0.05) || ((o.centre()[0] - c[0]).abs() <= 0.05 && o.centre()[1] < c[1] - 0.05) {
+                    rank += 1;
+                }
+            }
+        }
+        (rank + 1, rank)
+    };
+    let target_pier = if s.kind == Service::Port {
+        (1.85 + 0.25 * annex_count as f32).min(2.60)
+    } else {
+        (2.70 + 0.40 * berth_rank as f32).min(3.50)
+    };
+
+    // Place two wide finger piers reaching out into open water (clamped if a narrow river).
+    let pier_offs = [-PIER * w, PIER * w];
+    let mut pier_len = target_pier;
+    while pier_len > 1.0 {
+        let ok = pier_offs.iter().all(|&ox| {
+            let base = add(add(front_mid, mul(along, ox)), mul(away, wall));
+            era_world::water::wet(&g.map.ground, add(base, mul(away, pier_len)))
+                && era_world::water::wet(&g.map.ground, add(base, mul(away, pier_len * 0.5)))
+        });
+        if ok {
+            break;
+        }
+        pier_len -= 0.25;
+    }
+    pier_len = pier_len.max(0.95);
+
+    let mut heads: Vec<P> = Vec::new();
+    for &ox in &pier_offs {
+        let edge = add(add(front_mid, mul(along, ox)), mul(away, wall));
+        let mut pier = Instance::new(Model::Jetty(era), [edge[0], quay_y - 0.03, edge[1]], s.yaw() + std::f32::consts::PI);
+        pier.scale = [1.0, 1.0, pier_len];
+        out.push(pier);
+        heads.push(add(edge, mul(away, pier_len)));
+    }
+
+    // Moored vessels: varied freighters, oil tankers, bulk carriers, container ships & harbor tugs!
+    let working = (s.kind == Service::Port && s.staff >= era_world::services::PORT_MIN_STAFF)
+        || (s.kind == Service::DockBerth && s.staff > 0);
+    let mut moored = None;
+    if working && !heads.is_empty() {
+        let site_hash = ((c[0] * 7.3).abs() as usize).wrapping_mul(31) ^ ((c[1] * 11.7).abs() as usize);
+        let slot = if s.kind == Service::Port { 0 } else { berth_rank + 1 };
+        let (ship_kind, ship_scale) = pick_ship_kind(g.year(), slot, site_hash);
+        let beam = 0.21 * ship_scale;
+        let half_len = 0.88 * ship_scale;
+        let afloat = |pos: P, dir: P, hl: f32, bm: f32| {
+            [-0.85f32, 0.0, 0.85].iter().all(|&t| {
+                [-1.0f32, 1.0].iter().all(|&o| {
+                    let q = add(add(pos, mul(dir, t * hl)), mul(left(dir), o * bm));
+                    g.map.ground.inside(q) && era_world::water::wet(&g.map.ground, q)
+                })
+            })
+        };
+
+        let far = wall + pier_len;
+        let across = add(front_mid, mul(away, far + beam + 0.08));
+        // Flip bow direction alternatingly so ships along a waterfront don't all point identically.
+        let heading = if (slot + site_hash) % 2 == 0 { along } else { mul(along, -1.0) };
+        let (ship_p, ship_d) = if afloat(across, heading, half_len, beam) {
+            (across, heading)
+        } else {
+            // Narrow river: moor parallel along the outer side of the first finger pier.
+            let side_p = add(add(heads[0], mul(away, -0.35 * pier_len)), mul(along, -(0.30 + beam + 0.06)));
+            (side_p, away)
+        };
+        let mut ship = Instance::new(Model::Ship(ship_kind), [ship_p[0], water_y + 0.06, ship_p[1]], ship_d[0].atan2(ship_d[1]));
+        ship.scale = [ship_scale; 3];
+        out.push(ship);
+        moored = Some((ship_kind, ship_scale, ship_p, ship_d));
+
+        // Second vessel berthed neatly inside the deep slip between the two finger piers:
+        // harbor tugboat tending the flagship, or a secondary coastal cargo ship / barge
+        // when the piers have expanded deep enough into the water!
+        if g.year() >= 1895 && pier_len >= 1.65 {
+            let (k2, sc2, hl2, bm2) = if s.kind == Service::Port || berth_rank % 2 == 1 || pier_len < 2.25 {
+                (6u8, 1.12f32, 0.30, 0.14) // Harbor tugboat tending the ships
+            } else {
+                // Secondary freighter / coaster / barge tucked cleanly into the deep slip.
+                let slip_kind = match g.year() {
+                    ..1925 => 1u8, // Timber Cargo Barge
+                    1925..1955 => if (slot + site_hash) % 2 == 0 { 0 } else { 2 }, // Coastal Steamer or Liberty Freighter
+                    _ => if (slot + site_hash) % 2 == 0 { 3 } else { 4 }, // Coastal Oil Tanker or Bulk Carrier
+                };
+                let sc = if slip_kind <= 1 { 1.25 } else { 1.05 };
+                (slip_kind, sc, 0.86 * sc, 0.21 * sc)
+            };
+            let p2 = add(front_mid, mul(away, wall + pier_len * 0.50));
+            let d2 = if (slot + site_hash) % 2 == 0 { away } else { mul(away, -1.0) };
+            let clear_slip = k2 == 6 || (hl2 * 2.0 < pier_len - 0.35 && bm2 * 2.0 < 2.0 * PIER * w - 0.60);
+            if clear_slip && afloat(p2, d2, hl2, bm2) && dist(p2, ship_p) > half_len * 0.35 + hl2 * 0.35 {
+                let mut ship2 = Instance::new(Model::Ship(k2), [p2[0], water_y + 0.055, p2[1]], d2[0].atan2(d2[1]));
+                ship2.scale = [sc2; 3];
+                out.push(ship2);
+            }
+        }
+    }
+    let half = 0.5 * depth;
+    // (The sheds' doors, and the tops of the aprons: `models::ships::port`,
+    // `annexes::dock_berth`.)
+    let (door, deck) = match (s.kind, era) {
+        (Service::Port, 2) => (-0.06, 0.045),
+        (Service::Port, _) => (0.10, 0.045),
+        (_, 2) => (-0.16, 0.06),
+        _ => (-0.08, 0.06),
+    };
+    let berth = crate::dock::Berth {
+        c,
+        along,
+        away,
+        era,
+        door,
+        edge: half,
+        wall: wall - half,
+        head: wall + pier_len - half,
+        deck: quay_y + deck,
+        pier: quay_y + 0.03,
+        piers: pier_offs,
+        ship: moored,
+        working,
+    };
+    (out, Some(berth))
+}
+
+/// How a port or a berth lies, if it's one, and there's water by it.
+pub(crate) fn berth(g: &Game, s: &era_world::services::Site) -> Option<crate::dock::Berth> {
+    use era_world::services::Service;
+    // (Any model: only where things are is asked.)
+    matches!(s.kind, Service::Port | Service::DockBerth).then(|| port_instances(g, s, Model::Port(0)).1).flatten()
 }
 
 /// Pick an era-appropriate vessel class (`Model::Ship(0..=6)`) and world scale

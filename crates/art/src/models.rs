@@ -27,6 +27,7 @@ pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, 
 mod ships;
 pub mod site;
 pub mod play;
+pub mod dock;
 pub use ships::SHIP_KINDS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -118,6 +119,8 @@ pub enum Model {
     Player(u8, u8),
     /// What they play with, and the animals about (`play::TOYS`).
     Toy(u8),
+    /// A pier's cranes, cargo and carts (`dock::KINDS`).
+    Dock(u8),
     /// What a building site is made of (`site::KINDS`).
     Site(u8),
     /// Cargo vessel by class (0 steamer, 1 timber barge, 2 liberty freighter, 3 oil tanker, 4 bulk carrier, 5 container ship, 6 harbor tug), bow toward +Z.
@@ -598,6 +601,7 @@ impl Model {
         v.extend((0..=u8::MAX).map(Model::Pedestrian));
         v.extend((0..ALL_LOOKS).flat_map(|l| (0..play::POSES).map(move |p| Model::Player(l, p))));
         v.extend((0..play::TOYS).map(Model::Toy));
+        v.extend((0..dock::KINDS).map(Model::Dock));
         v.extend((0..CYCLE_LOOKS * CYCLE_FRAMES).map(Model::Cyclist));
         for k in 0..PROPS {
             v.push(Model::Prop(k));
@@ -846,6 +850,7 @@ impl Model {
             Model::WaterJet => water_jet(&mut m),
             Model::SirenFlash(kind) => siren_flash(&mut m, kind),
             Model::Site(k) => site::site(&mut m, k),
+            Model::Dock(k) => dock::dock(&mut m, k),
             Model::Ship(kind) => ships::ship(&mut m, kind),
             Model::Smoke => {
                 // Three puffs with smooth, radial normals (the smoke shader
@@ -5299,7 +5304,7 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_) | Model::Site(_) | Model::Toy(_)) {
+            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_) | Model::Site(_) | Model::Toy(_) | Model::Dock(_)) {
                 continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {
@@ -6203,9 +6208,10 @@ fn grounds(m: &mut Mesh, k: u8) {
                 m.block(v(-0.5, 0.008, z - 0.006), v(0.5, 0.011, z + 0.006), IRON);
             }
             // Cargo waiting: crates and barrels.
-            m.cuboid(v(-0.18, 0.008, -0.3), v(-0.04, 0.09, -0.16), WOOD, darken(WOOD, 1.1));
-            m.cuboid(v(-0.1, 0.09, -0.27), v(-0.02, 0.15, -0.19), WOOD, darken(WOOD, 1.1));
-            for (x, z) in [(0.12f32, -0.25f32), (0.19, -0.25), (0.155, -0.19)] {
+            // (Clear of the ways to the piers, `crate::dock`.)
+            m.cuboid(v(-0.14, 0.008, -0.3), v(-0.02, 0.09, -0.16), WOOD, darken(WOOD, 1.1));
+            m.cuboid(v(-0.08, 0.09, -0.27), v(-0.01, 0.15, -0.19), WOOD, darken(WOOD, 1.1));
+            for (x, z) in [(0.05f32, -0.25f32), (0.12, -0.25), (0.085, -0.19)] {
                 m.cylinder(x, z, 0.008, 0.08, 0.03, 8, DARK_WOOD, DARK_WOOD);
             }
         }

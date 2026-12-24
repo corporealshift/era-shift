@@ -21,7 +21,6 @@ const STEEL_LIGHT: Rgba = with([0.66, 0.69, 0.72, 1.0], mat::METAL);
 const FUNNEL_BUFF: Rgba = with([0.84, 0.64, 0.24, 1.0], mat::METAL);
 const FUNNEL_RED: Rgba = with([0.74, 0.20, 0.16, 1.0], mat::METAL);
 const CRANE_YELLOW: Rgba = with([0.88, 0.68, 0.18, 1.0], mat::METAL);
-const CRANE_BLUE: Rgba = with([0.18, 0.42, 0.68, 1.0], mat::METAL);
 const CRANE_ORANGE: Rgba = with([0.84, 0.38, 0.14, 1.0], mat::METAL);
 const GLASS: Rgba = with([0.18, 0.30, 0.42, 1.0], mat::GLASS);
 const LAMP: Rgba = with([0.96, 0.86, 0.56, 1.0], mat::LAMP);
@@ -283,7 +282,21 @@ pub fn port(m: &mut Mesh, era: u8) {
     let apron = if era == 0 { STONE } else { CONCRETE };
     m.block(v(-0.49, 0.0, -0.49), v(0.49, 0.045, 0.49), apron);
     // Quay coping edge facing water (+Z).
-    m.block(v(-0.49, 0.045, 0.44), v(0.49, 0.065, 0.49), STONE_DARK);
+    // (open at the ways out to the piers, `crate::dock`.)
+    for (x0, x1) in [(-0.49, -0.275), (-0.165, 0.165), (0.275, 0.49)] {
+        m.block(v(x0, 0.045, 0.44), v(x1, 0.065, 0.49), STONE_DARK);
+    }
+    // A door open onto the quay, across from a pier.
+    let doorway = with([0.07, 0.07, 0.08, 1.0], mat::PLAIN);
+    let door = |m: &mut Mesh, z: f32, frame: Rgba| {
+        for x in [-0.22f32, 0.22] {
+            m.block(v(x - 0.046, 0.045, z - 0.01), v(x + 0.046, 0.235, z + 0.002), doorway);
+            m.block(v(x - 0.052, 0.235, z - 0.01), v(x + 0.052, 0.250, z + 0.008), frame);
+            for s in [-1.0f32, 1.0] {
+                m.block(v(x + s * 0.049 - 0.003, 0.045, z - 0.01), v(x + s * 0.049 + 0.003, 0.235, z + 0.006), frame);
+            }
+        }
+    };
 
     match era {
         0 => {
@@ -299,20 +312,20 @@ pub fn port(m: &mut Mesh, era: u8) {
             m.block(v(-0.03, 0.52, 0.075), v(0.03, 0.59, 0.09), LAMP); // harbor clock face
             // Arched loading bays & upper warehouse windows on both faces.
             for &bx in &[-0.36f32, -0.22, 0.22, 0.36] {
-                m.block(v(bx - 0.045, 0.045, 0.035), v(bx + 0.045, 0.24, 0.05), TIMBER_DARK);
                 m.block(v(bx - 0.045, 0.045, -0.45), v(bx + 0.045, 0.24, -0.435), TIMBER_DARK);
                 m.block(v(bx - 0.035, 0.29, 0.035), v(bx + 0.035, 0.39, 0.05), LAMP);
             }
-            // Twin steam-era quay jib cranes on the apron.
-            for &cx in &[-0.30f32, 0.32] {
-                m.block(v(cx - 0.035, 0.045, 0.20), v(cx + 0.035, 0.34, 0.34), STEEL);
-                m.beam(v(cx, 0.32, 0.27), v(cx, 0.64, 0.68), 0.016, STEEL);
-                m.beam(v(cx, 0.63, 0.67), v(cx, 0.24, 0.67), 0.006, STEEL_LIGHT);
+            for bx in [-0.36f32, 0.36] {
+                m.block(v(bx - 0.045, 0.045, 0.035), v(bx + 0.045, 0.24, 0.05), TIMBER_DARK);
             }
+            door(m, 0.05, STONE);
             // Stacked timber crates & barrels along the quay.
             m.block(v(-0.12, 0.045, 0.16), v(0.04, 0.16, 0.32), TIMBER);
             m.block(v(-0.08, 0.16, 0.18), v(0.02, 0.24, 0.28), TIMBER_DARK);
-            m.block(v(0.08, 0.045, 0.20), v(0.20, 0.14, 0.34), mix(TIMBER, BRICK, 0.3));
+            m.block(v(0.06, 0.045, 0.20), v(0.15, 0.14, 0.34), mix(TIMBER, BRICK, 0.3));
+            for x in [-0.42f32, 0.36] {
+                m.block(v(x, 0.045, 0.14), v(x + 0.06, 0.13, 0.30), TIMBER);
+            }
         }
         1 => {
             // Era 1 (1920–1964): Wide reinforced-concrete & brick cargo terminal + Art Deco port office tower + tall lattice cranes.
@@ -321,61 +334,48 @@ pub fn port(m: &mut Mesh, era: u8) {
             for &bx in &[-0.34f32, -0.11, 0.11, 0.34] {
                 m.block(v(bx - 0.10, 0.46, -0.40), v(bx + 0.10, 0.56, 0.02), ROOF_TIN);
                 m.block(v(bx - 0.09, 0.48, 0.015), v(bx + 0.09, 0.55, 0.03), GLASS);
-                m.block(v(bx - 0.055, 0.045, 0.035), v(bx + 0.055, 0.26, 0.05), STEEL);
                 m.block(v(bx - 0.055, 0.045, -0.45), v(bx + 0.055, 0.26, -0.435), STEEL);
             }
-            // Tall harbor-authority office tower at the left end.
-            m.cuboid(v(-0.46, 0.045, -0.46), v(-0.26, 0.74, 0.06), CONCRETE, CONCRETE_DARK);
-            m.block(v(-0.44, 0.52, 0.055), v(-0.28, 0.68, 0.07), LAMP);
-            m.block(v(-0.44, 0.52, -0.47), v(-0.28, 0.68, -0.455), GLASS);
-            // Twin orange/steel portal lattice dock cranes.
-            for &cx in &[-0.14f32, 0.30] {
-                for (dx, dz) in [(-0.04, 0.16), (0.04, 0.16), (-0.04, 0.38), (0.04, 0.38)] {
-                    m.beam(v(cx + dx, 0.045, dz), v(cx + dx * 0.6, 0.38, 0.27 + (dz - 0.27) * 0.6), 0.012, CRANE_ORANGE);
-                }
-                m.block(v(cx - 0.04, 0.36, 0.20), v(cx + 0.04, 0.48, 0.34), CRANE_ORANGE);
-                m.beam(v(cx, 0.46, 0.28), v(cx, 0.78, 0.72), 0.016, CRANE_ORANGE);
-                m.beam(v(cx, 0.77, 0.71), v(cx, 0.30, 0.71), 0.006, STEEL_LIGHT);
+            for bx in [-0.07f32, 0.07, 0.38] {
+                m.block(v(bx - 0.055, 0.045, 0.035), v(bx + 0.055, 0.26, 0.05), STEEL);
             }
-            m.block(v(-0.40, 0.045, 0.16), v(-0.24, 0.16, 0.34), TIMBER);
-            m.block(v(0.02, 0.045, 0.18), v(0.18, 0.18, 0.36), CONTAINERS[1]);
+            door(m, 0.05, STEEL);
+            // Tall harbor-authority office tower at the left end.
+            m.cuboid(v(-0.47, 0.045, -0.46), v(-0.285, 0.74, 0.06), CONCRETE, CONCRETE_DARK);
+            m.block(v(-0.455, 0.52, 0.055), v(-0.30, 0.68, 0.07), LAMP);
+            m.block(v(-0.455, 0.52, -0.47), v(-0.30, 0.68, -0.455), GLASS);
+            m.block(v(-0.15, 0.045, 0.16), v(-0.03, 0.16, 0.34), TIMBER);
+            m.block(v(-0.13, 0.16, 0.18), v(-0.06, 0.24, 0.30), TIMBER_DARK);
+            m.block(v(0.01, 0.045, 0.18), v(0.15, 0.16, 0.36), TARP);
+            m.block(v(0.34, 0.045, 0.14), v(0.45, 0.14, 0.34), TIMBER);
         }
         _ => {
             // Era 2 (1965+): Modern container port hall, glazed control tower, twin towering blue container gantry cranes & stacks.
-            m.cuboid(v(-0.47, 0.045, -0.44), v(0.24, 0.42, -0.04), CONCRETE, ROOF_SLATE);
-            m.block(v(-0.48, 0.42, -0.45), v(0.25, 0.455, -0.03), STEEL);
-            m.block(v(-0.45, 0.28, -0.045), v(0.22, 0.38, -0.03), GLASS);
-            m.block(v(-0.45, 0.28, -0.45), v(0.22, 0.38, -0.435), GLASS);
-            for &bx in &[-0.36f32, -0.18, 0.0, 0.14] {
+            m.cuboid(v(-0.47, 0.045, -0.44), v(0.29, 0.42, -0.04), CONCRETE, ROOF_SLATE);
+            m.block(v(-0.48, 0.42, -0.45), v(0.30, 0.455, -0.03), STEEL);
+            m.block(v(-0.45, 0.28, -0.045), v(0.27, 0.38, -0.03), GLASS);
+            m.block(v(-0.45, 0.28, -0.45), v(0.27, 0.38, -0.435), GLASS);
+            for bx in [-0.36f32, -0.22, -0.07, 0.07, 0.22] {
                 m.block(v(bx - 0.048, 0.045, -0.45), v(bx + 0.048, 0.22, -0.435), STEEL);
-                m.block(v(bx - 0.048, 0.045, -0.045), v(bx + 0.048, 0.22, -0.03), STEEL);
-            }
-            // Glazed port-authority operations tower at right end.
-            m.cuboid(v(0.26, 0.045, -0.44), v(0.46, 0.76, -0.02), CONCRETE, ROOF_SLATE);
-            m.block(v(0.25, 0.76, -0.45), v(0.47, 0.79, -0.01), STEEL);
-            m.block(v(0.27, 0.56, -0.025), v(0.45, 0.72, -0.01), LAMP);
-            m.block(v(0.27, 0.56, -0.45), v(0.45, 0.72, -0.435), GLASS);
-            m.block(v(0.27, 0.32, -0.025), v(0.45, 0.48, -0.01), GLASS);
-            m.block(v(0.27, 0.32, -0.45), v(0.45, 0.48, -0.435), GLASS);
-            // Container stacks across the marshaling yard.
-            for (i, &cx) in [-0.38f32, -0.22, -0.06, 0.10].iter().enumerate() {
-                m.block(v(cx - 0.065, 0.045, 0.02), v(cx + 0.065, 0.15, 0.16), CONTAINERS[i % CONTAINERS.len()]);
-                m.block(v(cx - 0.065, 0.15, 0.02), v(cx + 0.065, 0.255, 0.16), CONTAINERS[(i + 2) % CONTAINERS.len()]);
-            }
-            // Twin monumental blue ship-to-shore container gantry cranes spanning the quay!
-            for &cx in &[-0.26f32, 0.26] {
-                for (dx, dz) in [(-0.045, 0.22), (0.045, 0.22), (-0.045, 0.42), (0.045, 0.42)] {
-                    m.beam(v(cx + dx, 0.045, dz), v(cx + dx, 0.78, dz), 0.014, CRANE_BLUE);
+                if bx.abs() < 0.2 || bx < -0.3 {
+                    m.block(v(bx - 0.048, 0.045, -0.045), v(bx + 0.048, 0.22, -0.03), STEEL);
                 }
-                // Cross-bracing & horizontal boom extending over the water (+Z to 0.76).
-                m.beam(v(cx - 0.045, 0.56, 0.22), v(cx + 0.045, 0.56, 0.22), 0.014, CRANE_BLUE);
-                m.beam(v(cx - 0.045, 0.56, 0.42), v(cx + 0.045, 0.56, 0.42), 0.014, CRANE_BLUE);
-                m.beam(v(cx - 0.045, 0.58, 0.05), v(cx - 0.045, 0.58, 0.76), 0.016, CRANE_BLUE);
-                m.beam(v(cx + 0.045, 0.58, 0.05), v(cx + 0.045, 0.58, 0.76), 0.016, CRANE_BLUE);
-                // Forestay cables from apex to boom tip.
-                m.beam(v(cx - 0.045, 0.78, 0.32), v(cx - 0.045, 0.58, 0.75), 0.007, STEEL_LIGHT);
-                m.beam(v(cx + 0.045, 0.78, 0.32), v(cx + 0.045, 0.58, 0.75), 0.007, STEEL_LIGHT);
-                m.block(v(cx - 0.04, 0.50, 0.48), v(cx + 0.04, 0.57, 0.58), SUPER_WHITE); // trolley cab
+            }
+            door(m, -0.03, STEEL);
+            // Glazed port-authority operations tower at right end.
+            m.cuboid(v(0.31, 0.045, -0.44), v(0.48, 0.76, -0.02), CONCRETE, ROOF_SLATE);
+            m.block(v(0.30, 0.76, -0.45), v(0.49, 0.79, -0.01), STEEL);
+            m.block(v(0.32, 0.56, -0.025), v(0.47, 0.72, -0.01), LAMP);
+            m.block(v(0.32, 0.56, -0.45), v(0.47, 0.72, -0.435), GLASS);
+            m.block(v(0.32, 0.32, -0.025), v(0.47, 0.48, -0.01), GLASS);
+            m.block(v(0.32, 0.32, -0.45), v(0.47, 0.48, -0.435), GLASS);
+            // Container stacks across the marshaling yard.
+            // (Between the ways to the piers, `crate::dock`.)
+            for (i, (cx, z)) in [(-0.38f32, 0.02f32), (-0.09, 0.02), (0.06, 0.02), (-0.09, 0.22), (0.06, 0.22), (0.39, 0.04), (0.39, 0.24)].into_iter().enumerate() {
+                for l in 0..if i == 3 { 1 } else { 2 } {
+                    let y = 0.045 + 0.105 * l as f32;
+                    m.block(v(cx - 0.065, y, z), v(cx + 0.065, y + 0.103, z + 0.14), CONTAINERS[(i * 2 + l * 3) % CONTAINERS.len()]);
+                }
             }
         }
     }
@@ -422,6 +422,7 @@ pub fn jetty(m: &mut Mesh, era: u8) {
         }
     }
     // Pierhead lamp standard & mooring cleat at the far tip.
-    m.cylinder(0.0, 0.94, 0.06, 0.30, 0.010, 6, STEEL, STEEL);
-    m.block(v(-0.022, 0.29, 0.92), v(0.022, 0.33, 0.96), LAMP);
+    // (To the side, clear of the crane: `crate::dock`.)
+    m.cylinder(hw - 0.035, 0.75, 0.06, 0.30, 0.010, 6, STEEL, STEEL);
+    m.block(v(hw - 0.055, 0.29, 0.74), v(hw - 0.015, 0.33, 0.76), LAMP);
 }

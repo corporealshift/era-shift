@@ -1,6 +1,6 @@
 //! Laying out a town from the command line, for screenshots and tests:
 //! --ways, --zone, --zone-area, --parking, --parks, --plants, --lay-sewers, --lay-levees,
-//! --trams, --services (--staff), --grow (with --keep-up, --later, --accept-offers),
+//! --trams, --services (--staff), --berths N, --grow (with --keep-up, --later, --accept-offers),
 //! --river-flood, --ignite, --burnout, --save-free, --month, --own-all, --condition,
 //! --year. Coordinates are in valley units (from the corner of the valley).
 
@@ -353,6 +353,27 @@ impl EraCity {
                 r
             });
             godot_print!("[free] flood: {:?}", map.log.last());
+        }
+        // --berths N: the ports grown by N berths and warehouses (the plots
+        // across from them made mills, and each offer taken).
+        if let Some(n) = arg("--berths").and_then(|n| n.parse::<u32>().ok()) {
+            use era_world::plots::{BKind, Building, Zone};
+            // (Across the street, to leave the shore clear.)
+            let ports: Vec<_> = map.services.iter().filter(|s| s.kind == era_world::services::Service::Port).map(|s| (s.centre(), s.face)).collect();
+            for p in map.plots.iter_mut().filter(|p| ports.iter().any(|&(c, f)| era_world::geom::dist(p.centre, c) < 12.0 && era_world::geom::dot(p.face, f) < 0.0)).take(24) {
+                let mut b = Building::new(BKind::Mill, 0);
+                (b.cap, b.occ) = (80, 80);
+                (p.building, p.zone) = (Some(b), Some(Zone::Ind));
+            }
+            for _ in 0..n {
+                for s in map.services.iter_mut() {
+                    s.staff = s.staff_needed();
+                }
+                map.week += 60;
+                map.offers.open = map.growth_offer_now();
+                map.accept_offer();
+                godot_print!("[free] {}", map.log.last().cloned().unwrap_or_default());
+            }
         }
         // Staff services before igniting so fire stations & police stations can
         // dispatch immediately in staged screenshots.

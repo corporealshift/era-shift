@@ -27,6 +27,10 @@ pub struct Instance {
     /// signals, with when they blink (0..16) in the bits above
     /// (`BLINK_STEP` each).
     pub lamps: u8,
+    /// How far it has rolled, the way it faces: its wheels turn by it
+    /// (`mesh::Motion`). Only for what stands on nothing and has no paint
+    /// or lamps of its own: trains, streetcars and carts.
+    pub rolled: f32,
 }
 
 /// `Instance::lamps`: the brake lights on, a turn signal blinking.
@@ -47,15 +51,20 @@ impl Instance {
             pitch: 0.0,
             paint: None,
             lamps: 0,
+            rolled: 0.0,
         }
     }
 
     /// What goes to the surface shader with each instance: the ground
     /// under it (`ground`), or for a vehicle with a paint or lamps of its
     /// own, its paint (red below 0: the model's) and, negative, 1 more
-    /// than its lamps.
+    /// than its lamps. For one that has rolled along, how far, where the
+    /// ground's height would be.
     pub fn custom(&self) -> [f32; 4] {
         if self.paint.is_none() && self.lamps == 0 {
+            if self.rolled != 0.0 && self.ground == [0.0; 4] {
+                return [0.0, 0.0, self.rolled, 0.0];
+            }
             return self.ground;
         }
         let p = self.paint.unwrap_or([-1.0; 3]);

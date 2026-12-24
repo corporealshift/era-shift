@@ -161,6 +161,26 @@ void vertex() {
 			blink_at = floor(f / 8.0) / 16.0;
 			reach = 0.0;
 		}
+		// A train's wheels and rods (`mesh::Motion`), turned by how far it
+		// has rolled (`Instance::rolled`).
+		if (UV2.y > 0.2 && INSTANCE_CUSTOM.w == 0.0) {
+			float r = fract(UV2.y * 4.0) * 0.25;
+			float a = INSTANCE_CUSTOM.z / max(r, 0.001);
+			if (UV2.y < 0.5) {
+				float c = cos(a), s = sin(a);
+				vec2 p = vec2(VERTEX.y - UV2.x, VERTEX.z - UV.y);
+				VERTEX.y = UV2.x + p.x * c - p.y * s;
+				VERTEX.z = UV.y + p.x * s + p.y * c;
+				NORMAL = vec3(NORMAL.x, NORMAL.y * c - NORMAL.z * s, NORMAL.y * s + NORMAL.z * c);
+			} else {
+				// (The far side a quarter turn behind.)
+				a += VERTEX.x < 0.0 ? 1.5707963 : 0.0;
+				if (UV2.y < 0.75) {
+					VERTEX.y += UV2.x * cos(a);
+				}
+				VERTEX.z += UV2.x * sin(a);
+			}
+		}
 		look = 0.0;
 		bool is_building = false;
 		if (reach < 100.0) {

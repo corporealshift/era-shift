@@ -12,6 +12,7 @@
 //! which the traffic can repaint car by car (see `Instance::paint`).
 
 use super::*;
+use crate::mesh::Motion;
 
 pub const CAR_ERAS: u8 = 5;
 pub const CAR_BODIES: u8 = 4;
@@ -1909,6 +1910,77 @@ pub(super) fn bus(m: &mut Mesh, era: u8) {
     m.flat(-0.064, -0.23, 0.064, 0.22, 0.0025, [0.04, 0.04, 0.05, 1.0]);
 }
 
+/// How fast wheels are drawn turning, of how fast they'd roll: an engine's
+/// drivers and the small wheels of its train. Trains here go so fast for
+/// their size that at the true rate a dozen spokes a turn would pass a
+/// sixtieth of a second apart, and look to stand still.
+const DRIVER_TURN: f32 = 0.45;
+pub(super) const BOGIE_TURN: f32 = 0.33;
+
+/// Marks on the outer faces (at x either side) of a pair of plain wheels,
+/// so they're seen to turn: a bright rim's edge and three cast ribs.
+pub(super) fn wheel_marks(m: &mut Mesh, x: f32, y: f32, z: f32, r: f32) {
+    let bright = with([0.62, 0.62, 0.60, 1.0], mat::METAL);
+    for sx in [-x, x] {
+        for k in 0..3 {
+            let a = k as f32 / 3.0 * std::f32::consts::TAU;
+            let at = |rr: f32, da: f32| v(sx, y + rr * (a + da).cos(), z + rr * (a + da).sin());
+            m.quad_out(at(r * 0.22, -0.5), at(r * 0.22, 0.5), at(r * 0.94, 0.20), at(r * 0.94, -0.20), bright, v(0.0, y, z));
+        }
+    }
+}
+
+/// A steam engine's driving wheels on one axle: spoked, each with its
+/// crank pin and the counterweight across from it, a quarter turn apart
+/// from one side to the other.
+fn drivers(m: &mut Mesh, x: f32, z: f32, r: f32, crank: f32, paint: Rgba) {
+    let from = m.vertex_count();
+    let steel = with([0.55, 0.55, 0.55, 1.0], mat::METAL);
+    for sx in [-x, x] {
+        spoked_wheel(m, sx, z, r, 12, paint);
+        // (The far side's pin starts a quarter turn on: see the shader.)
+        let a0 = if sx < 0.0 { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+        let out = sx.signum() * 0.007;
+        let at = |rr: f32, a: f32, o: f32| v(sx + o, r + rr * (a0 + a).cos(), z + rr * (a0 + a).sin());
+        for k in 0..4 {
+            let (a, b) = (std::f32::consts::PI + (k as f32 - 2.0) * 0.33, std::f32::consts::PI + (k as f32 - 1.0) * 0.33);
+            m.quad_out(at(r * 0.58, a, out), at(r * 0.58, b, out), at(r * 0.95, b, out), at(r * 0.95, a, out), darken(paint, 0.55), v(0.0, r, z));
+        }
+        m.beam(at(0.0, 0.0, out), at(crank, 0.0, out), 0.0055, steel);
+        let pin = at(crank, 0.0, 0.0);
+        m.cylinder_x(sx.min(sx + sx.signum() * 0.014), sx.max(sx + sx.signum() * 0.014), pin[1], pin[2], 0.0058, 8, steel, SILVER);
+    }
+    m.moves(from, Motion::Wheel { y: r, z, r: r / DRIVER_TURN });
+}
+
+/// The rods of an engine whose driving wheels (radius r) stand from `back`
+/// to `front`: along each side a coupling rod from pin to pin, and a
+/// connecting rod on to its crosshead at `head`, on a piston rod in to the
+/// cylinder.
+fn side_rods(m: &mut Mesh, x: f32, r: f32, crank: f32, back: f32, front: f32, head: V3) {
+    let turn = r / DRIVER_TURN;
+    for sx in [-x, x] {
+        let out = sx + sx.signum() * 0.005;
+        let from = m.vertex_count();
+        m.beam(v(sx, r, back - 0.004), v(sx, r, front + 0.004), 0.0042, SILVER);
+        m.moves(from, Motion::Rod { crank, r: turn });
+        // Its back half goes round with the pin, its front to and fro.
+        let from = m.vertex_count();
+        m.beam(v(out, r, front), v(out, head[1], head[2]), 0.0036, SILVER);
+        let ends: Vec<bool> = m.positions[from..].iter().map(|p| p[2] > 0.5 * (front + head[2])).collect();
+        m.moves(from, Motion::Rod { crank, r: turn });
+        for (k, slides) in ends.into_iter().enumerate() {
+            if slides {
+                m.motion[from + k] = Motion::Slide { crank, r: turn };
+            }
+        }
+        let from = m.vertex_count();
+        m.block(v(sx - 0.005, head[1] - 0.007, head[2] - 0.008), v(sx + 0.005, head[1] + 0.007, head[2] + 0.008), SILVER);
+        m.beam(v(sx, head[1], head[2]), v(sx, head[1], head[2] + 0.05), 0.0026, SILVER);
+        m.moves(from, Motion::Slide { crank, r: turn });
+    }
+}
+
 /// Detailed 2-axle railway bogie with cast steel sideframes, bolster springs & flanged wheels.
 fn rail_truck_2(m: &mut Mesh, zc: f32, r: f32) {
     let steel = with([0.20, 0.21, 0.23, 1.0], mat::METAL);
@@ -1919,11 +1991,14 @@ fn rail_truck_2(m: &mut Mesh, zc: f32, r: f32) {
         m.block(v(sx - 0.005, 0.016, zc - 0.011), v(sx + 0.005, 0.035, zc + 0.011), darken(steel, 0.85));
     }
     for dz in [-0.031f32, 0.031] {
+        let from = m.vertex_count();
         m.cylinder_x(-0.058, 0.058, r, zc + dz, 0.005, 6, DARK, DARK);
         for sx in [-0.056f32, 0.056] {
             m.cylinder_x(sx - 0.006, sx + 0.006, r, zc + dz, r, 12, steel, DARK);
             m.cylinder_x(sx - 0.007, sx + 0.007, r, zc + dz, r * 0.62, 10, DARK, SILVER);
         }
+        wheel_marks(m, 0.0635, r, zc + dz, r);
+        m.moves(from, Motion::Wheel { y: r, z: zc + dz, r: r / BOGIE_TURN });
     }
 }
 
@@ -1938,11 +2013,14 @@ fn rail_truck_3(m: &mut Mesh, zc: f32, r: f32) {
         }
     }
     for dz in [-0.050f32, 0.0, 0.050] {
+        let from = m.vertex_count();
         m.cylinder_x(-0.060, 0.060, r, zc + dz, 0.0055, 6, DARK, DARK);
         for sx in [-0.058f32, 0.058] {
             m.cylinder_x(sx - 0.0065, sx + 0.0065, r, zc + dz, r, 12, steel, DARK);
             m.cylinder_x(sx - 0.0075, sx + 0.0075, r, zc + dz, r * 0.60, 10, DARK, SILVER);
         }
+        wheel_marks(m, 0.066, r, zc + dz, r);
+        m.moves(from, Motion::Wheel { y: r, z: zc + dz, r: r / BOGIE_TURN });
     }
 }
 
@@ -2045,20 +2123,19 @@ fn loco_american_440(m: &mut Mesh) {
 
     // 4-4-0 running gear: 2-axle pilot truck, 2 pairs of big red-spoked drivers, steam cylinders & rods.
     for z in [0.185f32, 0.245] {
+        let from = m.vertex_count();
         for sx in [-0.056f32, 0.056] {
             m.cylinder_x(sx - 0.006, sx + 0.006, 0.022, z, 0.022, 12, iron, red);
         }
+        wheel_marks(m, 0.0625, 0.022, z, 0.022);
+        m.moves(from, Motion::Wheel { y: 0.022, z, r: 0.022 / BOGIE_TURN });
     }
     for z in [-0.052f32, 0.072] {
-        for sx in [-0.065f32, 0.065] {
-            spoked_wheel(m, sx, z, 0.048, 12, red);
-        }
+        drivers(m, 0.065, z, 0.048, 0.019, red);
     }
+    side_rods(m, 0.076, 0.048, 0.019, -0.052, 0.072, v(0.0, 0.064, 0.148));
     for sx in [-1.0f32, 1.0] {
-        let rx = sx * 0.076;
-        // Side coupling rod + main rod + horizontal steam cylinder
-        m.beam(v(rx, 0.048, -0.052), v(rx, 0.048, 0.072), 0.0042, SILVER);
-        m.beam(v(rx, 0.052, 0.072), v(rx, 0.064, 0.185), 0.0035, SILVER);
+        // Horizontal steam cylinder
         m.cylinder_z(sx * 0.064, 0.066, 0.180, 0.242, 0.021, 12, iron, BRASS);
     }
 
@@ -2137,19 +2214,18 @@ fn loco_pacific_462(m: &mut Mesh) {
 
     // 4-6-2 running gear: pilot wheels, 3 pairs of large red-spoked drivers, heavy rods & cylinders.
     for z in [0.225f32, 0.272] {
+        let from = m.vertex_count();
         for sx in [-0.056f32, 0.056] {
-            m.cylinder_x(sx - 0.006, sx + 0.006, 0.021, z, 0.021, 12, dark_steel, SILVER);
+            m.cylinder_x(sx - 0.006, sx + 0.006, 0.021, z, 0.021, 12, dark_steel, DARK);
         }
+        wheel_marks(m, 0.0625, 0.021, z, 0.021);
+        m.moves(from, Motion::Wheel { y: 0.021, z, r: 0.021 / BOGIE_TURN });
     }
     for z in [-0.058f32, 0.038, 0.134] {
-        for sx in [-0.065f32, 0.065] {
-            spoked_wheel(m, sx, z, 0.044, 12, accent);
-        }
+        drivers(m, 0.065, z, 0.044, 0.018, accent);
     }
+    side_rods(m, 0.076, 0.044, 0.018, -0.058, 0.134, v(0.0, 0.064, 0.176));
     for sx in [-1.0f32, 1.0] {
-        let rx = sx * 0.076;
-        m.beam(v(rx, 0.044, -0.058), v(rx, 0.044, 0.134), 0.0044, SILVER);
-        m.beam(v(rx, 0.048, 0.134), v(rx, 0.064, 0.225), 0.0038, SILVER);
         m.cylinder_z(sx * 0.066, 0.064, 0.205, 0.268, 0.022, 12, dark_steel, SILVER);
     }
 

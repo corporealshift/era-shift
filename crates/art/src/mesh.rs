@@ -15,6 +15,10 @@ pub struct Mesh {
     /// takes on the look of its woods where no trees are drawn. Empty, or
     /// short of the vertices: none on the rest.
     pub woods: Vec<f32>,
+    /// How each vertex moves as the thing rolls along (`Motion`), for
+    /// wheels and the rods between them. Empty, or short of the vertices:
+    /// the rest don't.
+    pub motion: Vec<Motion>,
     /// Paint for fascia boards (None: cream).
     pub trim: Option<Rgba>,
     /// Shutter colour beside windows of small buildings (None: no shutters).
@@ -49,6 +53,37 @@ pub struct Mesh {
     /// How deep in drawing one thing's parts (asked about the ground kept
     /// clear only for the whole thing).
     nest: u32,
+}
+
+/// How a vertex moves as what it's part of rolls along (`Instance::rolled`):
+/// worked out by the surface shader, so a train's wheels cost nothing to
+/// turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Motion {
+    #[default]
+    None,
+    /// A wheel's: round the axle at (y, z), once for every circumference
+    /// of a circle of radius `r` rolled.
+    Wheel { y: f32, z: f32, r: f32 },
+    /// A coupling rod's: round with the crank pins, `crank` from the axle,
+    /// staying level. The two sides are a quarter turn apart.
+    Rod { crank: f32, r: f32 },
+    /// The far end of a connecting rod, and the crosshead it's pinned to:
+    /// to and fro.
+    Slide { crank: f32, r: f32 },
+}
+
+impl Motion {
+    /// As the shader has it: UV.y, UV2.x and UV2.y (0: still; over 0.25 a
+    /// wheel's, 0.5 a rod's, 0.75 a slide's, each plus its radius).
+    pub fn code(self) -> [f32; 3] {
+        match self {
+            Motion::None => [0.0; 3],
+            Motion::Wheel { y, z, r } => [z, y, 0.25 + r],
+            Motion::Rod { crank, r } => [0.0, crank, 0.5 + r],
+            Motion::Slide { crank, r } => [0.0, crank, 0.75 + r],
+        }
+    }
 }
 
 /// A door or window on a wall: the wall (along X, in a plane of z; or
@@ -272,6 +307,12 @@ impl Mesh {
 
     pub fn vertex_count(&self) -> usize {
         self.positions.len()
+    }
+
+    /// What was drawn from vertex `from` on moves as `how` says.
+    pub fn moves(&mut self, from: usize, how: Motion) {
+        self.motion.resize(from, Motion::None);
+        self.motion.resize(self.positions.len(), how);
     }
 
     pub fn triangle_count(&self) -> usize {
@@ -1430,6 +1471,14 @@ impl Mesh {
         if !other.woods.is_empty() {
             self.woods.resize(base as usize, 0.0);
             self.woods.extend_from_slice(&other.woods);
+        }
+        // (Wheels keep turning on a part that's moved but not turned.)
+        if !other.motion.is_empty() && yaw == 0.0 {
+            self.motion.resize(base as usize, Motion::None);
+            self.motion.extend(other.motion.iter().map(|m| match *m {
+                Motion::Wheel { y, z, r } => Motion::Wheel { y: y + offset[1], z: z + offset[2], r },
+                m => m,
+            }));
         }
         self.indices.extend(other.indices.iter().map(|i| i + base));
     }

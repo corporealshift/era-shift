@@ -14,7 +14,7 @@ pub struct ReadyMesh {
     normals: Vec<Vector3>,
     colors: Vec<Color>,
     uvs: Vec<Vector2>,
-    /// A building block's only.
+    /// A building block's, and things' with wheels.
     uv2s: Vec<Vector2>,
     indices: Vec<i32>,
 }
@@ -44,7 +44,8 @@ impl ReadyMesh {
     pub fn of(m: &Mesh) -> ReadyMesh {
         // Each run of glass vertices (a window pane) gets its own random
         // seed in UV.x, so the shader can light windows one by one at night.
-        // UV.y is how wooded the ground is.
+        // UV.y is how wooded the ground is; or, with UV2, how a wheel or a
+        // rod moves (`mesh::Motion::code`).
         let mut run = 0u32;
         let mut prev_glass = false;
         let uvs = m
@@ -57,10 +58,21 @@ impl ReadyMesh {
                     run += 1;
                 }
                 prev_glass = glass;
-                Vector2::new(if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 }, m.woods.get(k).copied().unwrap_or(0.0))
+                let v = m.motion.get(k).map_or(0.0, |w| w.code()[0]) + m.woods.get(k).copied().unwrap_or(0.0);
+                Vector2::new(if glass { ((run as f32) * 0.618_034).fract() } else { 0.0 }, v)
             })
             .collect();
-        ReadyMesh { verts: v3s(&m.positions), normals: v3s(&m.normals), colors: colours(&m.colors), uvs, uv2s: Vec::new(), indices: wound(&m.indices) }
+        let uv2s = if m.motion.is_empty() {
+            Vec::new()
+        } else {
+            (0..m.positions.len())
+                .map(|k| {
+                    let [_, y, kind] = m.motion.get(k).copied().unwrap_or_default().code();
+                    Vector2::new(y, kind)
+                })
+                .collect()
+        };
+        ReadyMesh { verts: v3s(&m.positions), normals: v3s(&m.normals), colors: colours(&m.colors), uvs, uv2s, indices: wound(&m.indices) }
     }
 
     /// A baked block, with `TEX_UV = [seed, base_y]` and `TEX_UV2 = [look,

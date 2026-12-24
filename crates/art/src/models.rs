@@ -4030,6 +4030,7 @@ fn tyre(m: &mut Mesh, x: f32, z: f32, r: f32, w: f32, hub: Rgba) {
 /// A wooden spoked wheel (carts, wagons, early motorcars): iron-shod rim,
 /// spokes and hub, so you can see through it.
 fn spoked_wheel(m: &mut Mesh, x: f32, z: f32, r: f32, spokes: usize, wood: Rgba) {
+    let from = m.vertex_count();
     let at = |a: f32, rr: f32| v(x, r + rr * a.sin(), z + rr * a.cos());
     let n = 14;
     for k in 0..n {
@@ -4041,6 +4042,7 @@ fn spoked_wheel(m: &mut Mesh, x: f32, z: f32, r: f32, spokes: usize, wood: Rgba)
         m.beam(at(a, r * 0.15), at(a, r * 0.88), r * 0.035, wood);
     }
     m.cylinder_x(x - 0.008, x + 0.008, r, z, r * 0.16, 8, darken(wood, 0.8), IRON);
+    m.moves(from, crate::mesh::Motion::Wheel { y: r, z, r });
 }
 
 /// Frames of a horse's walk (and one more standing square), and how far
@@ -4226,7 +4228,10 @@ fn streetcar(m: &mut Mesh) {
     for z in [-0.17f32, 0.17] {
         m.block(v(-0.06, 0.02, z - 0.06), v(0.06, 0.035, z + 0.06), IRON);
         for dz in [-0.035f32, 0.035] {
+            let from = m.vertex_count();
             wheels(m, 0.055, &[z + dz], 0.018);
+            motor::wheel_marks(m, 0.066, 0.018, z + dz, 0.018);
+            m.moves(from, crate::mesh::Motion::Wheel { y: 0.018, z: z + dz, r: 0.018 / motor::BOGIE_TURN });
         }
     }
 }

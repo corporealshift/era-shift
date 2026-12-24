@@ -4379,6 +4379,11 @@ impl EraCity {
             era_art::freetown::stand(&mut inst, game, &foot);
             if !m.is_structure() {
                 inst.ground = [0.0; 4];
+                // --gallery-roll: their wheels turning.
+                static ROLL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|x| x == "--gallery-roll"));
+                if *ROLL {
+                    inst.rolled = 0.6 * self.clock;
+                }
             }
             if *GALLERY_PAINT
                 && let era_art::Model::Car(c) = m

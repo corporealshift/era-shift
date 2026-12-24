@@ -678,6 +678,13 @@ struct Vehicle {
     /// frame.
     puff: f32,
     moving: bool,
+    /// How far it has rolled, for its wheels to turn by: a train's engine,
+    /// a streetcar or a cart, the way it faces (and where it was last);
+    /// and a train's cars, the way they're going.
+    rolled: f32,
+    rolled_from: Option<P>,
+    cars_rolled: f32,
+    cars_from: Option<P>,
     /// A train: where its engine has been lately (x, drawn height, z),
     /// oldest first, for its cars to follow (see `TRAIL`).
     trail: Vec<[f32; 3]>,
@@ -722,7 +729,7 @@ enum Trip {
 
 impl Vehicle {
     fn new(kind: Kind, seg: usize, fwd: bool, lane: usize, s: f32, speed: f32) -> Self {
-        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0], station_pause: 0.0, shift: [0.0, 0.0], stuck: 0.0, trip: Trip::Out, out: false }
+        Vehicle { kind, seg, fwd, lane, s, speed, turning: None, phase: 0.0, life: f32::INFINITY, via: None, from_lane: 0, wait: 0.0, vel: 1.0, brake: false, next: None, signal: 0, paint: None, blink: 0, puff: 0.0, moving: false, rolled: 0.01, rolled_from: None, cars_rolled: 0.01, cars_from: None, trail: Vec::new(), pushed: false, came: Vec::new(), tender_first: false, flipped: false, runround: None, in_shed: None, consist: [1, 2, 3, 0], station_pause: 0.0, shift: [0.0, 0.0], stuck: 0.0, trip: Trip::Out, out: false }
     }
 
     /// A train crossing over to its own track: how far to the right of it
@@ -1228,9 +1235,41 @@ impl FreeTraffic {
             self.vehicles.swap_remove(k);
         }
         self.advance(g, dt);
+        self.roll_wheels();
         self.update_crossings(g, dt);
         self.exhaust(dt);
         self.emergency.update(g, &self.tracks, dt);
+    }
+
+    /// Add how far each thing with wheels to turn has gone since last time
+    /// to how far it has rolled: from where it's drawn, so an engine
+    /// backing up, or running round its train, turns them the right way.
+    fn roll_wheels(&mut self) {
+        // (Further than this in one go, it was put somewhere: a train that
+        // turned back has its head at its other end.)
+        const JUMP: f32 = 0.6;
+        for k in 0..self.vehicles.len() {
+            let v = &self.vehicles[k];
+            let train = matches!(v.kind, Kind::Train(_));
+            if !train && !matches!(v.kind, Kind::Tram | Kind::Wagon) {
+                continue;
+            }
+            let (p, d, _, _) = if train { self.engine_place(v) } else { self.place(v) };
+            let head = (train && v.runround.is_none()).then(|| self.place(v).0);
+            let v = &mut self.vehicles[k];
+            if let Some(q) = v.rolled_from.replace(p) {
+                let go = sub(p, q);
+                if dot(go, go) < JUMP * JUMP {
+                    v.rolled += dot(go, d);
+                }
+            }
+            if let (Some(h), Some(q)) = (head, std::mem::replace(&mut v.cars_from, head)) {
+                let go = dist(h, q);
+                if go < JUMP {
+                    v.cars_rolled += go;
+                }
+            }
+        }
     }
 
     /// Move everything on by dt seconds, keeping gaps and giving way.
@@ -3067,6 +3106,10 @@ impl FreeTraffic {
                 let brake = if v.brake { scene::BRAKE } else { 0 };
                 inst.lamps = brake | signal | ((v.blink % 16) * scene::BLINK_STEP);
             }
+            // (A cart has no lamps, and wheels to be seen turning.)
+            if matches!(v.kind, Kind::Tram | Kind::Wagon) {
+                (inst.paint, inst.lamps, inst.rolled) = (None, 0, v.rolled);
+            }
             if !matches!(v.kind, Kind::Train(_)) {
                 if !self.in_tunnel(p) {
                     out.push(inst);
@@ -3084,6 +3127,7 @@ impl FreeTraffic {
             let (ep, ed, ey, ec) = self.engine_place(v);
             let mut eng = Instance::new(model, [ep[0], ey + lift, ep[1]], ed[0].atan2(ed[1]));
             eng.pitch = ec.atan();
+            eng.rolled = v.rolled;
             if !self.in_tunnel(ep) {
                 out.push(eng);
             }
@@ -3106,6 +3150,7 @@ impl FreeTraffic {
                 }
                 let mut car = Instance::new(m, [q[0], q[1] + lift, q[2]], dx.atan2(dz));
                 car.pitch = ((ahead[1] - behind[1]) / run).atan();
+                car.rolled = v.cars_rolled;
                 if !self.in_tunnel([q[0], q[2]]) {
                     out.push(car);
                 }
@@ -3247,6 +3292,51 @@ mod tests {
         }
         assert!(turns >= 2, "turned back {turns} times");
         assert!(lo < x + 3.5 && hi > x + 11.0, "ran {lo:.1}..{hi:.1}");
+    }
+
+    #[test]
+    fn a_trains_wheels_turn_as_far_as_it_goes_and_back_when_it_backs() {
+        let mut g = Game::open(9);
+        g.money = 1e6;
+        g.net = Default::default();
+        g.plots.clear();
+        let (x, z) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
+        g.build_way(&straight([x, z], [x + 12.0, z]), Way::Rail, false);
+        let mut t = FreeTraffic::new(3);
+        t.rebuild(&g);
+        let mut v = Vehicle::new(Kind::Train(0), 0, true, 0, 3.0, 1.0);
+        v.trail = laid_trail(&t.tracks[0], true, 3.0);
+        t.vehicles.push(v);
+        let mut last: Option<[Instance; 2]> = None;
+        let (mut ahead, mut back, mut cars) = (0.0, 0.0, 0.0);
+        for i in 0..3600 {
+            t.advance(&g, 1.0 / 60.0);
+            t.roll_wheels();
+            let out = t.instances();
+            let now = [
+                *out.iter().find(|i| matches!(i.model, Model::Locomotive(_))).unwrap(),
+                *out.iter().find(|i| i.model == Model::Boxcar(1)).unwrap(),
+            ];
+            if let Some(was) = last.replace(now) {
+                let go = |k: usize| (now[k].pos[0] - was[k].pos[0]) * now[k].yaw.sin() + (now[k].pos[2] - was[k].pos[2]) * now[k].yaw.cos();
+                let (e, c) = (go(0), go(1));
+                assert!((now[0].rolled - was[0].rolled - e).abs() < 0.003, "frame {i}: the engine went {e}, its wheels {}", now[0].rolled - was[0].rolled);
+                assert!((now[1].rolled - was[1].rolled - c).abs() < 0.01, "frame {i}: a car went {c}, its wheels {}", now[1].rolled - was[1].rolled);
+                ahead += e.max(0.0);
+                back -= e.min(0.0);
+                cars += c;
+            }
+        }
+        assert!(ahead > 5.0 && back > 5.0 && cars > 10.0, "it went both ways: {ahead} ahead, {back} back, its cars {cars}");
+        // And its models have wheels and rods to turn.
+        use crate::mesh::Motion;
+        for m in [Model::Locomotive(0), Model::Locomotive(1), Model::Locomotive(2), Model::Locomotive(3), Model::Boxcar(0), Model::Boxcar(7), Model::Streetcar, Model::Wagon(0)] {
+            let mesh = m.build();
+            assert!(mesh.motion.len() <= mesh.positions.len());
+            assert!(mesh.motion.iter().any(|w| matches!(w, Motion::Wheel { .. })), "{m:?} has no wheels to turn");
+            let rods = mesh.motion.iter().any(|w| matches!(w, Motion::Rod { .. }));
+            assert_eq!(rods, matches!(m, Model::Locomotive(0 | 1)), "{m:?}");
+        }
     }
 
     #[test]

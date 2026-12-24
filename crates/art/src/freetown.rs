@@ -2974,6 +2974,7 @@ pub fn plant_motion(g: &Game, time: f32, seen: impl Fn(P) -> bool) -> Vec<Instan
             let loco_yaw = yaw + dir * std::f32::consts::FRAC_PI_2;
             let mut sw = Instance::new(loco, [wx, wy, wz], loco_yaw);
             sw.scale = [0.88; 3];
+            sw.rolled = dir * lx / 0.88 + 100.0;
             out.push(sw);
             // Gentle steam/diesel exhaust puffs rising from the switcher stack
             if let Some(ex) = crate::models::exhaust(loco) {

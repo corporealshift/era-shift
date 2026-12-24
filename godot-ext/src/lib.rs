@@ -844,6 +844,9 @@ pub struct EraCity {
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// New buildings going up, and when the last chime for one rang.
     free_rise: era_art::freetown::Rise,
+    /// The services that aren't going up now, to draw, and which town and
+    /// sites that's for (None: they all stand).
+    services_but: Option<((u64, u64), std::sync::Arc<lots::Layer>)>,
     /// Per-chunk baked static building renderer (worker-thread baking + atomic handoff).
     building_chunks: chunks::ChunkRenderer,
     /// The ground, drawn in chunks.
@@ -1133,6 +1136,7 @@ impl INode3D for EraCity {
             free_road_plots: RoadPlots::default(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
+            services_but: None,
             building_chunks: chunks::ChunkRenderer::new(),
             ground_chunks: ground::GroundChunks::new(),
             last_chime: 0.0,
@@ -4338,6 +4342,17 @@ impl EraCity {
         // Where the camera is (as `place_camera` puts it), for the
         // buildings' detail.
         let eye = era_art::chunks::camera_eye([self.target.x, self.target.z], self.yaw, self.pitch, self.dist);
+        // What's going up goes on as fast as the game does, and stops when
+        // it's paused (a screenshot's is not).
+        static RAISE: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| std::env::args().skip_while(|a| a != "--raise").nth(1).and_then(|v| v.parse().ok()));
+        self.free_rise.pace = match self.speed {
+            0 if self.shot.is_none() => 0.0,
+            0 | 1 => 1.0,
+            3 => 1.7,
+            _ => 2.4,
+        };
+        self.free_rise.near = Some(([self.target.x, self.target.z], (self.dist * 1.5).clamp(24.0, 70.0)));
+        self.free_rise.pretend = *RAISE;
         let mut town = if let (Some(game), Some(mat), Some(fresh)) = (self.free.as_ref(), self.material.as_mut(), self.fresh.as_ref()) {
             self.building_chunks
                 .update(game, self.clock, self.free_overlay, &mut self.free_rise, ground, eye, mat, sync_bake, ver, &fresh.baking, &mut || self.snapshot.get(ver, game))
@@ -4402,8 +4417,9 @@ impl EraCity {
         let view = ground::View {
             planes: self.camera.as_ref().map_or(Vec::new(), |c| c.get_frustum().iter_shared().map(|p| ([p.normal.x, p.normal.y, p.normal.z], p.d)).collect()),
         };
-        town.extend(era_art::freetown::plant_motion(game, self.clock, |p| view.sees([p[0], 0.0, p[1]], [p[0], 12.0, p[1]], 8.0)));
-        town.extend(era_art::freetown::air_motion(game, self.clock));
+        let rise = &self.free_rise;
+        town.extend(era_art::freetown::plant_motion(game, self.clock, |p| !rise.is_raising(p) && view.sees([p[0], 0.0, p[1]], [p[0], 12.0, p[1]], 8.0)));
+        town.extend(era_art::freetown::air_motion(game, self.clock, |p| !rise.is_raising(p)));
         // The street furniture, and the map of night light.
         let Some(fresh) = self.fresh.as_ref() else { return };
         let key = (fresh.key, game.year() as u32, game.net.segs.len());
@@ -4421,7 +4437,18 @@ impl EraCity {
             }
         }
         // What stands still: services, shop signs and street furniture.
-        self.still.set(&fresh.services, &self.street.layer, self.free_rise.signs(), ver, sync_bake);
+        // (Those still going up are drawn with what moves.)
+        let services = if self.free_rise.raising.is_empty() {
+            self.services_but = None;
+            &fresh.services
+        } else {
+            let key = (ver, self.free_rise.raising_key);
+            if self.services_but.as_ref().is_none_or(|s| s.0 != key) {
+                self.services_but = Some((key, std::sync::Arc::new(lots::Layer::new(&era_art::freetown::services_but(game, &self.free_rise.raising)))));
+            }
+            &self.services_but.as_ref().unwrap().1
+        };
+        self.still.set(services, &self.street.layer, self.free_rise.signs(), ver, sync_bake);
         // Headlamps light pools of ground at night.
         let lit: Vec<era_art::Instance> = moving.iter().chain(town.iter()).filter(|i| lots::has_headlamps(i.model)).chain(self.still.lit()).copied().collect();
         let (at, fov) = self.camera.as_ref().map_or((Vector3::ZERO, 43.0), |c| (c.get_global_position(), c.get_fov()));

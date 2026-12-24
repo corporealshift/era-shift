@@ -2,8 +2,8 @@
 //! staked out on their outlines in their zone's colour, buildings on their
 //! plots facing the road (their walls carried down to the ground where it
 //! falls away: see `stand`), and,
-//! while zoning, every plot's outline. New buildings rise out of the ground
-//! in a cloud of dust, as in the tile game.
+//! while zoning, every plot's outline. New buildings go up behind
+//! scaffolding (`crate::site`).
 
 use std::collections::HashMap;
 
@@ -694,31 +694,97 @@ pub(crate) fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
     out
 }
 
-/// Seconds a new building takes to rise (the tile game's).
-pub const BUILD_SECONDS: f32 = 1.5;
 /// How deep a roomy home on a deep plot is drawn, in plot depths
 /// (`Building::roomy`): on back into the yard, half a unit of it left.
 pub const ROOMY_DEPTH: f32 = 1.5;
-/// How long the dust from a new building hangs about.
-pub const DUST_SECONDS: f32 = BUILD_SECONDS + 1.3;
+/// How long the dust hangs about where the ground is broken.
+const DUST_SECONDS: f32 = 2.8;
+/// When something that was there already went up.
+const LONG_AGO: f32 = -1000.0;
 
 /// What a plot's building is, as far as going up again goes: a new kind,
 /// level, width, look or style is a new building.
 type Ident = (BKind, u8, u8, u8, u8, u8);
 
-/// When each plot's building went up, so new ones rise out of the ground;
-/// and where buildings finished going up since the last frame (for the
+/// A building as last seen on its plot: when it began to go up, how long
+/// it takes, and how high what it was built on already was (drawn).
+#[derive(Clone, Copy)]
+struct Up {
+    id: Ident,
+    model: Model,
+    born: f32,
+    takes: f32,
+    from: f32,
+}
+
+impl Up {
+    /// How long ago it was done, by the sites' clock (less than 0: not yet).
+    fn done(&self, clock: f32) -> f32 {
+        clock - self.born - self.takes
+    }
+}
+
+/// A service as last seen on its site, and what it's drawn with while it
+/// goes up (as the town stands, `ver`).
+struct ServiceUp {
+    is: (era_world::services::Service, u8),
+    born: f32,
+    takes: f32,
+    drawn: Option<(u64, Vec<Instance>)>,
+}
+
+/// When each plot's building went up, so new ones go up in the open; and
+/// where buildings finished going up since the last frame (for the
 /// chime). What was standing when a town was loaded, or after a jump in
 /// time, is just there.
-#[derive(Default)]
 pub struct Rise {
-    seen: HashMap<(u32, u32), (Ident, f32)>,
+    seen: HashMap<(u32, u32), Up>,
+    services: HashMap<(u32, u32), ServiceUp>,
     was_burning: std::collections::HashSet<(u32, u32)>,
     week: Option<u32>,
-    last: f32,
+    /// The sites' own clock, which stands while the game is paused and
+    /// goes on faster as the game does: seconds so far, as of the last
+    /// frame, and that frame's time.
+    clock: f32,
+    at: Option<f32>,
+    /// How fast it goes (0: the game is paused).
+    pub pace: f32,
+    /// Where the camera looks and how far round there what's about a site
+    /// is drawn (None: everywhere).
+    pub near: Option<(P, f32)>,
+    /// For screenshots: everything there is, this many seconds into going
+    /// up.
+    pub pretend: Option<f32>,
     /// Where buildings finished going up in the last call.
     pub finished: Vec<P>,
+    /// The services going up (their places in the game's list), drawn by
+    /// `dynamic_buildings` meanwhile; and a number that changes with them.
+    pub raising: Vec<usize>,
+    pub raising_key: u64,
+    /// Where something is going up now.
+    pub sites: Vec<P>,
     calm: Option<Calm>,
+}
+
+impl Default for Rise {
+    fn default() -> Self {
+        Rise {
+            seen: HashMap::new(),
+            services: HashMap::new(),
+            was_burning: Default::default(),
+            week: None,
+            clock: 0.0,
+            at: None,
+            pace: 1.0,
+            near: None,
+            pretend: None,
+            finished: Vec::new(),
+            raising: Vec::new(),
+            raising_key: 0,
+            sites: Vec::new(),
+            calm: None,
+        }
+    }
 }
 
 impl Rise {
@@ -728,6 +794,67 @@ impl Rise {
     pub fn signs(&self) -> &[Instance] {
         self.calm.as_ref().map_or(&[], |c| &c.signs)
     }
+
+    /// What's there next time is just there, whatever it was (an undo).
+    pub fn settle(&mut self) {
+        self.week = None;
+    }
+
+    /// Whether a service at this centre is still going up.
+    pub fn is_raising(&self, centre: P) -> bool {
+        !self.raising.is_empty() && self.services.get(&(centre[0].to_bits(), centre[1].to_bits())).is_some_and(|s| self.clock < s.born + s.takes)
+    }
+
+    fn near(&self, p: P) -> bool {
+        self.near.is_none_or(|(at, far)| dist(at, p) < far)
+    }
+
+    /// The services going up now: those new since the last frame begin.
+    fn raise_services(&mut self, g: &Game, live: bool) {
+        use era_world::services::Service;
+        let was = std::mem::take(&mut self.services);
+        self.raising.clear();
+        let mut key = 0u64;
+        for (k, s) in g.services.iter().enumerate() {
+            // (Parks are laid out rather than built.)
+            if era_world::parks::is_area(s.kind) || matches!(s.kind, Service::Park | Service::HistoricDistrict | Service::AirportRunway) {
+                continue;
+            }
+            let c = s.centre();
+            let at = (c[0].to_bits(), c[1].to_bits());
+            let is = (s.kind, s.size);
+            let up = match was.get(&at) {
+                Some(u) if u.is == is => (u.born, u.takes),
+                _ if live || self.pretend.is_some() => {
+                    let h = service_instances(g, s).iter().filter(|i| built(i)).map(|i| model_box(i.model)[4] * i.scale[1]).fold(0.0, f32::max);
+                    // (Begun already when it's placed, so there's something
+                    // to see of it with the game paused.)
+                    let takes = crate::site::seconds(h, 0.0) * 1.15;
+                    (self.clock - self.pretend.unwrap_or(0.14 * takes), takes)
+                }
+                _ => (LONG_AGO, 0.0),
+            };
+            if self.clock < up.0 + up.1 {
+                self.raising.push(k);
+                key = key.wrapping_mul(0x100_0000_01b3) ^ ((at.0 as u64) << 32 | at.1 as u64) ^ 1;
+            }
+            self.services.insert(at, ServiceUp { is, born: up.0, takes: up.1, drawn: None });
+        }
+        for (at, mut u) in was {
+            if let Some(new) = self.services.get_mut(&at)
+                && new.born == u.born
+            {
+                new.drawn = u.drawn.take();
+            }
+        }
+        self.raising_key = key;
+    }
+}
+
+/// Whether a service's instance is something built (that goes up), rather
+/// than its grounds or what stands about them.
+fn built(i: &Instance) -> bool {
+    i.ground[3] > 0.0 && i.ground[3] < 100.0
 }
 
 /// What the buildings with nothing going on need drawn over their blocks'
@@ -901,9 +1028,9 @@ pub(crate) fn settled_plot_instances(g: &Game, k: usize, p: &Plot, parks: &HashM
     }
 }
 
-/// Per-frame dynamic half of `buildings()`: emits rising buildings, burning
-/// buildings, buildings in `handoff` (still awaiting their chunk rebake), dust,
-/// smoke, flames, abandoned alert markers, shop signs/emblems and animated farm
+/// What changes from frame to frame about the buildings: those going up
+/// (`crate::site`), burning, or in `handoff` (still awaiting their chunk
+/// rebake), dust, smoke, flames, abandoned alert markers, shop signs/emblems and animated farm
 /// fields. Settled buildings themselves are baked per chunk by `crate::chunks`.
 /// `ver`: a number that changes whenever the town (or the ground) does.
 pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &mut Rise, handoff: &std::collections::HashSet<(u32, u32)>, ver: u64) -> DynamicSplit {
@@ -913,13 +1040,21 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
     let mut newly_settled = Vec::new();
     let mut now_burning = std::collections::HashSet::new();
     let live = rise.week.is_some_and(|m| g.week == m || g.week == m + 1);
+    // The sites' clock: none of the time a load or an undo took.
+    let went = rise.at.replace(time).map_or(0.0, |t| (time - t).max(0.0)) * rise.pace;
+    let last = rise.clock;
+    rise.clock += went;
+    let clock = rise.clock;
+    let new_town = rise.week.is_none();
     rise.week = Some(g.week);
     rise.finished.clear();
+    rise.sites.clear();
     // As the town stood last time (`ver`), only the buildings with
     // something going on are gone over again.
     let mut calm = match rise.calm.take().filter(|c| c.ver == ver) {
         Some(c) => c,
         None => {
+            rise.raise_services(g, live);
             let mut c = Calm { ver, signs: Vec::new(), smoke: Vec::new(), alerts: Vec::new(), fields: Vec::new(), busy: Vec::new() };
             let mut seen = HashMap::with_capacity(rise.seen.len());
             let mut quiet: Vec<(usize, Model)> = Vec::new();
@@ -936,14 +1071,25 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
                 let b = p.building.unwrap();
                 let key = plot_key(p);
                 let id = (b.kind, b.level, b.wide, b.variant, b.style, b.floors);
-                let born = match rise.seen.get(&key) {
-                    Some(&(id0, t0)) if id0 == id => t0,
-                    Some(_) if live && !b.ruin => time,
-                    None if live && !b.ruin && b.age_weeks == 0 => time,
-                    _ => -100.0,
+                let starts = |from: f32| {
+                    let h = model_box(m)[4];
+                    let takes = crate::site::seconds(h, from);
+                    Up { id, model: m, born: clock - rise.pretend.unwrap_or(0.0), takes, from }
                 };
-                seen.insert(key, (id, born));
-                if quiet_now(p, &b, time - born) && rise.last - born >= BUILD_SECONDS && !rise.was_burning.contains(&key) && !handoff.contains(&key) {
+                let up = match rise.seen.get(&key) {
+                    Some(&u) if u.id == id => u,
+                    // Floors added on top go up from where it was; for
+                    // anything else what stood there comes down first.
+                    Some(u) if live && !b.ruin => {
+                        let was = model_box(u.model)[4];
+                        let on_top = u.id.0 == id.0 && u.id.2 == id.2 && u.id.3 == id.3 && u.id.4 == id.4 && model_box(m)[4] > 1.05 * was && u.done(clock) >= 0.0;
+                        starts(if on_top { 0.9 * was } else { 0.0 })
+                    }
+                    None if !b.ruin && ((live && b.age_weeks == 0) || (new_town && rise.pretend.is_some())) => starts(0.0),
+                    _ => Up { id, model: m, born: LONG_AGO, takes: 0.0, from: 0.0 },
+                };
+                seen.insert(key, up);
+                if quiet_now(p, &b, up.done(clock)) && up.done(last) >= 0.0 && !rise.was_burning.contains(&key) && !handoff.contains(&key) {
                     quiet.push((k, m));
                 } else {
                     c.busy.push(k);
@@ -967,17 +1113,19 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
         let Some(m) = model(p, year) else { continue };
         let b = p.building.unwrap();
         let key = plot_key(p);
-        let born = rise.seen.get(&key).map_or(-100.0, |s| s.1);
-        let age = time - born;
-        let rising = age < BUILD_SECONDS;
         let burning = b.fire > 0;
+        let up = rise.seen.get(&key).copied();
+        let age = up.map_or(1e6, |u| clock - u.born);
+        // (One that catches fire is done with, as far as it's got.)
+        let done = up.map_or(1e6, |u| u.done(clock));
+        let rising = done < 0.0 && !burning;
         if burning {
             now_burning.insert(key);
         }
         if rising || burning {
             changing.insert(key);
         }
-        let finished_rise = born > -50.0 && rise.last - born < BUILD_SECONDS && age >= BUILD_SECONDS;
+        let finished_rise = up.is_some_and(|u| u.done(last) < 0.0) && done >= 0.0;
         if finished_rise {
             rise.finished.push(p.centre);
         }
@@ -987,7 +1135,7 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
         }
 
         let in_handoff = handoff.contains(&key) || finished_rise || finished_burn;
-        if !in_handoff && quiet_now(p, &b, age) {
+        if !in_handoff && quiet_now(p, &b, done) {
             calm.add(CalmOne::of(g, k, m));
             for (k, m, inst) in calm.smoke.iter().rev().take_while(|s| s.0 == k) {
                 chimney_smoke(g, p, &b, *m, inst, time, *k, &mut out);
@@ -998,12 +1146,11 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
         calm.busy.push(k);
         let draw_body = rising || burning || in_handoff;
         let needs_base = draw_body
-            || (born > -50.0 && (0.0..DUST_SECONDS).contains(&age))
             || (!b.abandoned && b.occ > 0 && !b.ruin)
             || (b.abandoned && !b.ruin)
             || (b.ruin && p.st.burn > 18);
         if !needs_base {
-            if age >= BUILD_SECONDS
+            if !rising
                 && let Some((sign, emblem, _)) = sign_at(g, p, m)
             {
                 out.push(sign);
@@ -1025,42 +1172,46 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
             inst.scale[1] *= ABANDONED_SAG;
             inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
         }
-        inst.scale[1] *= smoothstep(age / BUILD_SECONDS).max(0.02);
-        if born > -50.0 && (0.0..DUST_SECONDS).contains(&age) {
+        if rising && (0.0..DUST_SECONDS).contains(&age) {
             let size = if b.wide > 1 { 1.4 } else { 1.0 };
             let ph = age / DUST_SECONDS;
-            let fade = (1.0 - ph) * (age * 5.0).min(1.0);
+            let fade = 0.5 * (1.0 - ph) * (age * 3.0).min(1.0);
             let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
-            for q in 0..12 {
-                let a = q as f32 / 12.0 * std::f32::consts::TAU + h(40 + q) * 0.6;
-                let r = (0.28 + 0.3 * ph + 0.06 * h(50 + q)) * size;
-                let mut d = Instance::new(Model::Smoke, [p.centre[0] + r * a.cos(), y + 0.05 + 0.12 * ph, p.centre[1] + r * a.sin()], 0.0);
-                let sz = (1.6 + 2.4 * ph) * f32::sqrt(size);
-                d.scale = [sz * 1.3, sz * 0.8, sz * 1.3];
-                let gg = 0.85 + 0.1 * h(60 + q);
-                d.tint = [0.95 * gg, 0.88 * gg, 0.74 * gg, fade];
+            for q in 0..6 {
+                let a = q as f32 / 6.0 * std::f32::consts::TAU + h(40 + q) * 0.9;
+                let r = (0.22 + 0.2 * ph + 0.08 * h(50 + q)) * size;
+                let mut d = Instance::new(Model::Smoke, [p.centre[0] + r * a.cos(), y + 0.03 + 0.09 * ph, p.centre[1] + r * a.sin()], a);
+                let sz = (0.8 + 1.5 * ph) * f32::sqrt(size);
+                d.scale = [sz * 1.3, sz * 0.7, sz * 1.3];
+                let gg = 0.72 + 0.12 * h(60 + q);
+                d.tint = [0.95 * gg, 0.86 * gg, 0.70 * gg, fade];
                 out.push(d);
             }
         }
         inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
         let (sy, sz, inst_yaw, at) = (inst.scale[1], inst.scale[2], inst.yaw, inst.pos);
         let base = inst;
+        if rising {
+            let up = up.unwrap();
+            rise.sites.push(p.centre);
+            let half = p.foot.iter().map(|&q| dot(sub(q, p.centre), right_of(p.face)).abs()).fold(0.0, f32::max);
+            crate::site::draw(&crate::site::Going { g, inst, model: m, t: age / up.takes.max(0.1), from: up.from, seed: k, time: clock, near: rise.near(p.centre), half }, &mut out);
+            continue;
+        }
         if draw_body {
             out.push(inst);
-            if age >= BUILD_SECONDS && !burning && !b.ruin {
+            if !burning && !b.ruin {
                 add_ons(g, k, p, m, look, &base, &mut out);
             }
         }
-        if age >= BUILD_SECONDS && !burning && !b.ruin && !b.abandoned && b.occ > 0 {
+        if !burning && !b.ruin && !b.abandoned && b.occ > 0 {
             chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
         }
-        if b.abandoned && !b.ruin && !burning && age >= BUILD_SECONDS {
+        if b.abandoned && !b.ruin && !burning {
             let top = y + model_box(m)[4] * sy;
             out.push(alert_over(k, [at[0], top, at[2]], time));
         }
-        if age >= BUILD_SECONDS
-            && let Some((sign, emblem, _)) = sign_at(g, p, m)
-        {
+        if let Some((sign, emblem, _)) = sign_at(g, p, m) {
             out.push(sign);
             out.extend(emblem);
         }
@@ -1081,8 +1232,58 @@ pub fn dynamic_buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, 
     }
     rise.calm = Some(calm);
     rise.was_burning = now_burning;
-    rise.last = time;
+    raising_services(g, ver, rise, &mut out);
     DynamicSplit { instances: out, changing, newly_settled }
+}
+
+/// The services going up, and those done since the last frame let go of.
+fn raising_services(g: &Game, ver: u64, rise: &mut Rise, out: &mut Vec<Instance>) {
+    if rise.raising.is_empty() {
+        return;
+    }
+    let clock = rise.clock;
+    let mut done = Vec::new();
+    for &k in &rise.raising {
+        let s = &g.services[k];
+        let c = s.centre();
+        let near = rise.near(c);
+        let Some(u) = rise.services.get_mut(&(c[0].to_bits(), c[1].to_bits())) else { continue };
+        let t = (clock - u.born) / u.takes.max(0.1);
+        if t >= 1.0 {
+            done.push(k);
+            continue;
+        }
+        if u.drawn.as_ref().is_none_or(|d| d.0 != ver) {
+            u.drawn = Some((ver, service_instances(g, s)));
+        }
+        rise.sites.push(c);
+        for (j, i) in u.drawn.as_ref().unwrap().1.iter().enumerate() {
+            if built(i) {
+                crate::site::draw(&crate::site::Going { g, inst: *i, model: i.model, t, from: 0.0, seed: k * 31 + j, time: clock, near, half: 0.5 * s.kind.footprint(s.size).0 }, out);
+            } else if i.ground[3] >= 100.0 || matches!(i.model, Model::Grounds(_)) {
+                out.push(*i);
+            } else if matches!(i.model, Model::Jetty(_)) {
+                // A pier is built out from the quay.
+                let mut j = *i;
+                j.scale[2] *= (t * 1.4).clamp(0.08, 1.0);
+                out.push(j);
+            }
+            // (Who and what goes about it comes once it's done.)
+        }
+    }
+    if !done.is_empty() {
+        rise.finished.extend(done.iter().map(|&k| g.services[k].centre()));
+        rise.raising.retain(|k| !done.contains(k));
+        rise.raising_key = rise.raising_key.wrapping_mul(0x100_0000_01b3) ^ rise.raising.len() as u64;
+        if rise.raising.is_empty() {
+            rise.raising_key = 0;
+        }
+    }
+}
+
+/// Sideways of a way it faces.
+fn right_of(d: P) -> P {
+    [d[1], -d[0]]
 }
 
 /// Emit organic multi-tongued flames, spiraling glowing embers, dark billowing
@@ -1172,179 +1373,10 @@ fn emit_fire_blaze(k: usize, m: Model, b: &era_world::plots::Building, c: [f32; 
     }
 }
 
-/// Whether nothing is going on at a building this long after it went up:
-/// it's done rising and its dust has settled, and nothing burns or smoulders.
-fn quiet_now(p: &Plot, b: &era_world::plots::Building, age: f32) -> bool {
-    age >= DUST_SECONDS && b.fire == 0 && !(b.ruin && p.st.burn > 18)
-}
-
-fn smoothstep(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
-/// Every building, standing on its plot and facing its road: rising in
-/// dust when new, glowing and smoking while it burns, scorched after, a
-/// smouldering shell when it burns out (`time` in seconds, for the flicker
-/// and the smoke); and the shops' signs.
-pub fn buildings(g: &Game, time: f32, overlay: crate::overlay::Overlay, rise: &mut Rise) -> Vec<Instance> {
-    let year = g.year();
-    let mut out = Vec::new();
-    // Only a month's step on counts as building: a load, an undo or a
-    // jump leaves what's there standing.
-    let live = rise.week.is_some_and(|m| g.week == m || g.week == m + 1);
-    rise.week = Some(g.week);
-    rise.finished.clear();
-    let mut seen = HashMap::with_capacity(rise.seen.len());
-    let parks = park_layouts(g);
-    for (k, p) in g.plots.iter().enumerate() {
-        if p.building.is_some_and(|b| b.kind == BKind::Farmstead && !b.ruin) && g.crop(k) != era_world::farms::Crop::Farmstead {
-            field(g, k, time, &mut out);
-            continue;
-        }
-        if p.parking {
-            let mut lot = Instance::new(Model::Grounds(crate::models::GROUNDS_PARKING), [p.centre[0], 0.0, p.centre[1]], p.yaw());
-            drape(&mut lot, g);
-            out.push(lot);
-            continue;
-        }
-        if let Some(&(look, var)) = parks.get(&k) {
-            let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
-            drape(&mut park, g);
-            park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
-            out.push(park);
-            // A deep plot: more of the park behind, square by square as
-            // far as they fit.
-            let back = mul(p.face, -1.0);
-            for j in 1..3 {
-                let sh = mul(back, j as f32);
-                let foot = p.foot.map(|q| add(q, sh));
-                let c = add(p.centre, sh);
-                if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
-                    break;
-                }
-                let more = 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8;
-                let mut park = Instance::new(Model::Park(look, more), [c[0], 0.0, c[1]], p.yaw());
-                drape(&mut park, g);
-                park.tint = crate::freeoverlay::tint(g, k, overlay, park.tint);
-                out.push(park);
-            }
-            continue;
-        }
-        let Some(m) = model(p, year) else { continue };
-        let b = p.building.unwrap();
-        // A roomy home on a deep plot runs on back into its yard: drawn
-        // half as deep again, its front where it was.
-        let deep = if b.roomy_now() { ROOMY_DEPTH } else { 1.0 };
-        let c = add(p.centre, mul(p.face, -0.5 * (deep - 1.0)));
-        // A house with a garage out back: its side yard kept clear for the
-        // drive (see `out_back`).
-        let drawn = garage_drive(g, k, &b, m).map_or(m, |(h, _)| Model::Driven(h));
-        let mut inst = Instance::new(drawn, [c[0], 0.0, c[1]], p.yaw());
-        inst.scale[2] *= deep;
-        if deep > 1.0 {
-            let front = p.foot.iter().map(|&q| dot(q, p.face)).fold(f32::MIN, f32::max);
-            let foot = p.foot.map(|q| add(q, mul(p.face, (dot(q, p.face) - front) * (deep - 1.0))));
-            stand(&mut inst, g, &foot);
-        } else {
-            stand(&mut inst, g, &p.foot);
-        }
-        // How worn or spruced up it looks (the surface shader reads it
-        // off the ground reach).
-        let look = wear_look(p);
-        // A historic district's old buildings are kept up: restored.
-        let look = if look <= 1 && !b.abandoned && b.condition >= 0.55 && era_world::civic::kept(p) { 4 } else { look };
-        inst.ground[3] += WEAR_STEP * look as f32;
-        let y = inst.pos[1];
-        let burn = p.st.burn;
-        if b.fire > 0 {
-            let flick = 0.5 + 0.5 * (time * 7.0 + k as f32).sin();
-            let char = (b.fire as f32 * 0.25).min(0.7);
-            inst.tint = mix(darken(inst.tint, 1.0 - char), [1.0, 0.45, 0.15, 1.0], 0.25 + 0.15 * flick);
-        } else if !b.ruin && burn > 0 {
-            inst.tint = darken(inst.tint, 1.0 - 0.04 * burn as f32);
-        } else if b.abandoned && !b.ruin {
-            // Sunk a little, and leaning as its frame gives.
-            inst.scale[1] *= 0.92;
-            inst.pitch = if k % 2 == 0 { 0.035 } else { -0.035 };
-        }
-        // Going up: when this building appeared.
-        let key = (p.centre[0].to_bits(), p.centre[1].to_bits());
-        let id = (b.kind, b.level, b.wide, b.variant, b.style, b.floors);
-        let born = match rise.seen.get(&key) {
-            Some(&(id0, t0)) if id0 == id => t0,
-            Some(_) if live && !b.ruin => time,
-            None if live && !b.ruin && b.age_weeks == 0 => time,
-            _ => -100.0,
-        };
-        seen.insert(key, (id, born));
-        let age = time - born;
-        inst.scale[1] *= smoothstep(age / BUILD_SECONDS).max(0.02);
-        if born > -50.0 && rise.last - born < BUILD_SECONDS && age >= BUILD_SECONDS {
-            rise.finished.push(p.centre);
-        }
-        if born > -50.0 && (0.0..DUST_SECONDS).contains(&age) {
-            // Building-site dust: low puffs rolling out round the base,
-            // settling just after it's done.
-            let size = if b.wide > 1 { 1.4 } else { 1.0 };
-            let ph = age / DUST_SECONDS;
-            let fade = (1.0 - ph) * (age * 5.0).min(1.0);
-            let h = |q: usize| (((k * 7919 + q * 104729) % 1000) as f32) / 1000.0;
-            for q in 0..12 {
-                let a = q as f32 / 12.0 * std::f32::consts::TAU + h(40 + q) * 0.6;
-                let r = (0.28 + 0.3 * ph + 0.06 * h(50 + q)) * size;
-                let mut d = Instance::new(Model::Smoke, [p.centre[0] + r * a.cos(), y + 0.05 + 0.12 * ph, p.centre[1] + r * a.sin()], 0.0);
-                let sz = (1.6 + 2.4 * ph) * f32::sqrt(size);
-                d.scale = [sz * 1.3, sz * 0.8, sz * 1.3];
-                let gg = 0.85 + 0.1 * h(60 + q);
-                d.tint = [0.95 * gg, 0.88 * gg, 0.74 * gg, fade];
-                out.push(d);
-            }
-        }
-        inst.tint = crate::freeoverlay::tint(g, k, overlay, inst.tint);
-        let (sy, sz, inst_yaw, at) = (inst.scale[1], inst.scale[2], inst.yaw, inst.pos);
-        let base = inst;
-        out.push(inst);
-        if age >= BUILD_SECONDS && b.fire == 0 && !b.ruin {
-            add_ons(g, k, p, m, look, &base, &mut out);
-            if !b.abandoned && b.occ > 0 {
-                chimney_smoke(g, p, &b, m, &base, time, k, &mut out);
-            }
-        }
-        // Abandoned: a marker over it, bobbing and turning, so it shows
-        // from across the town (Kyle: "it's not obvious when buildings are
-        // abandoned"). The view scales it up as it draws back.
-        if b.abandoned && !b.ruin && b.fire == 0 && age >= BUILD_SECONDS {
-            let top = y + model_box(m)[4] * sy;
-            let bob = 0.05 * (time * 2.2 + k as f32).sin();
-            out.push(Instance::new(Model::Alert, [at[0], top + 0.22 + bob, at[2]], time * 1.3 + k as f32));
-        }
-        // The shop's sign, once it's up.
-        if age >= BUILD_SECONDS
-            && let Some((sign, emblem, _)) = sign_at(g, p, m)
-        {
-            out.push(sign);
-            out.extend(emblem);
-        }
-        let c = [at[0], y, at[2]];
-        if b.fire > 0 {
-            emit_fire_blaze(k, m, &b, c, y, sy, sz, inst_yaw, time, &mut out);
-        } else if b.ruin && burn > 18 {
-            // A smouldering shell for a few months.
-            for q in 0..3 {
-                let ph = (time * 0.25 + q as f32 / 3.0 + (k % 7) as f32 * 0.13).fract();
-                let mut s = Instance::new(Model::Smoke, [c[0] + ph * 0.3, y + 0.2 + ph * 1.2, c[2]], 0.0);
-                let sz = 0.6 + ph * 1.6;
-                s.scale = [sz, sz, sz];
-                let gr = 0.35 + 0.25 * ph;
-                s.tint = [gr, gr, gr, 0.7 * (1.0 - ph)];
-                out.push(s);
-            }
-        }
-    }
-    rise.seen = seen;
-    rise.last = time;
-    out
+/// Whether nothing is going on at a building done this long ago: it's up,
+/// and nothing burns or smoulders.
+fn quiet_now(p: &Plot, b: &era_world::plots::Building, done: f32) -> bool {
+    done >= 0.0 && b.fire == 0 && !(b.ruin && p.st.burn > 18)
 }
 
 /// A number for a plot that stays put while it does (its centre), so a
@@ -2658,7 +2690,12 @@ fn pick_ship_kind(year: i32, slot: usize, seed: usize) -> (u8, f32) {
 /// The services: the main building on its first unit square, facing its
 /// road, and (two wide) its grounds beside it.
 pub fn services(g: &Game) -> Vec<Instance> {
-    era_world::par::map(g.services.len(), 16, |k| service_instances(g, &g.services[k])).into_iter().flatten().collect()
+    services_but(g, &[])
+}
+
+/// The services but these (still going up: `Rise::raising`).
+pub fn services_but(g: &Game, but: &[usize]) -> Vec<Instance> {
+    era_world::par::map(g.services.len(), 16, |k| if but.contains(&k) { Vec::new() } else { service_instances(g, &g.services[k]) }).into_iter().flatten().collect()
 }
 
 /// A power plant as `services` stands it: where its unit square's points
@@ -2767,10 +2804,10 @@ fn plane(p: [f32; 3], yaw: f32, era: u8, id: u8, climb: bool) -> Vec<Instance> {
 
 /// Planes taking off and landing at the working airports and airfields:
 /// one rolls out and climbs away, the next comes in and lands, in turn.
-pub fn air_motion(g: &Game, time: f32) -> Vec<Instance> {
+pub fn air_motion(g: &Game, time: f32, open: impl Fn(P) -> bool) -> Vec<Instance> {
     use era_world::services::Service;
     let mut out = Vec::new();
-    for (k, s) in g.services.iter().enumerate().filter(|(_, s)| matches!(s.kind, Service::Airport | Service::Airfield) && s.staff > 0) {
+    for (k, s) in g.services.iter().enumerate().filter(|(_, s)| matches!(s.kind, Service::Airport | Service::Airfield) && s.staff > 0 && open(s.centre())) {
         let field = s.kind == Service::Airfield;
         let (at, ys) = field_at(g, s);
         let look = if field { 4 } else { era_world::air::airport_look(s.tech) };
@@ -3594,10 +3631,10 @@ mod tests {
         }
         assert_eq!(g.green_parks().len(), 1);
         let parks = |g: &Game| -> Vec<(u8, u8)> {
-            buildings(g, 0.0, Overlay::None, &mut Rise::default())
-                .iter()
-                .filter_map(|i| if let Model::Park(l, v) = i.model { Some((l, v)) } else { None })
-                .collect()
+            let mut out = Vec::new();
+            let layouts = park_layouts(g);
+            g.plots.iter().enumerate().for_each(|(k, p)| settled_plot_instances(g, k, p, &layouts, &mut out));
+            out.iter().filter_map(|i| if let Model::Park(l, v) = i.model { Some((l, v)) } else { None }).collect()
         };
         let drawn = parks(&g);
         assert_eq!(drawn.len(), 5);
@@ -3633,42 +3670,85 @@ mod tests {
         }
     }
 
+    /// A frame of the town at a time, and what's drawn of it. (The front
+    /// end counts the town's changes; here the week does.)
+    fn frame(g: &Game, rise: &mut Rise, time: f32) -> Vec<Instance> {
+        let ver = g.week as u64 * 100 + g.services.len() as u64 * 10 + rise.week.is_none() as u64;
+        dynamic_buildings(g, time, Overlay::None, rise, &Default::default(), ver).instances
+    }
+
     #[test]
-    fn a_new_building_rises_in_dust_and_says_when_its_done_but_a_loaded_one_is_just_there() {
+    fn a_new_building_goes_up_behind_scaffolding_but_a_loaded_one_is_just_there() {
+        // Kyle: "Buildings should get constructed, not just pop into
+        // existence with some dust."
         let mut g = street();
         let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
         g.build_way(&straight([a, b], [a + 10.0, b]), Way::Street, false);
         assert!(g.plots.len() > 4, "{}", g.plots.len());
         g.plots[0].building = Some(Building::new(BKind::Cottage, 0));
         let mut rise = Rise::default();
-        // As loaded: standing, no dust.
-        let out = buildings(&g, 0.0, Overlay::None, &mut rise);
-        assert!((drawn(&out, &g, 0).scale[1] - 1.0).abs() < 0.2);
-        assert!(!out.iter().any(|i| i.model == Model::Smoke));
-        // A week on, a new one goes up: low at first, in dust.
+        // As loaded: standing (so none of it changes).
+        assert!(frame(&g, &mut rise, 0.0).is_empty());
+        assert!(rise.sites.is_empty());
+        // A week on, a new one goes up.
         g.week += 1;
         g.plots[2].building = Some(Building::new(BKind::Cottage, 0));
-        let out = buildings(&g, 10.0, Overlay::None, &mut rise);
-        assert!(drawn(&out, &g, 2).scale[1] < 0.1);
-        assert!(out.iter().filter(|i| i.model == Model::Smoke).count() >= 12);
+        let made = |out: &[Instance]| out.iter().filter(|i| matches!(i.model, Model::Site(_))).count();
+        let cut = |out: &[Instance]| drawn(out, &g, 2).ground[3] % WEAR_STEP;
+        let out = frame(&g, &mut rise, 10.0);
+        assert!(out.iter().any(|i| i.model == Model::Smoke), "dust as the ground is broken");
+        assert_eq!(rise.sites, vec![g.plots[2].centre]);
+        let first = cut(&out);
+        let takes = rise.seen[&plot_key(&g.plots[2])].takes;
+        assert!((5.0..12.0).contains(&takes), "{takes}");
+        // Part way: walls higher, and a frame and scaffolding about them.
+        let out = frame(&g, &mut rise, 10.0 + 0.6 * takes);
+        assert!(cut(&out) > first && first >= 0.99, "{first} {}", cut(&out));
+        assert!(made(&out) > 30, "{}", made(&out));
+        assert!(out.iter().any(|i| matches!(i.model, Model::Pedestrian(_))), "builders");
+        // Paused, it stays as it is however long that is.
+        rise.pace = 0.0;
+        let still = frame(&g, &mut rise, 500.0);
+        assert_eq!(cut(&still), cut(&out));
         assert!(rise.finished.is_empty());
-        let out = buildings(&g, 11.0, Overlay::None, &mut rise);
-        let mid = drawn(&out, &g, 2).scale[1];
-        assert!(mid > 0.3 && mid < 1.0, "{mid}");
-        // Done: once, where it stands.
-        buildings(&g, 11.6, Overlay::None, &mut rise);
+        // Done: once, where it stands, whole.
+        rise.pace = 1.0;
+        let out = frame(&g, &mut rise, 500.0 + 0.5 * takes);
         assert_eq!(rise.finished, vec![g.plots[2].centre]);
-        buildings(&g, 11.7, Overlay::None, &mut rise);
-        assert!(rise.finished.is_empty());
-        // A jump in time (a load, an undo) doesn't raise anything.
+        assert_eq!((made(&out), cut(&out) < 0.9), (0, true));
+        frame(&g, &mut rise, 501.0 + 0.5 * takes);
+        assert!(rise.finished.is_empty() && rise.sites.is_empty());
+        // A jump in time (a load), or an undo, doesn't raise anything.
         g.week += 12;
         g.plots[4].building = Some(Building::new(BKind::Cottage, 0));
-        if let Some(b) = g.plots[0].building.as_mut() {
-            b.level = 2;
-        }
-        let out = buildings(&g, 12.0, Overlay::None, &mut rise);
-        assert!(drawn(&out, &g, 4).scale[1] > 0.8);
-        assert!(drawn(&out, &g, 0).scale[1] > 0.8);
+        g.plots[0].building.as_mut().unwrap().level = 2;
+        frame(&g, &mut rise, 600.0);
+        assert!(rise.sites.is_empty());
+        g.plots[3].building = Some(Building::new(BKind::Cottage, 0));
+        rise.settle();
+        frame(&g, &mut rise, 601.0);
+        assert!(rise.sites.is_empty());
+    }
+
+    #[test]
+    fn a_service_goes_up_too_and_the_rest_are_drawn_without_it_meanwhile() {
+        use era_world::services::Service;
+        let mut g = street();
+        let (a, b) = (g.map.valley().0[0] + 20.0, g.map.valley().0[1] + 20.0);
+        g.build_way(&straight([a, b], [a + 12.0, b]), Way::Street, false);
+        g.town.fire_unlocked = true;
+        let mut rise = Rise::default();
+        frame(&g, &mut rise, 0.0);
+        g.build_service(Service::Fire, [a + 6.0, b - 1.0]).unwrap();
+        let out = frame(&g, &mut rise, 1.0);
+        assert_eq!(rise.raising, vec![0]);
+        assert!(rise.is_raising(g.services[0].centre()));
+        assert!(out.iter().any(|i| matches!(i.model, Model::FireStation(_)) && i.ground[3] % WEAR_STEP >= 1.0));
+        assert!(services_but(&g, &rise.raising).is_empty());
+        frame(&g, &mut rise, 40.0);
+        assert!(rise.raising.is_empty() && rise.raising_key == 0);
+        assert_eq!(rise.finished, vec![g.services[0].centre()]);
+        assert!(services_but(&g, &rise.raising).iter().any(|i| matches!(i.model, Model::FireStation(_))));
     }
 }
 

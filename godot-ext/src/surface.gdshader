@@ -26,6 +26,11 @@ varying flat vec3 paint;
 varying flat float brake;
 varying flat float blink_side;
 varying flat float blink_at;
+/// A building going up (`art::site`): the height it has got to (a great
+/// one: it's done), where what's above is flattened into its working
+/// deck; that deck, 0 boards or 1 concrete; and how high it is.
+varying flat float site_y;
+varying flat float site_deck;
 /// Which side of the vehicle a point is on (+ its left, - its right).
 varying float side;
 
@@ -137,6 +142,8 @@ void vertex() {
 	blink_at = 0.0;
 	side = VERTEX.x;
 	woods = 0.0;
+	site_y = 1e6;
+	site_deck = 0.0;
 	if (UV2.y >= 1.5) {
 		baked_v = 1.0;
 		seed = UV.x;
@@ -186,6 +193,14 @@ void vertex() {
 		if (reach < 100.0) {
 			look = floor(reach / 10.0);
 			reach -= look * 10.0;
+			// (See `site::cut`.)
+			if (reach >= 0.9) {
+				float q = reach - 1.0;
+				site_deck = q >= 4.0 ? 1.0 : 0.0;
+				site_y = MODEL_MATRIX[3].y + 5.0 * (q - 4.0 * site_deck);
+				look = 0.0;
+				reach = 0.03;
+			}
 			is_building = reach > 0.001;
 		}
 		if (reach > 0.0 && VERTEX.y < reach) {
@@ -206,6 +221,15 @@ void vertex() {
 				}
 			}
 			VERTEX.y += shift / sy;
+		}
+		if (site_y < 1e5) {
+			float sy = max(length(MODEL_MATRIX[1].xyz), 1e-4);
+			VERTEX.y = min(VERTEX.y, (site_y - MODEL_MATRIX[3].y) / sy);
+			// (The garden's planted once it's done.)
+			float kind = floor((1.0 - COLOR.a) * 64.0 + 0.5);
+			if (kind == LEAVES || kind == FOLIAGE || kind == BARK) {
+				VERTEX = vec3(0.0, -0.5, 0.0);
+			}
 		}
 		code = floor((1.0 - COLOR.a) * 64.0 + 0.5);
 		if (code == BODY) {
@@ -445,7 +469,9 @@ void fragment() {
 			discard;
 		}
 	}
-	vec3 base_srgb = COLOR.rgb;
+	// (Past a sliver's edge what's between its corners runs over, and a
+	// power of less than nothing is no number: a white glare.)
+	vec3 base_srgb = clamp(COLOR.rgb, vec3(0.0), vec3(1.0));
 	if (baked_v > 0.5 && overlay_on) {
 		vec2 ouv = (wp.xz - overlay_origin) / max(overlay_size, vec2(1.0));
 		if (ouv.x >= 0.0 && ouv.x <= 1.0 && ouv.y >= 0.0 && ouv.y <= 1.0) {
@@ -726,7 +752,7 @@ void fragment() {
 		spec = slate ? 0.65 : 0.48;
 	} else if (code == GLASS) {
 		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-		float fres = pow(1.0 - abs(dot(v, wn)), 2.6);
+		float fres = pow(1.0 - min(abs(dot(v, wn)), 1.0), 2.6);
 		vec2 uv = wall_uv();
 		// Fake interior room behind the pane: dark depth, subtle warm/cool room tint, blinds/curtains.
 		vec3 sky = mix(vec3(0.28, 0.40, 0.56), vec3(0.55, 0.66, 0.78), clamp(wn.y * 0.5 + 0.5, 0.0, 1.0)) * clamp(day, 0.12, 1.0);
@@ -751,7 +777,7 @@ void fragment() {
 		}
 	} else if (code == CURTAIN) {
 		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-		float fres = pow(1.0 - abs(dot(v, wn)), 2.4);
+		float fres = pow(1.0 - min(abs(dot(v, wn)), 1.0), 2.4);
 		vec2 uv = wall_uv();
 		float h_rel = max(wp.y - base_y, 0.0);
 		float fh = 0.15;
@@ -833,7 +859,7 @@ void fragment() {
 		rough = 0.94;
 	} else if (code == WATER) {
 		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-		float fres = pow(1.0 - abs(dot(v, vec3(0.0, 1.0, 0.0))), 3.0);
+		float fres = pow(1.0 - min(abs(dot(v, vec3(0.0, 1.0, 0.0))), 1.0), 3.0);
 		vec3 rip1 = noise2g(xz * 12.0 + vec2(TIME * 0.35, -TIME * 0.22));
 		vec3 rip2 = noise2g(xz * 26.0 + vec2(-TIME * 0.28, TIME * 0.31));
 		c = mix(c * 0.75, vec3(0.38, 0.50, 0.62) * clamp(day, 0.15, 1.0), 0.18 + 0.62 * fres) * (0.94 + 0.10 * rip1.x);
@@ -959,7 +985,7 @@ void fragment() {
 		backlight = c * 0.42 * clamp(day, 0.0, 1.0);
 	} else if (code == FLOOD) {
 		vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-		float fres = pow(1.0 - abs(dot(v, vec3(0.0, 1.0, 0.0))), 3.0);
+		float fres = pow(1.0 - min(abs(dot(v, vec3(0.0, 1.0, 0.0))), 1.0), 3.0);
 		float swirl = fbm2(xz * 1.3 + vec2(TIME * 0.05, TIME * 0.03));
 		vec3 rip = noise2g(xz * 9.0 + vec2(TIME * 0.4, -TIME * 0.3));
 		vec3 mud = c * (0.78 + 0.42 * swirl);
@@ -1138,6 +1164,39 @@ void fragment() {
 		vec2 bg = clamp(bump_g * bump_str, vec2(-0.85), vec2(0.85));
 		n_world = normalize(wn - T * bg.x - B * bg.y);
 		NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
+	}
+
+	// Going up: no lights on in it, its yard trodden to mud, and a deck of
+	// earth, then of boards or concrete, where it has got to.
+	if (site_y < 1e5) {
+		emit = vec3(0.0);
+		bool deck = wp.y > site_y - 0.0025;
+		if (deck || code == GRASS || code == FOLIAGE || code == LEAVES) {
+			vec3 lump = noise2g(xz * 42.0);
+			float blot = fbm2(xz * 7.0);
+			bool earth = !deck || site_y - base_y < 0.05;
+			vec3 floor_c;
+			if (earth) {
+				floor_c = vec3(0.150, 0.098, 0.058) * (0.70 + 0.45 * blot + 0.30 * lump.x);
+			} else if (site_deck > 0.5) {
+				floor_c = vec3(0.34, 0.33, 0.31) * (0.86 + 0.22 * blot);
+			} else {
+				float board = fract(xz.x / 0.03);
+				float own = hash2(vec2(floor(xz.x / 0.03), 3.0));
+				floor_c = vec3(0.46, 0.32, 0.18) * (0.78 + 0.34 * own) * mix(1.0, 0.72, smoothstep(0.84, 1.0, board) * detail(0.03));
+			}
+			c = mix(floor_c, vec3(0.72, 0.77, 0.84), 0.55 * snow) * (1.0 - 0.35 * wet);
+			rough = mix(0.95, 0.45, wet);
+			metal = 0.0;
+			n_world = earth ? normalize(vec3(-lump.y, 9.0, -lump.z)) : vec3(0.0, 1.0, 0.0);
+			NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
+		}
+	}
+
+	// (A wall flattened to nothing can still catch a pixel, with no sense
+	// in where it is: that would glare white.)
+	if (site_y < 1e5 && (any(isnan(wp + c + NORMAL)) || any(isinf(wp + c + NORMAL)) || isnan(rough + spec + metal))) {
+		discard;
 	}
 
 	ALBEDO = c;

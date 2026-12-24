@@ -572,6 +572,13 @@ fn model_lod_style(m: Model) -> LodStyle {
     s
 }
 
+/// The box a model's walls stand in (its fifth the roof's height), how high
+/// its eaves are, whether its roof is pitched, and its ridge along x.
+pub(crate) fn roof_shape(m: Model) -> ([f32; 5], f32, bool, bool) {
+    let s = model_lod_style(m);
+    (s.bounds, s.bounds[4] * if s.pitched { s.eave_frac } else { 1.0 }, s.pitched, s.ridge_along_x)
+}
+
 /// Emit a flat-roofed (20 verts, 10 tris) or pitched-roof (30 verts, 14 tris)
 /// silhouette block into `mesh` without a hidden bottom face.
 fn build_lod_block(mesh: &mut Mesh, x0: f32, x1: f32, z0: f32, z1: f32, h: f32, style: LodStyle) {

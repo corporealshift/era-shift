@@ -1727,6 +1727,8 @@ impl EraCity {
         match g.undo(step) {
             Ok(msg) => {
                 self.synth.play(sound::Sfx::Cash);
+                // (What it puts back is just there again.)
+                self.free_rise.settle();
                 self.free_drawn = None;
                 self.free_ground = None;
                 self.lots_for = None;

@@ -25,6 +25,7 @@ pub use skyscrapers::{FLOOR_H, LodTier, SkySpec};
 mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 mod ships;
+pub mod site;
 pub use ships::SHIP_KINDS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -112,6 +113,8 @@ pub enum Model {
     WaterJet,
     /// Bright glowing emergency lightbar flash (0 crimson red, 1 electric blue).
     SirenFlash(u8),
+    /// What a building site is made of (`site::KINDS`).
+    Site(u8),
     /// Cargo vessel by class (0 steamer, 1 timber barge, 2 liberty freighter, 3 oil tanker, 4 bulk carrier, 5 container ship, 6 harbor tug), bow toward +Z.
     Ship(u8),
     /// A park: its era's look and its layout (`parks`).
@@ -542,6 +545,7 @@ impl Model {
             Model::Ship(5),
             Model::Ship(6),
         ]);
+        v.extend((0..site::KINDS).map(Model::Site));
         for l in 1..=3 {
             for k in 0..WORKS_VARIANTS {
                 v.extend([Model::Mill(k, l), Model::Factory(k, l)]);
@@ -832,6 +836,7 @@ impl Model {
             Model::PoliceCar(era) => motor::police_cruiser(&mut m, era),
             Model::WaterJet => water_jet(&mut m),
             Model::SirenFlash(kind) => siren_flash(&mut m, kind),
+            Model::Site(k) => site::site(&mut m, k),
             Model::Ship(kind) => ships::ship(&mut m, kind),
             Model::Smoke => {
                 // Three puffs with smooth, radial normals (the smoke shader
@@ -5285,7 +5290,7 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_)) {
+            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_) | Model::Site(_)) {
                 continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {

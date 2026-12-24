@@ -17,6 +17,7 @@ pub mod models;
 pub mod overlay;
 pub mod scene;
 pub mod shops;
+mod site;
 pub mod terrain;
 pub mod ways;
 

@@ -243,6 +243,7 @@ pub struct Synth {
     water_f: Svf,
     water_t: f32,
     crossing_t: f32,
+    steam_f: Svf,
     reverb: Reverb,
     pub music: Music,
     /// Sound effects master (0..1) and ambient bed balance (0..1).
@@ -287,6 +288,7 @@ impl Synth {
             water_f: Svf::default(),
             water_t: 0.0,
             crossing_t: 0.0,
+            steam_f: Svf::default(),
             reverb: Reverb::new(),
             music: Music::new(),
             master: 0.8,
@@ -528,9 +530,7 @@ impl Synth {
             let env = ((*t / 0.015).min(1.0)) * ((*len - *t) / 0.05).clamp(0.0, 1.0);
             let mut h = 0.0;
             if *klaxon {
-                let x = *t / *len;
-                let f = if x < 0.55 { 260.0 + 300.0 * (x / 0.55).sqrt() } else { 560.0 - 140.0 * (x - 0.55) / 0.45 };
-                let ph = *t * f;
+                let ph = klaxon_phase(*t, *len);
                 for k in 1..6 {
                     h += sin1(ph * k as f32) / k as f32;
                 }
@@ -685,6 +685,26 @@ impl Synth {
         (soft_clip(l + ml + rl * wet), soft_clip(r + mr + rr * wet))
     }
 
+    /// A steam whistle: three notes that come up to pitch as the steam
+    /// does and sag as it's shut off, held steady between, with steam
+    /// hissing round them.
+    fn steam_whistle(&mut self, t: f32, len: f32) -> f32 {
+        let env = (t / 0.14).min(1.0) * ((len - t) / 0.35).clamp(0.0, 1.0);
+        // How many cycles behind the scoop up at the start leaves a note
+        // of 1 Hz, and the sag at the end.
+        let (scoop, sag) = (0.06, 0.08);
+        let up = scoop * 0.09 * (1.0 - (-t / 0.09).exp());
+        let end = (t - (len - 0.35)).max(0.0);
+        let down = sag * end * end / (2.0 * 0.35);
+        let mut chord = 0.0;
+        for (f, g) in [(466.2, 1.0), (587.3, 0.8), (698.5, 0.6)] {
+            let p = held(t, f, 5.2, 0.0025) - f * (up + down);
+            chord += g * (sin1(p) + 0.22 * sin1(2.0 * p) + 0.07 * sin1(3.0 * p));
+        }
+        let steam = self.steam_f.run(self.rng.noise(), 2600.0, 0.8).1;
+        (chord * 0.3 + steam * (0.10 + 0.25 * (-t * 9.0).exp())) * env * 0.45
+    }
+
     fn voice(&mut self, sfx: Sfx, t: f32, len: f32, seed: u32) -> f32 {
         let sin = |f: f32| sin1(t * f);
         let decay = |k: f32| (-t * k).exp();
@@ -777,11 +797,8 @@ impl Synth {
                 (p(830.0, 6.0) + 0.6 * p(1390.0, 9.0) + 0.35 * p(2210.0, 14.0)) * 0.6
             }
             Sfx::Whistle => {
-                // Steam whistle chord with a breathy onset, far off.
-                let env = (t / 0.15).min(1.0) * ((len - t) / 0.4).clamp(0.0, 1.0);
-                let vib = 1.0 + 0.004 * sin1(t * 6.0);
-                let chord = sin(466.0 * vib) + 0.8 * sin(587.0 * vib) + 0.6 * sin(698.0 * vib);
-                (chord * 0.35 + self.noise() * 0.08) * env * 0.45
+                // Far off: a steam engine's whistle, or a diesel's air horn.
+                if self.amb.year < 1950 { self.steam_whistle(t, len) } else { air_horn(t, len) }
             }
             Sfx::EraChime => {
                 // Tubular bells, rising, like a town clock.
@@ -829,6 +846,40 @@ impl Synth {
             }
         }
     }
+}
+
+/// Cycles of a note at `f` so far, `t` seconds in, with a vibrato `rate`
+/// times a second and `depth` of its pitch deep. (Worked out by adding up
+/// the pitch: `t * f * vibrato(t)` instead swings further and further the
+/// longer it's held, and sounds like a spring let go.)
+fn held(t: f32, f: f32, rate: f32, depth: f32) -> f32 {
+    use std::f32::consts::TAU;
+    f * (t + depth * (1.0 - (TAU * rate * t).cos()) / (TAU * rate))
+}
+
+/// Cycles so far of a klaxon's "aoo-ga" of `len` seconds: up from 260 Hz
+/// to 560, then down to 420.
+fn klaxon_phase(t: f32, len: f32) -> f32 {
+    let (up, down) = (0.55 * len, 0.45 * len);
+    if t < up {
+        let x = (t / up).max(0.0);
+        260.0 * t + 200.0 * up * x * x.sqrt()
+    } else {
+        let u = (t - up) / down;
+        460.0 * up + down * (560.0 * u - 70.0 * u * u)
+    }
+}
+
+/// A diesel's five-note air horn, far off.
+fn air_horn(t: f32, len: f32) -> f32 {
+    let env = (t / 0.06).min(1.0) * ((len - t) / 0.22).clamp(0.0, 1.0);
+    let mut out = 0.0;
+    for (k, f) in [311.1, 370.0, 415.3, 493.9, 622.3].into_iter().enumerate() {
+        // (Each trumpet comes up to its note a little after the last.)
+        let p = held(t, f * (1.0 + 0.0008 * k as f32), 0.7, 0.0008);
+        out += sin1(p) + 0.5 * sin1(2.0 * p) + 0.28 * sin1(3.0 * p) + 0.12 * sin1(4.0 * p);
+    }
+    out * env * 0.13
 }
 
 /// A struck bell: a hum, the strike note and inharmonic partials.
@@ -898,6 +949,22 @@ mod tests {
             assert!(rms > 0.005, "{amb:?}: too quiet, rms {rms}");
             assert!(peak < 0.99, "{amb:?}: clipping, peak {peak}");
         }
+    }
+
+    /// The pitch of a note from its phase, over each hundredth of a second.
+    fn pitches(phase: impl Fn(f32) -> f32, len: f32) -> Vec<f32> {
+        (0..(len * 100.0) as usize).map(|k| (phase((k + 1) as f32 * 0.01) - phase(k as f32 * 0.01)) * 100.0).collect()
+    }
+
+    #[test]
+    fn whistles_and_horns_hold_their_pitch() {
+        // (The whistle's vibrato used to grow until it swung a quarter
+        // either way: Kyle's "springy sound" in the early game.)
+        let p = pitches(|t| held(t, 466.0, 5.2, 0.0025), 6.0);
+        assert!(p.iter().all(|f| (f / 466.0 - 1.0).abs() < 0.004), "wobbles: {p:?}");
+        // Up and then down, never a jump.
+        let k = pitches(|t| klaxon_phase(t, 0.7), 0.7);
+        assert!(k.windows(2).all(|w| (w[1] - w[0]).abs() < 45.0) && k.iter().all(|f| (255.0..565.0).contains(f)), "{k:?}");
     }
 
     #[test]

@@ -694,6 +694,24 @@ pub(crate) fn park_layouts(g: &Game) -> HashMap<usize, (u8, u8)> {
     out
 }
 
+/// The pieces a park on plot k is drawn as (looks, layouts and middles):
+/// one on the plot's front, and more behind on a deep one. None if it's
+/// no park.
+pub(crate) fn park_pieces(k: usize, p: &Plot, parks: &HashMap<usize, (u8, u8)>) -> Vec<(u8, u8, P)> {
+    let Some(&(look, var)) = parks.get(&k) else { return Vec::new() };
+    let mut out = vec![(look, var, p.centre)];
+    for j in 1..3 {
+        let sh = mul(p.face, -(j as f32));
+        let foot = p.foot.map(|q| add(q, sh));
+        let c = add(p.centre, sh);
+        if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
+            break;
+        }
+        out.push((look, 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8, c));
+    }
+    out
+}
+
 /// How deep a roomy home on a deep plot is drawn, in plot depths
 /// (`Building::roomy`): on back into the yard, half a unit of it left.
 pub const ROOMY_DEPTH: f32 = 1.5;
@@ -976,20 +994,10 @@ pub(crate) fn settled_plot_instances(g: &Game, k: usize, p: &Plot, parks: &HashM
         out.push(lot);
         return;
     }
-    if let Some(&(look, var)) = parks.get(&k) {
-        let mut park = Instance::new(Model::Park(look, var), [p.centre[0], 0.0, p.centre[1]], p.yaw());
-        drape(&mut park, g);
-        out.push(park);
-        let back = mul(p.face, -1.0);
-        for j in 1..3 {
-            let sh = mul(back, j as f32);
-            let foot = p.foot.map(|q| add(q, sh));
-            let c = add(p.centre, sh);
-            if !foot.iter().all(|&q| era_world::plots::inside(&p.poly, lerp(q, c, 0.08))) {
-                break;
-            }
-            let more = 1 + ((k * 31 + j * 7 + var as usize) % (crate::models::PARK_VARIANTS as usize - 1)) as u8;
-            let mut park = Instance::new(Model::Park(look, more), [c[0], 0.0, c[1]], p.yaw());
+    let pieces = park_pieces(k, p, parks);
+    if !pieces.is_empty() {
+        for (look, var, c) in pieces {
+            let mut park = Instance::new(Model::Park(look, var), [c[0], 0.0, c[1]], p.yaw());
             drape(&mut park, g);
             out.push(park);
         }

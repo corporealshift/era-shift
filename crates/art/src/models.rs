@@ -26,6 +26,7 @@ mod power;
 pub use power::{stacks, PLANT_KINDS, ROTOR_STEPS, TURBINES, TURBINE_HUB, WIRES, WIRE_Y};
 mod ships;
 pub mod site;
+pub mod play;
 pub use ships::SHIP_KINDS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -113,6 +114,10 @@ pub enum Model {
     WaterJet,
     /// Bright glowing emergency lightbar flash (0 crimson red, 1 electric blue).
     SirenFlash(u8),
+    /// Someone at play or at rest, by look and pose (`play::POSES`).
+    Player(u8, u8),
+    /// What they play with, and the animals about (`play::TOYS`).
+    Toy(u8),
     /// What a building site is made of (`site::KINDS`).
     Site(u8),
     /// Cargo vessel by class (0 steamer, 1 timber barge, 2 liberty freighter, 3 oil tanker, 4 bulk carrier, 5 container ship, 6 harbor tug), bow toward +Z.
@@ -590,7 +595,9 @@ impl Model {
         }
         v.push(Model::Plinth);
         v.extend((0..=HORSE_FRAMES).flat_map(|f| [Model::Wagon(f), Model::FarmTeam(f)]));
-        v.extend((0..PED_LOOKS * PED_FRAMES).map(Model::Pedestrian));
+        v.extend((0..=u8::MAX).map(Model::Pedestrian));
+        v.extend((0..ALL_LOOKS).flat_map(|l| (0..play::POSES).map(move |p| Model::Player(l, p))));
+        v.extend((0..play::TOYS).map(Model::Toy));
         v.extend((0..CYCLE_LOOKS * CYCLE_FRAMES).map(Model::Cyclist));
         for k in 0..PROPS {
             v.push(Model::Prop(k));
@@ -816,6 +823,8 @@ impl Model {
             Model::Bus(e) => motor::bus(&mut m, e),
             Model::Wagon(f) => wagon(&mut m, f),
             Model::Pedestrian(k) => pedestrian(&mut m, k / PED_FRAMES, k % PED_FRAMES),
+            Model::Player(look, pose) => play::player(&mut m, look, pose),
+            Model::Toy(k) => play::toy(&mut m, k),
             Model::Cyclist(k) => cycle::cyclist(&mut m, k / CYCLE_FRAMES, k % CYCLE_FRAMES),
             Model::Streetcar => streetcar(&mut m),
             Model::Locomotive(e) => motor::locomotive(&mut m, e),
@@ -5290,7 +5299,7 @@ mod tests {
                 );
             }
             let (lo, hi) = m.bounds();
-            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_) | Model::Site(_)) {
+            if matches!(model, Model::Ship(_) | Model::Plane(..) | Model::EngineShed(_) | Model::WaterJet | Model::SirenFlash(_) | Model::Site(_) | Model::Toy(_)) {
                 continue; // a vessel, or over the end of a line: not a building on a lot
             }
             let reach = match model {
@@ -6479,12 +6488,18 @@ fn wide(m: &mut Mesh, kind: u8, var: u8, lvl: u8) {
 /// Pedestrian looks: four for each era (to 1914, 1915-44, 1945-69,
 /// 1970-99, 2000 on), so `look / 4` is the era.
 pub const PED_LOOKS: u8 = 20;
+/// Those only met in the parks: a boy and a girl for each era, and ball
+/// players of the home side and the visitors.
+pub const KID_LOOKS: u8 = PED_LOOKS;
+pub const HOME_SIDE: u8 = 30;
+pub const VISITORS: u8 = 31;
+pub const ALL_LOOKS: u8 = 32;
 /// Frames in one walk cycle (two steps).
 pub const PED_FRAMES: u8 = 8;
 
 /// Does this look run rather than walk?
 pub fn ped_runs(look: u8) -> bool {
-    matches!(look, 15 | 19)
+    matches!(look, 15 | 19) || look >= KID_LOOKS
 }
 
 /// How far someone of this look goes in one walk cycle (two steps), so the
@@ -6494,8 +6509,8 @@ pub fn ped_cycle(look: u8) -> f32 {
     if ped_runs(look) { 0.13 * s } else { 0.078 * s }
 }
 
-fn ped_small(look: u8) -> bool {
-    look == 7
+pub fn ped_small(look: u8) -> bool {
+    look == 7 || (KID_LOOKS..HOME_SIDE).contains(&look)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -6569,13 +6584,12 @@ fn frustum(m: &mut Mesh, b: V3, rb: f32, t: V3, rt: f32, color: Rgba) {
     }
 }
 
-/// Someone walking, facing +Z, feet on the ground at y = 0 and about 0.1
-/// tall (a child less). `frame` is the point in the walk cycle: legs in
-/// two parts with the knee bending on the forward swing, the body dropping
-/// a little with the stride, arms swinging against the legs.
-fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
-    use std::f32::consts::{PI, TAU};
-    let start = m.positions.len();
+/// What someone of a look wears: top, lower colour, lower kind, hat, hat
+/// colour, long coat, short sleeves, bag (colour, on the back), shoes.
+type Dress = (Rgba, Rgba, Lower, Hat, Rgba, bool, bool, Option<(Rgba, bool)>, Rgba);
+
+/// A look's skin, hair and clothes.
+fn dress(look: u8) -> (Rgba, Rgba, Dress) {
     const SKINS: [Rgba; 4] = [[0.87, 0.70, 0.58, 1.0], [0.74, 0.55, 0.41, 1.0], [0.54, 0.37, 0.26, 1.0], [0.36, 0.25, 0.18, 1.0]];
     const HAIR: [Rgba; 5] = [[0.24, 0.16, 0.10, 1.0], [0.08, 0.07, 0.07, 1.0], [0.72, 0.58, 0.32, 1.0], [0.45, 0.20, 0.10, 1.0], [0.55, 0.53, 0.50, 1.0]];
     let skin = SKINS[(look as usize * 3 + 1) % 4];
@@ -6583,8 +6597,7 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
     let c = |r: f32, g: f32, b: f32| rgb(r, g, b);
     let shoes_dark = c(0.10, 0.09, 0.09);
     let white = c(0.92, 0.92, 0.90);
-    // top, lower colour, lower kind, hat, hat colour, long coat, short sleeves, bag (colour, on the back), shoes
-    let (top, low, lower, hat, hat_c, long_coat, short_sleeves, bag, shoes): (Rgba, Rgba, Lower, Hat, Rgba, bool, bool, Option<(Rgba, bool)>, Rgba) = match look {
+    let worn: Dress = match look {
         // To 1914: frock coat and topper; a long dress and bonnet; a
         // clerk in a bowler; a blouse, long skirt and straw boater.
         0 => (c(0.12, 0.12, 0.14), c(0.30, 0.30, 0.32), Lower::Trousers, Hat::Top, c(0.08, 0.08, 0.09), true, false, None, shoes_dark),
@@ -6614,16 +6627,58 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
         16 => (c(0.50, 0.50, 0.52), c(0.18, 0.22, 0.35), Lower::Trousers, Hat::No, hair, false, false, Some((c(0.10, 0.10, 0.12), true)), white),
         17 => (c(0.72, 0.58, 0.40), c(0.10, 0.10, 0.11), Lower::Trousers, Hat::No, hair, true, false, Some((c(0.25, 0.15, 0.10), false)), shoes_dark),
         18 => (c(0.20, 0.20, 0.22), c(0.20, 0.20, 0.22), Lower::Trousers, Hat::No, hair, false, false, None, shoes_dark),
-        _ => (c(0.70, 0.85, 0.20), c(0.10, 0.10, 0.12), Lower::Shorts, Hat::Cap, white, false, true, None, white),
+        19 => (c(0.70, 0.85, 0.20), c(0.10, 0.10, 0.12), Lower::Shorts, Hat::Cap, white, false, true, None, white),
+        // Children, a boy and a girl an era: knickers and a flat cap, a
+        // pinafore; a jersey and shorts, a print frock; a tee shirt and
+        // jeans; and so on.
+        20 => (c(0.56, 0.46, 0.35), c(0.26, 0.23, 0.21), Lower::Shorts, Hat::Flat, c(0.30, 0.26, 0.22), false, false, None, shoes_dark),
+        21 => (c(0.92, 0.90, 0.86), c(0.50, 0.58, 0.70), Lower::KneeSkirt, Hat::No, hair, false, false, None, shoes_dark),
+        22 => (c(0.22, 0.42, 0.28), c(0.40, 0.36, 0.30), Lower::Shorts, Hat::Flat, c(0.36, 0.34, 0.32), false, false, None, shoes_dark),
+        23 => (c(0.90, 0.76, 0.34), c(0.90, 0.76, 0.34), Lower::KneeSkirt, Hat::No, hair, false, true, None, shoes_dark),
+        24 => (c(0.80, 0.20, 0.17), c(0.24, 0.32, 0.50), Lower::Trousers, Hat::No, hair, false, true, None, white),
+        25 => (c(0.92, 0.55, 0.66), c(0.92, 0.55, 0.66), Lower::KneeSkirt, Hat::No, hair, false, true, None, white),
+        26 => (c(0.93, 0.76, 0.18), c(0.20, 0.34, 0.66), Lower::Shorts, Hat::No, hair, false, true, None, white),
+        27 => (c(0.20, 0.66, 0.68), c(0.70, 0.26, 0.48), Lower::Trousers, Hat::No, hair, false, true, None, white),
+        28 => (c(0.20, 0.45, 0.80), c(0.45, 0.45, 0.47), Lower::Shorts, Hat::Cap, c(0.85, 0.25, 0.20), false, true, None, white),
+        29 => (c(0.58, 0.32, 0.74), c(0.20, 0.20, 0.28), Lower::Trousers, Hat::No, hair, false, true, None, c(0.95, 0.60, 0.75)),
+        // The home side's whites, and the visitors' greys.
+        HOME_SIDE => (white, white, Lower::Trousers, Hat::Cap, c(0.75, 0.14, 0.14), false, true, None, shoes_dark),
+        _ => (c(0.58, 0.60, 0.63), c(0.58, 0.60, 0.63), Lower::Trousers, Hat::Cap, c(0.14, 0.18, 0.38), false, true, None, shoes_dark),
     };
-    let woman = matches!(look, 1 | 3 | 5 | 9 | 11 | 13 | 17);
-    let runs = ped_runs(look);
-    let hose = if matches!(look, 5 | 11) { c(0.78, 0.64, 0.54) } else { skin };
+    (skin, hair, worn)
+}
 
+/// How someone holds themselves, facing +Z: where their hips are, their
+/// knees and ankles, shoulders (the middle), elbows and wrists, the left
+/// (-X) first; and whether they're on their feet (so a skirt or a coat
+/// hangs).
+pub(crate) struct Pose {
+    pub hip: V3,
+    pub legs: [(V3, V3); 2],
+    pub shoulders: V3,
+    pub arms: [(V3, V3); 2],
+    pub stands: bool,
+}
+
+/// Hips and shoulders above the ground, standing straight; and how long
+/// thighs, shins, upper arms and forearms are.
+pub(crate) const HIP: f32 = 0.050;
+pub(crate) const SHOULDER: f32 = 0.083;
+pub(crate) const LIMBS: [f32; 4] = [0.024, 0.023, 0.016, 0.015];
+
+/// Someone walking, facing +Z, feet on the ground at y = 0 and about 0.1
+/// tall (a child less). `frame` is the point in the walk cycle: legs in
+/// two parts with the knee bending on the forward swing, the body dropping
+/// a little with the stride, arms swinging against the legs.
+fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
+    use std::f32::consts::{PI, TAU};
+    let runs = ped_runs(look);
+    let woman = is_woman(look);
     // The pose for this frame.
     let p = frame as f32 / PED_FRAMES as f32 * TAU;
     let (amp, knee_bend, arm_amp) = if runs { (0.62, 1.3, 0.7) } else { (0.42, 0.55, 0.38) };
-    let (hip_y, l1, l2) = (0.050, 0.024, 0.023);
+    let hip_y = HIP;
+    let [l1, l2, u1, u2] = LIMBS;
     let legs: Vec<(f32, V3, V3)> = [-1.0f32, 1.0]
         .iter()
         .map(|&side| {
@@ -6643,43 +6698,84 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
     let hip = hip_y - drop;
     let lean = if runs { 0.004 } else { 0.0 };
 
+    let sh_y = SHOULDER - drop;
+    let sw = shoulder_half(woman);
+    // Arms swing against the legs; the elbow bends more going forward.
+    let arms = [-1.0f32, 1.0].map(|side| {
+        let qa = p + if side > 0.0 { 0.0 } else { PI };
+        let al = arm_amp * qa.sin();
+        let el = if runs { 1.4 } else { 0.2 + 0.35 * qa.sin().max(0.0) };
+        let e = add([side * (sw + 0.0008), sh_y - 0.0025, lean], [side * 0.0012, -u1 * al.cos(), u1 * al.sin()]);
+        (e, add(e, [side * 0.0004, -u2 * (al + el).cos(), u2 * (al + el).sin()]))
+    });
+    let legs = [0, 1].map(|k| (dn(legs[k].1), dn(legs[k].2)));
+    person(m, look, &Pose { hip: [0.0, hip, 0.0], legs, shoulders: [0.0, sh_y, lean], arms, stands: true });
+}
+
+fn is_woman(look: u8) -> bool {
+    matches!(look, 1 | 3 | 5 | 9 | 11 | 13 | 17 | 21 | 23 | 25 | 27 | 29)
+}
+
+/// Half the shoulders' width.
+fn shoulder_half(woman: bool) -> f32 {
+    if woman { 0.0104 } else { 0.0117 }
+}
+
+/// Someone of a look, holding themselves so.
+pub(crate) fn person(m: &mut Mesh, look: u8, pose: &Pose) {
+    let start = m.positions.len();
+    let (skin, hair, (top, low, lower, hat, hat_c, long_coat, short_sleeves, bag, shoes)) = dress(look);
+    let c = |r: f32, g: f32, b: f32| rgb(r, g, b);
+    let woman = is_woman(look);
+    let hose = if matches!(look, 5 | 11) { c(0.78, 0.64, 0.54) } else { skin };
+    let (hip, drop) = (pose.hip[1], HIP - pose.hip[1]);
+    let [_, sh_y, lean] = pose.shoulders;
+    let sh_x = pose.shoulders[0];
+    let hip_z = pose.hip[2];
     // Legs, feet, skirts.
-    for &(side, knee, ankle) in &legs {
-        let h = [side * 0.0055, hip, 0.0];
-        let (k, a) = (dn(knee), dn(ankle));
+    for (side, &(k, a)) in [-1.0f32, 1.0].into_iter().zip(&pose.legs) {
+        let h = [side * 0.0055, hip, hip_z];
         let (thigh_c, shin_c) = match lower {
             Lower::Trousers => (low, low),
             Lower::Shorts => (low, skin),
             Lower::KneeSkirt => (hose, hose),
             Lower::LongSkirt => (low, low),
         };
-        if lower != Lower::LongSkirt {
+        if !pose.stands && matches!(lower, Lower::LongSkirt | Lower::KneeSkirt) {
+            // Seated, a skirt lies over the knees.
+            m.beam(h, k, 0.0062, low);
+            if lower == Lower::LongSkirt {
+                m.beam(k, a, 0.0060, low);
+            } else {
+                m.beam(k, a, 0.0036, shin_c);
+            }
+        } else if lower != Lower::LongSkirt {
             m.beam(h, k, 0.0043, thigh_c);
             m.beam(k, a, 0.0036, shin_c);
         }
         let fy = (a[1] - 0.003).max(0.0);
         m.block([a[0] - 0.0035, fy, a[2] - 0.003], [a[0] + 0.0035, fy + 0.0045, a[2] + 0.0075], shoes);
     }
-    let mid_z = 0.5 * (legs[0].2[2] + legs[1].2[2]);
+    let mid_z = 0.5 * (pose.legs[0].1[2] + pose.legs[1].1[2]);
     match lower {
+        Lower::LongSkirt | Lower::KneeSkirt if !pose.stands => {}
         Lower::LongSkirt => frustum(m, [0.0, 0.004, mid_z * 0.3], 0.017, [0.0, hip + 0.006, 0.0], 0.0105, low),
         Lower::KneeSkirt => frustum(m, [0.0, 0.026 - drop * 0.5, mid_z * 0.15], 0.0155, [0.0, hip + 0.006, 0.0], 0.0105, low),
         Lower::Shorts => {
-            m.block([-0.0105, hip - 0.009, -0.0065], [0.0105, hip + 0.004, 0.0065], low);
+            m.block([-0.0105, hip - if pose.stands { 0.009 } else { 0.004 }, hip_z - 0.0065], [0.0105, hip + 0.004, hip_z + 0.0065], low);
         }
         Lower::Trousers => {
-            m.block([-0.0100, hip - 0.004, -0.0062], [0.0100, hip + 0.004, 0.0062], low);
+            m.block([-0.0100, hip - 0.004, hip_z - 0.0062], [0.0100, hip + 0.004, hip_z + 0.0062], low);
         }
     }
-    if long_coat {
+    if long_coat && pose.stands {
         frustum(m, [0.0, if woman { 0.022 } else { 0.026 } - drop * 0.5, mid_z * 0.15], 0.0135, [0.0, hip + 0.006, 0.0], 0.0108, top);
     }
 
     // Body: narrower at the waist, out to the shoulders.
-    let sh_y = 0.083 - drop;
-    let (sw, ww) = if woman { (0.0104, 0.0080) } else { (0.0117, 0.0090) };
-    taper(m, [0.0, hip - 0.002, 0.0], [ww, 0.0064], [0.0, sh_y, lean], [sw, 0.0072], top);
-    if let Some((bc, back)) = bag {
+    let (sw, ww) = (shoulder_half(woman), if woman { 0.0080 } else { 0.0090 });
+    taper(m, [0.0, hip - 0.002, hip_z], [ww, 0.0064], [sh_x, sh_y, lean], [sw, 0.0072], top);
+    if let Some((bc, back)) = bag.filter(|_| pose.stands) {
         if back {
             m.block([-0.0085, sh_y - 0.025, -0.0135], [0.0085, sh_y - 0.003, -0.0068], bc);
         } else {
@@ -6687,14 +6783,8 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
             m.beam([0.0165, hip + 0.006, 0.0], [0.0128, sh_y, lean], 0.0008, bc);
         }
     }
-    // Arms swing against the legs; the elbow bends more going forward.
-    for side in [-1.0f32, 1.0] {
-        let qa = p + if side > 0.0 { 0.0 } else { PI };
-        let al = arm_amp * qa.sin();
-        let el = if runs { 1.4 } else { 0.2 + 0.35 * qa.sin().max(0.0) };
-        let s0 = [side * (sw + 0.0008), sh_y - 0.0025, lean];
-        let e = add(s0, [side * 0.0012, -0.016 * al.cos(), 0.016 * al.sin()]);
-        let w = add(e, [side * 0.0004, -0.015 * (al + el).cos(), 0.015 * (al + el).sin()]);
+    for (side, &(e, w)) in [-1.0f32, 1.0].into_iter().zip(&pose.arms) {
+        let s0 = [sh_x + side * (sw + 0.0008), sh_y - 0.0025, lean];
         m.beam(s0, e, 0.0033, top);
         m.beam(e, w, 0.0029, if short_sleeves { skin } else { top });
         ball(m, w, [0.0027, 0.0030, 0.0027], skin);
@@ -6702,8 +6792,8 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
     }
     // Neck, head, hair, hat.
     let hz = lean * 1.3;
-    m.beam([0.0, sh_y - 0.001, lean], [0.0, sh_y + 0.005, hz], 0.0027, skin);
-    let head = [0.0, sh_y + 0.0105, hz + 0.0004];
+    m.beam([sh_x, sh_y - 0.001, lean], [sh_x, sh_y + 0.005, hz], 0.0027, skin);
+    let head = [sh_x, sh_y + 0.0105, hz + 0.0004];
     ball(m, head, [0.0066, 0.0077, 0.0071], skin);
     let hair_on = !matches!(hat, Hat::Top | Hat::Bonnet | Hat::Cloche);
     if hair_on {

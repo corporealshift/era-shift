@@ -48,7 +48,7 @@ fn noise(x: f32, z: f32, seed: usize) -> f32 {
 }
 
 /// Where a city park's trees stand: (place, variety, size, turn).
-fn trees(l: &Layout) -> Vec<(P, u8, f32, f32)> {
+pub(crate) fn trees(l: &Layout) -> Vec<(P, u8, f32, f32)> {
     let mut out = Vec::new();
     let step = 0.6;
     let (nx, nz) = ((l.w / step) as usize, (l.d / step) as usize);
@@ -129,9 +129,17 @@ fn city_ground(m: &mut Mesh, g: &Game, s: &Site) {
         let mid = p.iter().fold([0.0, 0.0], |acc, q| add(acc, mul(*q, 1.0 / p.len() as f32)));
         let bank: Vec<P> = p.iter().map(|&q| w(add(q, mul(norm(sub(q, mid)), 0.12)))).collect();
         drape_fan(m, g, &bank, BANK_Y, BANK);
-        // The water lies level, just over the highest of its bed (dug out
-        // below its rim, `Game::shape_park`).
         let water: Vec<P> = p.iter().map(|&q| w(q)).collect();
+        flat_fan(m, &water, pond_level(g, &l), WATER);
+    }
+}
+
+/// How high the water in a park's pond lies: level, just over the highest
+/// of its bed (dug out below its rim, `Game::shape_park`).
+pub(crate) fn pond_level(g: &Game, l: &Layout) -> f32 {
+    let Some(p) = &l.pond else { return 0.0 };
+    let w = |q: P| l.world(q);
+    {
         let (lo, hi) = p.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(a, b), q| ([a[0].min(q[0]), a[1].min(q[1])], [b[0].max(q[0]), b[1].max(q[1])]));
         let mut y = f32::MIN;
         let (nx, nz) = (((hi[0] - lo[0]) / 0.25) as usize, ((hi[1] - lo[1]) / 0.25) as usize);
@@ -144,8 +152,7 @@ fn city_ground(m: &mut Mesh, g: &Game, s: &Site) {
                 }
             }
         }
-        let y = if y > f32::MIN { y + 0.025 } else { water.iter().map(|q| ground_y(&g.map, q[0], q[1])).fold(f32::MAX, f32::min) - 0.025 };
-        flat_fan(m, &water, y, WATER);
+        if y > f32::MIN { y + 0.025 } else { p.iter().map(|&q| w(q)).map(|q| ground_y(&g.map, q[0], q[1])).fold(f32::MAX, f32::min) - 0.025 }
     }
 }
 
@@ -267,7 +274,7 @@ fn paving(look: u8) -> (Rgba, Rgba) {
 }
 
 /// A plaza's middle, and the round of paving its centrepiece stands on.
-fn plaza_middle(l: &Layout) -> (P, f32) {
+pub(crate) fn plaza_middle(l: &Layout) -> (P, f32) {
     ([0.5 * l.w, 0.5 * l.d], (0.12 * l.w.min(l.d)).clamp(0.3, 1.4))
 }
 
@@ -393,7 +400,7 @@ fn plaza_instances(g: &Game, s: &Site) -> Vec<Instance> {
 }
 
 /// A playground's play area: its middle and half sizes.
-fn play_area(l: &Layout) -> (P, P) {
+pub(crate) fn play_area(l: &Layout) -> (P, P) {
     // (About 30 by 20 m at most: a big playground keeps its lawn.)
     let (pw, pd) = ((l.w - 0.8).clamp(0.5, 2.0), (l.d - 0.9).clamp(0.5, 1.3));
     let lo = 0.45 + 0.5 * pd;
@@ -495,12 +502,12 @@ fn playground_instances(g: &Game, s: &Site) -> Vec<Instance> {
 /// A ball diamond: home plate, the foul lines' directions (along the
 /// frame's axes, into the field), the base path's length, and the
 /// outfield fence's radius from home.
-struct Diamond {
-    home: P,
-    f1: P,
-    f3: P,
-    base: f32,
-    fence: f32,
+pub(crate) struct Diamond {
+    pub home: P,
+    pub f1: P,
+    pub f3: P,
+    pub base: f32,
+    pub fence: f32,
 }
 
 impl Diamond {
@@ -554,7 +561,7 @@ impl Diamond {
 /// The diamonds ball fields have room for: the ground cut into fields 4
 /// to 6 units (65 to 100 m) square, each with home toward the middle so
 /// they fan out from it (one alone: home at its front corner).
-fn diamonds(l: &Layout) -> Vec<Diamond> {
+pub(crate) fn diamonds(l: &Layout) -> Vec<Diamond> {
     let n = |len: f32| ((len / 5.0).round() as usize).min((len / 4.0).floor() as usize).max(1);
     let (nx, nz) = (n(l.w), n(l.d));
     let (cw, cd) = (l.w / nx as f32, l.d / nz as f32);

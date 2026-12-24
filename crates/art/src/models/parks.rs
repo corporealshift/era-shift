@@ -296,10 +296,7 @@ fn playground(m: &mut Mesh, later: bool) {
         m.beam(v(x, 0.0, z + 0.05), v(x, h, z), 0.005, if later { BLUE } else { IRON });
     }
     m.beam(v(-0.12, h, z), v(0.12, h, z), 0.005, if later { BLUE } else { IRON });
-    for x in [-0.06f32, 0.0, 0.06] {
-        m.beam(v(x, h, z), v(x, 0.04, z), 0.0015, FENCE);
-        m.block(v(x - 0.014, 0.036, z - 0.008), v(x + 0.014, 0.042, z + 0.008), if later { RED } else { WOOD });
-    }
+    // (Their seats swing: `crate::play` draws them.)
     // The slide: a ladder up the back, the chute down to the front.
     let (sx, top) = (0.24, 0.11);
     for dz in [-0.02f32, 0.02] {

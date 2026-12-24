@@ -844,6 +844,10 @@ pub struct EraCity {
     free_traffic: era_art::freetraffic::FreeTraffic,
     /// New buildings going up, and when the last chime for one rang.
     free_rise: era_art::freetown::Rise,
+    /// The people in the parks, and how long they've been at it (not while
+    /// the game is paused).
+    play: era_art::play::Play,
+    play_clock: f32,
     /// The services that aren't going up now, to draw, and which town and
     /// sites that's for (None: they all stand).
     services_but: Option<((u64, u64), std::sync::Arc<lots::Layer>)>,
@@ -1136,6 +1140,8 @@ impl INode3D for EraCity {
             free_road_plots: RoadPlots::default(),
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
+            play: Default::default(),
+            play_clock: 0.0,
             services_but: None,
             building_chunks: chunks::ChunkRenderer::new(),
             ground_chunks: ground::GroundChunks::new(),
@@ -1594,6 +1600,8 @@ impl INode3D for EraCity {
             // as the town's rules make those streets, wherever that is.
             self.free_traffic.set_view(Some(([self.target.x, self.target.z], (self.dist * TRAFFIC_REACH).clamp(TRAFFIC_NEAR, TRAFFIC_FAR))));
             self.free_traffic.update(g, if still { 0.0 } else { dt });
+            // (Wrapped now and then, to stay exact.)
+            self.play_clock = if still { self.play_clock } else { (self.play_clock + dt) % 36_000.0 };
             // --follow-train: keep the first train in view (screenshots).
             static FOLLOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-train"));
             if *FOLLOW && let Some(p) = self.free_traffic.train_at() {
@@ -4420,6 +4428,15 @@ impl EraCity {
         let rise = &self.free_rise;
         town.extend(era_art::freetown::plant_motion(game, self.clock, |p| !rise.is_raising(p) && view.sees([p[0], 0.0, p[1]], [p[0], 12.0, p[1]], 8.0)));
         town.extend(era_art::freetown::air_motion(game, self.clock, |p| !rise.is_raising(p)));
+        // The people in the parks.
+        let weather = self.weather_now();
+        let day = era_art::play::Day {
+            hour: self.tod,
+            month: game.season() + self.season_frac(),
+            snow: era_art::snow_cover(game.season() + self.season_frac()),
+            falling: weather.rain.max(weather.snow),
+        };
+        self.play.draw(game, ver, self.play_clock, &day, ([self.target.x, self.target.z], (self.dist * 1.5).clamp(14.0, 45.0)), &mut town);
         // The street furniture, and the map of night light.
         let Some(fresh) = self.fresh.as_ref() else { return };
         let key = (fresh.key, game.year() as u32, game.net.segs.len());

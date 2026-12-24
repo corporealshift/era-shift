@@ -868,7 +868,15 @@ void fragment() {
 		rough = 0.04;
 		spec = 0.85;
 		float ice = smoothstep(0.75, 0.95, snow);
-		c = mix(c, vec3(0.58, 0.64, 0.70) * (0.9 + 0.12 * noise2(xz * 28.0)), ice);
+		if (ice > 0.0) {
+			// (Blue-grey, with snow blown over it in places, and scored by
+			// the skaters.)
+			float blown = smoothstep(0.50, 0.72, fbm2(xz * 1.7));
+			float scored = smoothstep(0.86, 0.97, noise2(vec2(xz.x * 7.0 + xz.y * 4.0, xz.y * 55.0 - xz.x * 31.0))) + smoothstep(0.88, 0.98, noise2(vec2(xz.x * 48.0 + xz.y * 30.0, xz.y * 6.0 - xz.x * 5.0)));
+			vec3 sheet = mix(vec3(0.30, 0.42, 0.52), vec3(0.62, 0.70, 0.78), clamp(0.85 * blown + 0.35 * scored, 0.0, 1.0));
+			c = mix(c, sheet * (0.94 + 0.10 * noise2(xz * 28.0)), ice);
+			spec = mix(spec, 0.4, ice);
+		}
 		rough = mix(rough, 0.32, ice);
 		bump_str = mix(bump_str, 0.12, ice);
 	} else if (code == LAMP) {

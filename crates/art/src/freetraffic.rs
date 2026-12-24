@@ -14,6 +14,7 @@
 //! car), as the tile game's did. They set out from where people live and
 //! work, and dress for the era.
 
+use crate::emergency::PASSING;
 use crate::freeworld::draw_y;
 use crate::scene::{self, Instance};
 use crate::Model;
@@ -234,6 +235,37 @@ fn eased([o, gone]: [f32; 2], ahead: f32) -> f32 {
     }
     let u = ((gone + ahead) / CROSS).clamp(0.0, 1.0);
     o * (1.0 - u * u * (3.0 - 2.0 * u))
+}
+
+/// Where something at `p` heading `d` goes to pass those standing at the
+/// curb (an ambulance, a police car): out round them, their middles `room`
+/// apart.
+fn round(standing: &[(P, P)], p: P, d: P, room: f32) -> P {
+    let mut out = p;
+    for &(q, e) in standing {
+        let by = sub(p, q);
+        let (along, side) = (dot(by, e).abs(), dot(by, left(e)));
+        if along < 0.95 && dot(d, e) > 0.8 && (-0.06..room).contains(&side) {
+            let u = ((0.95 - along) / 0.6).min(1.0);
+            out = add(out, mul(left(e), (room - side) * u * u * (3.0 - 2.0 * u)));
+        }
+    }
+    out
+}
+
+/// Where something at `p` heading `d` pulls over to, out of the way of
+/// those coming up behind it with a bell or a siren going.
+fn over(calls: &[(P, P, crate::Call)], p: P, d: P) -> P {
+    let mut out = p;
+    for &(q, e, _) in calls {
+        let by = sub(p, q);
+        let (ahead, side) = (dot(by, e), dot(by, right(e)));
+        if (-0.9..1.7).contains(&ahead) && dot(d, e) > 0.8 && (-0.06..PASSING).contains(&side) {
+            let u = if ahead > 0.0 { (1.7 - ahead) / 0.8 } else { (ahead + 0.9) / 0.5 }.min(1.0);
+            out = add(out, mul(right(e), (PASSING - side) * u * u * (3.0 - 2.0 * u)));
+        }
+    }
+    out
 }
 
 /// How far ahead a train looks for others in its way (`train_room`), and
@@ -3060,8 +3092,15 @@ impl FreeTraffic {
                 }
             }
         }
+        let standing = self.emergency.standing(&self.tracks);
+        let calls = self.emergency.sounding(&self.tracks);
         for v in &self.vehicles {
             let (p, d, y, climb) = self.place(v);
+            let p = match v.kind {
+                Kind::Car(_) | Kind::Cyclist(_) => over(&calls, round(&standing, p, d, PASSING), d),
+                Kind::Truck(_) | Kind::Wagon | Kind::Bus(_) => over(&calls, round(&standing, p, d, PASSING + 0.015), d),
+                _ => p,
+            };
             let model = match v.kind {
                 Kind::Walker(look) => {
                     let f = (v.phase.fract() * crate::models::PED_FRAMES as f32) as u8 % crate::models::PED_FRAMES;
@@ -3166,6 +3205,17 @@ impl FreeTraffic {
         }
         out.extend(self.emergency.instances(&self.tracks, |p| self.in_tunnel(p)));
         out
+    }
+
+    /// Where the first ambulance is that's out (to follow with the camera).
+    pub fn ambulance_at(&self) -> Option<P> {
+        self.emergency.ambulance_at(&self.tracks)
+    }
+
+    /// The fire engines, police cars and ambulances out on a call, their
+    /// bells or sirens going.
+    pub fn calls(&self) -> Vec<(P, crate::Call)> {
+        self.emergency.sounding(&self.tracks).into_iter().map(|(p, _, c)| (p, c)).collect()
     }
 }
 

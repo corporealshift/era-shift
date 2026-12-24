@@ -111,6 +111,14 @@ pub enum Model {
     FireWagon,
     /// Road-going police patrol cruiser (0 classic prowl car, 1 modern black-and-white).
     PoliceCar(u8),
+    /// An ambulance: the motor ones by era (`AMBULANCES`: a van of the
+    /// 1910s, a long car of the 1950s, today's box), then the horse-drawn
+    /// one at a frame of the horse's trot (`HORSE_AMBULANCE` on).
+    Ambulance(u8),
+    /// Two attendants with a stretcher, at a frame of their walk: by dress
+    /// (white coats, white tunics, navy), and with someone on it or not
+    /// (`bearers`).
+    Bearers(u8),
     /// Parabolic firefighting water hose stream arching along +Z.
     WaterJet,
     /// Bright glowing emergency lightbar flash (0 crimson red, 1 electric blue).
@@ -538,6 +546,9 @@ impl Model {
             Model::FireEngineModern,
             Model::FireEngineAerial,
             Model::FireWagon,
+            Model::Ambulance(0),
+            Model::Ambulance(1),
+            Model::Ambulance(2),
             Model::PoliceCar(0),
             Model::PoliceCar(1),
             Model::PoliceCar(2),
@@ -601,6 +612,8 @@ impl Model {
         v.extend((0..=u8::MAX).map(Model::Pedestrian));
         v.extend((0..ALL_LOOKS).flat_map(|l| (0..play::POSES).map(move |p| Model::Player(l, p))));
         v.extend((0..play::TOYS).map(Model::Toy));
+        v.extend((0..=HORSE_FRAMES).map(|f| Model::Ambulance(HORSE_AMBULANCE + f)));
+        v.extend((0..6 * PED_FRAMES).map(Model::Bearers));
         v.extend((0..dock::KINDS).map(Model::Dock));
         v.extend((0..CYCLE_LOOKS * CYCLE_FRAMES).map(Model::Cyclist));
         for k in 0..PROPS {
@@ -846,6 +859,9 @@ impl Model {
             Model::FireEngineModern => motor::modern_fire_engine(&mut m),
             Model::FireEngineAerial => motor::aerial_fire_engine(&mut m),
             Model::FireWagon => fire_wagon(&mut m),
+            Model::Ambulance(k) if k >= HORSE_AMBULANCE => horse_ambulance(&mut m, k - HORSE_AMBULANCE),
+            Model::Ambulance(k) => motor::ambulance(&mut m, k),
+            Model::Bearers(k) => bearers(&mut m, k),
             Model::PoliceCar(era) => motor::police_cruiser(&mut m, era),
             Model::WaterJet => water_jet(&mut m),
             Model::SirenFlash(kind) => siren_flash(&mut m, kind),
@@ -6505,7 +6521,7 @@ pub const PED_FRAMES: u8 = 8;
 
 /// Does this look run rather than walk?
 pub fn ped_runs(look: u8) -> bool {
-    matches!(look, 15 | 19) || look >= KID_LOOKS
+    matches!(look, 15 | 19) || (KID_LOOKS..ALL_LOOKS).contains(&look)
 }
 
 /// How far someone of this look goes in one walk cycle (two steps), so the
@@ -6649,7 +6665,12 @@ fn dress(look: u8) -> (Rgba, Rgba, Dress) {
         29 => (c(0.58, 0.32, 0.74), c(0.20, 0.20, 0.28), Lower::Trousers, Hat::No, hair, false, true, None, c(0.95, 0.60, 0.75)),
         // The home side's whites, and the visitors' greys.
         HOME_SIDE => (white, white, Lower::Trousers, Hat::Cap, c(0.75, 0.14, 0.14), false, true, None, shoes_dark),
-        _ => (c(0.58, 0.60, 0.63), c(0.58, 0.60, 0.63), Lower::Trousers, Hat::Cap, c(0.14, 0.18, 0.38), false, true, None, shoes_dark),
+        VISITORS => (c(0.58, 0.60, 0.63), c(0.58, 0.60, 0.63), Lower::Trousers, Hat::Cap, c(0.14, 0.18, 0.38), false, true, None, shoes_dark),
+        // An ambulance's attendants (`bearers`): a white coat and cap; a
+        // white tunic; a navy jacket.
+        32 => (white, c(0.16, 0.16, 0.18), Lower::Trousers, Hat::Cap, white, true, false, None, shoes_dark),
+        33 => (white, white, Lower::Trousers, Hat::No, hair, false, true, None, shoes_dark),
+        _ => (c(0.13, 0.20, 0.38), c(0.11, 0.14, 0.24), Lower::Trousers, Hat::No, hair, false, false, None, shoes_dark),
     };
     (skin, hair, worn)
 }
@@ -6677,6 +6698,12 @@ pub(crate) const LIMBS: [f32; 4] = [0.024, 0.023, 0.016, 0.015];
 /// two parts with the knee bending on the forward swing, the body dropping
 /// a little with the stride, arms swinging against the legs.
 fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
+    let pose = walking(look, frame);
+    person(m, look, &pose);
+}
+
+/// How someone of a look holds themselves at a frame of their walk.
+fn walking(look: u8, frame: u8) -> Pose {
     use std::f32::consts::{PI, TAU};
     let runs = ped_runs(look);
     let woman = is_woman(look);
@@ -6715,7 +6742,75 @@ fn pedestrian(m: &mut Mesh, look: u8, frame: u8) {
         (e, add(e, [side * 0.0004, -u2 * (al + el).cos(), u2 * (al + el).sin()]))
     });
     let legs = [0, 1].map(|k| (dn(legs[k].1), dn(legs[k].2)));
-    person(m, look, &Pose { hip: [0.0, hip, 0.0], legs, shoulders: [0.0, sh_y, lean], arms, stands: true });
+    Pose { hip: [0.0, hip, 0.0], legs, shoulders: [0.0, sh_y, lean], arms, stands: true }
+}
+
+/// The two who carry an ambulance's stretcher, one before the other, the
+/// stretcher between them: `k` is their walk's frame, then whether there's
+/// someone on it, then their dress.
+fn bearers(m: &mut Mesh, k: u8) {
+    let (frame, laden, dress) = (k % PED_FRAMES, k / PED_FRAMES % 2 == 1, k / PED_FRAMES / 2);
+    const Y: f32 = 0.040;
+    for (z, fore) in [(0.076f32, -1.0f32), (-0.076, 1.0)] {
+        // (Out of step, so as not to swing it.)
+        let mut pose = walking(32 + dress, (frame + if fore < 0.0 { 0 } else { PED_FRAMES / 2 }) % PED_FRAMES);
+        let sh = pose.shoulders[1];
+        pose.arms = [-1.0f32, 1.0].map(|s| ([s * 0.0140, 0.5 * (sh + Y) + 0.002, fore * 0.002], [s * 0.0135, Y, fore * 0.010]));
+        let mut one = Mesh::new();
+        person(&mut one, 32 + dress, &pose);
+        m.append(&one, 0.0, v(0.0, 0.0, z));
+    }
+    let pole = if dress == 2 { with(rgb(0.86, 0.72, 0.16), mat::METAL) } else { with(rgb(0.52, 0.38, 0.22), mat::PLANKS) };
+    for x in [-0.0135f32, 0.0135] {
+        m.beam(v(x, Y, -0.068), v(x, Y, 0.068), 0.0016, pole);
+    }
+    m.block(v(-0.0130, Y - 0.001, -0.046), v(0.0130, Y + 0.001, 0.046), with(rgb(0.78, 0.76, 0.68), mat::PLAIN));
+    if laden {
+        // Under a blanket, their head on a pillow at the back.
+        let blanket = with(if dress == 2 { rgb(0.62, 0.78, 0.86) } else { rgb(0.62, 0.20, 0.18) }, mat::PLAIN);
+        ball(m, v(0.0, Y + 0.005, 0.008), [0.0118, 0.0070, 0.037], blanket);
+        m.block(v(-0.009, Y + 0.001, -0.045), v(0.009, Y + 0.005, -0.030), rgb(0.94, 0.94, 0.92));
+        ball(m, v(0.0, Y + 0.010, -0.036), [0.0064, 0.0068, 0.0074], rgb(0.80, 0.62, 0.50));
+        ball(m, v(0.0, Y + 0.011, -0.0395), [0.0066, 0.0066, 0.0060], rgb(0.24, 0.16, 0.10));
+    }
+}
+
+/// The first of the horse-drawn ambulance's frames among the ambulances.
+pub const HORSE_AMBULANCE: u8 = 3;
+
+/// A horse-drawn ambulance: a closed white van behind a bay, a red cross
+/// on its side, its driver under the roof's peak with a gong at their foot.
+fn horse_ambulance(m: &mut Mesh, frame: u8) {
+    let white = with(rgb(0.93, 0.92, 0.88), mat::PAINT);
+    let red = with(rgb(0.74, 0.12, 0.11), mat::PAINT);
+    let dark = with(rgb(0.13, 0.17, 0.22), mat::PAINT);
+    let brass = with(rgb(0.85, 0.68, 0.30), mat::METAL);
+    horse(m, 0.0, 0.165, rgb(0.42, 0.24, 0.14), gait(frame));
+    for s in [-1.0f32, 1.0] {
+        m.beam(v(s * 0.030, 0.082, 0.045), v(s * 0.026, 0.090, 0.135), 0.004, DARK_WOOD); // shafts
+    }
+    m.cuboid(v(-0.050, 0.056, -0.170), v(0.050, 0.070, 0.055), dark, dark); // floor
+    m.cuboid(v(-0.052, 0.070, -0.168), v(0.052, 0.168, 0.008), white, white);
+    m.block(v(-0.0530, 0.070, -0.169), v(0.0530, 0.084, 0.009), dark);
+    m.block(v(-0.057, 0.168, -0.174), v(0.057, 0.174, 0.052), dark); // roof, out over the driver
+    for s in [-1.0f32, 1.0] {
+        let x = s * 0.0530;
+        m.block(v(x - 0.0008, 0.116, -0.104), v(x + 0.0008, 0.128, -0.056), red);
+        m.block(v(x - 0.0008, 0.098, -0.086), v(x + 0.0008, 0.146, -0.074), red);
+        m.block(v(x - 0.0006, 0.118, -0.036), v(x + 0.0006, 0.150, -0.006), WINDOW);
+        m.block(v(x - 0.0006, 0.118, -0.154), v(x + 0.0006, 0.150, -0.124), WINDOW);
+        m.beam(v(s * 0.050, 0.070, 0.050), v(s * 0.050, 0.170, 0.050), 0.0022, dark);
+        m.cylinder(s * 0.058, 0.030, 0.112, 0.130, 0.006, 8, brass, LAMP_GLOW);
+        spoked_wheel(m, s * 0.062, -0.110, 0.048, 12, red);
+        spoked_wheel(m, s * 0.062, 0.030, 0.036, 10, red);
+    }
+    m.block(v(-0.044, 0.070, 0.010), v(0.044, 0.098, 0.030), dark); // seat
+    m.block(v(-0.046, 0.070, 0.052), v(0.046, 0.094, 0.056), dark); // dash
+    driver(m, -0.014, 0.098, 0.020, rgb(0.14, 0.17, 0.28));
+    m.cylinder_x(-0.004, 0.004, 0.082, 0.060, 0.009, 10, brass, brass); // the gong
+    // A step and handles behind.
+    m.block(v(-0.034, 0.040, -0.188), v(0.034, 0.045, -0.166), dark);
+    m.block(v(-0.0012, 0.074, -0.1695), v(0.0012, 0.164, -0.1680), dark);
 }
 
 fn is_woman(look: u8) -> bool {

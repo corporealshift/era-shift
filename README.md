@@ -74,6 +74,8 @@ Flags for screenshots: `--seed N`, `--load FILE`, `--view yaw,pitch,dist,x,z`,
 `--nohud`, `--nosigns`, `--shot FILE` (with `--shot-frames N`), `--speed N`
 (start the clock), `--menu`, `--controls`, `--card`,
 `--orbit x,z,dist`, `--follow-train` (the camera on the first train),
+`--follow-ambulance`, `--view-at NAME` (over the first service of that name),
+`--berths N` (the ports grown by so many berths and warehouses),
 `--weather clear|overcast|rain|storm|snow` (shots are fair without it),
 `--gallery "Model;..."` with `--gallery-at x,z,step[,yaw[,per_row]]` (models
 stood in rows, for looking at art), `--gallery-lamps N` (their brake

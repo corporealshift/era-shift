@@ -21,6 +21,9 @@
 //!     officers investigate on the sidewalk.
 //!   - **Speed Trap:** pulls onto the shoulder watching traffic and flashing
 //!     periodic red/blue warning bursts.
+//! - **Ambulances:** a staffed hospital's (`ambulance`).
+
+mod ambulance;
 
 use crate::freetraffic::{Track, WALK_LANE};
 use crate::freeworld::draw_y;
@@ -132,12 +135,22 @@ struct SteamPuff {
     size: (f32, f32),
 }
 
+/// Who's sounding a bell or a siren.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Call {
+    Fire,
+    Police,
+    Ambulance,
+}
+
 /// All live fire response engines and patrolling police units on the road network.
 #[derive(Default)]
 pub(crate) struct Emergency {
     fire: Vec<FireUnit>,
     police: Vec<PoliceUnit>,
     steam: Vec<SteamPuff>,
+    ambulances: Vec<ambulance::Ambulance>,
+    year: i32,
     seed: u64,
     clock: f32,
 }
@@ -156,6 +169,7 @@ impl Emergency {
         self.fire.clear();
         self.police.clear();
         self.steam.clear();
+        self.ambulances.clear();
     }
 
     fn rand(&mut self) -> f32 {
@@ -177,6 +191,8 @@ impl Emergency {
         self.clock += dt;
         self.update_fire(g, tracks, dt);
         self.update_police(g, tracks, dt);
+        self.year = g.year();
+        self.update_ambulances(g, tracks, dt);
         self.update_steam(dt);
     }
 
@@ -489,7 +505,11 @@ impl Emergency {
                     | PoliceState::Investigating { .. }
                     | PoliceState::SpeedTrap { .. }
             );
-            let target_blend = if want_curb && !u.on_foot { 1.0 } else { 0.0 };
+            let target_blend = match u.state {
+                _ if u.on_foot => 0.0,
+                PoliceState::Code3EnRoute { .. } => -1.0,
+                _ => f32::from(want_curb),
+            };
             u.curb_blend += (target_blend - u.curb_blend) * (dt * 5.0).min(1.0);
 
             match &mut u.state {
@@ -591,6 +611,34 @@ impl Emergency {
         }
     }
 
+    /// Those on their way with a bell or a siren going: where, and whether
+    /// they're a fire engine, the police or an ambulance.
+    pub(crate) fn sounding(&self, tracks: &[Track]) -> Vec<(P, P, Call)> {
+        let at = |seg: usize, fwd: bool, s: f32, blend: f32, call: Call| {
+            let tr = tracks.get(seg)?;
+            let lane = tr.lanes(fwd).saturating_sub(1);
+            let (p, d, _) = tr.pose(fwd, lane, s);
+            Some((add(p, mul(right(d), out_of_lane(tr, lane, blend))), d, call))
+        };
+        let fire = self.fire.iter().filter(|u| u.state == FireState::EnRoute).filter_map(|u| at(u.seg, u.fwd, u.s, -1.0, Call::Fire));
+        let police = self.police.iter().filter(|u| !u.on_foot && matches!(u.state, PoliceState::Code3EnRoute { .. })).filter_map(|u| at(u.seg, u.fwd, u.s, u.curb_blend, Call::Police));
+        let hospital = self.ambulances.iter().filter(|u| u.sounding()).filter_map(|u| u.going(tracks)).map(|(p, d)| (p, d, Call::Ambulance));
+        fire.chain(police).chain(hospital).collect()
+    }
+
+    /// Those standing at the curb: where, and facing which way.
+    pub(crate) fn standing(&self, tracks: &[Track]) -> Vec<(P, P)> {
+        let at = |seg: usize, fwd: bool, s: f32| {
+            let tr = tracks.get(seg)?;
+            let lane = tr.lanes(fwd).saturating_sub(1);
+            let (p, d, _) = tr.pose(fwd, lane, s);
+            Some((add(p, mul(right(d), curb_extra(tr, lane))), d))
+        };
+        let fire = self.fire.iter().filter(|u| matches!(u.state, FireState::Fighting { .. })).filter_map(|u| at(u.seg, u.fwd, u.s));
+        let police = self.police.iter().filter(|u| !u.on_foot && !matches!(u.state, PoliceState::Patrolling | PoliceState::Code3EnRoute { .. })).filter_map(|u| at(u.seg, u.fwd, u.s));
+        fire.chain(police).chain(self.ambulances.iter().filter(|u| !u.sounding()).filter_map(|u| u.at()).filter_map(|(seg, fwd, s)| at(seg, fwd, s))).collect()
+    }
+
     // -------------------------------------------------------------- Render
 
     /// Emit all live emergency vehicles, flashing red/blue beacons, water streams,
@@ -615,6 +663,8 @@ impl Emergency {
             if matches!(u.state, FireState::Fighting { .. }) {
                 let extra = curb_extra(tr, lane);
                 p = add(p, mul(right(d), extra));
+            } else if u.state == FireState::EnRoute {
+                p = add(p, mul(right(d), out_of_lane(tr, lane, -1.0)));
             }
             if in_tunnel(p) {
                 continue;
@@ -709,10 +759,7 @@ impl Emergency {
             let lane = tr.lanes(u.fwd).saturating_sub(1);
             let (mut p, d, y) = tr.pose(u.fwd, lane, u.s);
             let climb = tr.climb(u.fwd, u.s);
-            if u.curb_blend > 0.001 {
-                let extra = curb_extra(tr, lane) * u.curb_blend;
-                p = add(p, mul(right(d), extra));
-            }
+            p = add(p, mul(right(d), out_of_lane(tr, lane, u.curb_blend)));
             if in_tunnel(p) {
                 continue;
             }
@@ -778,6 +825,8 @@ impl Emergency {
                 _ => {}
             }
         }
+
+        self.draw_ambulances(tracks, self.year, &in_tunnel, &mut out);
 
         // 3. Billowing white firefighting steam puffs.
         for p in &self.steam {
@@ -869,6 +918,16 @@ fn police_model_for_year(year: i32, slot: usize) -> Model {
         Model::PoliceCar(2)
     }
 }
+
+/// How far right of its lane something is: at the curb (1), in it (0), or
+/// as far to the left as it takes to pass those pulled over (-1).
+fn out_of_lane(tr: &Track, lane: usize, blend: f32) -> f32 {
+    let extra = curb_extra(tr, lane);
+    if blend > 0.0 { extra * blend } else { (PASSING - extra).max(0.0) * blend }
+}
+
+/// How far apart the middles of two are, one passing the other.
+pub(crate) const PASSING: f32 = 0.13;
 
 /// Extra right-hand shift from the rightmost driving lane to pull cleanly onto the curb.
 fn curb_extra(tr: &Track, lane: usize) -> f32 {

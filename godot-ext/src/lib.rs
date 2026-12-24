@@ -1415,6 +1415,14 @@ impl INode3D for EraCity {
                 self.target = Vector3::new(p[3] + ox, 0.0, p[4] + oy);
             }
         }
+        // --view-at hospital: over the first of that service, whatever
+        // place --view gave.
+        if let Some(name) = arg("--view-at") {
+            if let Some(s) = self.free.as_ref().and_then(|g| g.services.iter().find(|s| s.kind.name().to_lowercase().starts_with(&name))) {
+                let c = s.centre();
+                self.target = Vector3::new(c[0], 0.0, c[1]);
+            }
+        }
         // --pick police@2 (with --view): that service in hand, in that size,
         // over the middle of the view.
         if let Some(spec) = arg("--pick") {
@@ -1605,6 +1613,11 @@ impl INode3D for EraCity {
             self.free_traffic.update(g, if still { 0.0 } else { dt });
             // (Wrapped now and then, to stay exact.)
             self.play_clock = if still { self.play_clock } else { (self.play_clock + dt) % 36_000.0 };
+            // --follow-ambulance: with the first ambulance on a call.
+            static AMBULANCE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-ambulance"));
+            if *AMBULANCE && let Some(p) = self.free_traffic.ambulance_at() {
+                self.target = Vector3::new(p[0], self.target.y, p[1]);
+            }
             // --follow-train: keep the first train in view (screenshots).
             static FOLLOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::args().any(|a| a == "--follow-train"));
             if *FOLLOW && let Some(p) = self.free_traffic.train_at() {
@@ -3921,7 +3934,7 @@ impl EraCity {
                 let lights: [Option<([f32; 3], f32, [f32; 4])>; 2] = match inst.model {
                     Model::Car(_) => [Some((at(0.0, 0.06, 0.34), 0.24, HEAD)), Some((at(0.0, 0.05, -0.16), 0.1, TAIL))],
                     Model::Truck(_) | Model::FireEngine | Model::FireEngineModern | Model::FireEngineAerial => [Some((at(0.0, 0.07, 0.42), 0.26, HEAD)), Some((at(0.0, 0.05, -0.25), 0.1, TAIL))],
-                    Model::PoliceCar(_) => [Some((at(0.0, 0.06, 0.34), 0.22, HEAD)), Some((at(0.0, 0.05, -0.22), 0.08, TAIL))],
+                    Model::PoliceCar(_) | Model::Ambulance(0..=2) => [Some((at(0.0, 0.06, 0.34), 0.22, HEAD)), Some((at(0.0, 0.05, -0.22), 0.08, TAIL))],
                     Model::Streetcar => [Some((at(0.0, 0.07, 0.56), 0.26, HEAD)), None],
                     Model::Locomotive(_) => [Some((at(0.0, 0.2, 0.66), 0.32, HEAD)), None],
                     _ => continue,

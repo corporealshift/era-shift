@@ -23,6 +23,7 @@ pub mod play;
 pub mod terrain;
 pub mod ways;
 
+pub use emergency::Call;
 pub use mesh::Mesh;
 pub use models::Model;
 pub use overlay::Overlay;

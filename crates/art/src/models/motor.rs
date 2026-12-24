@@ -3223,6 +3223,85 @@ pub(crate) fn parked_fire_aerial() -> Mesh {
     m
 }
 
+/// A road-going ambulance: a tall van on a 1910s car's frame, a long low
+/// car of the 1950s, or today's box (`parked_ambulance`, its lamps lit).
+pub(super) fn ambulance(m: &mut Mesh, era: u8) {
+    let white = with([0.95, 0.94, 0.90, 1.0], mat::PAINT);
+    let red = with([0.78, 0.13, 0.13, 1.0], mat::PAINT);
+    let head = with([1.0, 0.96, 0.78, 1.0], mat::LAMP);
+    let tail = with([0.85, 0.08, 0.06, 1.0], mat::TAIL);
+    let cross = |m: &mut Mesh, x: f32, y: f32, z: f32, r: f32| {
+        for s in [-1.0f32, 1.0] {
+            let (a, b) = (s * x, s * (x + 0.0014));
+            m.block(v(a.min(b), y - 0.32 * r, z - r), v(a.max(b), y + 0.32 * r, z + r), red);
+            m.block(v(a.min(b), y - r, z - 0.32 * r), v(a.max(b), y + r, z + 0.32 * r), red);
+        }
+    };
+    match era {
+        0 => {
+            m.cuboid(v(-0.050, 0.030, -0.150), v(0.050, 0.042, 0.135), BLACK_PAINT, BLACK_PAINT); // frame
+            m.cuboid(v(-0.026, 0.042, 0.066), v(0.026, 0.082, 0.132), BLACK_PAINT, BLACK_PAINT); // bonnet
+            m.block(v(-0.027, 0.040, 0.131), v(0.027, 0.086, 0.138), BRASS);
+            m.cuboid(v(-0.050, 0.042, -0.152), v(0.050, 0.158, 0.012), white, white); // van
+            m.cuboid(v(-0.044, 0.042, 0.010), v(0.044, 0.090, 0.068), white, white); // cab
+            m.block(v(-0.042, 0.090, 0.062), v(0.042, 0.140, 0.066), CAR_GLASS);
+            m.block(v(-0.052, 0.156, -0.156), v(0.052, 0.163, 0.080), BLACK_PAINT); // roof
+            for s in [-1.0f32, 1.0] {
+                m.beam(v(s * 0.045, 0.088, 0.064), v(s * 0.047, 0.157, 0.072), 0.0026, BLACK_PAINT);
+                m.block(v(s * 0.0505 - 0.0006, 0.116, -0.050), v(s * 0.0505 + 0.0006, 0.146, -0.006), CAR_GLASS);
+                for z in [-0.098f32, 0.104] {
+                    parked_wheel(m, s * 0.050, z, 0.032, 0.013, WOOD_TRIM);
+                }
+                // Wings over the wheels, a running board between.
+                m.block(v(s * 0.050 - 0.010, 0.064, 0.076), v(s * 0.050 + 0.010, 0.069, 0.136), BLACK_PAINT);
+                m.block(v(s * 0.056 - 0.006, 0.030, -0.066), v(s * 0.056 + 0.006, 0.034, 0.076), BLACK_PAINT);
+                m.cylinder(s * 0.036, 0.134, 0.066, 0.082, 0.009, 8, BRASS, BRASS);
+                m.block(v(s * 0.036 - 0.007, 0.067, 0.142), v(s * 0.036 + 0.007, 0.081, 0.144), head);
+                m.block(v(s * 0.042 - 0.005, 0.048, -0.155), v(s * 0.042 + 0.005, 0.058, -0.152), tail);
+            }
+            cross(m, 0.0500, 0.098, -0.092, 0.024);
+            m.cylinder(0.034, 0.060, 0.088, 0.100, 0.007, 8, BRASS, BRASS); // the bell
+            m.block(v(-0.0010, 0.048, -0.1535), v(0.0010, 0.152, -0.1518), BLACK_PAINT);
+        }
+        1 => {
+            // Long and low, glass all round, fins and a roof light.
+            hull(
+                m,
+                0.056,
+                &[(-0.182, 0.032), (0.168, 0.032), (0.170, 0.062), (0.158, 0.080), (0.060, 0.086), (-0.180, 0.090), (-0.186, 0.060)],
+                white,
+                white,
+            );
+            parked_cabin(m, 0.053, 0.046, 0.086, 0.130, -0.176, 0.066, -0.164, 0.034, white, white);
+            m.block(v(-0.0568, 0.060, -0.180), v(0.0568, 0.066, 0.160), red);
+            // (Curtained behind.)
+            for s in [-1.0f32, 1.0] {
+                m.quad_out(v(s * 0.0528, 0.092, -0.156), v(s * 0.0528, 0.092, -0.060), v(s * 0.0482, 0.124, -0.060), v(s * 0.0482, 0.124, -0.150), CREAM, v(0.0, 0.1, -0.1));
+                m.block(v(s * 0.0515 - 0.004, 0.086, -0.186), v(s * 0.0515 + 0.004, 0.100, -0.130), white); // fins
+                m.block(v(s * 0.0515 - 0.004, 0.074, -0.189), v(s * 0.0515 + 0.004, 0.096, -0.185), tail);
+                m.block(v(s * 0.040 - 0.009, 0.052, 0.168), v(s * 0.040 + 0.009, 0.068, 0.173), head);
+                for z in [-0.116f32, 0.108] {
+                    parked_wheel(m, s * 0.050, z, 0.028, 0.016, CHROME);
+                }
+            }
+            m.block(v(-0.058, 0.030, 0.168), v(0.058, 0.044, 0.177), CHROME);
+            m.block(v(-0.058, 0.030, -0.192), v(0.058, 0.044, -0.184), CHROME);
+            m.block(v(-0.028, 0.046, 0.169), v(0.028, 0.066, 0.172), CHROME);
+            cross(m, 0.0560, 0.075, -0.030, 0.0105);
+            m.cylinder(0.0, 0.020, 0.136, 0.152, 0.011, 10, red, red);
+            m.block(v(-0.034, 0.137, 0.014), v(-0.018, 0.146, 0.034), CHROME); // siren horns
+            m.block(v(0.018, 0.137, 0.014), v(0.034, 0.146, 0.034), CHROME);
+        }
+        _ => {
+            m.append(&parked_ambulance(), 0.0, [0.0, 0.0, 0.0]);
+            for sx in [-1.0f32, 1.0] {
+                m.block(v(sx * 0.040 - 0.009, 0.054, 0.151), v(sx * 0.040 + 0.009, 0.068, 0.154), head);
+                m.block(v(sx * 0.046 - 0.008, 0.056, -0.154), v(sx * 0.046 + 0.008, 0.078, -0.151), tail);
+            }
+        }
+    }
+}
+
 /// A true-scale parked hospital ambulance (0.120 W x 0.296 L x 0.165 H).
 pub(crate) fn parked_ambulance() -> Mesh {
     let mut m = Mesh::new();

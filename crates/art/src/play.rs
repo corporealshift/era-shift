@@ -174,6 +174,20 @@ struct Ground {
 pub struct Play {
     made: Option<u64>,
     parks: Vec<Ground>,
+    /// What there was to hear since the last call, and where.
+    pub heard: Vec<(P, Heard)>,
+    was: f32,
+}
+
+/// A sound from a game.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Heard {
+    Bat,
+    Mitt,
+    Racket,
+    Kick,
+    Bounce,
+    Splash,
 }
 
 impl Play {
@@ -185,11 +199,16 @@ impl Play {
             self.made = Some(ver);
             self.parks = parks(g);
         }
+        // (Nothing's heard of a stretch of time skipped.)
+        let since = if (0.0..0.4).contains(&(time - self.was)) { time - self.was } else { 0.0 };
+        self.was = time;
+        self.heard.clear();
+        let heard = &mut self.heard;
         for p in self.parks.iter().filter(|p| dist(p.at, near.0) < near.1 + p.reach) {
             for s in &p.scenes {
                 let on = s.rank < s.when.share(day);
                 if on || matches!(s.what, What::Swings { .. }) {
-                    Stage { g, s, time, out }.play(on);
+                    Stage { g, s, time, since, heard, out }.play(on);
                 }
             }
         }
@@ -716,10 +735,20 @@ struct Stage<'a> {
     g: &'a Game,
     s: &'a Scene,
     time: f32,
+    /// How long since it was last drawn, and what's heard of it since.
+    since: f32,
+    heard: &'a mut Vec<(P, Heard)>,
     out: &'a mut Vec<Instance>,
 }
 
 impl Stage<'_> {
+    /// Something that happened at q, `ago` seconds back, is heard if
+    /// that's since it was last drawn.
+    fn hear(&mut self, what: Heard, q: P, ago: f32) {
+        if (0.0..self.since).contains(&ago) {
+            self.heard.push((self.s.f.at(q), what));
+        }
+    }
     fn hash(&self, k: usize, salt: u32) -> f32 {
         hash01(self.s.seed.wrapping_add(k.wrapping_mul(104_729)), salt)
     }
@@ -793,6 +822,9 @@ impl Stage<'_> {
                 let u = t / if *toy == DISC { 5.2 } else { 4.2 } + self.hash(0, 4);
                 let (u, half) = (u.fract() * 2.0, (u.fract() * 2.0) as usize);
                 let v = u - half as f32;
+                if *toy != DISC {
+                    self.hear(Heard::Mitt, if half == 0 { *b } else { *a }, 2.1 * (v - 0.55));
+                }
                 for (j, (me, you)) in [(a, b), (b, a)].into_iter().enumerate() {
                     let pose = if j == half && v < 0.14 { THROW } else if j != half && v < 0.62 { READY } else { STAND };
                     self.pose(looks[j], pose, *me, 0.0, sub(*you, *me));
@@ -959,6 +991,7 @@ impl Stage<'_> {
                     i.yaw += if hits { 0.9 - 5.0 * v } else { 0.0 };
                 }
                 self.put(Model::Toy(BALL), lerp(a, b, v), 0.05 + 0.16 * v * (1.0 - v), [0.0, 1.0]).tint = [0.85, 0.95, 0.3, 1.0];
+                self.hear(Heard::Racket, a, 1.15 * v);
             }
             What::Swim { lo, hi, y, looks } => {
                 let n = looks.len();
@@ -975,6 +1008,7 @@ impl Stage<'_> {
             What::Dive { board, d, y, look } => {
                 let u = (t / 6.5 + self.hash(0, 34)).fract() * 6.5;
                 let on_board = |f: f32| add(*board, mul(*d, 0.12 * f));
+                self.hear(Heard::Splash, on_board(1.8), u - 3.0);
                 match u {
                     u if u < 2.2 => {
                         self.step(*look, u * 0.06, on_board(ease(u / 2.2)), y - 0.014, *d);
@@ -1080,6 +1114,11 @@ impl Stage<'_> {
         let team = sides[(c / 12) % 2];
         let other = sides[1 - (c / 12) % 2];
         let mitt = 0.055;
+        self.hear(if hit { Heard::Bat } else { Heard::Mitt }, home, t - plate);
+        if hit {
+            self.hear(Heard::Mitt, to, t - caught);
+            self.hear(Heard::Mitt, first, t - there);
+        }
         // Where the ball is, and how high.
         let (ball, high) = if t < plate {
             let f = through(t, thrown, plate);
@@ -1182,6 +1221,10 @@ impl Stage<'_> {
         };
         let (now, u) = (ball(t), (t / every).fract());
         let men: Vec<(P, P)> = (0..2 * n).map(|j| (place(j, t), mul(sub(place(j, t), place(j, t - 0.1)), 10.0))).collect();
+        self.hear(if hoops { Heard::Bounce } else { Heard::Kick }, now, every * u);
+        if hoops {
+            self.hear(Heard::Bounce, now, every * (u - 0.45));
+        }
         for (j, (q, v)) in men.into_iter().enumerate() {
             let speed = v[0].hypot(v[1]) * self.s.f.k;
             if speed > 0.05 {
@@ -1281,5 +1324,29 @@ mod tests {
             // (A new ball for the next pitch may come from another hand.)
             assert!(jumps < 40, "{year}: {jumps} jumps");
         }
+    }
+
+    /// Each hit is heard once, however the time's cut up, and nothing for
+    /// a stretch that's skipped.
+    #[test]
+    fn games_are_heard_as_theyre_played() {
+        let mut g = town();
+        g.build_area(Service::CityPark, [20.0, 40.7], [40.0, 56.5]).unwrap();
+        g.build_area(Service::BallFields, [45.0, 40.7], [62.0, 54.0]).unwrap();
+        g.year_set(1960);
+        let count = |fps: f32| {
+            let mut play = Play::default();
+            let mut heard: Vec<Heard> = Vec::new();
+            for k in 0..(60.0 * fps) as usize {
+                play.draw(&g, 1, 100.0 + k as f32 / fps, &NOON, ([50.0, 45.0], 100.0), &mut Vec::new());
+                heard.extend(play.heard.iter().map(|h| h.1));
+            }
+            play.draw(&g, 1, 400.0, &NOON, ([50.0, 45.0], 100.0), &mut Vec::new());
+            assert!(play.heard.is_empty(), "heard what was skipped");
+            [Heard::Bat, Heard::Mitt, Heard::Kick].map(|h| heard.iter().filter(|x| **x == h).count() as i32)
+        };
+        let (a, b) = (count(60.0), count(23.0));
+        assert!(a.iter().all(|&n| n > 3), "{a:?}");
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 3), "{a:?} at 60 frames a second, {b:?} at 23");
     }
 }

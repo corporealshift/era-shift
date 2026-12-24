@@ -87,6 +87,10 @@ struct Line {
 pub struct Docks {
     made: Option<u64>,
     lines: Vec<Line>,
+    /// Where loads were set down since the last call, and whether they're
+    /// steel boxes.
+    pub heard: Vec<(P, bool)>,
+    was: f32,
 }
 
 /// The hatches of each class of ship: along it (+ to the bow), across it,
@@ -111,7 +115,17 @@ impl Docks {
             self.made = Some(ver);
             self.lines = g.services.iter().filter_map(|s| crate::freetown::berth(g, s)).flat_map(|b| lines(g, &b)).collect();
         }
+        // (Nothing's heard of a stretch of time skipped.)
+        let since = if (0.0..0.4).contains(&(time - self.was)) { time - self.was } else { 0.0 };
+        self.was = time;
+        self.heard.clear();
         for l in self.lines.iter().filter(|l| seen(l.place(0.0, l.stand)) && !raising(l.b.c)) {
+            // (In the hatch, or on the pier.)
+            let down = if l.loads { 1.0 - HELD.0 } else { HELD.1 };
+            let ago = ((time / CYCLE + hash01(l.seed, 82)).rem_euclid(1.0) - down) * CYCLE;
+            if l.b.working && l.gear != Gear::Pipes && (0.0..since).contains(&ago) {
+                self.heard.push((l.place(0.0, l.stand), l.gear == Gear::Gantry));
+            }
             Wharf { l, out }.draw(time);
         }
     }

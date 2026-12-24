@@ -4,14 +4,39 @@
 //! pushes its frames into an `AudioStreamGenerator`.
 //!
 //! The bed: birdsong by day and crickets on summer nights (neither in
-//! winter); carriages trotting past in the rail era and cars passing later,
-//! and the odd horn (a klaxon before 1935); a town clock now and then; a
-//! steam whistle from the railway; the roar of a fire. No steady noise
-//! beds (wind, murmur, traffic rumble): filtered noise reads as wind.
+//! winter, but for a crow); carts and carriages going by in the rail era
+//! and cars later, by their years, and the odd horn (a klaxon before
+//! 1935); a town clock now and then; a steam whistle from the railway; the
+//! roar of a fire. No steady noise beds (wind, murmur, traffic rumble):
+//! filtered noise reads as wind.
+//!
+//! From near the camera (`Near`): a train going by, building work, the
+//! docks, bells and sirens on their way. The effects themselves are in
+//! `effects.rs`.
 
 use crate::dsp::{Lp, Reverb, Rng, Svf, sin1};
 pub use crate::dsp::RATE;
+pub use crate::effects::Sfx;
+use crate::effects::{Crack, Siren, Voice, bell};
 use crate::music::Music;
+
+/// Something heard from somewhere: how loud (0..1, by how near it is) and
+/// from which side (-1 left, 1 right).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Near {
+    pub gain: f32,
+    pub pan: f32,
+}
+
+impl Near {
+    fn ease(&mut self, to: Near, k: f32) {
+        self.gain += k * (to.gain - self.gain);
+        self.pan += k * (to.pan - self.pan);
+    }
+    fn sides(self) -> (f32, f32) {
+        (0.5 - 0.4 * self.pan, 0.5 + 0.4 * self.pan)
+    }
+}
 
 /// What the town sounds like right now. Values 0..1 unless noted.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +69,14 @@ pub struct Ambience {
     /// Proximity to water (0..1) and active level crossing nearby (0..1).
     pub water: f32,
     pub crossing: f32,
+    /// A train going by, and how fast (units a second).
+    pub train: Near,
+    pub train_pace: f32,
+    /// Building work, and docks at work.
+    pub site: Near,
+    pub dock: Near,
+    /// On their way: a fire engine, the police, an ambulance.
+    pub calls: [Near; 3],
 }
 
 impl Default for Ambience {
@@ -64,48 +97,13 @@ impl Default for Ambience {
             storm: 0.0,
             water: 0.0,
             crossing: 0.0,
+            train: Near::default(),
+            train_pace: 0.0,
+            site: Near::default(),
+            dock: Near::default(),
+            calls: [Near::default(); 3],
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sfx {
-    Click,
-    Build,
-    Pave,
-    Rail,
-    Plant,
-    Bulldoze,
-    Denied,
-    FireBell,
-    Whistle,
-    EraChime,
-    Offer,
-    Cash,
-    /// A building near the view has finished going up.
-    Done,
-    /// Town milestone achieved.
-    Milestone,
-    /// Bus or streetcar route toggled.
-    BusBell,
-}
-
-struct Voice {
-    sfx: Sfx,
-    t: f32,
-    len: f32,
-    gain: f32,
-    seed: u32,
-}
-
-/// One crackle: a short ringing tick of noise at its own pitch.
-#[derive(Default, Clone, Copy)]
-struct Crack {
-    env: f32,
-    fall: f32,
-    fc: f32,
-    pan: f32,
-    f: Svf,
 }
 
 /// A fire's sound. No plain broadband noise (it reads as static or
@@ -194,23 +192,70 @@ impl Blaze {
     }
 }
 
-/// Something passing by: a car or a carriage, panning across.
+/// Something passing by, panning across.
 struct Pass {
     t: f32,
     len: f32,
     dir: f32,
-    car: bool,
-    next_clop: f32,
-    clop_hi: bool,
+    kind: Going,
+    /// Its own pitch, a little off the usual.
+    tune: f32,
     phase: f32,
+    count: u32,
+    next: f32,
+    lp: Lp,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Going {
+    /// A horse at a walk, before a cart: four beats, evenly.
+    Cart,
+    /// A horse trotting before a carriage: two beats, its legs in pairs.
+    Carriage,
+    /// A motor of a year.
+    Motor(i32),
+}
+
+/// How a motor of a year fires: strokes a second, the note its exhaust
+/// gives each and how soon that dies, how uneven it runs, how muffled and
+/// how loud it is.
+fn motor(year: i32) -> (f32, f32, f32, f32, f32, f32) {
+    match year {
+        ..1920 => (19.0, 132.0, 26.0, 0.45, 0.10, 0.20),
+        1920..1948 => (34.0, 118.0, 30.0, 0.28, 0.07, 0.17),
+        1948..1975 => (52.0, 96.0, 34.0, 0.34, 0.045, 0.19),
+        1975..2000 => (64.0, 128.0, 60.0, 0.12, 0.035, 0.13),
+        _ => (58.0, 116.0, 70.0, 0.06, 0.025, 0.085),
+    }
+}
+
+/// A hoof on the road.
+#[derive(Default, Clone, Copy)]
+struct Hoof {
+    t: f32,
+    g: f32,
+    f: f32,
+    pan: f32,
 }
 
 /// One bird's song: a run of syllables.
 struct Song {
     t: f32,
-    syl: Vec<(f32, f32, f32, f32)>, // (start, len, f from, f to)
+    syl: Vec<Note>,
     pan: f32,
     gain: f32,
+    /// Harsh, like a crow (0..1).
+    harsh: f32,
+}
+
+/// A syllable: when, how long, the pitch it starts and ends on, how loud.
+#[derive(Clone, Copy, Debug)]
+struct Note {
+    at: f32,
+    len: f32,
+    from: f32,
+    to: f32,
+    loud: f32,
 }
 
 pub struct Synth {
@@ -220,9 +265,8 @@ pub struct Synth {
     voices: Vec<Voice>,
     blaze: Blaze,
     passes: Vec<Pass>,
-    clop_f: Svf,
-    clop_env: f32,
-    clop_fc: f32,
+    hooves: [Hoof; 6],
+    hoof_f: Svf,
     next_pass: f32,
     next_bird: f32,
     songs: Vec<Song>,
@@ -237,13 +281,23 @@ pub struct Synth {
     rain_bed: Svf,
     rain_drops: [Crack; 5],
     thunder_f: Svf,
+    crack_f: Svf,
+    /// What of the thunder's still to come (when, how loud); what's
+    /// arriving, and how loud it is now.
+    rolls: Vec<(f32, f32)>,
+    thunder_to: f32,
     thunder_env: f32,
+    thunder_t: f32,
     thunder_pan: f32,
     next_thunder: f32,
     water_f: Svf,
     water_t: f32,
     crossing_t: f32,
-    steam_f: Svf,
+    sirens: [Siren; 3],
+    chuff: Chuff,
+    next_work: f32,
+    next_dock: f32,
+    next_gull: f32,
     reverb: Reverb,
     pub music: Music,
     /// Sound effects master (0..1) and ambient bed balance (0..1).
@@ -266,9 +320,8 @@ impl Synth {
             voices: Vec::new(),
             blaze: Blaze::default(),
             passes: Vec::new(),
-            clop_f: Svf::default(),
-            clop_env: 0.0,
-            clop_fc: 1000.0,
+            hooves: Default::default(),
+            hoof_f: Svf::default(),
             next_pass: 3.0,
             next_bird: 2.0,
             songs: Vec::new(),
@@ -282,13 +335,21 @@ impl Synth {
             rain_bed: Svf::default(),
             rain_drops: [Crack::default(); 5],
             thunder_f: Svf::default(),
+            crack_f: Svf::default(),
+            rolls: Vec::new(),
+            thunder_to: 0.0,
             thunder_env: 0.0,
+            thunder_t: 9.0,
             thunder_pan: 0.0,
             next_thunder: 8.0,
             water_f: Svf::default(),
             water_t: 0.0,
             crossing_t: 0.0,
-            steam_f: Svf::default(),
+            sirens: Default::default(),
+            chuff: Chuff::default(),
+            next_work: 0.4,
+            next_dock: 1.0,
+            next_gull: 6.0,
             reverb: Reverb::new(),
             music: Music::new(),
             master: 0.8,
@@ -304,80 +365,35 @@ impl Synth {
         self.rng.unit()
     }
 
+    /// An effect, from the middle.
     pub fn play(&mut self, sfx: Sfx) {
-        let (len, gain) = match sfx {
-            Sfx::Click => (0.05, 0.22),
-            Sfx::Build => (0.5, 0.4),
-            Sfx::Pave => (0.42, 0.34),
-            Sfx::Rail => (0.48, 0.32),
-            Sfx::Plant => (0.35, 0.28),
-            Sfx::Bulldoze => (0.8, 0.42),
-            Sfx::Denied => (0.3, 0.3),
-            Sfx::FireBell => (1.6, 0.3),
-            Sfx::Whistle => (1.8, 0.2),
-            Sfx::EraChime => (3.2, 0.26),
-            Sfx::Offer => (1.0, 0.26),
-            Sfx::Cash => (0.45, 0.2),
-            Sfx::Done => (1.4, 0.12),
-            Sfx::Milestone => (2.4, 0.28),
-            Sfx::BusBell => (0.55, 0.24),
-        };
-        // Don't stack the same long effect.
-        if matches!(sfx, Sfx::FireBell | Sfx::Whistle | Sfx::EraChime | Sfx::Done | Sfx::Milestone) && self.voices.iter().any(|v| v.sfx == sfx) {
+        self.emit(sfx, Near { gain: 1.0, pan: 0.0 });
+    }
+
+    /// An effect from somewhere in the town.
+    pub fn emit(&mut self, sfx: Sfx, from: Near) {
+        if from.gain < 0.02 {
             return;
         }
-        if self.voices.len() < 12 {
-            let seed = self.rng.0;
-            self.noise();
-            self.voices.push(Voice { sfx, t: 0.0, len, gain, seed });
+        let voice = Voice::new(sfx, from.gain, from.pan, self.rng.0);
+        self.noise();
+        // Don't stack the same long effect.
+        if voice.alone() && self.voices.iter().any(|v| v.sfx == sfx) {
+            return;
+        }
+        if self.voices.len() < 14 {
+            self.voices.push(voice);
         }
     }
 
-    fn new_song(&mut self, gain: f32) {
+    fn new_song(&mut self, gain: f32, winter: bool) {
+        if self.songs.len() >= 3 {
+            return;
+        }
         let pan = self.noise() * 0.8;
-        let kind = self.rng.below(4);
-        let mut syl = Vec::new();
-        let mut t = 0.0;
-        match kind {
-            0 => {
-                // Falling whistles: tee tee tee-oo.
-                let f = 3000.0 + 1200.0 * self.rand01();
-                let n = 2 + self.rng.below(3);
-                for i in 0..n {
-                    let len = 0.09 + 0.04 * self.rand01();
-                    let last = i + 1 == n;
-                    syl.push((t, if last { len * 2.0 } else { len }, f * if last { 1.1 } else { 1.0 }, f * if last { 0.7 } else { 0.92 }));
-                    t += len * if last { 2.0 } else { 1.0 } + 0.06;
-                }
-            }
-            1 => {
-                // A trill of quick up-chirps.
-                let f = 3800.0 + 1500.0 * self.rand01();
-                let n = 6 + self.rng.below(8);
-                for _ in 0..n {
-                    syl.push((t, 0.03, f * 0.8, f * 1.1));
-                    t += 0.045;
-                }
-            }
-            2 => {
-                // Two notes, the second lower: a call and answer.
-                let f = 2400.0 + 900.0 * self.rand01();
-                syl.push((t, 0.18, f, f * 1.02));
-                syl.push((t + 0.24, 0.22, f * 0.8, f * 0.78));
-            }
-            _ => {
-                // A warble that rises and falls.
-                let f = 2800.0 + 1500.0 * self.rand01();
-                for i in 0..5 {
-                    let up = i % 2 == 0;
-                    syl.push((t, 0.07, if up { f * 0.85 } else { f * 1.15 }, if up { f * 1.15 } else { f * 0.85 }));
-                    t += 0.08;
-                }
-            }
-        }
-        if self.songs.len() < 3 {
-            self.songs.push(Song { t: 0.0, syl, pan, gain });
-        }
+        // (Kyle: "springy" sounds. No song slides quickly up and down.)
+        let (syl, harsh, loud) = song(&mut self.rng, winter);
+        self.songs.push(Song { t: 0.0, syl, pan, gain: gain * loud, harsh });
     }
 
     /// Next stereo frame.
@@ -399,6 +415,15 @@ impl Synth {
         s.storm += k * 2.0 * (a.storm - s.storm);
         s.water += k * 2.0 * (a.water - s.water);
         s.crossing += k * 8.0 * (a.crossing - s.crossing);
+        s.train.ease(a.train, k * 4.0);
+        s.train_pace += k * 4.0 * (a.train_pace - s.train_pace);
+        s.site.ease(a.site, k * 6.0);
+        s.dock.ease(a.dock, k * 6.0);
+        for (s, a) in s.calls.iter_mut().zip(a.calls) {
+            // (Dying away as it stops.)
+            let k = if a.gain < s.gain { k * 1.2 } else { k * 6.0 };
+            s.ease(Near { pan: if a.gain > 0.0 { a.pan } else { s.pan }, ..a }, k);
+        }
         let quiet = if a.paused { 0.45 } else { 1.0 };
         let s = *s;
         let detail = 1.0 - 0.6 * s.height;
@@ -413,51 +438,153 @@ impl Synth {
             let busy = (s.cars + s.horses).min(1.0) * s.town.max(0.15);
             self.next_pass = 1.5 + 8.0 * self.rand01() / (0.15 + busy);
             if self.passes.len() < 2 && self.rand01() < busy * 1.5 && !a.paused {
-                let car = self.rand01() < s.cars / (s.cars + s.horses + 0.001);
+                let kind = if self.rand01() < s.cars / (s.cars + s.horses + 0.001) {
+                    // (A car lasts ten years or so.)
+                    Going::Motor(a.year - (9.0 * self.rand01()) as i32)
+                } else if self.rand01() < 0.55 {
+                    Going::Cart
+                } else {
+                    Going::Carriage
+                };
                 let dir = if self.rand01() < 0.5 { 1.0 } else { -1.0 };
-                let len = if car { 2.5 + 2.0 * self.rand01() } else { 4.0 + 2.0 * self.rand01() };
-                self.passes.push(Pass { t: 0.0, len, dir, car, next_clop: 0.0, clop_hi: false, phase: 0.0 });
+                let len = match kind {
+                    Going::Motor(_) => 2.8 + 1.8 * self.rand01(),
+                    Going::Cart => 6.5 + 2.0 * self.rand01(),
+                    Going::Carriage => 4.5 + 1.5 * self.rand01(),
+                };
+                let tune = 0.9 + 0.2 * self.rand01();
+                self.passes.push(Pass { t: 0.0, len, dir, kind, tune, phase: 0.0, count: 0, next: 0.0, lp: Lp::default() });
             }
         }
-        let mut clop: Option<(f32, f32)> = None;
-        let mut pass_out = (0.0f32, 0.0f32);
         for p in self.passes.iter_mut() {
             p.t += dt;
             let x = p.t / p.len;
             let env = (x * std::f32::consts::PI).sin().max(0.0).powi(2);
             let pan = p.dir * (2.0 * x - 1.0);
-            let v = if p.car {
-                // An engine note dropping in pitch as it goes by. (No
-                // tyre or traffic noise: filtered noise reads as wind.)
-                let f = 95.0 * (1.0 + 0.06 * (1.0 - 2.0 * x).clamp(-1.0, 1.0));
-                p.phase += f / RATE;
-                let eng = sin1(p.phase) + 0.5 * sin1(2.0 * p.phase) + 0.25 * sin1(3.0 * p.phase);
-                eng * 0.14 * env
-            } else {
-                // Hooves at a trot, louder as it comes near.
-                p.next_clop -= dt;
-                if p.next_clop <= 0.0 {
-                    p.next_clop = if p.clop_hi { 0.21 } else { 0.11 };
-                    p.clop_hi = !p.clop_hi;
-                    clop = Some((env.max(0.12), if p.clop_hi { 1250.0 } else { 950.0 }));
+            match p.kind {
+                Going::Motor(year) => {
+                    // Its engine firing, dropping a little in pitch as it
+                    // goes by. (No tyre or traffic noise: filtered noise
+                    // reads as wind.)
+                    let (rate, note, die, uneven, soft, loud) = motor(year);
+                    let rate = rate * p.tune * (1.0 + 0.05 * (1.0 - 2.0 * x).clamp(-1.0, 1.0));
+                    p.phase += rate / RATE;
+                    if p.phase >= 1.0 {
+                        p.phase -= 1.0;
+                        p.count = p.count.wrapping_add(1);
+                    }
+                    // (One stroke's still dying away as the next comes.)
+                    let mut v = 0.0;
+                    for back in 0..3 {
+                        let u = (p.phase + back as f32) / rate;
+                        // Four or eight cylinders, each its own strength.
+                        let c = p.count.wrapping_sub(back) % 4;
+                        let g = 1.0 - uneven * [0.0, 0.55, 0.2, 1.0][c as usize];
+                        v += g * (sin1(u * note * p.tune) + 0.35 * sin1(u * note * 2.3)) * (-u * die).exp() * (u / 0.002).min(1.0);
+                    }
+                    let v = p.lp.run(v, soft) * loud * env;
+                    l += v * (0.5 - 0.4 * pan) * detail;
+                    r += v * (0.5 + 0.4 * pan) * detail;
                 }
-                0.0
-            };
-            pass_out.0 += v * (0.5 - 0.4 * pan);
-            pass_out.1 += v * (0.5 + 0.4 * pan);
-        }
-        if let Some((e, fc)) = clop {
-            self.clop_env = e;
-            self.clop_fc = fc;
+                Going::Cart | Going::Carriage => {
+                    p.next -= dt;
+                    if p.next <= 0.0 {
+                        let k = p.count;
+                        p.count += 1;
+                        let u = self.rng.unit();
+                        // Legs in pairs land all but together.
+                        p.next = match p.kind {
+                            Going::Cart => 0.27 / p.tune * (0.97 + 0.06 * u),
+                            _ if k % 2 == 0 => 0.016 + 0.014 * u,
+                            _ => 0.35 / p.tune * (0.98 + 0.04 * u),
+                        };
+                        let f = [610.0, 742.0, 668.0, 815.0][k as usize % 4] * (0.96 + 0.08 * self.rng.unit());
+                        let g = env.max(0.05) * [1.0, 0.75, 0.9, 0.7][k as usize % 4];
+                        if let Some(h) = self.hooves.iter_mut().find(|h| h.t > 0.12 || h.g == 0.0) {
+                            *h = Hoof { t: 0.0, g, f, pan };
+                        }
+                    }
+                }
+            }
         }
         self.passes.retain(|p| p.t < p.len);
-        let n = self.noise();
-        let burst = n * self.clop_env;
-        self.clop_env *= 1.0 - dt / 0.006;
-        let clop = self.clop_f.run(burst, self.clop_fc, 6.0).1;
-        l += (pass_out.0 + clop * 0.35) * detail;
-        r += (pass_out.1 + clop * 0.3) * detail;
-        send += clop * 0.15 * detail;
+        // A hoof: a hollow clop over a dull thud, and a scrape of grit.
+        let mut grit = 0.0;
+        for h in self.hooves.iter_mut().filter(|h| h.g > 0.0 && h.t < 0.12) {
+            h.t += dt;
+            let u = h.t;
+            let on = (u / 0.0012).min(1.0) * ((0.12 - u) / 0.02).clamp(0.0, 1.0);
+            let v = (0.8 * sin1(u * h.f) * (-u * 85.0).exp() + 0.35 * sin1(u * h.f * 1.93) * (-u * 130.0).exp() + 0.7 * sin1(u * 128.0) * (-u * 60.0).exp()) * h.g * on * 0.27 * detail;
+            grit += (-u * 300.0).exp() * h.g;
+            l += v * (0.5 - 0.4 * h.pan);
+            r += v * (0.5 + 0.4 * h.pan);
+            send += v * 0.35;
+        }
+        if grit > 1e-3 {
+            let v = self.hoof_f.run(self.rng.noise() * grit, 1500.0, 0.8).1 * 0.05 * detail;
+            l += v;
+            r += v;
+        }
+
+        // A train going by.
+        if s.train.gain > 0.004 {
+            let v = self.chuff.run(&mut self.rng, a.year < 1950, s.train_pace) * s.train.gain * 0.42;
+            let (gl, gr) = s.train.sides();
+            l += v * gl;
+            r += v * gr;
+            send += v * 0.3;
+        }
+
+        // Bells and sirens on their way.
+        for k in 0..3 {
+            let v = self.sirens[k].run(k, a.year, s.calls[k].gain > 0.004) * s.calls[k].gain * 0.085;
+            let (gl, gr) = s.calls[k].sides();
+            l += v * gl;
+            r += v * gr;
+            send += v * 0.8;
+        }
+
+        // Building work, and the docks, a sound at a time.
+        if s.site.gain > 0.02 && !a.paused {
+            self.next_work -= dt;
+            if self.next_work <= 0.0 {
+                self.next_work = 0.7 + 2.0 * self.rand01();
+                let r = self.rand01();
+                let sfx = match a.year {
+                    ..1955 if r < 0.55 => Sfx::Hammer,
+                    ..1955 if r < 0.80 => Sfx::Saw,
+                    ..1955 => Sfx::Trowel,
+                    _ if r < 0.40 => Sfx::NailGun,
+                    _ if r < 0.70 => Sfx::Hammer,
+                    _ if r < 0.85 => Sfx::Saw,
+                    _ => Sfx::Trowel,
+                };
+                let from = Near { gain: s.site.gain * (0.6 + 0.4 * self.rand01()), pan: s.site.pan };
+                self.emit(sfx, from);
+            }
+        }
+        if s.dock.gain > 0.02 && !a.paused {
+            self.next_dock -= dt;
+            if self.next_dock <= 0.0 {
+                self.next_dock = 3.5 + 5.0 * self.rand01();
+                let sfx = match self.rand01() {
+                    r if r < 0.45 => Sfx::Chain,
+                    r if r < 0.95 => if a.year < 1935 { Sfx::Winch } else { Sfx::Hoist },
+                    _ => Sfx::ShipHorn,
+                };
+                self.emit(sfx, s.dock);
+            }
+        }
+        let gulls = (s.dock.gain + 0.35 * (s.water - 0.55).max(0.0)) * day * detail;
+        if gulls > 0.03 && !a.paused {
+            self.next_gull -= dt;
+            if self.next_gull <= 0.0 {
+                self.next_gull = 5.0 + 14.0 * self.rand01();
+                let pan = 0.9 * self.noise();
+                let gain = (0.5 + 0.5 * self.rand01()) * gulls.min(1.0).sqrt();
+                self.emit(Sfx::Gull, Near { gain, pan });
+            }
+        }
 
         // Fire: a low roar that surges and falls back, crackles in bursts,
         // and now and then a pop as something gives way.
@@ -474,29 +601,38 @@ impl Synth {
             let calm = (1.0 - 0.7 * s.cars) * (1.0 - 0.5 * s.town) * day * (1.0 - s.winter);
             self.next_bird = 0.8 + 5.0 * self.rand01() / (0.15 + calm);
             if self.rand01() < calm {
-                let g = 0.04 + 0.04 * self.rand01();
-                self.new_song(g);
+                let g = 0.035 + 0.035 * self.rand01();
+                self.new_song(g, false);
+            } else if self.rand01() < 0.25 * day * s.winter {
+                self.new_song(0.03, true);
             }
         }
         for song in self.songs.iter_mut() {
             song.t += dt;
             let mut v = 0.0;
-            for &(st, len, f0, f1) in &song.syl {
-                let u = song.t - st;
-                if (0.0..len).contains(&u) {
-                    let x = u / len;
-                    let env = (x * std::f32::consts::PI).sin();
-                    // Integrate the sweep for the phase.
-                    let ph = u * (f0 + (f1 - f0) * x * 0.5);
-                    v += (sin1(ph) + 0.15 * sin1(2.0 * ph)) * env;
+            for n in &song.syl {
+                let u = song.t - n.at;
+                if (0.0..n.len).contains(&u) {
+                    let x = u / n.len;
+                    // Quick to come, slower to go.
+                    let env = (x / 0.18).min(1.0) * ((1.0 - x) / 0.5).min(1.0);
+                    let env = env * env * (3.0 - 2.0 * env) * n.loud;
+                    // Integrate the slide for the phase.
+                    let ph = u * (n.from + (n.to - n.from) * x * 0.5);
+                    v += if song.harsh > 0.0 {
+                        let rough = 1.0 - 0.6 * sin1(u * 74.0).max(0.0);
+                        (0.4 * sin1(ph) + 0.7 * sin1(2.0 * ph) + sin1(3.0 * ph) + 0.7 * sin1(4.0 * ph) + 0.35 * sin1(5.0 * ph)) * 0.6 * rough * env
+                    } else {
+                        (sin1(ph) + 0.08 * sin1(2.0 * ph)) * env
+                    };
                 }
             }
             let v = v * song.gain * detail;
             l += v * (0.5 - 0.4 * song.pan);
             r += v * (0.5 + 0.4 * song.pan);
-            send += v * 0.4;
+            send += v * 0.6;
         }
-        self.songs.retain(|s| s.syl.last().is_some_and(|&(st, len, _, _)| s.t < st + len));
+        self.songs.retain(|s| s.syl.last().is_some_and(|n| s.t < n.at + n.len));
 
         // Crickets on summer nights: pulses of a high tone in threes.
         let crickets = s.night * (1.0 - s.winter) * (1.0 - 0.5 * s.town) * detail;
@@ -604,16 +740,39 @@ impl Synth {
             self.next_thunder -= dt;
             if self.next_thunder <= 0.0 {
                 self.next_thunder = 7.0 + 14.0 * self.rand01();
-                self.thunder_env = 0.22 * s.storm;
                 self.thunder_pan = 1.4 * self.rand01() - 0.7;
+                // It breaks, and rolls away in three or four more.
+                let near = 0.4 + 0.6 * self.rand01();
+                self.thunder_t = if near > 0.65 { 0.0 } else { 9.0 };
+                let mut at = 0.0;
+                self.rolls = (0..4 + self.rng.below(2))
+                    .map(|k| {
+                        let roll = (at, 0.24 * s.storm * near * [1.0, 0.6, 0.8, 0.45, 0.3][k]);
+                        at += 0.35 + 0.7 * self.rng.unit();
+                        roll
+                    })
+                    .collect();
             }
         }
-        if self.thunder_env > 0.002 {
-            let rumble = self.thunder_f.run(self.rng.noise(), 72.0, 0.85).0 * self.thunder_env * 2.2;
-            self.thunder_env *= 1.0 - dt / 1.6;
-            l += rumble * (0.5 - 0.35 * self.thunder_pan);
-            r += rumble * (0.5 + 0.35 * self.thunder_pan);
-            send += rumble * 1.4;
+        if !self.rolls.is_empty() || self.thunder_env > 0.0008 {
+            for (at, g) in self.rolls.iter_mut() {
+                *at -= dt;
+                if *at <= 0.0 {
+                    self.thunder_to += *g;
+                }
+            }
+            self.rolls.retain(|r| r.0 > 0.0);
+            self.thunder_to *= 1.0 - dt / 0.75;
+            self.thunder_env += (self.thunder_to - self.thunder_env) * dt / 0.07;
+            self.thunder_t += dt;
+            // (Duller as it dies away; a crack at the start if it's near.)
+            let rumble = self.thunder_f.run(self.rng.noise(), 55.0 + 190.0 * self.thunder_env, 0.7).0 * self.thunder_env * 3.0;
+            let u = self.thunder_t;
+            let tear = if u < 0.8 { self.crack_f.run(self.rng.noise(), 750.0 - 500.0 * u, 0.7).1 * (-u * 6.0).exp() * (u / 0.01).min(1.0) * self.thunder_env * 1.1 } else { 0.0 };
+            let v = rumble + tear;
+            l += v * (0.5 - 0.35 * self.thunder_pan);
+            r += v * (0.5 + 0.35 * self.thunder_pan);
+            send += v * 1.2;
         }
 
         // Gentle lapping water / river rush when zoomed close to shore or lake.
@@ -628,11 +787,17 @@ impl Synth {
         }
 
         // Railway level-crossing warning bell when gates are down near the view.
-        if s.crossing > 0.15 && !a.paused {
+        // (Each stroke ringing on under the next, and the last let ring.)
+        const STROKE: f32 = 0.43;
+        if s.crossing > 0.12 && !a.paused {
             self.crossing_t += dt;
-            let cyc = (self.crossing_t * 2.2).fract() / 2.2;
-            let ring = (0.65 * sin1(cyc * 1480.0) * (-cyc * 12.0).exp() + 0.35 * sin1(cyc * 2980.0) * (-cyc * 18.0).exp()) * (-cyc * 3.0).exp();
-            let cg = ring * 0.045 * s.crossing * detail;
+        } else if self.crossing_t > 0.0 {
+            self.crossing_t = 0.0;
+        }
+        if self.crossing_t > 0.0 {
+            let n = (self.crossing_t / STROKE) as i32;
+            let ring: f32 = (0..3.min(n + 1)).map(|b| crate::effects::gong(self.crossing_t - (n - b) as f32 * STROKE, 1046.0)).sum();
+            let cg = ring * 0.03 * ((s.crossing - 0.12) / 0.1).clamp(0.0, 1.0) * s.crossing * detail;
             l += cg;
             r += cg;
             send += cg * 0.7;
@@ -653,30 +818,18 @@ impl Synth {
         send *= amb_g;
 
         // Effects
-        let mut fx = 0.0;
-        let mut fx_send = 0.0;
-        let mut i = 0;
-        while i < self.voices.len() {
-            let v = &self.voices[i];
-            let (sfx, t, len, gain, seed) = (v.sfx, v.t, v.len, v.gain, v.seed);
-            let x = self.voice(sfx, t, len, seed) * gain;
-            fx += x;
-            fx_send += x * match sfx {
-                Sfx::Whistle => 1.2,
-                Sfx::FireBell | Sfx::EraChime | Sfx::Done | Sfx::Milestone => 0.75,
-                Sfx::Click => 0.05,
-                _ => 0.3,
-            };
-            self.voices[i].t += 1.0 / RATE;
-            if self.voices[i].t >= len {
-                self.voices.swap_remove(i);
-            } else {
-                i += 1;
-            }
+        let (mut fl, mut fr, mut fx_send) = (0.0, 0.0, 0.0);
+        for v in self.voices.iter_mut() {
+            let (x, echo) = v.run(a.year);
+            let k = 0.8 * v.pan;
+            fl += x * (1.0 - k).min(1.0);
+            fr += x * (1.0 + k).min(1.0);
+            fx_send += echo;
         }
+        self.voices.retain(|v| !v.over());
         let sfx_g = self.master * quiet;
-        l += fx * sfx_g;
-        r += fx * sfx_g;
+        l += fl * sfx_g;
+        r += fr * sfx_g;
         send += fx_send * sfx_g;
 
         let (ml, mr, msend) = self.music.frame();
@@ -685,176 +838,127 @@ impl Synth {
         (soft_clip(l + ml + rl * wet), soft_clip(r + mr + rr * wet))
     }
 
-    /// A steam whistle: three notes that come up to pitch as the steam
-    /// does and sag as it's shut off, held steady between, with steam
-    /// hissing round them.
-    fn steam_whistle(&mut self, t: f32, len: f32) -> f32 {
-        let env = (t / 0.14).min(1.0) * ((len - t) / 0.35).clamp(0.0, 1.0);
-        // How many cycles behind the scoop up at the start leaves a note
-        // of 1 Hz, and the sag at the end.
-        let (scoop, sag) = (0.06, 0.08);
-        let up = scoop * 0.09 * (1.0 - (-t / 0.09).exp());
-        let end = (t - (len - 0.35)).max(0.0);
-        let down = sag * end * end / (2.0 * 0.35);
-        let mut chord = 0.0;
-        for (f, g) in [(466.2, 1.0), (587.3, 0.8), (698.5, 0.6)] {
-            let p = held(t, f, 5.2, 0.0025) - f * (up + down);
-            chord += g * (sin1(p) + 0.22 * sin1(2.0 * p) + 0.07 * sin1(3.0 * p));
-        }
-        let steam = self.steam_f.run(self.rng.noise(), 2600.0, 0.8).1;
-        (chord * 0.3 + steam * (0.10 + 0.25 * (-t * 9.0).exp())) * env * 0.45
-    }
+}
 
-    fn voice(&mut self, sfx: Sfx, t: f32, len: f32, seed: u32) -> f32 {
-        let sin = |f: f32| sin1(t * f);
-        let decay = |k: f32| (-t * k).exp();
-        match sfx {
-            Sfx::Click => {
-                // A small wooden tick.
-                (sin(2300.0) * decay(110.0) + 0.5 * sin(3650.0) * decay(170.0) + 0.3 * self.noise() * decay(500.0)) * 0.8
+/// A train going by: a steam engine's beats, four to a turn of its wheels,
+/// or a diesel's throb; and its wheels over the joints in the rails.
+#[derive(Default)]
+struct Chuff {
+    beat: f32,
+    n: u32,
+    /// Since the last beat, and the last joint.
+    since: f32,
+    joint: f32,
+    knock: f32,
+    f: Svf,
+    lp: Lp,
+}
+
+impl Chuff {
+    fn run(&mut self, rng: &mut Rng, steam: bool, pace: f32) -> f32 {
+        let dt = 1.0 / RATE;
+        let mut out = 0.0;
+        self.since += dt;
+        if steam {
+            self.beat += (2.6 * pace).min(7.0) * dt;
+            if self.beat >= 1.0 && pace > 0.05 {
+                self.beat -= 1.0;
+                self.n = self.n.wrapping_add(1);
+                self.since = 0.0;
             }
-            Sfx::Build => {
-                // A mallet on timber, three blows, the last softest.
-                let mut out = 0.0;
-                for (at, g) in [(0.0, 1.0), (0.14, 0.8), (0.26, 0.55)] {
-                    let u = t - at;
-                    if u >= 0.0 {
-                        let wood = sin1(u * 190.0) * (-u * 28.0).exp() + 0.6 * sin1(u * 517.0) * (-u * 45.0).exp() + 0.3 * sin1(u * 1013.0) * (-u * 70.0).exp();
-                        out += g * (wood + 0.35 * self.rng.noise() * (-u * 220.0).exp());
-                    }
-                }
-                out * 0.8
+            let u = self.since;
+            let g = [1.0, 0.7, 0.85, 0.65][self.n as usize % 4];
+            let puff = rng.noise() * (u / 0.010).min(1.0) * (-u * (16.0 + 3.0 * pace)).exp() * g;
+            let (low, band, _) = self.f.run(puff, 430.0 + 45.0 * (self.n % 4) as f32, 0.8);
+            out += low * 2.0 + band * 1.1;
+        } else {
+            // (Always turning over, quicker under way.)
+            let rate = 17.0 + 4.0 * pace.min(3.0);
+            self.beat = (self.beat + rate * dt).fract();
+            let mut v = 0.0;
+            for back in 0..2 {
+                let u = (self.beat + back as f32) / rate;
+                v += (sin1(u * 72.0) + 0.4 * sin1(u * 151.0)) * (-u * 30.0).exp() * (u / 0.003).min(1.0);
             }
-            Sfx::Pave => {
-                // Gritty gravel/asphalt tamp: two heavy thuds with crisp aggregate crunch.
-                let mut out = 0.0;
-                for (at, g) in [(0.0, 1.0), (0.15, 0.75)] {
-                    let u = t - at;
-                    if u >= 0.0 {
-                        let thump = sin1(u * (95.0 - 28.0 * u)) * (-u * 18.0).exp();
-                        let grit = self.noise() * (-u * 26.0).exp() * 0.45;
-                        out += g * (thump * 0.75 + grit);
-                    }
-                }
-                out * 0.8
-            }
-            Sfx::Rail => {
-                // Crisp steel rail clank: bright metallic ring + tie thud.
-                let ring = (sin(1180.0) * decay(14.0) + 0.65 * sin(2190.0) * decay(19.0) + 0.35 * sin(3440.0) * decay(28.0)) * 0.65;
-                let thud = sin(110.0) * decay(35.0) * 0.55;
-                (ring + thud) * 0.78
-            }
-            Sfx::Plant => {
-                // Soft earthy pat + gentle leafy rustle.
-                let pat = sin(140.0 * (1.0 - 0.3 * t)) * decay(24.0) * 0.6;
-                let leaf = self.noise() * (t / 0.04).min(1.0) * decay(9.0) * 0.25;
-                pat + leaf
-            }
-            Sfx::Milestone => {
-                // Warm celebratory major-9th arpeggio chime.
-                let notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
-                let mut out = 0.0;
-                for (k, &f) in notes.iter().enumerate() {
-                    let u = t - k as f32 * 0.14;
-                    if u >= 0.0 {
-                        out += bell(u, f) * (0.75 + 0.06 * k as f32);
-                    }
-                }
-                out * 0.42
-            }
-            Sfx::BusBell => {
-                // Friendly two-tone transit ding-dong.
-                let mut out = bell(t, 880.0) * 0.7;
-                if t > 0.14 {
-                    out += bell(t - 0.14, 659.25) * 0.75;
-                }
-                out * 0.55
-            }
-            Sfx::Bulldoze => {
-                // A thump, then rubble falling: grains of noise, thinning out.
-                let thump = sin1(t * (55.0 - 15.0 * t)) * decay(9.0);
-                let mut rng = Rng(seed ^ ((t * 90.0) as u32).wrapping_mul(2654435761));
-                let grain_on = rng.unit() < 0.55 * (1.0 - t / len);
-                let gt = (t * 90.0).fract();
-                let grain = if grain_on { self.noise() * (-gt * 9.0).exp() } else { 0.0 };
-                thump * 0.9 + grain * 0.5 * (1.0 - t / len)
-            }
-            Sfx::Denied => {
-                // Two soft low knocks, falling: "no".
-                let mut out = 0.0;
-                for (at, f) in [(0.0, 233.0), (0.13, 196.0)] {
-                    let u = t - at;
-                    if u >= 0.0 {
-                        out += sin1(u * f * (1.0 - 0.15 * u)) * (-u * 22.0).exp() * (u / 0.004).min(1.0);
-                    }
-                }
-                out * 0.8
-            }
-            Sfx::FireBell => {
-                // A hand-rung bell: strike every 0.4s, inharmonic partials.
-                let tt = t % 0.4;
-                let p = |f: f32, d: f32| sin1(tt * f) * (-tt * d).exp();
-                (p(830.0, 6.0) + 0.6 * p(1390.0, 9.0) + 0.35 * p(2210.0, 14.0)) * 0.6
-            }
-            Sfx::Whistle => {
-                // Far off: a steam engine's whistle, or a diesel's air horn.
-                if self.amb.year < 1950 { self.steam_whistle(t, len) } else { air_horn(t, len) }
-            }
-            Sfx::EraChime => {
-                // Tubular bells, rising, like a town clock.
-                let notes = [523.25, 659.25, 783.99, 1046.5];
-                let mut out = 0.0;
-                for (k, f) in notes.iter().enumerate() {
-                    let tt = t - k as f32 * 0.32;
-                    if tt > 0.0 {
-                        out += bell(tt, *f);
-                    }
-                }
-                out * 0.45
-            }
-            Sfx::Offer => {
-                // Two marimba notes, up a fourth.
-                let mut out = 0.0;
-                for (at, f) in [(0.0, 392.0), (0.18, 523.25)] {
-                    let u = t - at;
-                    if u >= 0.0 {
-                        out += (sin1(u * f) + 0.25 * sin1(u * f * 4.0) * (-u * 18.0).exp()) * (-u * 5.0).exp() * (u / 0.003).min(1.0);
-                    }
-                }
-                out * 0.7
-            }
-            Sfx::Done => {
-                // Two small bells, a fifth apart, the second answering
-                // softly: done.
-                let f = if seed % 2 == 0 { 1046.5 } else { 1174.7 };
-                let mut out = bell(t, f);
-                if t > 0.16 {
-                    out += 0.6 * bell(t - 0.16, f * 1.5);
-                }
-                out * 0.5
-            }
-            Sfx::Cash => {
-                // Coins: a few small bright pings.
-                let mut out = 0.0;
-                for (k, f) in [(0, 2637.0), (1, 3520.0), (2, 3136.0)] {
-                    let u = t - k as f32 * 0.06;
-                    if u >= 0.0 {
-                        out += (sin1(u * f) + 0.4 * sin1(u * f * 2.71)) * (-u * 18.0).exp();
-                    }
-                }
-                out * 0.45
+            out += self.lp.run(v, 0.06) * 0.17;
+        }
+        // Two wheels of a truck over a joint, close together.
+        self.joint += pace * 1.1 * dt;
+        self.knock += dt;
+        if self.joint >= 1.0 {
+            self.joint -= 1.0;
+            self.knock = 0.0;
+        }
+        for (at, g) in [(0.0, 1.0), (0.085, 0.8)] {
+            let u = self.knock - at;
+            if (0.0..0.3).contains(&u) {
+                out += g * 0.22 * (sin1(u * 128.0) * (-u * 34.0).exp() + 0.35 * sin1(u * 417.0) * (-u * 55.0).exp() + 0.12 * sin1(u * 1630.0) * (-u * 70.0).exp()) * (u / 0.002).min(1.0) * (pace * 2.0).min(1.0);
             }
         }
+        out
     }
 }
 
-/// Cycles of a note at `f` so far, `t` seconds in, with a vibrato `rate`
-/// times a second and `depth` of its pitch deep. (Worked out by adding up
-/// the pitch: `t * f * vibrato(t)` instead swings further and further the
-/// longer it's held, and sounds like a spring let go.)
-fn held(t: f32, f: f32, rate: f32, depth: f32) -> f32 {
-    use std::f32::consts::TAU;
-    f * (t + depth * (1.0 - (TAU * rate * t).cos()) / (TAU * rate))
+/// A bird's song: its notes, how harsh it is and how loud beside the rest.
+/// In winter there's only a crow.
+fn song(rng: &mut Rng, winter: bool) -> (Vec<Note>, f32, f32) {
+    let mut syl: Vec<Note> = Vec::new();
+    let mut t = 0.0;
+    let mut add = |t: &mut f32, len: f32, from: f32, to: f32, loud: f32, gap: f32| {
+        syl.push(Note { at: *t, len, from, to, loud });
+        *t += len + gap;
+    };
+    match if winter { 4 } else { rng.below(9) } {
+        // A robin: a few round notes, a rest, a few more.
+        0..=2 => {
+            let base = 2150.0 + 350.0 * rng.unit();
+            for _ in 0..2 + rng.below(2) {
+                for _ in 0..3 + rng.below(3) {
+                    let f = base * [1.0, 1.12, 1.26, 0.89, 1.05][rng.below(5)];
+                    let slide = 0.95 + 0.10 * rng.unit();
+                    let len = 0.13 + 0.07 * rng.unit();
+                    add(&mut t, len, f, f * slide, 0.7 + 0.3 * rng.unit(), 0.05 + 0.04 * rng.unit());
+                }
+                t += 0.45 + 0.3 * rng.unit();
+            }
+            (syl, 0.0, 1.0)
+        }
+        // A chickadee: "fee-bee".
+        3 | 5 => {
+            let f = 3650.0 + 350.0 * rng.unit();
+            add(&mut t, 0.38, f, f * 0.99, 0.8, 0.07);
+            add(&mut t, 0.42, f * 0.86, f * 0.85, 0.7, 0.0);
+            (syl, 0.0, 0.8)
+        }
+        // A crow, a way off.
+        4 => {
+            let f = 390.0 + 60.0 * rng.unit();
+            for _ in 0..2 + rng.below(2) {
+                add(&mut t, 0.27, f * 1.04, f * 0.93, 1.0, 0.24);
+            }
+            (syl, 1.0, 0.55)
+        }
+        // A dove: low and slow.
+        6 => {
+            let f = 470.0 + 50.0 * rng.unit();
+            add(&mut t, 0.34, f, f * 1.05, 0.6, 0.03);
+            add(&mut t, 0.40, f * 1.14, f * 1.08, 1.0, 0.16);
+            for _ in 0..2 + rng.below(2) {
+                add(&mut t, 0.46, f, f * 0.97, 0.75, 0.20);
+            }
+            (syl, 0.0, 1.5)
+        }
+        // A field sparrow: single notes, closer and closer together.
+        _ => {
+            let f = 3500.0 + 500.0 * rng.unit();
+            let mut gap = 0.24;
+            for k in 0..10 + rng.below(5) {
+                add(&mut t, 0.055 + 0.25 * gap, f * 1.02, f * 0.96, 0.6 + 0.04 * k as f32, gap);
+                gap = (gap * 0.80).max(0.035);
+            }
+            (syl, 0.0, 0.7)
+        }
+    }
 }
 
 /// Cycles so far of a klaxon's "aoo-ga" of `len` seconds: up from 260 Hz
@@ -870,24 +974,6 @@ fn klaxon_phase(t: f32, len: f32) -> f32 {
     }
 }
 
-/// A diesel's five-note air horn, far off.
-fn air_horn(t: f32, len: f32) -> f32 {
-    let env = (t / 0.06).min(1.0) * ((len - t) / 0.22).clamp(0.0, 1.0);
-    let mut out = 0.0;
-    for (k, f) in [311.1, 370.0, 415.3, 493.9, 622.3].into_iter().enumerate() {
-        // (Each trumpet comes up to its note a little after the last.)
-        let p = held(t, f * (1.0 + 0.0008 * k as f32), 0.7, 0.0008);
-        out += sin1(p) + 0.5 * sin1(2.0 * p) + 0.28 * sin1(3.0 * p) + 0.12 * sin1(4.0 * p);
-    }
-    out * env * 0.13
-}
-
-/// A struck bell: a hum, the strike note and inharmonic partials.
-fn bell(t: f32, f: f32) -> f32 {
-    let att = (t / 0.003).min(1.0);
-    (0.5 * sin1(t * f * 0.5) * (-t * 0.8).exp() + sin1(t * f) * (-t * 1.2).exp() + 0.5 * sin1(t * f * 2.76) * (-t * 2.5).exp() + 0.25 * sin1(t * f * 5.4) * (-t * 4.0).exp()) * att
-}
-
 fn soft_clip(x: f32) -> f32 {
     x.tanh()
 }
@@ -895,6 +981,7 @@ fn soft_clip(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::held;
 
     fn render(s: &mut Synth, secs: f32) -> (f32, f32) {
         let n = (secs * RATE) as usize;
@@ -965,6 +1052,158 @@ mod tests {
         // Up and then down, never a jump.
         let k = pitches(|t| klaxon_phase(t, 0.7), 0.7);
         assert!(k.windows(2).all(|w| (w[1] - w[0]).abs() < 45.0) && k.iter().all(|f| (255.0..565.0).contains(f)), "{k:?}");
+    }
+
+    /// Every effect there is.
+    const ALL: [Sfx; 32] = [
+        Sfx::Click, Sfx::Build, Sfx::Pave, Sfx::Rail, Sfx::Plant, Sfx::Bulldoze, Sfx::Denied, Sfx::FireBell,
+        Sfx::Whistle, Sfx::EraChime, Sfx::Offer, Sfx::Cash, Sfx::Done, Sfx::Milestone, Sfx::BusBell, Sfx::Hammer,
+        Sfx::Saw, Sfx::Trowel, Sfx::NailGun, Sfx::Crate, Sfx::Container, Sfx::Chain, Sfx::Winch, Sfx::Hoist,
+        Sfx::Gull, Sfx::ShipHorn, Sfx::Bat, Sfx::Mitt, Sfx::Racket, Sfx::Kick, Sfx::Bounce, Sfx::Splash,
+    ];
+
+    /// An effect by itself, from start to end.
+    fn alone(sfx: Sfx, seed: u32, year: i32) -> Vec<f32> {
+        let mut v = Voice::new(sfx, 1.0, 0.0, seed);
+        let mut out = Vec::new();
+        while !v.over() {
+            out.push(v.run(year).0);
+        }
+        out
+    }
+    fn rms(v: &[f32]) -> f32 {
+        (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt()
+    }
+    /// How loud the loudest twentieth of a second of it is.
+    fn loudest(v: &[f32]) -> f32 {
+        v.chunks((RATE * 0.05) as usize).map(rms).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn effects_ring_out_and_sit_together() {
+        // (Bells used to be cut off still ringing, with a click.)
+        for sfx in ALL {
+            for (seed, year) in [(7, 1890), (91_234, 1930), (5_550_123, 1990)] {
+                let v = alone(sfx, seed, year);
+                assert!(v.iter().all(|x| x.is_finite()));
+                let top = v.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                let end = v[v.len() - 200..].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                assert!(end < 0.01 * top, "{sfx:?}: cut off at {end} of {top}");
+                assert!((0.008..0.75).contains(&top) && (0.004..0.3).contains(&loudest(&v)), "{sfx:?}: peak {top}, {}", loudest(&v));
+            }
+        }
+    }
+
+    /// The share of a sound above a pitch.
+    fn above(v: &[f32], hz: f32) -> f32 {
+        let (mut a, mut b) = (Svf::default(), Svf::default());
+        let high: Vec<f32> = v.iter().map(|&x| b.run(a.run(x, hz, 0.7).2, hz, 0.7).2).collect();
+        (rms(&high) / rms(v)).powi(2)
+    }
+
+    #[test]
+    fn rubble_and_gravel_are_neither_static_nor_a_buzz() {
+        for sfx in [Sfx::Pave, Sfx::Plant, Sfx::Bulldoze, Sfx::Splash, Sfx::Saw] {
+            let v = alone(sfx, 4242, 1890);
+            assert!(above(&v, 5000.0) < 0.12, "{sfx:?}: {} of it is hiss", above(&v, 5000.0));
+        }
+        // (The rubble used to come ninety times a second to the dot.)
+        // How alike its loudness is a ninetieth of a second on.
+        let v = alone(Sfx::Bulldoze, 4242, 1890);
+        let step = (RATE * 0.001) as usize;
+        let loud: Vec<f32> = v.chunks(step).map(rms).collect();
+        let mean = loud.iter().sum::<f32>() / loud.len() as f32;
+        let like = |lag: usize| loud.iter().zip(&loud[lag..]).map(|(a, b)| (a - mean) * (b - mean)).sum::<f32>();
+        let (at, off) = (like(11), 0.5 * (like(6) + like(17)));
+        assert!(at < off + 0.12 * like(0), "it buzzes: {at} against {off}");
+    }
+
+    #[test]
+    fn sirens_glide_and_early_ones_are_bells() {
+        use crate::effects::{Alarm, alarm};
+        assert!((0..3).all(|k| alarm(k, 1900) == Alarm::Gong && alarm(k, 1955) == Alarm::Growler && alarm(k, 2005) == Alarm::Wail));
+        for kind in 0..3 {
+            for year in [1900, 1955, 2005] {
+                let mut s = Siren::default();
+                let (mut was, mut top) = (0.0f32, 0.0f32);
+                for k in 0..(RATE * 12.0) as usize {
+                    let v = s.run(kind, year, true);
+                    top = top.max(v.abs());
+                    if was > 0.0 && k > 100 {
+                        // At most a few octaves a second, and never a jump.
+                        assert!((s.f / was - 1.0).abs() < 4e-4, "{kind} in {year}: {was} to {}", s.f);
+                    }
+                    was = s.f;
+                    assert!(s.f < 1500.0);
+                }
+                assert!((0.2..1.8).contains(&top), "{kind} in {year}: {top}");
+                assert_eq!(s.run(kind, year, false), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn no_bird_springs_up_and_down() {
+        // (One used to slide up a third and down again, five times over.)
+        let mut rng = Rng(99);
+        for k in 0..400 {
+            let (syl, _, _) = song(&mut rng, k % 10 == 0);
+            assert!(!syl.is_empty());
+            for n in &syl {
+                assert!((n.to / n.from - 1.0).abs() < 0.12 && n.len > 0.02, "{n:?}");
+            }
+            assert!(syl.windows(2).all(|w| w[1].at >= w[0].at + w[0].len - 1e-4));
+        }
+    }
+
+    #[test]
+    fn horses_walk_and_trot_and_the_town_is_heard_near_by() {
+        // Hooves come one after the other, no faster than a horse goes.
+        let mut s = quiet();
+        s.amb = Ambience { town: 1.0, horses: 1.0, winter: 1.0, night: 1.0, ..Default::default() };
+        s.smooth = s.amb;
+        for (kind, most) in [(Going::Cart, 4.3), (Going::Carriage, 6.3)] {
+            s.passes = vec![Pass { t: 0.0, len: 6.0, dir: 1.0, kind, tune: 1.0, phase: 0.0, count: 0, next: 0.0, lp: Lp::default() }];
+            s.next_pass = 99.0;
+            let mut n = 0;
+            for _ in 0..(5.9 * RATE) as usize {
+                s.frame();
+                n = n.max(s.passes.first().map_or(0, |p| p.count));
+            }
+            let rate = n as f32 / 5.9;
+            assert!((3.0..most).contains(&rate), "{kind:?}: {rate} hooves a second");
+        }
+        // Each of the things near by adds to a quiet town, and pans.
+        let still = Ambience { winter: 1.0, night: 1.0, ..Default::default() };
+        let from = Near { gain: 1.0, pan: 0.8 };
+        let level = |amb: Ambience| {
+            let mut s = quiet();
+            (s.amb, s.smooth) = (amb, amb);
+            let (mut l, mut r, mut peak) = (0.0f32, 0.0f32, 0.0f32);
+            for _ in 0..(9.0 * RATE) as usize {
+                let (a, b) = s.frame();
+                l += a * a;
+                r += b * b;
+                peak = peak.max(a.abs()).max(b.abs());
+            }
+            ((l / (9.0 * RATE)).sqrt(), (r / (9.0 * RATE)).sqrt(), peak)
+        };
+        let base = level(still).1;
+        for year in [1890, 1955, 2005] {
+            let still = Ambience { year, ..still };
+            let mut calls = [Near::default(); 3];
+            calls[2] = from;
+            for (what, amb) in [
+                ("train", Ambience { train: from, train_pace: 1.6, ..still }),
+                ("site", Ambience { site: from, ..still }),
+                ("dock", Ambience { dock: from, ..still }),
+                ("call", Ambience { calls, ..still }),
+            ] {
+                let (l, r, peak) = level(amb);
+                println!("{what} {year}: left {l:.4} right {r:.4} peak {peak:.3}");
+                assert!(r > base + 0.002 && r > 1.15 * l && r < 0.12 && peak < 0.6, "{what} in {year}: left {l}, right {r}, peak {peak}");
+            }
+        }
     }
 
     #[test]
@@ -1112,5 +1351,77 @@ fn era_preview() {
             out.extend(v.to_le_bytes());
         }
         std::fs::write(dir.join(format!("{name}.wav")), out).unwrap();
+    }
+}
+
+/// Each effect on its own, one WAV each in `PREVIEW_DIR` (and, in the
+/// ambience's own time, a minute of an early town's streets):
+/// `PREVIEW_DIR=/tmp/x cargo test --release -p era-shift-godot effects_preview -- --ignored`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn effects_preview() {
+    let dir = std::path::PathBuf::from(std::env::var("PREVIEW_DIR").unwrap_or_else(|_| ".".into()));
+    let wav = |name: &str, pcm: &[i16]| {
+        let data = pcm.len() as u32 * 2;
+        let mut out = Vec::new();
+        out.extend(b"RIFF");
+        out.extend((36 + data).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend([1u8, 0, 2, 0]);
+        out.extend((RATE as u32).to_le_bytes());
+        out.extend((RATE as u32 * 4).to_le_bytes());
+        out.extend([4u8, 0, 16, 0]);
+        out.extend(b"data");
+        out.extend(data.to_le_bytes());
+        out.extend(pcm.iter().flat_map(|v| v.to_le_bytes()));
+        std::fs::write(dir.join(format!("{name}.wav")), out).unwrap();
+    };
+    let run = |s: &mut Synth, secs: f32| -> Vec<i16> {
+        (0..(secs * RATE) as usize)
+            .flat_map(|_| {
+                let (l, r) = s.frame();
+                [(l * 32000.0) as i16, (r * 32000.0) as i16]
+            })
+            .collect()
+    };
+    for sfx in [Sfx::Build, Sfx::Pave, Sfx::Rail, Sfx::Plant, Sfx::Bulldoze, Sfx::FireBell, Sfx::EraChime, Sfx::Done, Sfx::Milestone, Sfx::BusBell, Sfx::Cash, Sfx::Denied, Sfx::Offer] {
+        let mut s = Synth::new();
+        s.music.on = false;
+        // (An empty night in winter: nothing else to hear.)
+        s.amb = Ambience { night: 1.0, winter: 1.0, ..Default::default() };
+        s.smooth = s.amb;
+        let mut pcm = Vec::new();
+        for _ in 0..2 {
+            s.play(sfx);
+            pcm.extend(run(&mut s, 2.6));
+        }
+        wav(&format!("{sfx:?}"), &pcm);
+    }
+    const HERE: Near = Near { gain: 0.8, pan: 0.0 };
+    for (name, amb, secs) in [
+        ("street1890", Ambience { town: 0.5, horses: 1.0, year: 1890, ..Default::default() }, 40.0),
+        ("street1915", Ambience { town: 0.8, cars: 1.0, winter: 1.0, year: 1915, ..Default::default() }, 30.0),
+        ("street1965", Ambience { town: 0.8, cars: 1.0, winter: 1.0, year: 1965, ..Default::default() }, 30.0),
+        ("birds", Ambience { town: 0.0, ..Default::default() }, 40.0),
+        ("crossing", Ambience { town: 0.0, winter: 1.0, crossing: 1.0, ..Default::default() }, 6.0),
+        ("thunder", Ambience { winter: 1.0, night: 1.0, storm: 1.0, ..Default::default() }, 30.0),
+        ("train1890", Ambience { winter: 1.0, night: 1.0, train: HERE, train_pace: 1.6, year: 1890, ..Default::default() }, 10.0),
+        ("train1990", Ambience { winter: 1.0, night: 1.0, train: HERE, train_pace: 1.6, year: 1990, ..Default::default() }, 10.0),
+        ("site1890", Ambience { winter: 1.0, night: 1.0, site: HERE, year: 1890, ..Default::default() }, 14.0),
+        ("site1990", Ambience { winter: 1.0, night: 1.0, site: HERE, year: 1990, ..Default::default() }, 14.0),
+        ("dock1905", Ambience { winter: 1.0, dock: HERE, year: 1905, ..Default::default() }, 24.0),
+        ("dock1990", Ambience { winter: 1.0, dock: HERE, year: 1990, ..Default::default() }, 24.0),
+        ("ambulance1905", Ambience { winter: 1.0, night: 1.0, calls: [Near { gain: 0.0, pan: 0.0 }, Near { gain: 0.0, pan: 0.0 }, HERE], year: 1905, ..Default::default() }, 12.0),
+        ("ambulance1960", Ambience { winter: 1.0, night: 1.0, calls: [Near { gain: 0.0, pan: 0.0 }, Near { gain: 0.0, pan: 0.0 }, HERE], year: 1960, ..Default::default() }, 12.0),
+        ("ambulance2005", Ambience { winter: 1.0, night: 1.0, calls: [Near { gain: 0.0, pan: 0.0 }, Near { gain: 0.0, pan: 0.0 }, HERE], year: 2005, ..Default::default() }, 12.0),
+    ] {
+        let mut s = Synth::new();
+        s.music.on = false;
+        s.amb = amb;
+        s.smooth = amb;
+        let pcm = run(&mut s, secs);
+        wav(name, &pcm);
     }
 }

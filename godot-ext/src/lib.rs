@@ -25,6 +25,7 @@ macro_rules! free_mut {
 
 mod chunks;
 mod dsp;
+mod effects;
 mod free_ui;
 mod fresh;
 mod ground;
@@ -847,6 +848,8 @@ pub struct EraCity {
     /// The people in the parks, and how long they've been at it (not while
     /// the game is paused).
     play: era_art::play::Play,
+    /// Where the train was, and when (`update_audio`).
+    train_was: (Option<[f32; 2]>, f32),
     /// The cranes and carts of the docks, by the same clock.
     docks: era_art::dock::Docks,
     play_clock: f32,
@@ -1143,6 +1146,7 @@ impl INode3D for EraCity {
             free_traffic: era_art::freetraffic::FreeTraffic::new(7),
             free_rise: Default::default(),
             play: Default::default(),
+            train_was: (None, 0.0),
             docks: Default::default(),
             play_clock: 0.0,
             services_but: None,
@@ -2311,6 +2315,7 @@ impl EraCity {
     }
 
     fn update_audio(&mut self) {
+        self.hear_town();
         let weather = self.weather_now();
         let Some(g) = self.free.as_ref() else { return };
         let year = g.year();
@@ -2341,6 +2346,34 @@ impl EraCity {
             }
         }
         let storm = (weather.rain * weather.cloud).clamp(0.0, 1.0);
+        // What's going on near the camera. (All stands still, and quiet,
+        // while the game's paused.)
+        let still = self.speed == 0 && self.shot.is_none();
+        let nearest = |it: &mut dyn Iterator<Item = [f32; 2]>| it.map(|p| self.near(p)).fold(sound::Near::default(), |a, b| if b.gain > a.gain { b } else { a });
+        let site = nearest(&mut self.free_rise.sites.iter().copied().filter(|_| !still));
+        let dock = nearest(&mut self.docks.at_work().filter(|_| !still));
+        let mut calls = [sound::Near::default(); 3];
+        for (p, c) in self.free_traffic.calls() {
+            let k = c as usize;
+            let n = self.near(p);
+            if !still && n.gain > calls[k].gain {
+                calls[k] = n;
+            }
+        }
+        let at = self.free_traffic.train_at().map(|p| [p[0], p[2]]);
+        let train = at.filter(|_| !still).map_or(sound::Near::default(), |p| self.near(p));
+        // How fast it's going, from where it was. (One come in anew
+        // hasn't moved.)
+        let dt = self.clock - self.train_was.1;
+        let mut train_pace = self.synth.amb.train_pace;
+        if dt > 0.03 {
+            let went = match (at, self.train_was.0) {
+                (Some(a), Some(b)) => era_world::geom::dist(a, b) / dt,
+                _ => 0.0,
+            };
+            train_pace = if went < 8.0 { went } else { train_pace };
+            self.train_was = (at, self.clock);
+        }
         self.synth.amb = sound::Ambience {
             town: (pop / 1500.0).min(1.0),
             cars,
@@ -2348,7 +2381,7 @@ impl EraCity {
             fires,
             trains,
             height: ((self.dist - 8.0) / 50.0).clamp(0.0, 1.0),
-            paused: self.speed == 0,
+            paused: still,
             night: self.lamps_on,
             winter: era_art::snow_cover(g.season() + self.season_frac()),
             hour: self.tod,
@@ -2357,6 +2390,11 @@ impl EraCity {
             storm: if weather.rain > 0.55 { storm } else { 0.0 },
             water,
             crossing,
+            train,
+            train_pace,
+            site,
+            dock,
+            calls,
         };
         let st = self.settings;
         self.synth.master = if st.sound_on { st.sound_volume } else { 0.0 };
@@ -2386,6 +2424,37 @@ impl EraCity {
 
     // ------------------------------------------------------------ self test
 
+
+    /// How something at `p` is heard from where the camera is.
+    fn near(&self, p: [f32; 2]) -> sound::Near {
+        let by = [p[0] - self.target.x, p[1] - self.target.z];
+        let d = by[0].hypot(by[1]);
+        let reach = 7.0 + 0.7 * self.dist;
+        let up = (12.0 / (4.0 + self.dist)).min(1.0);
+        let side = by[0] * self.yaw.cos() - by[1] * self.yaw.sin();
+        sound::Near { gain: (1.0 - d / reach).max(0.0).powf(1.5) * up, pan: (side / (0.35 * self.dist + 3.0)).clamp(-0.9, 0.9) }
+    }
+
+    /// The games and the cranes, at the moments they're seen.
+    fn hear_town(&mut self) {
+        use era_art::play::Heard;
+        use sound::Sfx;
+        let games = std::mem::take(&mut self.play.heard).into_iter().map(|(p, h)| {
+            (p, match h {
+                Heard::Bat => Sfx::Bat,
+                Heard::Mitt => Sfx::Mitt,
+                Heard::Racket => Sfx::Racket,
+                Heard::Kick => Sfx::Kick,
+                Heard::Bounce => Sfx::Bounce,
+                Heard::Splash => Sfx::Splash,
+            })
+        });
+        let loads = std::mem::take(&mut self.docks.heard).into_iter().map(|(p, steel)| (p, if steel { Sfx::Container } else { Sfx::Crate }));
+        let all: Vec<_> = games.chain(loads).map(|(p, sfx)| (sfx, self.near(p))).collect();
+        for (sfx, from) in all {
+            self.synth.emit(sfx, from);
+        }
+    }
 
     /// Queue an input event through the viewport, as if from the OS. Deferred,
     /// because the viewport calls straight back into this node.
